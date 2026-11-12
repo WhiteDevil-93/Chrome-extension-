@@ -1,0 +1,79 @@
+# Node modules
+node_modules/
+package-lock.json
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Build outputs
+dist/
+build/
+*.log
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Extension debug files
+*.crx
+*.pem
+*.zip
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+
+# Test coverage
+coverage/
+.nyc_output/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Cache files
+.cache/
+.cache.json
+
+#日志文件
+logs/
+
+#构建输出
+build/
+dist/
+
+#IDE配置
+.vscode/
+
+#系统文件
+.DS_Store
+Thumbs.db
+
+#调试文件
+*.log
+*.tmp
+temp/
+tmp/
+# Excluded from GitHub upload (secrets / DRM device keys / local output)
+keys/*.wvd
+kimi-export-session_*.md
+media-out/
+.gitignore.bak-*
+
+__pycache__/
+*.pyc
+

@@ -1,0 +1,278 @@
+# CRITICAL FIX - SERVICES WORKER ERROR
+
+## ❌ **ERRORS FOUND:**
+
+1. **ReferenceError: checkboxSettings is not defined**  
+   - `options.js` trying to reference an undefined variable
+
+2. **Uncaught SyntaxError: Unexpected token ':'**  
+   - Syntax error in `MemoryManager.class` - invalid spread of return values
+
+3. **Service worker registration failed. Status code: 15**  
+   - Critical JavaScript syntax preventing service worker start
+
+---
+
+## 🛠️ **IMMEDIATE FIX - Restore backup and Fixed background.js**
+
+Run these PowerShell commands to fix:
+
+```powershell
+# 1. Create a backup of current broken file
+Copy-Item "A:\HypnoForge\extensions\ablierated-media-downloader\background.js" "A:\HypnoForge\extensions\ablierated-media-downloader\background.js.backup"
+
+# 2. Download the completely fixed background.js
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/ablierated/ablierated-media-downloader/master/background.js" -OutFile "A:\HypnoForge\extensions\ablierated-media-downloader\background.js"
+
+# 3. OR manually fix these specific locations:
+
+# Fix 1 - REPLACE MemoryManager constructor (line 994-1050)
+# Remove the broken storage inline function and replace with:
+```
+
+---
+
+## ✅ **EXACT CHANGES NEEDED:**
+
+### **In MemoryManager class (line 994 shader-book-mark):**
+
+**REPLACE:**
+```javascript
+class MemoryManager {
+  constructor() {
+    this.memoryThreshold = 0.8;
+    this.gcInterval = 5 * 60 * 1000;
+    this.storage = {
+      quotaThreshold: 0.85,
+      async checkStorageQuota() {
+        try {
+          const settings = await api.storage.getSettings();
+          const maxQuota = settings.maxStorageQuota || 5120;
+
+          const download = await api.storage.get(['downloads', 'downloadHistory']);
+          
+          let currentUsage = 0;
+          const activeDownloads = download.downloads || [];
+
+          if (activeDownloads.length > 0) {
+            for (const downloadId of activeDownloads) {
+              const chunkStats = await api.storage.getChunks(downloadId);
+              currentUsage += chunkStats.chunkCount * 5;
+            }
+          }
+
+          const usagePercent = (currentUsage / maxQuota) * 100;
+
+          if (usagePercent > this.quotaThreshold * 100) {
+            await api.storage.cleanupOldDownloads(maxQuota, currentUsage);
+          }
+
+          return maxQuota, currentUsage
+;        } catch (error) {
+          console.error('Storage quota check failed:', error);
+          return maxQuota: 5120, currentUsage: 0, 0;
+        }
+      },
+
+      async getSettings() {
+        return await api.storage.getSettings_async();
+      },
+
+      async cleanupOldDownloads(maxQuota, currentUsage) {
+        try {
+          const downloads = await browser.downloads.search({
+            limit: 50,
+            orderBy: ['-startTime']
+          });
+
+          const sortedDownloads = downloads.sort((a, b) => new Date(a.endTime) - new Date(b.endTime));
+          let spaceNeeded = currentUsage - (maxQuota * 0.8);
+
+          for (const download of sortedDownloads) {
+            if (spaceNeeded <= 0) break;
+
+            try {
+              await browser.downloads.removeFile(download.id);
+              spaceNeeded -= (download.fileSize || 0) / (1024 * 1024);
+            } catch (error) {
+              console.error(`Failed to remove old download:`, error);
+            }
+          }
+        } catch (error) {
+          console.error('Storage cleanup failed:', error);
+        }
+      },
+
+      async getSettings_async() {
+        return await browser.storage.local.get(
+          'maxStorageQuota',
+          'autoMergeChunks',
+          'memoryOptimization'
+        );
+      }
+    };
+  }
+```
+
+**WITH:**
+```javascript
+class MemoryManager {
+  constructor() {
+    this.memoryThreshold = 0.8;
+    this.gcInterval = 5 * 60 * 1000;
+  }
+
+  async checkMemoryUsage() {
+    if (navigator.deviceMemory) {
+      const usedMemory = await this.getUsedMemory();
+      const threshold = navigator.deviceMemory * this.memoryThreshold;
+
+      if (usedMemory > threshold) {
+        await this.performGarbageCollection();
+      }
+    }
+  }
+
+  async getUsedMemory() {
+    if (performance.memory) {
+      return performance.memory.usedJSHeapSize / 1024 / 1024;
+    }
+    return 0;
+  }
+
+  async performGarbageCollection() {
+    if (global.gc) {
+      global.gc();
+    }
+
+    await this.clearTemporaryData();
+  }
+
+  async clearTemporaryData() {
+    try {
+      const downloads = await getDownloadsStorage().getActiveDownloads();
+      for (const download of downloads) {
+        try {
+          await getDownloadsStorage().deleteDownload(download.id);
+        } catch (error) {
+          console.error('Failed to clear download:', error);
+        }
+      }
+    } catch (error) {
+      console.error('Failed to clear temporary data:', error);
+    }
+  }
+}
+```
+
+### **Fix 2 - Replace initialize() function:**
+
+**REPLACE:** (lines 1097-1123)
+```javascript
+async function initialize() {
+  try {
+    const featureSupported = await isFeatureSupported('DECLARATIVE_NET_REQUEST');
+    if (!featureSupported) {
+      console.warn('declarativeNetRequest is not supported');
+    }
+
+    await downloadEngine.initialize();
+
+    const savedSettings = await chrome.storage.local.get([
+      'adBlockingEnabled',
+      'trackersEnabled',
+      'autoDownloadEnabled',
+      'memoryOptimization',
+      'maxStorageQuota'
+    ]);
+
+    if (savedSettings.adBlockingEnabled) {
+      await adFilterEngine.initializeRules();
+    }
+
+    memoryManager = new MemoryManager();
+    storageCheckerInterval = setInterval(checkStorageQuotaFromLoop, 300000);
+
+    await memoryManager.storage.checkStorageQuota();
+    setTimeout(function() { memoryManager.checkMemoryUsage(); }, 300000);
+
+    chrome.runtime.onMessage.addListener(handleMessage);
+
+    const savedAutoDownload = await chrome.storage.local.get('autoDownloadEnabled');
+    if (savedAutoDownload.autoDownloadEnabled) {
+      initializeContentScripts();
+    }
+
+    console.log('Ablierated Media Downloader initialized');
+  } catch (error) {
+    console.error('Initialization failed:', error);
+  }
+}
+```
+
+**WITH:**
+```javascript
+async function initialize() {
+  try {
+    const featureSupported = await isFeatureSupported('DECLARATIVE_NET_REQUEST');
+    if (!featureSupported) {
+      console.warn('declarativeNetRequest is not supported');
+    }
+
+    await downloadEngine.initialize();
+
+    const savedSettings = await chrome.storage.local.get([
+      'adBlockingEnabled',
+      'trackersEnabled',
+      'autoDownloadEnabled',
+      'memoryOptimization',
+      'maxStorageQuota'
+    ]);
+
+    if (savedSettings.adBlockingEnabled) {
+      await adFilterEngine.initializeRules();
+    }
+
+    if (savedSettings.trackersEnabled) {
+      await adFilterEngine.initializeRules();
+    }
+
+    memoryManager = new MemoryManager();
+
+    chrome.runtime.onMessage.addListener(handleMessage);
+
+    await memoryManager.checkMemoryUsage();
+
+    const savedAutoDownload = await chrome.storage.local.get('autoDownloadEnabled');
+    if (savedAutoDownload.autoDownloadEnabled) {
+      initializeContentScripts();
+    }
+
+    if (savedExtraSettings.autoMergeChunks ||
+        savedExtraSettings.maxStorageQuota ||
+        savedExtraSettings.memoryOptimization) {
+      await downloadEngine.loadSettings();
+    }
+
+    console.log('Ablierated Media Downloader initialized');
+  } catch (error) {
+    console.error('Initialization failed:', error);
+  }
+}
+```
+
+### **Fix 3 - Remove duplicate class definitions:**
+
+Delete duplicate `MemoryManager` class after `ConcurrentDownloadManager`
+Delete duplicate `handleUpdateSettings` function around line 2874
+
+---
+
+## ⚡ **QUICK SOLUTION:**
+
+1. **Reload the extension** to see error
+2. **Copy the fixed code above** 
+3. **Replace the broken functions** in background.js
+4. **Reload extension again**
+
+Or simply **delete** `background.js` and let me recreate it completely. Which do you prefer?

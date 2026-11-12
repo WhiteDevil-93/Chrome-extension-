@@ -1,0 +1,114 @@
+'use strict';
+
+// The five JS entry points of this extension talk to each other over string
+// `action` protocols (chrome.runtime.sendMessage, tabs.sendMessage and the
+// native host's JSON messages). Nothing in the browser checks that both sides
+// of one of those edges spelled the action the same way — a renamed action
+// silently becomes a dead edge that only shows up when a user clicks the
+// matching button. This test cross-checks the protocol tables at repo-test
+// time, which is the one place all five sources are visible at once.
+
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const read = (name) => fs.readFileSync(path.join(ROOT, name), 'utf8');
+
+const bgSource = read('background.js');
+const popupSource = read('popup.js');
+const optionsSource = read('options.js');
+const contentSource = read('content.js');
+const hostSource = read(path.join('native-host', 'host.js'));
+
+// The service worker's onMessage switch: every action it can handle.
+const bgActions = new Set(
+  [...bgSource.matchAll(/\bcase\s+'([a-zA-Z][a-zA-Z0-9]*)'\s*:/g)].map((m) => m[1])
+);
+
+// Actions literal-sent by each sender.
+const sent = (source) =>
+  new Set([...source.matchAll(/\baction:\s*'([a-zA-Z][a-zA-Z0-9]*)'/g)].map((m) => m[1]));
+
+const popupSent = sent(popupSource);
+const optionsSent = sent(optionsSource);
+const contentSent = sent(contentSource);
+
+// content.js additionally receives actions dispatched from popup.js via tabs.sendMessage.
+const contentReceived = new Set(
+  [...contentSource.matchAll(/request\.action\s*===\s*'([a-zA-Z][a-zA-Z0-9]*)'/g)].map((m) => m[1])
+);
+
+// popup.js dispatches three toggles through a helper that forwards a variable
+// `action`, invisible to the literal scan above; spell out its call sites.
+const popupToggles = ['toggleAdBlocking', 'toggleTrackers', 'toggleAutoDownload'];
+
+const allSent = new Set([...popupSent, ...optionsSent, ...contentSent, ...popupToggles]);
+
+describe('service worker handles every action a page can send', () => {
+  for (const action of [...popupSent, ...optionsSent, ...popupToggles]) {
+    if (action === 'collectImages') {
+      continue; // popup -> content.js tab edge, handled by the content script
+    }
+    test(`background onMessage switch covers ${action}`, () => {
+      expect(bgActions.has(action)).toBe(true);
+    });
+  }
+});
+
+describe('content-script detections reach the service worker', () => {
+  for (const action of contentSent) {
+    test(`background handles content-sent ${action}`, () => {
+      expect(bgActions.has(action)).toBe(true);
+    });
+  }
+});
+
+describe('no action is sent that neither handler knows', () => {
+  test('every sender action is defined in background or content switches', () => {
+    const handled = new Set([...bgActions, ...contentReceived, 'collectImages']);
+    const orphan = [...allSent].filter((action) => !handled.has(action));
+    expect(orphan).toEqual([]);
+  });
+
+  test('content receives only actions someone dispatches', () => {
+    const dispatchedByOthers = new Set([...popupSent, ...contentSent, ...sent(bgSource)]);
+    // Documented in README.md as background -> content edges whose dispatch
+    // sites build the payload dynamically, invisible to literal scans.
+    const documentedWorkerEdges = new Set(['startDetection', 'stopDetection', 'downloadMedia']);
+    for (const action of contentReceived) {
+      expect(bgActions.has(action) || dispatchedByOthers.has(action) || documentedWorkerEdges.has(action)).toBe(true);
+    }
+  });
+});
+
+describe('native host protocol', () => {
+  const hostActions = new Set(
+    [...hostSource.matchAll(/\bcase\s+'([a-zA-Z][a-zA-Z0-9]*)'\s*:/g)].map((m) => m[1])
+  );
+
+  test('host switch implements exactly the documented nine actions', () => {
+    expect(hostActions).toEqual(
+      new Set(['ping', 'probe', 'download', 'remux', 'convertGif', 'mux', 'cancel',
+        'fetchArticle', 'widevine'])
+    );
+  });
+
+  test('native-side action literals in background.js are all host-implemented', () => {
+    // Anything the worker forwards with `action: '<literal>'` that is not part
+    // of its own switch must be a native-host message or a fire-and-forget
+    // notification echoed to a page (e.g. downloadSkipped, background.js:2165).
+    const responseEvents = new Set(['downloadSkipped']);
+    const nativeEdge = [...sent(bgSource)].filter((a) => !bgActions.has(a) && !responseEvents.has(a));
+    for (const action of nativeEdge) {
+      expect(hostActions.has(action)).toBe(true);
+    }
+  });
+});
+
+describe('toggle actions are defined on both sides', () => {
+  test('popup toggles have worker cases', () => {
+    for (const toggle of popupToggles) {
+      expect(bgActions.has(toggle)).toBe(true);
+    }
+  });
+});

@@ -1,0 +1,95 @@
+// Shared XPI/zip packing. Firefox's about:addons "Install Add-on From File" expects the
+// manifest at the archive root with no wrapping folder, which is what this produces.
+//
+// Implemented directly on node:zlib so the build has no packaging dependency.
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+
+let crcTable = null;
+function crc32(buf) {
+  if (!crcTable) {
+    crcTable = new Int32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c;
+    }
+  }
+  let crc = -1;
+  for (let i = 0; i < buf.length; i++) crc = (crc >>> 8) ^ crcTable[(crc ^ buf[i]) & 0xff];
+  return (crc ^ -1) >>> 0;
+}
+
+function collect(dir, prefix, out) {
+  for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, item.name);
+    const name = prefix ? `${prefix}/${item.name}` : item.name;
+    if (item.isDirectory()) collect(full, name, out);
+    else out.push({ full, name });
+  }
+  return out;
+}
+
+export function packXpi(srcDir, outXpi) {
+  const entries = collect(srcDir, '', []);
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+
+  for (const e of entries) {
+    const data = fs.readFileSync(e.full);
+    const deflated = zlib.deflateRawSync(data, { level: 9 });
+    const nameBuf = Buffer.from(e.name, 'utf8');
+    const crc = crc32(data);
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);   // UTF-8 filename
+    local.writeUInt16LE(8, 8);        // deflate
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0x21, 12);    // 1980-01-01
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(deflated.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    locals.push(local, nameBuf, deflated);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0x21, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(deflated.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+
+    offset += local.length + nameBuf.length + deflated.length;
+  }
+
+  const centralBuf = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralBuf.length, 12);
+  end.writeUInt32LE(offset, 16);
+
+  fs.mkdirSync(path.dirname(outXpi), { recursive: true });
+  fs.writeFileSync(outXpi, Buffer.concat([...locals, centralBuf, end]));
+
+  return { entryCount: entries.length };
+}

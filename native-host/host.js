@@ -1,0 +1,929 @@
+'use strict';
+
+const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const net = require('net');
+
+const HOST_NAME = 'com.ablierated.media_downloader';
+const DEFAULT_TEMPLATE = '%(title)s.%(ext)s';
+
+// The browser gives the host one pipe for stdout and stderr, so the wrapper cannot redirect
+// stderr to a file without breaking that pipe. Diagnostics go to our own log file instead,
+// written by this process rather than by a shell redirect.
+const DIAG_LOG = path.join(__dirname, 'host-stderr.log');
+
+function logDiag(label, detail) {
+  try {
+    fs.appendFileSync(DIAG_LOG, `${new Date().toISOString()} [${label}] ${detail}\n`);
+  } catch (error) {
+    // Diagnostics are best-effort; never let logging take the host down.
+  }
+}
+
+process.on('uncaughtException', (error) => {
+  logDiag('uncaughtException', (error && error.stack) || String(error));
+  killAllJobs();
+  process.exit(1);
+});
+process.on('unhandledRejection', (reason) => {
+  logDiag('unhandledRejection', (reason && reason.stack) || String(reason));
+});
+// A dead stdout pipe (the browser closed its end mid-write) must not kill the host:
+// EPIPE surfaces as an unhandled stream 'error', which would otherwise exit(1) here
+// and leave any running yt-dlp child orphaned with no one left to cancel it.
+process.stdout.on('error', (error) => {
+  logDiag('stdout', `error: ${(error && error.code) || (error && error.message) || String(error)}`);
+});
+process.on('exit', (code) => {
+  if (code !== 0) {
+    logDiag('exit', `code ${code}`);
+  }
+  // Normal or abnormal exit: no spawned child may outlive the host.
+  killAllJobs();
+});
+
+// Tor is an optional privacy layer, not a dependency: when a SOCKS endpoint answers,
+// every yt-dlp call is routed through it; when none does, jobs fall back to a direct
+// connection. The resolved proxy (or null for direct) travels with each request.
+const DEFAULT_TOR_SOCKS = 'socks5h://127.0.0.1:9150';
+
+const MEDIA_EXTENSIONS = /\.(mp4|mkv|webm|mov|m4v|avi|flv|ts|m2ts|mp3|m4a|aac|ogg|opus|wav)$/i;
+
+function torSocksUrl(message) {
+  const fromMessage = message && typeof message.torSocks === 'string' ? message.torSocks.trim() : '';
+  if (fromMessage) {
+    return fromMessage;
+  }
+  const fromEnv = (process.env.ABLIERATED_TOR_SOCKS || '').trim();
+  return fromEnv || DEFAULT_TOR_SOCKS;
+}
+
+// Resolve the proxy for a job: the SOCKS endpoint if one answers, otherwise direct.
+async function resolveProxy(message) {
+  const socksUrl = torSocksUrl(message);
+  const reachable = await checkTorSocks(socksUrl);
+  return reachable.ok ? socksUrl : null;
+}
+
+// yt-dlp and its download threads must use the resolved proxy: `--proxy` alone is not
+// a guarantee, so verify the SOCKS endpoint answers before letting a job start.
+function checkTorSocks(socksUrl, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    let rest = socksUrl;
+    if (rest.startsWith('socks5h://')) rest = rest.slice('socks5h://'.length);
+    else if (rest.startsWith('socks5://')) rest = rest.slice('socks5://'.length);
+    else if (rest.startsWith('socks4://')) rest = rest.slice('socks4://'.length);
+    rest = rest.split('/')[0];
+    const at = rest.lastIndexOf('@');
+    if (at !== -1) rest = rest.slice(at + 1);
+    const [host, portText] = rest.split(':');
+    const port = Number(portText || 1080);
+    if (!host || !Number.isFinite(port)) {
+      resolve({ ok: false, error: `unparseable Tor SOCKS address: ${socksUrl}` });
+      return;
+    }
+
+    const socket = net.connect({ host, port });
+    const done = (result) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(result);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => done({ ok: true, host, port }));
+    socket.once('timeout', () => done({ ok: false, error: `no response from ${host}:${port} (Tor not running?)` }));
+    socket.once('error', (error) => done({ ok: false, error: `${host}:${port} refused (${error.code || error.message}). Tor is probably not running - open Tor Browser, or point the Tor SOCKS setting at a running daemon.` }));
+  });
+}
+
+
+// Resolve a tool to a concrete path when one exists, otherwise fall back to the
+// bare name and let the OS resolve it via PATH. A hardcoded path that moves
+// would otherwise fail silently and only surface as a confusing download error.
+function resolveTool(envVar, candidates, bareName) {
+  const fromEnv = envVar ? process.env[envVar] : null;
+  for (const candidate of [fromEnv].concat(candidates).filter(Boolean)) {
+    if (candidate === bareName) {
+      continue;
+    }
+    try {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    } catch (error) {
+      // Unreadable candidate: try the next one.
+    }
+  }
+
+  // existsSync('ffmpeg') alone is only true when a file of that exact name sits in
+  // the cwd, so a tool installed on PATH was reported missing. Walk PATH instead.
+  const extensions = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
+  for (const dir of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+    for (const extension of extensions) {
+      const candidate = path.join(dir, bareName + extension);
+      try {
+        if (fs.existsSync(candidate)) {
+          return candidate;
+        }
+      } catch (error) {
+        // Unreadable candidate: try the next one.
+      }
+    }
+  }
+  return bareName;
+}
+
+const FFMPEG_PATH = resolveTool('ABLIERATED_FFMPEG_PATH', [
+  'A:\\HypnoForge\\tools\\ffmpeg.exe'
+], 'ffmpeg');
+
+const YTDLP_PATH = resolveTool('ABLIERATED_YTDLP_PATH', [
+  'C:\\Python314\\Scripts\\yt-dlp.exe',
+  'C:\\Python314\\Scripts\\yt-dlp'
+], 'yt-dlp');
+
+const PYTHON_PATH = resolveTool('ABLIERATED_PYTHON_PATH', [
+  'C:\\Python314\\python.exe'
+], 'python');
+
+// yt-dlp needs a JavaScript runtime to solve YouTube's signature/nsig challenges; without
+// one it warns "some formats may be missing" and hands back URLs that 403 on fetch. The
+// host itself already runs on Node, so process.execPath is the reliable choice.
+const NODE_PATH = resolveTool('ABLIERATED_NODE_PATH', [process.execPath], 'node');
+
+// Paywall-bypass fallback shipped beside the host (needs requests + beautifulsoup4).
+const BYPASS_SCRIPT = path.join(__dirname, 'bypass.py');
+const CONVERT_GIF_SCRIPT = path.join(__dirname, 'convert_gif.py');
+const WIDEVINE_SCRIPT = path.join(__dirname, 'widevine.py');
+
+let inFlight = 0;
+let stdinClosed = false;
+let pendingWrites = 0;
+
+// Running yt-dlp child processes, keyed by job id, so a download can be cancelled
+// and so the host knows not to exit while one is still writing files.
+const jobs = new Map();
+
+function killAllJobs() {
+  for (const child of jobs.values()) {
+    try {
+      child.kill();
+    } catch (error) {
+      // A child that is already gone must not break the shutdown path.
+    }
+  }
+  jobs.clear();
+}
+
+function maybeExit() {
+  if (stdinClosed && inFlight === 0 && pendingWrites === 0) {
+    process.exit(0);
+  }
+}
+
+// The browser holds this pipe; a broken one must log and drain, never take the
+// host down. The write callback still runs with an error, so pendingWrites is
+// released exactly once per accepted write, and a synchronously rejected write
+// (already-closed pipe) is caught here.
+function sendMessage(message) {
+  const json = Buffer.from(JSON.stringify(message), 'utf8');
+  const header = Buffer.alloc(4);
+  header.writeUInt32LE(json.length, 0);
+  const payload = Buffer.concat([header, json]);
+  pendingWrites++;
+  try {
+    process.stdout.write(payload, () => {
+      pendingWrites--;
+      maybeExit();
+    });
+  } catch (error) {
+    pendingWrites--;
+    logDiag('sendMessage', `stdout write failed: ${(error && error.code) || (error && error.message) || String(error)}`);
+  }
+}
+
+function readMessages(onMessage) {
+  let buffer = Buffer.alloc(0);
+  process.stdin.on('data', (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 4) {
+      const length = buffer.readUInt32LE(0);
+      if (buffer.length < 4 + length) {
+        break;
+      }
+      const json = buffer.slice(4, 4 + length).toString('utf8');
+      buffer = buffer.slice(4 + length);
+      let message;
+      try {
+        message = JSON.parse(json);
+      } catch (error) {
+        sendMessage({ success: false, error: 'Malformed message' });
+        continue;
+      }
+      inFlight++;
+      Promise.resolve()
+        .then(() => onMessage(message))
+        .catch((error) => {
+          try {
+            sendMessage({
+              requestId: message && message.requestId,
+              jobId: message && message.jobId,
+              success: false,
+              error: String(error && error.message || error)
+            });
+          } catch (ignored) {
+            // stdout may already be closed.
+          }
+        })
+        .finally(() => {
+          inFlight--;
+          maybeExit();
+        });
+    }
+  });
+  process.stdin.on('end', () => { stdinClosed = true; maybeExit(); });
+  process.stdin.on('error', () => { stdinClosed = true; maybeExit(); });
+}
+
+// Runs a tool to completion. `onLine` receives each stdout line as it arrives so
+// long jobs can stream progress back to the extension.
+function runProcess(tool, args, onLine, env) {
+  return new Promise((resolve) => {
+    let child;
+    const opts = { windowsHide: true };
+    if (env) {
+      opts.env = env;
+    }
+    try {
+      child = spawn(tool, args, opts);
+    } catch (error) {
+      resolve({ code: -1, stdout: '', stderr: `Failed to start ${tool}: ${error.message}` });
+      return;
+    }
+
+    let stdout = '';
+    let stderr = '';
+    let pending = '';
+    let settled = false;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      if (pending && onLine) {
+        onLine(pending);
+      }
+      resolve({ code, stdout, stderr });
+    };
+
+    child.stdout.on('data', (data) => {
+      const text = data.toString();
+      stdout += text;
+      if (!onLine) return;
+      pending += text;
+      let index = pending.indexOf('\n');
+      while (index !== -1) {
+        const line = pending.slice(0, index).replace(/\r$/, '');
+        pending = pending.slice(index + 1);
+        if (line) onLine(line);
+        index = pending.indexOf('\n');
+      }
+    });
+    // yt-dlp uses \r for in-place progress when it thinks it is on a terminal;
+    // --newline avoids that, but split on \r too so nothing is lost.
+    child.stderr.on('data', (data) => { stderr += data.toString(); });
+    child.on('error', (error) => {
+      stderr += `Failed to start ${tool}: ${error.message}`;
+      finish(-1);
+    });
+    child.on('close', (code) => finish(code));
+  });
+}
+
+async function toolVersion(tool, args) {
+  const { code, stdout } = await runProcess(tool, args);
+  if (code !== 0) return null;
+  return (stdout.split(/\r?\n/)[0] || '').trim() || null;
+}
+
+async function handlePing(message) {
+  const [ffmpeg, ytdlp] = await Promise.all([
+    toolVersion(FFMPEG_PATH, ['-version']),
+    toolVersion(YTDLP_PATH, ['--version'])
+  ]);
+  const socksUrl = torSocksUrl(message);
+  const reachable = await checkTorSocks(socksUrl);
+  sendMessage({
+    requestId: message && message.requestId,
+    success: true,
+    host: HOST_NAME,
+    ffmpeg,
+    ffmpegPath: FFMPEG_PATH,
+    ytdlp,
+    ytdlpPath: YTDLP_PATH,
+    template: DEFAULT_TEMPLATE,
+    torSocks: socksUrl,
+    torSocksReachable: reachable.ok,
+    torSocksError: reachable.ok ? null : reachable.error
+  });
+}
+
+async function handleRemux(message) {
+  if (!message.input || !message.output) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'remux requires input and output' });
+    return;
+  }
+
+  const args = [
+    '-y',
+    '-loglevel', 'error',
+    '-i', message.input,
+    '-c', 'copy',
+    '-movflags', '+faststart',
+    message.output
+  ];
+
+  const { code, stderr } = await runProcess(FFMPEG_PATH, args);
+  if (code === 0) {
+    if (message.deleteSource) {
+      try {
+        fs.unlinkSync(message.input);
+      } catch (error) {
+        // Source removal is best-effort.
+      }
+    }
+    sendMessage({ requestId: message.requestId, success: true, output: message.output });
+  } else {
+    try {
+      fs.unlinkSync(message.output);
+    } catch (error) {
+      // Partial output cleanup is best-effort.
+    }
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: `ffmpeg exited with code ${code}: ${stderr.slice(0, 500)}`
+    });
+  }
+}
+
+function availableOutputPath(requested) {
+  if (!fs.existsSync(requested)) {
+    return requested;
+  }
+  const parsed = path.parse(requested);
+  for (let index = 1; index < 10000; index++) {
+    const candidate = path.join(parsed.dir, `${parsed.name} (${index})${parsed.ext}`);
+    if (!fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(`No available output filename for ${requested}`);
+}
+
+async function handleConvertGif(message) {
+  if (!message.input || !message.output || !/\.(webp|png)$/i.test(message.input) || !/\.gif$/i.test(message.output)) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'convertGif requires a WebP/PNG input and GIF output' });
+    return;
+  }
+
+  const output = availableOutputPath(message.output);
+  const { code, stdout, stderr } = await runProcess(PYTHON_PATH, [
+    CONVERT_GIF_SCRIPT,
+    message.input,
+    output
+  ]);
+  let valid = false;
+  if (code === 0) {
+    try {
+      const header = Buffer.alloc(6);
+      const fd = fs.openSync(output, 'r');
+      fs.readSync(fd, header, 0, 6, 0);
+      fs.closeSync(fd);
+      valid = header.toString('ascii') === 'GIF87a' || header.toString('ascii') === 'GIF89a';
+    } catch (error) {
+      valid = false;
+    }
+  }
+
+  if (code === 0 && valid) {
+    let sourceRemoved = false;
+    if (message.deleteSource) {
+      try {
+        fs.unlinkSync(message.input);
+        sourceRemoved = true;
+      } catch (error) {
+        sourceRemoved = false;
+      }
+    }
+    sendMessage({ requestId: message.requestId, success: true, output, sourceRemoved });
+    return;
+  }
+
+  try {
+    fs.unlinkSync(output);
+  } catch (error) {
+    // Partial output cleanup is best-effort; the source is never removed on failure.
+  }
+  sendMessage({
+    requestId: message.requestId,
+    success: false,
+    error: code === 0 ? 'Image converter did not produce a valid GIF file' : `image converter exited with code ${code}: ${(stderr || stdout).slice(0, 500)}`
+  });
+}
+
+// Two-input mux: a video input plus a separate-rendition audio input, both streams
+// copied into one MP4. Used for HLS masters whose sound ships as an EXT-X-MEDIA
+// rendition: without this, a master playlist downloaded directly saved silent.
+async function handleMux(message) {
+  const inputs = Array.isArray(message.inputs) ? message.inputs.filter(Boolean) : null;
+  if (!inputs || inputs.length < 2 || !inputs[0] || !inputs[1] || !message.output) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'mux requires two inputs and an output' });
+    return;
+  }
+
+  const args = ['-y', '-loglevel', 'error'];
+  for (const input of inputs) {
+    args.push('-i', input);
+  }
+  // '?': the muxed stream may itself already carry video; fail only if audio is absent.
+  args.push('-map', '0:v:0?', '-map', '1:a:0', '-c', 'copy', '-movflags', '+faststart', message.output);
+
+  const { code, stderr } = await runProcess(FFMPEG_PATH, args);
+  if (code === 0) {
+    if (message.deleteSource) {
+      for (const input of inputs) {
+        try {
+          fs.unlinkSync(input);
+        } catch (error) {
+          // Source removal is best-effort.
+        }
+      }
+    }
+    sendMessage({ requestId: message.requestId, success: true, output: message.output });
+  } else {
+    try {
+      fs.unlinkSync(message.output);
+    } catch (error) {
+      // Partial output cleanup is best-effort.
+    }
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: `ffmpeg exited with code ${code}: ${stderr.slice(0, 500)}`
+    });
+  }
+}
+
+// Shared by probe and download: give yt-dlp the Node binary and the EJS challenge-solver
+// distribution, then make throttled/expiring googlevideo URLs retry instead of failing the
+// whole job on the first 403.
+function addExtractorRuntimeArgs(args) {
+  if (NODE_PATH) {
+    args.push('--js-runtimes', `node:${NODE_PATH}`);
+    args.push('--remote-components', 'ejs:github');
+  }
+  args.push('--retries', '10', '--fragment-retries', '10', '--retry-sleep', '2');
+}
+
+// Lists what a page or playlist would download, without downloading anything.
+async function handleProbe(message) {
+  if (!message.url) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'probe requires url' });
+    return;
+  }
+
+  const socksUrl = await resolveProxy(message);
+  const args = ['--no-update'];
+  addExtractorRuntimeArgs(args);
+  if (socksUrl) {
+    args.push('--proxy', socksUrl);
+  }
+  args.push('--dump-single-json', '--flat-playlist');
+  if (message.playlist === false) {
+    args.push('--no-playlist');
+  }
+  if (message.cookiesBrowser) {
+    args.push('--cookies-from-browser', message.cookiesBrowser);
+  }
+  args.push(message.url);
+
+  const { code, stdout, stderr } = await runProcess(YTDLP_PATH, args);
+  if (code !== 0) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: `yt-dlp exited with code ${code}: ${(stderr || stdout).slice(-500)}`
+    });
+    return;
+  }
+
+  let data;
+  try {
+    data = JSON.parse(stdout.trim().split(/\r?\n/).pop());
+  } catch (error) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'Could not parse yt-dlp output' });
+    return;
+  }
+
+  const rawEntries = Array.isArray(data.entries) ? data.entries : [];
+  const entries = rawEntries.filter(Boolean).map((entry) => ({
+    id: entry.id || null,
+    title: entry.title || null,
+    url: entry.webpage_url || entry.url || null,
+    duration: entry.duration || null
+  }));
+
+  sendMessage({
+    requestId: message.requestId,
+    success: true,
+    title: data.title || null,
+    id: data.id || null,
+    extractor: data.extractor || null,
+    isPlaylist: rawEntries.length > 0,
+    count: entries.length || 1,
+    entries: entries.slice(0, 500)
+  });
+}
+
+function rememberDestination(destinations, line) {
+  const patterns = [
+    /^\[download\] Destination: (.+?)\s*$/,
+    /^\[Merger\] Merging formats into "(.+?)"\s*$/,
+    /^\[download\] (.+?) has already been downloaded\s*$/
+  ];
+  for (const pattern of patterns) {
+    const match = line.match(pattern);
+    if (match) {
+      destinations.add(match[1].trim());
+      return;
+    }
+  }
+}
+
+function scanOutputDir(outputDir, since) {
+  try {
+    return fs.readdirSync(outputDir)
+      .filter((name) => MEDIA_EXTENSIONS.test(name))
+      .map((name) => path.join(outputDir, name))
+      .filter((full) => {
+        try {
+          return fs.statSync(full).mtimeMs >= since;
+        } catch (error) {
+          return false;
+        }
+      });
+  } catch (error) {
+    return [];
+  }
+}
+
+async function handleDownload(message) {
+  const jobId = message.jobId || `job-${Date.now()}`;
+  const progress = (payload) => sendMessage({ action: 'job', jobId, ...payload });
+
+  if (!message.url) {
+    progress({ state: 'failed', success: false, error: 'download requires url' });
+    return;
+  }
+  if (jobs.has(jobId)) {
+    progress({ state: 'failed', success: false, error: `job ${jobId} is already running` });
+    return;
+  }
+
+  const outputDir = message.outputDir || path.join(process.env.USERPROFILE || '.', 'Downloads');
+  try {
+    fs.mkdirSync(outputDir, { recursive: true });
+  } catch (error) {
+    progress({ state: 'failed', success: false, error: `Cannot create ${outputDir}: ${error.message}` });
+    return;
+  }
+
+  const socksUrl = await resolveProxy(message);
+
+  const args = [
+    '--no-update',
+    '--newline',
+    '--progress',
+    '--windows-filenames',
+    // yt-dlp skips a file that already exists, so a different video with the same title
+    // would silently not download (measured: mtime unchanged on re-run). Overwriting
+    // keeps the file matching what was actually asked for; the title alone cannot
+    // guarantee a free name, and {id} is still available in the template.
+    '--force-overwrites',
+    '--no-mtime'
+  ];
+  addExtractorRuntimeArgs(args);
+  // The file itself should carry the title/creator/cover, not just the filename.
+  // Both flags want ffmpeg: gate them on the host's resolved copy and point
+  // yt-dlp at that same binary, so a box without ffmpeg just skips embedding
+  // rather than failing every download on a missing post-processor.
+  if (FFMPEG_PATH && fs.existsSync(FFMPEG_PATH)) {
+    args.push('--ffmpeg-location', FFMPEG_PATH);
+    args.push('--add-metadata');
+    // A cover cannot be embedded in webm, so asking for it there forces an mkv remux and
+    // a warning. Only request it when the chosen format lands in a compatible container.
+    if (!/webm|opus|vp9|av01/i.test(String(message.format || ''))) {
+      // PNG covers embed fine but the Windows shell and several players show nothing;
+      // JPEG is the form a cover is meant to be.
+      args.push('--embed-thumbnail', '--convert-thumbnails', 'jpg');
+    }
+  }
+  if (socksUrl) {
+    args.push('--proxy', socksUrl);
+  }
+  args.push('-o', path.join(outputDir, message.template || DEFAULT_TEMPLATE));
+  if (message.playlist === false) {
+    args.push('--no-playlist');
+  }
+  // Prefer H.264/AAC in mp4 so the merge yields a file that plays everywhere and can
+  // carry a thumbnail, instead of whatever codec yt-dlp happens to prefer (VP9/webm, or
+  // AV1 that older players reject). Sorting applies within whatever -f allows.
+  args.push('-S', 'vcodec:h264,res,acodec:aac');
+  if (message.format) {
+    args.push('-f', message.format);
+  } else {
+    args.push('--merge-output-format', 'mp4');
+  }
+  if (message.cookiesBrowser) {
+    // Reuse the browser's session cookies so yt-dlp can reach paywalled/member streams.
+    args.push('--cookies-from-browser', message.cookiesBrowser);
+  }
+  if (message.cookieHeader) {
+    // Extension-captured session cookies, for when the profile DB is locked.
+    args.push('--add-header', `Cookie:${message.cookieHeader}`);
+  }
+
+  // One job can carry many pages: yt-dlp accepts a list of URLs and works through
+  // them in order, which is what makes "download every related video" one click.
+  const targets = Array.isArray(message.urls) && message.urls.length > 0
+    ? message.urls.filter(Boolean)
+    : [message.url];
+  args.push(...targets);
+
+  const destinations = new Set();
+  const startedAt = Date.now();
+  let lastPercent = -1;
+  let lastTitle = null;
+
+  progress({ state: 'started', outputDir, targets: targets.length, args: args.slice(0, -1) });
+
+  let stderr = '';
+  let pending = '';
+  let settled = false;
+  let settleJob = null;
+  // The handler has to stay pending for the whole download: inFlight is what
+  // stops the host exiting when the client disconnects mid-job, so resolving
+  // this only in finish() is what lets a download outlive the service worker.
+  const jobFinished = new Promise((resolve) => { settleJob = resolve; });
+
+  const finish = (code) => {
+    if (settled) return;
+    settled = true;
+    settleJob();
+    jobs.delete(jobId);
+
+    const files = Array.from(destinations).filter((file) => {
+      try {
+        return fs.statSync(file).isFile();
+      } catch (error) {
+        return false;
+      }
+    });
+
+    if (code === 0) {
+      const found = files.length > 0 ? files : scanOutputDir(outputDir, startedAt);
+      progress({ state: 'done', success: true, code, files: found, title: lastTitle });
+    } else {
+      progress({
+        state: 'failed',
+        success: false,
+        code,
+        files,
+        error: `yt-dlp exited with code ${code}: ${stderr.trim().slice(-500) || 'no error output'}`
+      });
+    }
+  };
+
+  const onLine = (line) => {
+    rememberDestination(destinations, line);
+
+    const percentMatch = line.match(/^\[download\]\s+([\d.]+)%/);
+    if (percentMatch) {
+      const percent = Math.floor(parseFloat(percentMatch[1]));
+      if (percent !== lastPercent) {
+        lastPercent = percent;
+        const speedMatch = line.match(/at\s+([\d.]+\s*\w+\/s)/);
+        const etaMatch = line.match(/ETA\s+([\d:]+)/);
+        progress({
+          state: 'downloading',
+          percent,
+          speed: speedMatch ? speedMatch[1] : null,
+          eta: etaMatch ? etaMatch[1] : null
+        });
+      }
+      return;
+    }
+
+    const titleMatch = line.match(/^\[download\] Downloading item (\d+) of (\d+): (.+)$/);
+    if (titleMatch) {
+      lastTitle = titleMatch[3].trim();
+      lastPercent = -1;
+      progress({
+        state: 'item',
+        index: Number(titleMatch[1]),
+        total: Number(titleMatch[2]),
+        title: lastTitle,
+        percent: 0
+      });
+      return;
+    }
+
+    if (/^\[download\] Destination: /.test(line)) {
+      lastPercent = -1;
+      progress({ state: 'file', file: line.replace(/^\[download\] Destination: /, '').trim() });
+    }
+  };
+
+  // One yt-dlp run, resolved with its exit code so the caller can decide to retry.
+  const runAttempt = (attemptArgs) => new Promise((resolve) => {
+    pending = '';
+    const child = spawn(YTDLP_PATH, attemptArgs, { windowsHide: true });
+    jobs.set(jobId, child);
+
+    child.stdout.on('data', (data) => {
+      pending += data.toString();
+      let index = pending.indexOf('\n');
+      while (index !== -1) {
+        const line = pending.slice(0, index).replace(/\r$/, '');
+        pending = pending.slice(index + 1);
+        if (line) onLine(line);
+        index = pending.indexOf('\n');
+      }
+    });
+    child.stderr.on('data', (data) => { stderr += data.toString(); });
+    child.on('error', (error) => {
+      stderr += `Failed to start ${YTDLP_PATH}: ${error.message}`;
+      resolve(-1);
+    });
+    child.on('close', (code) => resolve(code));
+  });
+
+  (async () => {
+    const code = await runAttempt(args);
+    finish(code);
+  })();
+
+  return jobFinished;
+}
+
+async function handleCancel(message) {
+  const jobId = message.jobId;
+  const child = jobId ? jobs.get(jobId) : null;
+  if (!child) {
+    sendMessage({ requestId: message.requestId, jobId, success: false, error: 'no such job' });
+    return;
+  }
+  try {
+    child.kill();
+  } catch (error) {
+    sendMessage({ requestId: message.requestId, jobId, success: false, error: error.message });
+    return;
+  }
+  sendMessage({ requestId: message.requestId, jobId, success: true, cancelled: true });
+}
+
+// Runs bypass.py for one URL; its stdout is a JSON payload {source, text}.
+async function handleFetchArticle(message) {
+  const args = [BYPASS_SCRIPT, message.url];
+  if (message.mode === 'media') {
+    args.push('media');
+    if (message.cookieHeader) {
+      args.push(message.cookieHeader);
+    }
+  }
+  // Cookie-free fetches should leave from a Tor exit node too, not the home IP:
+  // requests honours *_PROXY env vars (socks5h needs PySocks, installed beside
+  // bypass). No Tor running: inherit the environment untouched, as before.
+  const socksUrl = await resolveProxy(message);
+  const env = socksUrl
+    ? {
+        ...process.env,
+        HTTP_PROXY: socksUrl,
+        HTTPS_PROXY: socksUrl,
+        ALL_PROXY: socksUrl
+      }
+    : null;
+  const { code, stdout, stderr } = await runProcess(
+    PYTHON_PATH,
+    args,
+    null,
+    env
+  );
+  if (code !== 0) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: (stderr.split('\n')[0] || 'bypass.py failed').trim()
+    });
+    return;
+  }
+  try {
+    const payload = JSON.parse(stdout);
+    sendMessage({ requestId: message.requestId, success: true, ...payload });
+  } catch (error) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: 'bypass.py returned unreadable output'
+    });
+  }
+}
+
+// Widevine L3: hand the .wvd + PSSH + licence URL to the Python helper, which
+// performs the challenge/response and returns content keys. The extension does
+// the CENC decryption itself (cenc.js), so this is the only crypto it delegates.
+async function handleWidevine(message) {
+  if (!message.device || !message.pssh || !message.licenseUrl) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: 'widevine requires device, pssh and licenseUrl'
+    });
+    return;
+  }
+  if (!fs.existsSync(message.device)) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: `device blob not found: ${message.device}`
+    });
+    return;
+  }
+
+  const args = [
+    WIDEVINE_SCRIPT, 'getkeys',
+    '--device', message.device,
+    '--pssh', message.pssh,
+    '--license-url', message.licenseUrl
+  ];
+  for (const header of message.headers || []) {
+    args.push('--header', header);
+  }
+
+  const { code, stdout, stderr } = await runProcess(PYTHON_PATH, args);
+  if (code !== 0) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: `widevine failed (${code}): ${(stderr || stdout).slice(-400)}`
+    });
+    return;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout.trim().split('\n').pop());
+  } catch (error) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: `widevine returned unreadable output: ${stdout.slice(0, 200)}`
+    });
+    return;
+  }
+  sendMessage({
+    requestId: message.requestId,
+    success: true,
+    keys: parsed.keys || [],
+    contentKeys: parsed.content_keys || []
+  });
+}
+
+readMessages((message) => {
+  switch (message.action) {
+    case 'ping':
+      return handlePing(message);
+    case 'remux':
+      return handleRemux(message);
+    case 'convertGif':
+      return handleConvertGif(message);
+    case 'mux':
+      return handleMux(message);
+    case 'probe':
+      return handleProbe(message);
+    case 'download':
+      return handleDownload(message);
+    case 'widevine':
+      return handleWidevine(message);
+    case 'fetchArticle':
+      return handleFetchArticle(message);
+    case 'cancel':
+      return handleCancel(message);
+    default:
+      sendMessage({
+        requestId: message.requestId,
+        success: false,
+        error: `Unknown action: ${message.action}`
+      });
+      return undefined;
+  }
+});

@@ -1,0 +1,27 @@
+{
+  "extends": ["eslint:recommended"],
+  "parserOptions": {
+    "ecmaVersion": 2022
+  },
+  "rules": {
+    "no-undef": "off",
+    "no-constant-condition": ["error", { "checkLoops": false }],
+    "no-control-regex": "off",
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_" }],
+    "max-lines": ["error", { "max": 6000, "skipBlankLines": true, "skipComments": true }]
+  },
+  "overrides": [
+    {
+      "files": ["**/*.mjs"],
+      "parserOptions": {
+        "sourceType": "module"
+      }
+    },
+    {
+      "files": ["cenc.js"],
+      "rules": {
+        "no-unused-vars": "off"
+      }
+    }
+  ]
+}

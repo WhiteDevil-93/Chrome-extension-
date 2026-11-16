@@ -102,8 +102,43 @@ function isTorBuild() {
   return torBuildCache;
 }
 
+// Every network call in this worker is bounded. An unbounded fetch in MV3 parks
+// one of the concurrentDownloads slots forever: the tab detects the media, the
+// queue never frees, and the download never starts. AbortSignal.timeout() needs
+// Chrome 103 and this manifest claims 96, so the timer is driven by hand.
+//
+// The abort stays armed across the caller's body read. If the caller already
+// consumed the body, aborting is a no-op; if the read stalls, the caller's
+// .text()/.json()/.arrayBuffer() rejects with the timeout reason and the
+// surrounding try/catch degrades the way an HTTP failure already does.
+// timeoutMs rides in the RequestInit we synthesise: fetch() ignores unknown
+// members, so a call site reads as fetchWithTimeout(url, { ..., timeoutMs }).
+const FETCH_TIMEOUT_MS = 30000; // probes, manifests, license/JSON APIs
+const FETCH_PAGE_TIMEOUT_MS = 60000; // full HTML pages and listings
+const FETCH_CHUNK_TIMEOUT_MS = 120000; // ranged media chunks and cloud blobs
+const FETCH_UPLOAD_TIMEOUT_MS = 300000; // whole-file uploads to OneDrive/Drive
+
+function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
+  const options = Object.assign({}, init);
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : hardDefault;
+  delete options.timeoutMs;
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    try {
+      controller.abort(new Error('fetch timed out after ' + timeoutMs + 'ms: ' + String(url).slice(0, 120)));
+    } catch (error) {
+      // Body already consumed: nothing left to abort.
+    }
+  }, timeoutMs);
+  options.signal = controller.signal;
+  // Deliberately not cleared on resolve: the window has to cover the caller's
+  // body read, which starts after the headers arrive. Clearing it here would
+  // leave a stalled .text() hanging forever, which is the bug being fixed.
+  return fetch(url, options);
+}
+
 // Read the build marker once at startup. Chrome ships it with torBuild: false.
-fetch(chrome.runtime.getURL('tor-build.json'))
+fetchWithTimeout(chrome.runtime.getURL('tor-build.json'))
   .then((response) => response.ok ? response.json() : null)
   .then((marker) => {
     torBuildCache = geckoEngine() || Boolean(marker && marker.torBuild === true);
@@ -1089,7 +1124,7 @@ function parseIsoDuration(iso) {
 
 async function parseHlsVariants(playlistUrl) {
   const headers = await authHeadersFor(playlistUrl);
-  const playlistText = await (await fetch(playlistUrl, { headers })).text();
+  const playlistText = await (await fetchWithTimeout(playlistUrl, { headers })).text();
 
   if (!playlistText.includes('#EXT-X-STREAM-INF')) {
     return [{ url: playlistUrl, bandwidth: null, height: null, label: 'Source' }];
@@ -1226,7 +1261,7 @@ async function clearKeysFromManifest(text, pageUrl) {
   }
   try {
     const url = laurl[1].replace(/&amp;/g, '&');
-    const response = await fetch(url, {
+    const response = await fetchWithTimeout(url, {
       credentials: 'include',
       headers: await mediaHeadersFor(url, pageUrl)
     });
@@ -2842,7 +2877,7 @@ class DownloadEngine {
       url, pageUrl, range ? { Range: `bytes=${range.start}-${range.end}` } : null);
     for (let attempt = 0; attempt <= attempts; attempt++) {
       try {
-        const response = await fetch(url, { headers, credentials: 'include' });
+        const response = await fetchWithTimeout(url, { headers, credentials: 'include', timeoutMs: FETCH_CHUNK_TIMEOUT_MS });
         if (!response.ok) {
           throw new Error(`HTTP error! status: ${response.status}`);
         }
@@ -2873,7 +2908,7 @@ class DownloadEngine {
     try {
       const headers = await mediaHeadersFor(url, pageUrl);
       headers.Range = 'bytes=0-4095';
-      const response = await fetch(url, { headers, credentials: 'include' });
+      const response = await fetchWithTimeout(url, { headers, credentials: 'include' });
       if (!response.ok) {
         return false;
       }
@@ -3011,7 +3046,8 @@ class DownloadEngine {
   // Absolute media links in a page body, whatever attribute syntax carries them
   // (src=, data-src=, JSON blobs). Used by the page-resolution retry only.
   async mediaLinksInPage(pageUrl) {
-    const response = await fetch(pageUrl, {
+    const response = await fetchWithTimeout(pageUrl, {
+      timeoutMs: FETCH_PAGE_TIMEOUT_MS,
       headers: await authHeadersFor(pageUrl),
       credentials: 'include'
     });
@@ -3676,7 +3712,7 @@ class DownloadEngine {
       try {
         // Manifests sit behind the same session and hotlink guard as the media
         // itself: without credentials and the page referer they answer 403.
-        const response = await fetch(url, {
+        const response = await fetchWithTimeout(url, {
           headers: await mediaHeadersFor(url, pageUrl),
           credentials: 'include'
         });
@@ -3725,7 +3761,8 @@ class DownloadEngine {
       ...(await mediaHeadersFor(downloadTask.url, downloadTask.pageUrl))
     };
 
-    const response = await fetch(downloadTask.url, {
+    const response = await fetchWithTimeout(downloadTask.url, {
+      timeoutMs: FETCH_CHUNK_TIMEOUT_MS,
       method: 'GET',
       headers,
       credentials: 'include'
@@ -3791,7 +3828,7 @@ class DownloadEngine {
     // HEAD dies with 403/405 (or no Content-Length) on plenty of sites that happily
     // serve GET; a dead probe must not kill the download before a byte is sent.
     try {
-      const response = await fetch(url, { method: 'HEAD', credentials: 'include' });
+      const response = await fetchWithTimeout(url, { method: 'HEAD', credentials: 'include' });
       const contentLength = response.headers.get('Content-Length');
       const acceptRanges = response.headers.get('Accept-Ranges');
       const contentType = response.headers.get('Content-Type') || '';
@@ -3814,7 +3851,7 @@ class DownloadEngine {
   // it stands in for, not a bare cross-origin hit a hotlink guard would eat.
   async getFileMetadataByRange(url) {
     try {
-      const response = await fetch(url, {
+      const response = await fetchWithTimeout(url, {
         method: 'GET',
         headers: { Range: 'bytes=0-0', ...(await authHeadersFor(url)) },
         credentials: 'include'
@@ -3988,7 +4025,8 @@ class VideoScraper {
   async scrapeVideoPage(pageUrl) {
     try {
       console.log(`Scraper: Retrieving ${pageUrl}`);
-      const response = await fetch(pageUrl, {
+      const response = await fetchWithTimeout(pageUrl, {
+        timeoutMs: FETCH_PAGE_TIMEOUT_MS,
         headers: await authHeadersFor(pageUrl),
         credentials: 'include'
       });
@@ -4384,17 +4422,18 @@ class VideoScraper {
         throw new Error('OneDrive access token not found');
       }
 
-      const response = await fetch(fileUrl);
+      const response = await fetchWithTimeout(fileUrl, { timeoutMs: FETCH_CHUNK_TIMEOUT_MS });
       if (!response.ok) {
         throw new Error(`Failed to fetch ${fileUrl}: ${response.status}`);
       }
       const blob = await response.blob();
 
-      const uploadResponse = await fetch(
+      const uploadResponse = await fetchWithTimeout(
         'https://graph.microsoft.com/v1.0/me/drive/root:/' +
         encodeURIComponent('Videos/' + filename) +
         ':/content',
         {
+          timeoutMs: FETCH_UPLOAD_TIMEOUT_MS,
           method: 'PUT',
           headers: {
             'Authorization': `Bearer ${accessToken}`
@@ -4427,7 +4466,7 @@ class VideoScraper {
         throw new Error('Google Drive access token not found');
       }
 
-      const response = await fetch(fileUrl);
+      const response = await fetchWithTimeout(fileUrl, { timeoutMs: FETCH_CHUNK_TIMEOUT_MS });
       if (!response.ok) {
         throw new Error(`Failed to fetch ${fileUrl}: ${response.status}`);
       }
@@ -4442,9 +4481,10 @@ class VideoScraper {
       form.append('metadata', new Blob([metadata], { type: 'application/json' }));
       form.append('file', blob);
 
-      const uploadResponse = await fetch(
+      const uploadResponse = await fetchWithTimeout(
         'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',
         {
+          timeoutMs: FETCH_UPLOAD_TIMEOUT_MS,
           method: 'POST',
           headers: {
             'Authorization': `Bearer ${accessToken}`
@@ -5371,7 +5411,7 @@ async function fetchArticleText(pageUrl) {
     RSS_FEED_PATHS.map(path => new URL(path, pageUrl).href),
     [`https://archive.ph/newest/${pageUrl}`],
     [async () => {
-      const availability = await (await fetch(
+      const availability = await (await fetchWithTimeout(
         `https://archive.org/wayback/available?url=${encodeURIComponent(pageUrl)}`)).json();
       const snapshot = availability && availability.archived_snapshots
         && availability.archived_snapshots.closest;
@@ -5386,7 +5426,7 @@ async function fetchArticleText(pageUrl) {
         if (!target) {
           continue;
         }
-        const response = await fetch(target, { headers: ARTICLE_HEADERS });
+        const response = await fetchWithTimeout(target, { headers: ARTICLE_HEADERS, timeoutMs: FETCH_PAGE_TIMEOUT_MS });
         if (!response.ok) {
           continue;
         }
@@ -5406,7 +5446,8 @@ async function fetchArticleText(pageUrl) {
   // Soft paywalls hide the rest of the DOM with CSS; the cookies captured on
   // scrape make the plain fetch see the server-rendered full text.
   try {
-    const response = await fetch(pageUrl, {
+    const response = await fetchWithTimeout(pageUrl, {
+      timeoutMs: FETCH_PAGE_TIMEOUT_MS,
       headers: { ...ARTICLE_HEADERS, ...(await authHeadersFor(pageUrl)) },
       credentials: 'include'
     });
@@ -5428,7 +5469,7 @@ async function fetchArticleText(pageUrl) {
   // Cookie-metered sites: zero the view counter and refetch.
   try {
     await resetMeterCookies(pageUrl);
-    const response = await fetch(pageUrl, { headers: ARTICLE_HEADERS });
+    const response = await fetchWithTimeout(pageUrl, { headers: ARTICLE_HEADERS, timeoutMs: FETCH_PAGE_TIMEOUT_MS });
     if (response.ok) {
       const article = extractArticleText(await response.text(), pageUrl);
       if (article) {
@@ -5441,7 +5482,8 @@ async function fetchArticleText(pageUrl) {
 
   // CDN bot variants often carry the untruncated page.
   try {
-    const response = await fetch(pageUrl, {
+    const response = await fetchWithTimeout(pageUrl, {
+      timeoutMs: FETCH_PAGE_TIMEOUT_MS,
       headers: { ...ARTICLE_HEADERS, 'User-Agent': BOT_USER_AGENT }
     });
     if (response.ok) {
@@ -5544,7 +5586,7 @@ async function redGifsAuth() {
   if (redGifsToken && Date.now() < redGifsTokenExpiry) {
     return redGifsToken;
   }
-  const response = await fetch(`${REDGIFS_API}/v2/auth/temporary`, {
+  const response = await fetchWithTimeout(`${REDGIFS_API}/v2/auth/temporary`, {
     headers: { accept: 'application/json' }
   });
   if (!response.ok) {
@@ -5593,7 +5635,7 @@ async function redGifsMediaUrl(url) {
     return siteMediaCache.get(slug);
   }
   const token = await redGifsAuth();
-  const response = await fetch(`${REDGIFS_API}/v2/gifs/${slug}`, {
+  const response = await fetchWithTimeout(`${REDGIFS_API}/v2/gifs/${slug}`, {
     headers: { accept: 'application/json', authorization: `Bearer ${token}` }
   });
   if (!response.ok) {
@@ -5628,7 +5670,7 @@ async function resolveSiteTitle(url) {
     return siteTitleCache.get(slug);
   }
   const token = await redGifsAuth();
-  const response = await fetch(`${REDGIFS_API}/v2/gifs/${slug}`, {
+  const response = await fetchWithTimeout(`${REDGIFS_API}/v2/gifs/${slug}`, {
     headers: { accept: 'application/json', authorization: `Bearer ${token}` }
   });
   if (!response.ok) {
@@ -5785,7 +5827,8 @@ async function collectCardCrawlLinks(pageUrl, max) {
   if (max === 0) {
     return [];
   }
-  const response = await fetch(pageUrl, {
+  const response = await fetchWithTimeout(pageUrl, {
+    timeoutMs: FETCH_PAGE_TIMEOUT_MS,
     headers: await authHeadersFor(pageUrl),
     credentials: 'include'
   });
@@ -6107,7 +6150,7 @@ function handleMessage(request, sender, sendResponse) {
           respond({ success: true, skipped: true });
           break;
         }
-        const blob = await (await fetch(url)).blob();
+        const blob = await (await fetchWithTimeout(url, { timeoutMs: FETCH_CHUNK_TIMEOUT_MS })).blob();
         const hash = await hashBlob(blob);
         const existing = await findContentHash(hash);
         if (existing || contentHashesInFlight.has(hash)) {
@@ -6238,7 +6281,7 @@ function handleMessage(request, sender, sendResponse) {
             break;
           }
 
-          const pageResponse = await fetch(request.url, { credentials: 'include' });
+          const pageResponse = await fetchWithTimeout(request.url, { credentials: 'include', timeoutMs: FETCH_PAGE_TIMEOUT_MS });
           if (!pageResponse.ok) {
             throw new Error(`Could not read the page (HTTP ${pageResponse.status})`);
           }
@@ -6406,7 +6449,8 @@ function handleMessage(request, sender, sendResponse) {
             : ['video', 'shorts', 'gallery', 'page'];
           let links = [];
           try {
-            const response = await fetch(request.url, {
+            const response = await fetchWithTimeout(request.url, {
+              timeoutMs: FETCH_PAGE_TIMEOUT_MS,
               headers: await authHeadersFor(request.url),
               credentials: 'include'
             });
@@ -7040,7 +7084,7 @@ function handleMessage(request, sender, sendResponse) {
 
         let email = null;
         try {
-          const userInfo = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+          const userInfo = await fetchWithTimeout('https://www.googleapis.com/oauth2/v2/userinfo', {
             headers: { 'Authorization': `Bearer ${accessToken}` }
           });
           if (userInfo.ok) {

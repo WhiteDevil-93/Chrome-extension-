@@ -32,6 +32,9 @@ function loadEngine(dbName) {
     URL,
     Blob,
     TextDecoder,
+    // Chrome exposes AbortController to service workers from Chrome 15; a bare
+    // vm context does not, so the sandbox has to hand Node's copy in.
+    AbortController,
     fetch: async () => ({ ok: false, text: () => '', json: () => ({}) }),
     chrome,
     indexedDB

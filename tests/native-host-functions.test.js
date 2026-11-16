@@ -274,3 +274,33 @@ describe('metadata flags', () => {
     expect(host.metadataArgs({ hasFfmpeg: false, format: null, wanted: true })).toEqual([]);
   });
 });
+
+describe('session cookie jar', () => {
+  test('a header becomes a Netscape jar the cookie readers accept', () => {
+    const jar = host.writeCookieJar(
+      'sid=abc123; consent=yes',
+      'https://example.com/watch?v=1'
+    );
+    expect(jar).toBeTruthy();
+    const body = fs.readFileSync(jar, 'utf8').split('\n');
+    expect(body[0]).toBe('# Netscape HTTP Cookie File');
+    const record = body.find((line) => line.startsWith('.example.com'));
+    expect(record).toBeTruthy();
+    const fields = record.split('\t');
+    expect(fields[0]).toBe('.example.com');
+    expect(fields[1]).toBe('TRUE');
+    expect(fields[2]).toBe('/');
+    expect(Number(fields[3])).toBeGreaterThan(Math.floor(Date.now() / 1000));
+    expect(fields[4]).toBe('sid');
+    expect(fields[5]).toBe('abc123');
+    host.removeCookieJar(jar);
+    expect(fs.existsSync(jar)).toBe(false);
+  });
+
+  test('a header that cannot be expressed safely returns null', () => {
+    expect(host.writeCookieJar('', 'https://example.com')).toBe(null);
+    expect(host.writeCookieJar('sid=has\ttab', 'https://example.com')).toBe(null);
+    expect(host.writeCookieJar('not-a-pair', 'https://example.com')).toBe(null);
+    expect(host.writeCookieJar('sid=x', 'not a url')).toBe(null);
+  });
+});

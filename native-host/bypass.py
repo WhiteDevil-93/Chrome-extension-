@@ -8,6 +8,7 @@ fetch of the page itself.
 
 import re
 import sys
+import os
 import json
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
@@ -633,9 +634,14 @@ if __name__ == "__main__":
         print(json.dumps({"source": "cli", "text": "usage: bypass.py <url> [media|cookies]"}))
         sys.exit(1)
     mode = sys.argv[2] if len(sys.argv) > 2 else ""
-    cookie_header = sys.argv[3] if len(sys.argv) > 3 else None
+    # The native host hands the session cookie over in ABLIERATED_COOKIE_HEADER
+    # so it never appears in argv, where any local process listing could read
+    # it. The positional form stays supported for hand-run CLI use.
+    cookie_header = os.environ.get("ABLIERATED_COOKIE_HEADER") or (
+        sys.argv[3] if len(sys.argv) > 3 else None
+    )
     if mode == "media":
-        print(site_specific(sys.argv[1], sys.argv[3] if len(sys.argv) > 3 else None)
+        print(site_specific(sys.argv[1], cookie_header)
               or extract_media_urls(sys.argv[1], cookie_header)
               or try_wayback_media(sys.argv[1])
               or json.dumps({"video_sources": [], "hls_streams": [], "images": []}))

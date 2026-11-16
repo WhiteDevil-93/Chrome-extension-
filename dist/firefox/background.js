@@ -107,10 +107,13 @@ function isTorBuild() {
 // queue never frees, and the download never starts. AbortSignal.timeout() needs
 // Chrome 103 and this manifest claims 96, so the timer is driven by hand.
 //
-// The abort stays armed across the caller's body read. If the caller already
-// consumed the body, aborting is a no-op; if the read stalls, the caller's
-// .text()/.json()/.arrayBuffer() rejects with the timeout reason and the
-// surrounding try/catch degrades the way an HTTP failure already does.
+// The window is measured in two halves. The first covers the request until the
+// response headers land; at that point the timer is re-armed with a fresh
+// window, so the caller's body read gets its own full budget instead of the
+// remainder of one shared deadline. A single total window was the regression:
+// a chunk that downloads fine but needs 130s of body time was killed at 120s,
+// retried four times, and the task sat 'downloading' for the better part of an
+// hour. A stalled read still dies, which is the bug this helper exists for.
 // timeoutMs rides in the RequestInit we synthesise: fetch() ignores unknown
 // members, so a call site reads as fetchWithTimeout(url, { ..., timeoutMs }).
 const FETCH_TIMEOUT_MS = 30000; // probes, manifests, license/JSON APIs
@@ -118,23 +121,45 @@ const FETCH_PAGE_TIMEOUT_MS = 60000; // full HTML pages and listings
 const FETCH_CHUNK_TIMEOUT_MS = 120000; // ranged media chunks and cloud blobs
 const FETCH_UPLOAD_TIMEOUT_MS = 300000; // whole-file uploads to OneDrive/Drive
 
+function fetchWindowScale() {
+  // Tor Browser routes every request over a deliberately slow circuit, so the
+  // 30s window that clears in Chrome kills a probe that Tor needs 45s for.
+  // Gecko builds (Firefox / Tor) get twice the budget on every window.
+  return geckoEngine() ? 2 : 1;
+}
+
 function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
   const options = Object.assign({}, init);
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : hardDefault;
+  const baseMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : hardDefault;
   delete options.timeoutMs;
+  const timeoutMs = baseMs * fetchWindowScale();
   const controller = new AbortController();
-  const timer = setTimeout(() => {
-    try {
-      controller.abort(new Error('fetch timed out after ' + timeoutMs + 'ms: ' + String(url).slice(0, 120)));
-    } catch (error) {
-      // Body already consumed: nothing left to abort.
+  let timer = null;
+
+  const arm = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
     }
-  }, timeoutMs);
+    timer = setTimeout(() => {
+      timer = null;
+      try {
+        controller.abort(new Error('fetch timed out after ' + timeoutMs + 'ms: ' + String(url).slice(0, 120)));
+      } catch (error) {
+        // Body already consumed: nothing left to abort.
+      }
+    }, timeoutMs);
+  };
+
+  arm();
   options.signal = controller.signal;
-  // Deliberately not cleared on resolve: the window has to cover the caller's
-  // body read, which starts after the headers arrive. Clearing it here would
-  // leave a stalled .text() hanging forever, which is the bug being fixed.
-  return fetch(url, options);
+  return fetch(url, options).then((response) => {
+    // Headers in hand: the body read starts here, so it gets a fresh window
+    // rather than whatever was left of the round-trip one. The timer stays
+    // armed after the read completes on purpose; aborting a finished response
+    // is a no-op and the catch above swallows it.
+    arm();
+    return response;
+  });
 }
 
 // Read the build marker once at startup. Chrome ships it with torBuild: false.

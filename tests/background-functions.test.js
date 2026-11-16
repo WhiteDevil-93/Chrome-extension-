@@ -21,6 +21,7 @@ const ROOT = path.resolve(__dirname, '..');
 const EXPORT_NAMES = [
   'DEFAULT_SETTINGS',
   'coerceNumericSetting',
+  'fetchWindowScale',
   'sanitizeFilename',
   'deriveVideoId',
   'composeTitleWithId',
@@ -176,6 +177,18 @@ describe('Gecko/Tor detection', () => {
       manifest: { browser_specific_settings: { gecko: { id: 'ablierated@example.test' } } }
     });
     expect(geckoBg.geckoEngine()).toBe(true);
+  });
+
+  test('Gecko builds get a wider fetch window than Chrome', () => {
+    const chromeBg = loadBackground({ manifest: { name: 'Chrome build' } });
+    const geckoBg = loadBackground({
+      manifest: { browser_specific_settings: { gecko: { id: 'ablierated@example.test' } } }
+    });
+    // Tor routes every request over a slow circuit, so a window sized for Chrome
+    // killed probes and chunk bodies Tor needs longer for. That is the change
+    // that made Tor stop detecting media, so the multiplier is pinned here.
+    expect(chromeBg.fetchWindowScale()).toBe(1);
+    expect(geckoBg.fetchWindowScale()).toBe(2);
   });
 });
 

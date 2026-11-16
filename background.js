@@ -5936,6 +5936,42 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
   return queued;
 }
 
+// pmvhaven raises a blocking window.alert from its player init ("Unable to cast.
+// Make sure you have a Chromecast on your network.") whenever its Chromecast
+// discovery finds no device. A native dialog parks the page's JavaScript until
+// someone presses OK, so the play-button click at content.js:587 never returns,
+// the real player never starts, and the sniffer is left with only the preview
+// rendition. Tor Browser has no Chromecast support at all, so this fires on
+// every card there, which is a second reason Tor detection can come back empty.
+// Content scripts run in an isolated world and cannot shadow a page's alert, so
+// the stub has to be installed in the page's own world (world: 'MAIN').
+async function suppressPageDialogs(tabId) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: () => {
+        if (globalThis.__ablieratedAlertSuppressed === true) {
+          return true;
+        }
+        globalThis.__ablieratedAlertSuppressed = true;
+        // Only alert: confirm/prompt carry return values the page depends on,
+        // and silently answering them would change site behaviour further than
+        // simply not blocking does.
+        globalThis.alert = () => {};
+        return true;
+      }
+    });
+    return true;
+  } catch (error) {
+    // Runtimes that reject the world: 'MAIN' key (Chrome below 110, older Firefox
+    // builds of the scripting API) keep the blocking dialog. The crawl still
+    // runs because content.js defers the click, so this is a degradation and
+    // not a failure.
+    return false;
+  }
+}
+
 async function crawlCardInTab(job, url) {
   const tabState = { tabId: null, stopped: false, removal: null };
   const work = (async () => {
@@ -5948,6 +5984,11 @@ async function crawlCardInTab(job, url) {
     const loaded = await waitForCardTabComplete(job, tabState);
     ensureCardCrawlActive(job, tabState);
     const pageUrl = (loaded && loaded.url) || url;
+    // Install the page-world alert stub before the wake message, not after: the
+    // site's dialog is raised by the click inside wakeForSniff, so by the time
+    // that round trip returns the tab is already parked on the dialog.
+    await suppressPageDialogs(tab.id);
+    ensureCardCrawlActive(job, tabState);
     await chrome.tabs.sendMessage(tab.id, { action: 'wakeForSniff' }).catch(() => null);
     ensureCardCrawlActive(job, tabState);
 

@@ -74,7 +74,8 @@ const EXPORT_NAMES = [
   'redGifsSlug',
   'redGifsMediaUrl',
   'resolveSiteTitle',
-  'isListingPageUrl'
+  'isListingPageUrl',
+  'suppressPageDialogs'
 ];
 
 function deepStub(name) {
@@ -117,10 +118,15 @@ function deepStub(name) {
 const stubCache = new Map();
 let backgroundLoadCount = 0;
 
-function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchOverride = null, indexedDB: idbOverride = null } = {}) {
+function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchOverride = null, indexedDB: idbOverride = null, scriptingExecute = null } = {}) {
   const source = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
   const chrome = deepStub(`chrome-${++backgroundLoadCount}`);
   chrome.runtime.getManifest = () => manifest;
+  if (scriptingExecute) {
+    // The deep stub answers every call with [], which satisfies an await but
+    // records nothing, so the dialog-suppression test swaps in a recorder.
+    chrome.scripting.executeScript = scriptingExecute;
+  }
   const sandbox = {
     console: {
       log: () => {},
@@ -161,7 +167,9 @@ function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchO
   }
   const context = vm.createContext(sandbox);
   const script = new vm.Script(`${source}\n;({ ${EXPORT_NAMES.join(', ')} });`);
-  return { ...script.runInContext(context), chrome };
+  // `context` is exposed so a test can inspect the page-world globals the
+  // injected function writes (alert stub, suppression flag).
+  return { ...script.runInContext(context), chrome, context };
 }
 
 const bg = loadBackground();
@@ -189,6 +197,43 @@ describe('Gecko/Tor detection', () => {
     // that made Tor stop detecting media, so the multiplier is pinned here.
     expect(chromeBg.fetchWindowScale()).toBe(1);
     expect(geckoBg.fetchWindowScale()).toBe(2);
+  });
+});
+
+describe('Page dialog suppression before the crawl click', () => {
+  test('the alert stub goes into the page world, not the content-script world', async () => {
+    const calls = [];
+    const scripted = loadBackground({
+      scriptingExecute: (options) => {
+        calls.push(options);
+        return Promise.resolve([{ result: true }]);
+      }
+    });
+    expect(typeof scripted.context.alert).toBe('undefined');
+    expect(await scripted.suppressPageDialogs(42)).toBe(true);
+    expect(calls.length).toBe(1);
+    // world: 'MAIN' is the whole point: an isolated-world override cannot
+    // shadow the page's own alert, so a pmvhaven dialog would still block.
+    expect(calls[0].world).toBe('MAIN');
+    expect(calls[0].target.tabId).toBe(42);
+    // Chrome runs the injected function inside the page; the recorder only
+    // captures it, so the test executes it against the sandbox global to prove
+    // the stub really lands on the page's own global object.
+    expect(calls[0].func()).toBe(true);
+    expect(typeof scripted.context.alert).toBe('function');
+    expect(scripted.context.__ablieratedAlertSuppressed).toBe(true);
+    // A second card in the same tab must not wrap the stub a second time: the
+    // guard short-circuits, so the page keeps the single no-op we installed.
+    scripted.context.alert = 'sentinel';
+    expect(await scripted.suppressPageDialogs(42)).toBe(true);
+    expect(scripted.context.alert).toBe('sentinel');
+  });
+
+  test('a runtime without MAIN-world support degrades instead of failing the crawl', async () => {
+    const failing = loadBackground({
+      scriptingExecute: () => Promise.reject(new Error('world is not supported here'))
+    });
+    expect(await failing.suppressPageDialogs(7)).toBe(false);
   });
 });
 

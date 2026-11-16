@@ -583,12 +583,18 @@ const bootstrapDetection = () => {
         // click, not only when nothing was found.
         const control = document.querySelector(controlSelector);
         if (control) {
+          // Deferred one tick: a site that raises a blocking native dialog from
+          // its click handler (pmvhaven's Chromecast check) would otherwise hold
+          // sendResponse below until somebody presses OK, and the crawl tab
+          // would burn its whole timeout waiting on a dialog nobody is watching.
+          setTimeout(() => {
             try {
-            control.click();
-            started += 1;
-          } catch (error) {
-            // Nothing to click into.
-          }
+              control.click();
+            } catch (error) {
+              // Nothing to click into.
+            }
+          }, 0);
+          started += 1;
         }
         sendResponse({ success: true, started });
       })();

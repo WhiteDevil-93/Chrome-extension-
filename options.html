@@ -134,9 +134,27 @@
           </label>
 
           <label class="setting-item">
+            <input type="checkbox" id="embedMetadata" checked>
+            <span class="setting-label">Embed Metadata and Cover Art</span>
+            <span class="setting-description">Writes the title, creator and thumbnail into the file itself (yt-dlp downloads only). Off leaves exactly the bytes the site served.</span>
+          </label>
+
+          <label class="setting-item">
+            <input type="checkbox" id="scrollFeeds">
+            <span class="setting-label">Scroll Pages While They Load Media</span>
+            <span class="setting-description">Off: the page only scrolls when you bulk-download from it. On: it also scrolls by itself whenever new media appears.</span>
+          </label>
+
+          <label class="setting-item">
             <input type="checkbox" id="autoMergeChunks" checked>
             <span class="setting-label">Auto-Merge Downloaded Chunks</span>
             <span class="setting-description">Automatically merge chunked downloads into complete files</span>
+          </label>
+
+          <label class="setting-item">
+            <input type="checkbox" id="sendReferer" checked>
+            <span class="setting-label">Send Referer / Origin</span>
+            <span class="setting-description">Required by hotlink-protected CDNs (without it many media URLs answer 403 or an HTML page). Turning it off also stops the CDN learning which page sent the request.</span>
           </label>
 
           <label class="setting-item">
@@ -212,7 +230,7 @@
           <label class="setting-item">
             <span class="setting-label">Widevine Licence URL</span>
             <input type="text" id="widevineLicenseUrl" class="select" style="max-width: 420px; width: 100%;" placeholder="https://cdn.example.com/licence">
-            <span class="setting-description">The licence server a challenge is POSTed to. Site-specific; copy it from the player's network requests. Requires the device blob above.</span>
+            <span class="setting-description">Only a fallback. The stream's own manifest licence URL is used when it declares one, and the endpoint the player just called is captured from its own POST for ten minutes. Set this for sites that need a fixed URL. Requires the device blob above.</span>
           </label>
 
           <label class="setting-item tor-only">

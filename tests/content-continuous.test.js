@@ -40,7 +40,7 @@ function loadContent(autoScrollFeeds = true) {
       }
     },
     console: { log: () => {} },
-    setTimeout: () => 1,
+    setTimeout: (fn) => { if (typeof fn === 'function') fn(); return 1; },
     URL,
     Date
   };
@@ -169,4 +169,214 @@ test('media pages do not auto-scroll while the option is off', async () => {
   await Promise.resolve();
 
   expect(drives).toBe(0);
+});
+
+test('a second injection does not stack a second listener', () => {
+  let listeners = 0;
+  const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  const sandbox = {
+    MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
+    Node: { ELEMENT_NODE: 1 },
+    document: {
+      readyState: 'complete',
+      title: 'page',
+      body: { scrollHeight: 800 },
+      addEventListener: () => {},
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    location: { href: 'https://a.test/', hostname: 'a.test', pathname: '/' },
+    localStorage: {},
+    window: { location: { href: 'https://a.test/' }, innerHeight: 800, scrollTo: () => {} },
+    chrome: {
+      runtime: {
+        id: 'test',
+        sendMessage: () => Promise.resolve({ success: true }),
+        onMessage: { addListener: () => { listeners += 1; } }
+      },
+      storage: { local: { get: async () => ({ autoScrollFeeds: false }) } }
+    },
+    console: { log: () => {} },
+    setTimeout: () => 1,
+    URL,
+    Date
+  };
+  const context = vm.createContext(sandbox);
+  new vm.Script(source).runInContext(context);
+  new vm.Script(source).runInContext(context);
+  expect(listeners).toBe(1);
+  expect(sandbox.window.__ablieratedContentLoaded).toBe(true);
+});
+
+test('a driveScroll message initialises a detector it has to create', async () => {
+  let listener = null;
+  let observed = 0;
+  const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  const sandbox = {
+    // Counts construction AND observation: a detector made for a scroll must be
+    // wired up, not just returned.
+    MutationObserver: function () {
+      observed += 1;
+      this.observe = () => { observed += 1; };
+      this.disconnect = () => {};
+    },
+    Node: { ELEMENT_NODE: 1 },
+    document: {
+      readyState: 'complete',
+      title: 'page',
+      body: { scrollHeight: 800 },
+      addEventListener: () => {},
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    location: { href: 'https://a.test/', hostname: 'a.test', pathname: '/' },
+    localStorage: {},
+    window: { location: { href: 'https://a.test/' }, innerHeight: 800, scrollTo: () => {} },
+    chrome: {
+      runtime: {
+        id: 'test',
+        sendMessage: () => Promise.resolve({ success: true }),
+        onMessage: { addListener: (fn) => { listener = fn; } }
+      },
+      storage: { local: { get: async () => ({ autoScrollFeeds: false }) } }
+    },
+    console: { log: () => {} },
+    setTimeout: (fn) => { fn(); return 1; },
+    URL,
+    Date
+  };
+  new vm.Script(source).runInContext(vm.createContext(sandbox));
+
+  listener({ action: 'stopDetection' }, null, () => {});
+  const before = observed;
+
+  let responded = false;
+  listener({ action: 'driveScroll' }, null, () => { responded = true; });
+
+  // Constructor ran again and the observer was attached.
+  expect(observed).toBeGreaterThan(before + 1);
+  for (let i = 0; i < 20 && !responded; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  expect(responded).toBe(true);
+});
+
+test('wakeForSniff starts a player muted and reports it', async () => {
+  let listener = null;
+  const played = [];
+  const video = {
+    muted: false,
+    autoplay: false,
+    play() { played.push(this.muted); return Promise.resolve(); }
+  };
+  const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  const sandbox = {
+    MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
+    Node: { ELEMENT_NODE: 1 },
+    document: {
+      readyState: 'complete',
+      title: 'page',
+      body: { scrollHeight: 800 },
+      addEventListener: () => {},
+      querySelector: () => null,
+      querySelectorAll: (selector) => (selector.includes('video') ? [video] : [])
+    },
+    location: { href: 'https://a.test/', hostname: 'a.test', pathname: '/' },
+    localStorage: {},
+    window: { location: { href: 'https://a.test/' }, innerHeight: 800, scrollTo: () => {} },
+    chrome: {
+      runtime: {
+        id: 'test',
+        sendMessage: () => Promise.resolve({ success: true }),
+        onMessage: { addListener: (fn) => { listener = fn; } }
+      },
+      storage: { local: { get: async () => ({ autoScrollFeeds: false }) } }
+    },
+    console: { log: () => {} },
+    setTimeout: (fn) => { fn(); return 1; },
+    URL,
+    Date
+  };
+  new vm.Script(source).runInContext(vm.createContext(sandbox));
+
+  let answer = null;
+  listener({ action: 'wakeForSniff' }, null, (value) => { answer = value; });
+  for (let i = 0; i < 20 && !answer; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  // Muted, because unmuted playback needs a gesture that a worker start is not.
+  expect(video.muted).toBe(true);
+  expect(played).toEqual([true]);
+  expect(answer).toEqual({ success: true, started: 1 });
+});
+
+
+function runWakeMessage(media, control = null) {
+  let listener = null;
+  const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  const sandbox = {
+    MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
+    Node: { ELEMENT_NODE: 1 },
+    document: {
+      readyState: 'complete',
+      title: 'page',
+      body: { scrollHeight: 800 },
+      addEventListener: () => {},
+      querySelector: () => control,
+      querySelectorAll: (selector) => selector === 'video, audio' ? media : []
+    },
+    location: { href: 'https://a.test/', hostname: 'a.test', pathname: '/' },
+    localStorage: {},
+    window: { location: { href: 'https://a.test/' }, innerHeight: 800, scrollTo: () => {} },
+    chrome: {
+      runtime: {
+        id: 'test',
+        sendMessage: () => Promise.resolve({ success: true }),
+        onMessage: { addListener: (fn) => { listener = fn; } }
+      },
+      storage: { local: { get: async () => ({ autoScrollFeeds: false }) } }
+    },
+    console: { log: () => {} },
+    setTimeout: (fn) => { if (typeof fn === 'function') fn(); return 1; },
+    URL,
+    Date
+  };
+  new vm.Script(source).runInContext(vm.createContext(sandbox));
+  let answer = null;
+  listener({ action: 'wakeForSniff' }, null, (value) => { answer = value; });
+  // The branch answers asynchronously now (it waits for a late-mounting player).
+  const settle = async () => {
+    for (let i = 0; i < 20 && !answer; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return answer;
+  };
+  return settle();
+}
+
+test('wakeForSniff touches only three elements and catches play rejections', async () => {
+  const calls = [];
+  const media = [
+    { muted: false, play() { calls.push(0); return Promise.reject(new Error('blocked')); } },
+    { muted: false, play() { calls.push(1); throw new Error('not playable'); } },
+    { muted: false, play() { calls.push(2); return Promise.resolve(); } },
+    { muted: false, play() { calls.push(3); return Promise.resolve(); } }
+  ];
+
+  const answer = await runWakeMessage(media);
+
+  expect(calls).toEqual([0, 1, 2]);
+  expect(media.map((element) => element.muted)).toEqual([true, true, true, false]);
+  expect(answer).toEqual({ success: true, started: 2 });
+});
+
+test('wakeForSniff clicks a known play control when no media element exists', async () => {
+  let clicks = 0;
+  const control = { click: () => { clicks += 1; } };
+
+  const answer = await runWakeMessage([], control);
+
+  expect(clicks).toBe(1);
+  expect(answer).toEqual({ success: true, started: 1 });
 });

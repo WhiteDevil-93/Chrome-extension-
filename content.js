@@ -1,6 +1,13 @@
 'use strict';
 
-class MediaDetector {
+// A second injection (the export recovery path) must not stack a second
+// observer and message listener on the same document.
+var MediaDetector;
+
+if (!window.__ablieratedContentLoaded) {
+window.__ablieratedContentLoaded = true;
+
+MediaDetector = class MediaDetector {
   constructor() {
     this.mediaElements = new WeakMap();
     this.mutationObserver = new MutationObserver(this.handleMutations.bind(this));
@@ -119,6 +126,9 @@ class MediaDetector {
       return lazyAttr(element) || looksReal(element.getAttribute('src') || '') ||
         looksReal(element.getAttribute('poster') || '');
     });
+    // Bulk downloads drive the scroll themselves (see the driveScroll message);
+    // this passive version only runs when the reader opted into it, so a page that
+    // keeps loading clips does not scroll under them unasked.
     if (hasMedia) {
       this.driveScrollLazyIfEnabled();
     }
@@ -479,9 +489,9 @@ class MediaDetector {
       }
     }
   }
-}
+};
 
-function bootstrapDetection() {
+const bootstrapDetection = () => {
   // Gmail: nothing here is ever "media to sniff", and the observer +
   // scroll-driving + 1s re-init loop measurably break Gmail's virtual-list
   // UI and its account/connect handoffs (blank threads, stuck sign-in tab).
@@ -518,6 +528,88 @@ function bootstrapDetection() {
     } else if (request.action === 'stopDetection') {
       stopDetection();
       sendResponse({ success: true });
+    } else if (request.action === 'driveScroll') {
+      // Bulk download only: give the feed a pass so lazy items mount, then answer
+      // so the caller collects after it, not during.
+      // A detector created here and never init()ed has no observer behind it, so
+      // later mutation batches would not be seen. init() is cheap and guarded.
+      if (!mediaDetector) {
+        mediaDetector = new MediaDetector();
+        mediaDetector.init();
+      }
+      mediaDetector.driveScrollLazy().then(() => sendResponse({ success: true }));
+      return true;
+    } else if (request.action === 'wakeForSniff') {
+      // The listener stays synchronous; this branch answers later.
+      void (async () => {
+
+        // A player that has not started has fetched nothing, so there is nothing to
+        // sniff. Muted playback is allowed without a user gesture, so start it and
+        // let the network do the talking; click a play control if no element exists.
+        // Script-rendered players mount after load, so a single look can find
+        // nothing at all. Retry for a few seconds instead of giving up on the
+        // first empty document.
+        const controlSelector = '.vjs-big-play-button, .plyr__control--overlaid, ' +
+          '[class*="play-button"], [class*="playButton"], [class*="poster"], ' +
+          'button[aria-label*="lay" i], [aria-label*="play" i]';
+        const ready = () => document.querySelector('video, audio') ||
+          document.querySelector(controlSelector);
+        for (let attempt = 0; attempt < 12; attempt += 1) {
+          if (ready()) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+
+        let started = 0;
+        for (const el of Array.from(document.querySelectorAll('video, audio')).slice(0, 3)) {
+          try {
+            el.muted = true;
+            el.autoplay = true;
+            const playing = el.play();
+            if (playing && typeof playing.catch === 'function') {
+              playing.catch(() => {});
+            }
+            started += 1;
+          } catch (error) {
+            // A blocked element is not a failure; the next one may work.
+          }
+          if (started >= 3) {
+            break;
+          }
+        }
+        // A card preview playing is not the same as the player running: the real
+        // one only starts on a click, so click whenever there is something to
+        // click, not only when nothing was found.
+        const control = document.querySelector(controlSelector);
+        if (control) {
+            try {
+            control.click();
+            started += 1;
+          } catch (error) {
+            // Nothing to click into.
+          }
+        }
+        sendResponse({ success: true, started });
+      })();
+      return true;
+    } else if (request.action === 'collectGifSlugs') {
+      // RedGifs keeps the clip behind an id: the cards link /watch/<id> and the
+      // player carries data-gif-id. Read the ids, not the poster art.
+      const slugs = new Set();
+      for (const anchor of document.querySelectorAll('a[href*="/watch/"]')) {
+        const match = (anchor.getAttribute('href') || '').match(/\/watch\/([A-Za-z0-9]+)/);
+        if (match) {
+          slugs.add(match[1]);
+        }
+      }
+      for (const node of document.querySelectorAll('[data-gif-id],[data-gif]')) {
+        const value = node.getAttribute('data-gif-id') || node.getAttribute('data-gif');
+        if (value && /^[A-Za-z0-9]+$/.test(value)) {
+          slugs.add(value);
+        }
+      }
+      sendResponse({ slugs: Array.from(slugs).slice(0, 200) });
     } else if (request.action === 'collectImages') {
       // The background sniffer only sees responses the worker was already attached for;
       // images at the top of a document are requested in the same burst as its HTML and
@@ -557,10 +649,11 @@ function bootstrapDetection() {
     }
     return false;
   });
-}
+};
 
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', bootstrapDetection);
 } else {
   bootstrapDetection();
+}
 }

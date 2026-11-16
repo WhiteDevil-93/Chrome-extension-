@@ -1,0 +1,1131 @@
+/* Theme tokens: change these to reskin the extension. */
+:root {
+  --accent: #4CAF50;
+  --text: #fff;
+  --text-strong: rgba(255, 255, 255, 0.95);
+  --text-dim: rgba(255, 255, 255, 0.92);
+  --muted: rgba(255, 255, 255, 0.92);
+  --muted-dim: rgba(255, 255, 255, 0.92);
+  --muted-faint: rgba(255, 255, 255, 0.85);
+  --surface: rgba(255, 255, 255, 0.08);
+  --surface-raised: rgba(255, 255, 255, 0.1);
+  --surface-border: rgba(255, 255, 255, 0.3);
+  --ok: #4CAF50;
+  --warn: #ffb74d;
+  --bad: #ef5350;
+  --info: #64b5f6;
+  --hover-shade: rgba(0, 0, 0, 0.12);
+  --chip-active-bg: rgba(255, 255, 255, 0.18);
+  --chip-active-text: #fff;
+  --chip-busy: #dcedc8;
+  --chip-ok: #90caf9;
+  --chip-bad: #ffcdd2;
+  --bg: linear-gradient(135deg, #4758a4 0%, #64408a 100%);
+}
+/* Light theme: swap the token values, every rule follows. */
+[data-theme="light"] {
+  --accent: #2e7d32;
+  --text: #1c1c1c;
+  --text-strong: rgba(0, 0, 0, 0.85);
+  --text-dim: rgba(0, 0, 0, 0.7);
+  --muted: rgba(0, 0, 0, 0.6);
+  --muted-dim: rgba(0, 0, 0, 0.55);
+  --muted-faint: rgba(0, 0, 0, 0.5);
+  --surface: rgba(255, 255, 255, 0.75);
+  --surface-raised: rgba(255, 255, 255, 0.92);
+  --surface-border: rgba(0, 0, 0, 0.18);
+  --hover-shade: rgba(255, 255, 255, 0.3);
+  --chip-active-bg: rgba(0, 0, 0, 0.1);
+  --chip-active-text: #1c1c1c;
+  --chip-busy: #2e7d32;
+  --chip-ok: #0d47a1;
+  --chip-bad: #b71c1c;
+  --bg: linear-gradient(135deg, #dfe9f5 0%, #e8e0f0 100%);
+}
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+  width: 320px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 15px;
+  padding-bottom: 44px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.brand-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--accent);
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.25);
+}
+
+header h1 {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-line {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.status-indicator {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background-color: var(--accent);
+  margin-right: 5px;
+  animation: pulse 2s infinite;
+}
+
+.status-indicator.paused {
+  background-color: #FFC107;
+  animation: none;
+}
+
+.status-indicator.completed {
+  background-color: #2196F3;
+  animation: none;
+}
+
+.status-indicator.failed {
+  background-color: #F44336;
+  animation: none;
+}
+
+@keyframes pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(76, 175, 80, 0.7);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(76, 175, 80, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(76, 175, 80, 0);
+  }
+}
+
+.popup-section {
+  margin-bottom: 15px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.popup-section:last-of-type {
+  border-bottom: none;
+}
+
+.popup-section h2 {
+  color: var(--muted);
+  font-size: 11px;
+  margin-bottom: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.no-downloads {
+  color: var(--text-dim);
+  font-size: 13px;
+  padding: 10px 0;}
+
+.download-list {
+  margin: 0 -15px;
+  padding: 0 15px;
+}
+
+.detected-media-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.detected-media-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detected-media-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  margin-bottom: 6px;
+  background: var(--surface);
+}
+
+.detected-media-item:hover {
+  background: var(--surface-raised);
+}
+
+.detected-media-thumb {
+  flex-shrink: 0;
+  width: 64px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.detected-media-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.detected-media-item .detected-media-label {
+  display: block;
+}
+
+.detected-media-label {
+  flex: 1;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detected-media-item .action-btn {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  font-size: 11px;
+  background: var(--accent);
+  color: var(--text);
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.detected-media-item .action-btn:disabled {
+  background: #777;
+  cursor: default;
+}
+
+.detected-media-actions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 60%;
+}
+
+.version-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 8px;
+  padding: 2px 8px;
+  vertical-align: middle;
+  margin-left: 6px;
+}
+
+.detected-media-actions .variant-btn {
+  background: #1a73e8;
+  padding: 4px 8px;
+  font-size: 10px;
+}
+
+.detected-media-actions .variant-btn:hover {
+  background: #1557b0;
+}
+
+.queued-label {
+  font-size: 11px;
+  color: var(--accent);
+  align-self: center;
+}
+
+.host-status {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 11px;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.85);
+  word-break: break-all;
+  z-index: 10;
+}
+
+.detected-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.mini-button {
+  flex: 1 1 45%;
+  text-align: left;
+  padding: 6px 8px;
+  font-size: 11px;
+  background: var(--surface-raised);
+  color: var(--text);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.mini-button:hover {
+  background: var(--hover-shade);
+}
+
+.mini-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* One action per row when it acts on a wider scope. */
+.mini-button.wide {
+  flex: 1 1 100%;
+}
+
+.button-hint {
+  margin: 5px 0 8px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+/* Type x scope matrix: rows are what, columns are how far to reach. */
+.media-grid {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr 1fr;
+  gap: 6px;
+  align-items: center;
+}
+
+.grid-head {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: center;
+  color: var(--muted);
+}
+
+.grid-type {
+  font-size: 11.5px;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
+.grid-btn {
+  padding: 7px 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--surface-border);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.grid-btn:hover {
+  background: var(--hover-shade);
+}
+
+.grid-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.detected-media-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  max-width: 55%;
+}
+
+.download-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  padding: 10px;
+  background: var(--surface-raised);
+  border-radius: 6px;
+  margin-bottom: 8px;
+  backdrop-filter: blur(10px);
+}
+
+.download-item.pending {
+  background: rgba(76, 175, 80, 0.12);
+}
+
+.download-item.paused {
+  background: rgba(255, 193, 7, 0.14);
+}
+
+.download-item.complete {
+  background: rgba(33, 150, 243, 0.2);
+}
+
+.download-item.failed {
+  background: rgba(244, 67, 54, 0.14);
+}
+
+.download-item-info {
+  flex: 1;
+  /* flex items default to min-width:auto and refuse to shrink under a long
+     unbreakable filename, which pushed the row wider than a 200% zoom viewport. */
+  min-width: 0;
+}
+
+.download-filename {
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--text);
+  margin-bottom: 4px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.toast {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--text);
+  background: rgba(76, 175, 80, 0.25);
+  border: 1px solid rgba(76, 175, 80, 0.5);
+  border-radius: 6px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.toast.error {
+  background: rgba(244, 67, 54, 0.22);
+  border-color: rgba(244, 67, 54, 0.55);
+}
+
+.mini-button,
+.action-btn {
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.detected-media-meta {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.download-meta {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.filter-chip {
+  padding: 3px 10px;
+  font-size: 11px;
+  color: var(--text-dim);
+  background: var(--surface);
+  border: 1px solid var(--surface-raised);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.filter-chip:hover {
+  background: var(--hover-shade);
+}
+
+.filter-chip.active {
+  color: var(--text);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.4);
+}
+
+.download-item {
+  border-left: 3px solid transparent;
+}
+
+.download-item.downloading .status-dot,
+.download-item.pending .status-dot {
+  background: var(--info);
+}
+
+.download-item.complete .status-dot {
+  background: var(--accent);
+}
+
+.download-item.paused .status-dot {
+  background: var(--warn);
+}
+
+.download-item.failed .status-dot,
+.download-item.cancelled .status-dot {
+  background: var(--bad);
+}
+
+.download-item.failed {
+  border-left-color: var(--bad);
+}
+
+.download-item.complete {
+  border-left-color: var(--accent);
+}
+
+.download-item.downloading,
+.download-item.pending {
+  border-left-color: var(--info);
+}
+
+.download-item.paused {
+  border-left-color: var(--warn);
+}
+
+.download-status {
+  font-size: 12px;
+  color: var(--text-strong);
+  margin-bottom: 6px;
+}
+
+.download-path {
+  font-size: 11px;
+  color: var(--muted-dim);
+  margin-bottom: 6px;
+  word-break: break-all;
+  font-family: Consolas, "Courier New", monospace;
+}
+
+.download-progress {
+  width: 100%;
+  height: 4px;
+  background: var(--surface-border);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.download-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), #8BC34A);
+  transition: width 0.3s;
+}
+
+.download-actions {
+  display: flex;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.action-btn {
+  padding: 6px 10px;
+  font-size: 11px;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.2s;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.action-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.action-btn:active {
+  transform: translateY(0);
+}
+
+.pause-btn {
+  background: linear-gradient(135deg, #FFC107, #FF9800);
+  color: var(--text);
+}
+
+.cancel-btn {
+  background: linear-gradient(135deg, #F44336, #E91E63);
+  color: var(--text);
+}
+
+.clear-btn {
+  background: linear-gradient(135deg, #9E9E9E, #757575);
+  color: var(--text);
+}
+
+.retry-btn {
+  background: var(--accent);
+  color: var(--text);
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.setting-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.setting-item input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+
+.setting-label {
+  font-size: 12px;
+  color: var(--text);
+  flex: 1;
+}
+
+.quick-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.action-button {
+  padding: 8px 12px;
+  font-size: 11px;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.2s;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.action-button:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.action-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+  transform: none;
+  box-shadow: none;
+}
+
+.footer {
+  display: flex;
+  gap: 10px;
+}
+
+.footer-button {
+  flex: 1;
+  padding: 10px;
+  margin-top: 10px;
+  background: var(--surface-raised);
+  color: var(--text);
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.2s;
+  font-weight: 500;
+}
+
+.footer-button:hover {
+  background: var(--hover-shade);
+}
+
+.download-item.complete .action-btn {
+  background: rgba(33, 150, 243, 0.4);
+}
+
+.download-item.pending .action-btn {
+  background: rgba(76, 175, 80, 0.4);
+}
+
+.download-item.paused .action-btn {
+  background: rgba(255, 193, 7, 0.25);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.1);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--surface-border);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted-faint);
+}
+
+.code {
+  font-family: 'Courier New', monospace;
+}
+
+/* Secondary actions stay folded away. Three buttons that each meant "download
+   something from this page" was the confusing part, so the mechanism-specific
+   tools live behind a disclosure and the two intent buttons stand alone. */
+.advanced-actions {
+  margin-top: 10px;
+}
+
+.advanced-actions summary {
+  cursor: pointer;
+  font-size: 12px;
+  opacity: 0.85;
+  padding: 4px 2px 6px;
+  user-select: none;
+}
+
+.advanced-actions summary:hover {
+  opacity: 1;
+}
+
+.advanced-actions .detected-actions-row {
+  margin-top: 2px;
+}
+/* Popup readability pass: a summary bar, grouped download lists, and a useful empty state. */
+
+.download-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 14px;
+}
+
+.summary-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-dim);
+}
+
+.summary-chip strong {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.summary-chip.busy {
+  background: rgba(76, 175, 80, 0.18);
+  color: var(--chip-busy);
+}
+
+.summary-chip.busy strong {
+  color: var(--chip-busy);
+}
+
+.summary-chip.ok strong {
+  color: var(--chip-ok);
+}
+
+.summary-chip.bad {
+  background: rgba(244, 67, 54, 0.18);
+  color: var(--chip-bad);
+}
+
+.summary-chip.bad strong {
+  color: var(--chip-bad);
+}
+
+.download-group-title {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--muted-dim);
+  margin: 12px 0 6px;
+}
+
+.download-group-title:first-child {
+  margin-top: 2px;
+}
+
+.empty-state {
+  text-align: center;
+  padding: 14px 8px 6px;
+}
+
+.empty-title {
+  font-size: 13px;
+  color: var(--text-dim);
+  margin-bottom: 4px;
+}
+
+.empty-state .no-downloads {
+  padding: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted-dim);
+}
+
+/* Settings and tools fold away so the popup opens on the actions that matter.
+   A plain button plus the hidden attribute, because a styled <details> can lose its
+   native collapse and silently render its contents anyway. */
+.tools-section {
+  padding: 0;
+}
+
+.tools-toggle {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  padding: 10px 0;
+  font-family: inherit;
+}
+
+.tools-toggle::before {
+  content: '\25B8';
+  display: inline-block;
+  width: 14px;
+  color: var(--muted-faint);
+}
+
+.tools-toggle[aria-expanded="true"]::before {
+  content: '\25BE';
+}
+
+.tools-toggle:hover {
+  color: var(--text);
+}
+
+.tools-body {
+  padding-bottom: 6px;
+}
+
+.section-count {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--muted-faint);
+  margin-left: 6px;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+.filter-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* The page-action buttons all wore the same glass chip, so "looks the same but
+   does slightly something different" was guessable only by hovering. Each button
+   now wears its kind: green ⬇ queues downloads right away, amber ⌕ hunts for
+   media on other pages first, blue reads this page as text. Hover a button and
+   the tooltip still explains the nuance; the badge gets the gist without it. */
+.detected-actions-row .kind-queue {
+  background: rgba(76, 175, 80, 0.15);
+  border-color: rgba(76, 175, 80, 0.5);
+  border-left: 3px solid var(--ok);
+}
+
+.detected-actions-row .kind-queue:hover {
+  background: rgba(76, 175, 80, 0.28);
+}
+
+.detected-actions-row .kind-scan {
+  background: rgba(255, 183, 77, 0.13);
+  border-color: rgba(255, 183, 77, 0.5);
+  border-left: 3px solid var(--warn);
+}
+
+.detected-actions-row .kind-scan:hover {
+  background: rgba(255, 183, 77, 0.26);
+}
+
+.detected-actions-row .kind-text {
+  background: rgba(100, 181, 246, 0.15);
+  border-color: rgba(100, 181, 246, 0.55);
+  border-left: 3px solid var(--info);
+}
+
+.detected-actions-row .kind-text:hover {
+  background: rgba(100, 181, 246, 0.3);
+}
+
+/* 200% zoom can hand the popup a ~154px viewport. The fixed 320px preferred width
+   survives via max-width, but the four-scope grid, the filter chips and the nowrap
+   settings labels all have a wider minimum content than that, which forced a
+   horizontal scrollbar. At such widths the grid folds to a two-column stack (the
+   scope moves into the button label, since the column heads are gone), and every
+   nowrap row is allowed to wrap. */
+@media (max-width: 239px) {
+  body {
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+
+  .download-list {
+    margin: 0;
+  }
+
+  .media-grid {
+    grid-template-columns: auto 1fr;
+  }
+
+  .grid-corner,
+  .grid-head {
+    display: none;
+  }
+
+  .grid-type {
+    grid-column: 1;
+    grid-row: span 3;
+  }
+
+  .grid-btn {
+    grid-column: 2;
+  }
+
+  .grid-btn::after {
+    content: ' (' attr(data-scope) ')';
+  }
+
+  .quick-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .action-button {
+    white-space: normal;
+  }
+
+  .footer {
+    flex-wrap: wrap;
+  }
+
+  .download-actions {
+    flex-wrap: wrap;
+  }
+}
+
+/* Primary action: one full-width button, the detection line under it, then scope as
+   a three-way segmented switch and the type chips. Scope words name what they take
+   ("Item / This page / All pages") instead of counting tabs. */
+.primary-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  padding: 11px 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: #fff;
+  background: var(--accent);
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.25);
+}
+
+.primary-btn:hover {
+  filter: brightness(1.08);
+}
+
+.primary-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+  filter: none;
+}
+
+.primary-btn svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.auto-hint {
+  min-height: 13px;
+  margin: 6px 0 8px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  text-align: center;
+  color: var(--muted);
+}
+
+.scope-toggle {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.scope-toggle button {
+  padding: 5px 0;
+  font-size: 11px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.scope-toggle button:hover {
+  color: var(--text);
+}
+
+.scope-toggle button.active {
+  color: var(--chip-active-text);
+  background: var(--chip-active-bg);
+  font-weight: 600;
+}
+
+.secondary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 9px;
+  font-size: 11px;
+}
+
+.linked-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.linked-toggle input {
+  margin: 0;
+}
+
+.text-action {
+  padding: 0;
+  font-size: 11px;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.text-action:hover {
+  color: var(--text);
+}
+
+.text-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+  text-decoration: none;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.section-head h2 {
+  margin-bottom: 10px;
+}
+
+.kind-chips {
+  display: flex;
+  gap: 5px;
+  margin-top: 7px;
+  flex-wrap: nowrap;
+}
+
+.kind-chips .filter-chip {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.kind-chips .filter-chip.active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Interface size: the popup is small on a large desktop, and Chrome's own zoom
+   does not stick per extension. Whole-body zoom keeps every px rule honest. */
+.ui-scale {
+  display: flex;
+  gap: 2px;
+}
+
+.ui-scale button {
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface-raised);
+  border: 1px solid var(--surface-border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.ui-scale button:hover {
+  color: var(--text);
+  background: var(--hover-shade);
+}

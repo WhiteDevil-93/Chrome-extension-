@@ -46,7 +46,7 @@ const allSent = new Set([...popupSent, ...optionsSent, ...contentSent, ...popupT
 
 describe('service worker handles every action a page can send', () => {
   for (const action of [...popupSent, ...optionsSent, ...popupToggles]) {
-    if (action === 'collectImages') {
+    if (action === 'collectImages' || action === 'collectGifSlugs' || action === 'wakeForSniff') {
       continue; // popup -> content.js tab edge, handled by the content script
     }
     test(`background onMessage switch covers ${action}`, () => {
@@ -65,7 +65,7 @@ describe('content-script detections reach the service worker', () => {
 
 describe('no action is sent that neither handler knows', () => {
   test('every sender action is defined in background or content switches', () => {
-    const handled = new Set([...bgActions, ...contentReceived, 'collectImages']);
+    const handled = new Set([...bgActions, ...contentReceived, 'collectImages', 'collectGifSlugs']);
     const orphan = [...allSent].filter((action) => !handled.has(action));
     expect(orphan).toEqual([]);
   });
@@ -98,7 +98,8 @@ describe('native host protocol', () => {
     // of its own switch must be a native-host message or a fire-and-forget
     // notification echoed to a page (e.g. downloadSkipped, background.js:2165).
     const responseEvents = new Set(['downloadSkipped']);
-    const nativeEdge = [...sent(bgSource)].filter((a) => !bgActions.has(a) && !responseEvents.has(a));
+    const nativeEdge = [...sent(bgSource)].filter((a) =>
+      !bgActions.has(a) && !responseEvents.has(a) && !contentReceived.has(a));
     for (const action of nativeEdge) {
       expect(hostActions.has(action)).toBe(true);
     }

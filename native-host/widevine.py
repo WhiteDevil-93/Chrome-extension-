@@ -227,7 +227,12 @@ def pssh_from_box(raw: bytes) -> bytes:
 
 
 def pssh_data_from_base64(pssh_b64: str) -> bytes:
-    return pssh_from_box(base64.b64decode(pssh_b64))
+    # A PSSH lifted out of a manifest or copied out of a page is frequently
+    # unpadded, and b64decode reads the missing "=" as a length error — which
+    # surfaced as a licence failure rather than a malformed PSSH.
+    compact = "".join(str(pssh_b64 or "").split())
+    padded = compact + "=" * (-len(compact) % 4)
+    return pssh_from_box(base64.b64decode(padded))
 
 
 def pssh_kids(pssh_data: bytes) -> list[str]:
@@ -387,14 +392,33 @@ def parse_license(license_bytes: bytes, device: dict[str, Any],
     return keys
 
 
-def fetch_license(url: str, challenge: bytes, headers: dict[str, str] | None = None,
-                  timeout: int = 30) -> bytes:
+# Endpoints commonly sniff the UA and language and refuse urllib's own, and the
+# licence path is frequently the bare suffix "/widevine" — a bare host from a
+# forum post 404s until it is appended.
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+
+
+def post_once(url: str, challenge: bytes, headers: dict[str, str], timeout: int) -> bytes:
     request = urllib.request.Request(url, data=challenge, method="POST")
     request.add_header("Content-Type", "application/octet-stream")
-    for name, value in (headers or {}).items():
+    request.add_header("User-Agent", BROWSER_UA)
+    request.add_header("Accept-Language", "en-US,en;q=0.9")
+    for name, value in headers.items():
+        # Explicit headers win over the defaults above.
         request.add_header(name, value)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read()
+
+
+def fetch_license(url: str, challenge: bytes, headers: dict[str, str] | None = None,
+                  timeout: int = 30) -> bytes:
+    try:
+        return post_once(url, challenge, headers or {}, timeout)
+    except urllib.error.HTTPError as error:
+        if error.code != 404 or url.rstrip("/").endswith("/widevine"):
+            raise
+        return post_once(url.rstrip("/") + "/widevine", challenge, headers or {}, timeout)
 
 
 # ---- CLI -------------------------------------------------------------------
@@ -419,8 +443,17 @@ def cmd_getkeys(args: argparse.Namespace) -> int:
     challenge, contexts = build_challenge(device, pssh_data)
     headers = {}
     for item in args.header or []:
-        name, _, value = item.partition("=")
-        headers[name.strip()] = value.strip()
+        # HTTP syntax is "Name: value". A bare "=" split was wrong for every
+        # header whose value contains a URL ("Referer: https://..." became a
+        # header named "Referer: https"). "=" still works for convenience, but
+        # only when the colon form did not match a NAME=VALUE pair whose value
+        # itself has a colon in it ("X-Time=12:30" is not a header called
+        # "X-Time=12").
+        name, sep, value = item.partition(":")
+        if not sep or "=" in name:
+            name, sep, value = item.partition("=")
+        if sep and name.strip() and value.strip():
+            headers[name.strip()] = value.strip()
     license_bytes = fetch_license(args.license_url, challenge, headers, args.timeout)
     keys = parse_license(license_bytes, device, contexts)
     print(json.dumps({

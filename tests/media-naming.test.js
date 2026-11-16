@@ -1,0 +1,312 @@
+'use strict';
+
+// lib/media-naming.js is required directly here — the point of the extraction is
+// that naming rules are testable without booting background.js in a VM. The same
+// behaviour is asserted through the bundle elsewhere; these tests pin the module
+// itself so a bad edit cannot hide behind the inliner.
+
+const naming = require('../lib/media-naming.js');
+
+describe('filename sanitising', () => {
+  test('path separators and reserved characters are stripped', () => {
+    expect(naming.sanitizeFilename('a/b\\c:d*e?f"g<h>i|j')).toBe('abcdefghij');
+  });
+
+  test('control characters are dropped and whitespace runs collapse', () => {
+    expect(naming.sanitizeFilename('a\u0000\u001f  b\t\tc')).toBe('a bc');
+  });
+
+  test('an empty name falls back to a generic one', () => {
+    expect(naming.sanitizeFilename('   ')).toBe('downloaded_media');
+    expect(naming.sanitizeFilename(null)).toBe('downloaded_media');
+  });
+
+  test('names are capped at 100 characters', () => {
+    expect(naming.sanitizeFilename('x'.repeat(400))).toHaveLength(100);
+  });
+
+  test('a name is never cut in the middle of an emoji pair', () => {
+    const cut = naming.sanitizeFilename(`${'x'.repeat(99)}😀tail`);
+    expect(cut).toHaveLength(101);
+    expect(cut).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
+  test('a trailing dot or space is dropped, because Windows rejects it', () => {
+    expect(naming.sanitizeFilename('Bunny EP.   ')).toBe('Bunny EP');
+    expect(naming.sanitizeFilename('..')).toBe('downloaded_media');
+    expect(naming.sanitizeFilename(`${'x'.repeat(99)}...`)).toBe('x'.repeat(99));
+  });
+
+  test('a Windows device name is made into a file name', () => {
+    for (const title of ['CON', 'nul', 'LPT1', 'COM3', 'CLOCK$']) {
+      expect(naming.sanitizeFilename(title)).toBe(`${title}_`);
+    }
+    expect(naming.sanitizeFilename('CON.mp4')).toBe('CON.mp4');
+  });
+});
+
+describe('asset id derivation', () => {
+  test('the asset URL is consulted before the page URL', () => {
+    // fromPage false: the id came from the asset, so it is unique to it.
+    expect(naming.deriveVideoId('https://t.test/v.mp4?viewkey=abc123', 'https://t.test/p?viewkey=abc123'))
+      .toEqual({ id: 'abc123', fromPage: false });
+  });
+
+  test('a page-only id is flagged, because the caller must mix in the asset hash', () => {
+    expect(naming.deriveVideoId('https://t.test/a.mp4', 'https://t.test/p?viewkey=abc123'))
+      .toEqual({ id: 'abc123', fromPage: true });
+  });
+
+  test('a path id is used when no parameter carries one', () => {
+    expect(naming.deriveVideoId('https://t.test/get_file/5/deadbeef/14843703.mp4'))
+      .toEqual({ id: '14843703', fromPage: false });
+  });
+
+  test('a long lowercase slug counts as an id', () => {
+    expect(naming.deriveVideoId('https://api.redgifs.com/v2/gifs/celebratedpotablelizard/hd.m3u8'))
+      .toEqual({ id: 'celebratedpotablelizard', fromPage: false });
+  });
+
+  test('nothing usable yields null', () => {
+    expect(naming.deriveVideoId('https://t.test/ab', null)).toBe(null);
+  });
+});
+
+describe('extension handling', () => {
+  test('a stale image extension is replaced by the arriving container', () => {
+    expect(naming.ensureMediaExtension('thumb.jpg', 'video/mp4')).toBe('thumb.mp4');
+    expect(naming.ensureMediaExtension('shot.png', 'image/webp')).toBe('shot.webp');
+  });
+
+  test('an honest media extension is left alone', () => {
+    expect(naming.ensureMediaExtension('clip.mp3', 'audio/mpeg')).toBe('clip.mp3');
+  });
+
+  test('an image suffix is dropped when the type says nothing useful', () => {
+    expect(naming.ensureMediaExtension('thumb.jpg', 'application/octet-stream')).toBe('thumb');
+  });
+
+  test('deriveExtension only accepts real containers', () => {
+    expect(naming.deriveExtension('https://t.test/a/clip.webm?x=1')).toBe('webm');
+    expect(naming.deriveExtension('https://t.test/a/page.html')).toBe('');
+  });
+});
+
+describe('page versus file', () => {
+  test('a path with no extension is a page', () => {
+    expect(naming.looksLikePageUrl('https://t.test/shorts/twink-middle-GpYts4')).toBe(true);
+  });
+
+  test('a media path is not a page, a manifest is media', () => {
+    expect(naming.looksLikePageUrl('https://t.test/clip.mp4')).toBe(false);
+    expect(naming.looksLikePageUrl('https://t.test/master.m3u8')).toBe(false);
+  });
+
+  test('an unparsable URL is not treated as a page', () => {
+    expect(naming.looksLikePageUrl('not a url')).toBe(false);
+  });
+});
+
+describe('volatile query parameters', () => {
+  test('regenerated tokens and fragments are stripped', () => {
+    expect(naming.normalizeMediaUrl('https://t.test/v.mp4?ts=1&token=x&quality=hi#f'))
+      .toBe('https://t.test/v.mp4?quality=hi');
+  });
+
+  test('stable parameters survive', () => {
+    expect(naming.normalizeMediaUrl('https://t.test/v.mp4?quality=hi')).toBe('https://t.test/v.mp4?quality=hi');
+  });
+});
+
+describe('short URL hash', () => {
+  test('is stable, 8 hex characters, and differs per URL', () => {
+    const first = naming.shortUrlHash('https://t.test/a.mp4');
+    expect(first).toMatch(/^[0-9a-f]{8}$/);
+    expect(naming.shortUrlHash('https://t.test/a.mp4?ts=99')).toBe(first);
+    expect(naming.shortUrlHash('https://t.test/b.mp4')).not.toBe(first);
+  });
+});
+
+describe('site label', () => {
+  test('a two-part public suffix keeps the meaningful label', () => {
+    expect(naming.deriveSiteName('https://www.example.co.uk/watch')).toBe('example');
+  });
+
+  test('an IP literal is kept whole', () => {
+    expect(naming.deriveSiteName('http://127.0.0.1:8080/x')).toBe('127.0.0.1');
+  });
+
+  test('an empty or unparsable value yields an empty token, not the fallback name', () => {
+    expect(naming.deriveSiteName('nope')).toBe('');
+  });
+});
+
+describe('asset registry identity', () => {
+  test('site and id compose into a versioned key', () => {
+    expect(naming.assetRegistryKey('sex', '12345')).toBe('v2:sex:12345');
+  });
+
+  test('a missing half yields no key', () => {
+    expect(naming.assetRegistryKey('sex', null)).toBe(null);
+  });
+
+  test('gallery images and untitled items need the suffix, titled videos do not', () => {
+    expect(naming.galleryAssetNeedsSuffix({ kind: 'gif' }, 'https://t.test/a.mp4', 'v2:s:1')).toBe(true);
+    expect(naming.galleryAssetNeedsSuffix({ url: 'https://t.test/a.webp' }, 'https://t.test/a.webp', 'v2:s:1')).toBe(true);
+    expect(naming.galleryAssetNeedsSuffix({ title: 'Named' }, 'https://t.test/a.mp4', 'v2:s:1')).toBe(false);
+    expect(naming.galleryAssetNeedsSuffix({ title: 'Named' }, 'https://t.test/a.mp4', null)).toBe(false);
+  });
+});
+
+describe('filename templates', () => {
+  const fields = { title: 'My Clip', id: 'abc123', site: 't', ext: 'mp4', date: '2026-01-01', quality: '1080' };
+
+  test('tokens substitute and the extension is enforced', () => {
+    const built = naming.buildDownloadFilename({
+      template: '{title} [{id}].{ext}',
+      title: 'My Clip',
+      id: 'abc123',
+      ext: 'mp4'
+    });
+    expect(built).toBe('My Clip [abc123].mp4');
+  });
+
+  test('an unknown token stays visible instead of vanishing', () => {
+    expect(naming.expandFilenameTemplate('{title}-{nope}', fields)).toBe('My Clip-{nope}');
+  });
+
+  test('every substituted value is sanitised against traversal', () => {
+    const built = naming.expandFilenameTemplate('{title}', { title: 'a/../b' });
+    expect(built).not.toContain('/');
+  });
+});
+
+describe('DASH manifests as payloads', () => {
+  const enc = (text) => new TextEncoder().encode(text);
+
+  // A manifest served from a tokenised URL carries no .mpd suffix, so the
+  // magic-byte gate is the only thing between it and "non-media body".
+  test('an MPD with an XML declaration is media', () => {
+    expect(naming.looksLikeMediaPayload(enc('<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash" profiles="x"><Period/></MPD>')))
+      .toBe(true);
+  });
+
+  test('a bare MPD root is media', () => {
+    expect(naming.looksLikeMediaPayload(enc('<MPD xmlns="urn:mpeg:dash">'))).toBe(true);
+  });
+
+  test('HTML is still an interstitial, with or without an XML declaration', () => {
+    expect(naming.looksLikeMediaPayload(enc('<!DOCTYPE html><html><body>nope</body></html>'))).toBe(false);
+    expect(naming.looksLikeMediaPayload(enc('<?xml version="1.0"?><html><body>x</body></html>'))).toBe(false);
+  });
+
+  test('JSON is still rejected', () => {
+    expect(naming.looksLikeMediaPayload(enc('{"gif":{}}'))).toBe(false);
+  });
+});
+
+describe('content-type gate knows a DASH manifest', () => {
+  // api.xvid.com serves JFF's MPD as application/xml; rejecting it refused the
+  // manifest before the payload guard could see it.
+  test('xml types are allowed through to the payload guard', () => {
+    expect(naming.isMediaContentType('application/xml')).toBe(true);
+    expect(naming.isMediaContentType('text/xml; charset=utf-8')).toBe(true);
+  });
+
+  test('html and json are still refused', () => {
+    expect(naming.isMediaContentType('text/html; charset=UTF-8')).toBe(false);
+    expect(naming.isMediaContentType('application/json')).toBe(false);
+  });
+});
+
+describe('signed URLs keep their credential', () => {
+  // CloudFront carries Policy + Signature + Key-Pair-Id; dropping Signature (it is
+  // in the volatile list) turned every preview into a 403.
+  test('a CloudFront signed URL is left intact', () => {
+    const url = 'https://d.cloudfront.net/a.mp3?Policy=p&Signature=s&Key-Pair-Id=k&ts=1';
+    expect(naming.normalizeMediaUrl(url)).toContain('Signature=s');
+    expect(naming.normalizeMediaUrl(url)).toContain('Key-Pair-Id=k');
+  });
+
+  test('an S3 presigned URL is left intact', () => {
+    const url = 'https://s3.amazonaws.com/b/a.mp3?X-Amz-Signature=abc&X-Amz-Expires=60&token=x';
+    expect(naming.normalizeMediaUrl(url)).toBe(url);
+  });
+
+  test('unsigned URLs still lose their volatile parameters', () => {
+    expect(naming.normalizeMediaUrl('https://h/a.mp3?token=t&quality=hi'))
+      .toBe('https://h/a.mp3?quality=hi');
+  });
+});
+
+describe('asset identity in names', () => {
+  // "/2024/" is a year in the path, not an id: a whole page of images collapsed
+  // onto one name and the browser added "(1)".. "(n)".
+  test('a numeric path segment is replaced by the URL hash', () => {
+    const name = naming.buildDownloadFilename({ title: 'Sex Male Moan', id: '2024', url: 'https://a.test/img/2024/a.jpg' });
+    expect(name).toMatch(/^Sex Male Moan \[[0-9a-f]{8}\]$/);
+  });
+
+  test('a titled video keeps its clean name even with a numeric id', () => {
+    expect(naming.buildDownloadFilename({ title: 'Clip', id: '12345', url: 'https://a.test/v/12345.mp4' }))
+      .toBe('Clip');
+  });
+
+  test('a shared directory name gives each icon its own name', () => {
+    // Every file under /cthumbnails/ derived the id "cthumbnails", so a whole
+    // icon batch landed as one name and the browser counted (1)..(n).
+    const a = naming.buildDownloadFilename({
+      title: 'Twinkaboo - Gay Twink Porn Site',
+      id: 'cthumbnails',
+      url: 'https://assets.test/cthumbnails/blue.png'
+    });
+    const b = naming.buildDownloadFilename({
+      title: 'Twinkaboo - Gay Twink Porn Site',
+      id: 'cthumbnails',
+      url: 'https://assets.test/cthumbnails/red.png'
+    });
+    expect(a).not.toBe(b);
+    expect(a).toMatch(/^Twinkaboo - Gay Twink Porn Site \[blue-[0-9a-f]{6,8}\]$/);
+    expect(b).toMatch(/^Twinkaboo - Gay Twink Porn Site \[red-[0-9a-f]{6,8}\]$/);
+  });
+
+  test('icons sharing a stem under different hosts still differ', () => {
+    const a = naming.buildDownloadFilename({ title: 'T', id: 'cthumbnails', url: 'https://a.test/cthumbnails/icon.png' });
+    const b = naming.buildDownloadFilename({ title: 'T', id: 'cthumbnails', url: 'https://b.test/cthumbnails/icon.png' });
+    expect(a).not.toBe(b);
+  });
+
+  test('a path id that is not the parent directory is left alone', () => {
+    expect(naming.buildDownloadFilename({
+      title: 'Clip',
+      id: 'nice-clip-name',
+      url: 'https://a.test/v/nice-clip-name.mp4'
+    })).toBe('Clip');
+  });
+
+  test('signed-token spellings of one manifest collapse to one key', () => {
+    // Each tab mints its own md5/expires pair; without stripping them the same
+    // video queues once per tab and lands as (1), (2), ...
+    const a = naming.normalizeMediaUrl('https://cdn.test/master.m3u8?md5=aaa&expires=111');
+    const b = naming.normalizeMediaUrl('https://cdn.test/master.m3u8?md5=bbb&expires=222');
+    expect(a).toBe(b);
+    expect(a).toBe('https://cdn.test/master.m3u8');
+  });
+
+  test('a real CloudFront signature is left whole', () => {
+    const url = 'https://cdn.test/v.mp4?Policy=p&Signature=s&Key-Pair-Id=k';
+    expect(naming.normalizeMediaUrl(url)).toBe(url);
+  });
+
+  test('a generic base always gets a hash so it cannot collide', () => {
+    const a = naming.buildDownloadFilename({ title: null, id: null, url: 'https://a.test/a.mp4' });
+    const b = naming.buildDownloadFilename({ title: null, id: null, url: 'https://a.test/b.mp4' });
+    expect(a).not.toBe(b);
+    expect(a).toMatch(/^downloaded_media \[[0-9a-f]{8}\]$/);
+  });
+
+  test('a titled video keeps its clean name', () => {
+    expect(naming.buildDownloadFilename({ title: 'Nice Clip', id: 'abcdef12', url: 'https://a.test/v.mp4' }))
+      .toBe('Nice Clip');
+  });
+});

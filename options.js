@@ -2,7 +2,10 @@
 
 const CHECKBOX_SETTING_MAP = {
   autoDownloadToggle: 'autoDownloadEnabled',
+  scrollFeeds: 'autoScrollFeeds',
+  embedMetadata: 'embedMetadata',
   autoMergeChunks: 'autoMergeChunks',
+  sendReferer: 'sendReferer',
   adBlockingToggle: 'adBlockingEnabled',
   trackersToggle: 'trackersEnabled',
   memoryOptimization: 'memoryOptimization',
@@ -31,7 +34,10 @@ const SLIDER_SETTINGS = [
 
 const DEFAULTS = {
   autoDownloadEnabled: true,
+  autoScrollFeeds: false,
+  embedMetadata: true,
   autoMergeChunks: true,
+  sendReferer: true,
   adBlockingEnabled: false,
   trackersEnabled: false,
   memoryOptimization: true,
@@ -240,6 +246,14 @@ async function resetSettings() {
     if (storageLocation) {
       storageLocation.value = DEFAULTS.storageLocation;
     }
+
+    // The reset writes the default theme to storage; without this the page you are
+    // looking at keeps the old theme until you reload it.
+    const themeSelect = document.getElementById('themeSelect');
+    if (themeSelect) {
+      themeSelect.value = DEFAULTS.theme;
+    }
+    applyTheme(DEFAULTS.theme);
 
     try {
       await chrome.runtime.sendMessage({
@@ -456,7 +470,7 @@ function wireSectionToggles() {
   }
 }
 
-const libraryState = { downloads: [], shown: 25 };
+const libraryState = { downloads: [], shown: 25, error: null, renderedSignature: '' };
 const LIBRARY_PAGE_SIZE = 25;
 
 // Sort comparators keyed by the toolbar select. Newest is the default because
@@ -537,8 +551,20 @@ function renderLibrary() {
       d => d.status === 'downloading' || d.status === 'pending'
     ).length;
     const suffix = activeCount > 0 ? ` · ${activeCount} active` : '';
-    count.textContent = `${visible.length} of ${libraryState.downloads.length}${suffix}`;
+    const problem = libraryState.error ? ' · worker not answering' : '';
+    count.textContent = `${visible.length} of ${libraryState.downloads.length}${suffix}${problem}`;
   }
+
+  // The list re-reads on a timer. Rebuilding every card each time dropped a click
+  // whose mouseup landed after a rebuild, so an unchanged list is left alone.
+  const signature = `${visible.length}|${libraryState.shown};` + visible.slice(0, libraryState.shown).map(download =>
+    `${download.id}|${download.status}|${download.title || download.filename || ''}|` +
+    `${download.savedPath || ''}|${download.totalSize || 0}`
+  ).join(';');
+  if (signature === libraryState.renderedSignature && list.childElementCount > 0) {
+    return;
+  }
+  libraryState.renderedSignature = signature;
 
   list.textContent = '';
   if (visible.length === 0) {
@@ -641,8 +667,11 @@ async function loadLibrary() {
   try {
     const response = await chrome.runtime.sendMessage({ action: 'getLibraryDownloads' });
     libraryState.downloads = (response && response.downloads) || [];
+    libraryState.error = null;
   } catch (error) {
-    libraryState.downloads = [];
+    // A worker that is reloading rejects the message. Emptying the list for that
+    // made the library announce "Nothing downloaded yet." over a one-second blip.
+    libraryState.error = error.message;
   }
   renderLibrary();
 }

@@ -83,25 +83,44 @@ function parseTenc(bytes, box) {
     return null;
   }
   const version = body[0];
-  // v0/v1 both end with the KID. When isProtected && ivSize==0 a constant IV
-  // (1-byte length + bytes) trails it, so the KID shifts earlier.
-  const tail = body.length;
-  let kidEnd = tail;
-  let ivSize = body[tail - 17];
-  let isProtected = body[tail - 18];
-  if (isProtected === 1 && ivSize === 0) {
-    const constantIvSize = body[tail - 1];
-    const constantIvStart = tail - 1 - constantIvSize;
-    kidEnd = constantIvStart;
-    ivSize = body[kidEnd - 17];
-    isProtected = body[kidEnd - 18];
+  // Layout, forward from the full box: version/flags(4), reserved(1), and for v1
+  // the crypt/skip pattern byte, then isProtected(1), ivSize(1), KID(16), and --
+  // when isProtected && ivSize == 0 -- a length-prefixed constant IV. Reading the
+  // KID back from the end of the box misreads it whenever a constant IV is
+  // present, because that IV is the last 16 bytes and looks exactly like a KID.
+  let cursor = 4;
+  let pattern = 0;
+  if (version === 1) {
+    pattern = body[cursor + 1];
+    cursor += 2;
+  } else {
+    // v0 has one reserved byte per spec, but muxers that write two are common
+    // enough that the layout is detected instead of assumed.
+    const twoByteForm = body[cursor] === 0 && body[cursor + 1] === 0 &&
+      (body[cursor + 2] === 0 || body[cursor + 2] === 1) &&
+      [0, 8, 16].includes(body[cursor + 3]);
+    cursor += twoByteForm ? 2 : 1;
   }
-  const kid = body.subarray(kidEnd - 16, kidEnd);
+  const isProtected = body[cursor];
+  let ivSize = body[cursor + 1];
+  cursor += 2;
+  const kid = body.subarray(cursor, cursor + 16);
+  cursor += 16;
+
+  let constantIv = null;
+  if (isProtected === 1 && ivSize === 0 && cursor < body.length) {
+    const length = body[cursor];
+    constantIv = body.subarray(cursor + 1, cursor + 1 + length);
+    // ivSize stays 0: with a constant IV, senc carries only the subsample map
+  }
+
   return {
     version,
     ivSize,
     isProtected,
-    kid: Array.from(kid, byte => byte.toString(16).padStart(2, '0')).join(''),
+    pattern,
+    constantIv,
+    kid: Array.from(kid, byte => byte.toString(16).padStart(2, '0')).join('')
   };
 }
 
@@ -141,7 +160,14 @@ function parseInitSegment(bytes) {
       if (!tenc) continue;
       const info = parseTenc(bytes, tenc);
       if (!info) continue;
-      tracks.push({ trackId, scheme: scheme || 'cenc', ivSize: info.ivSize || 8, kid: info.kid });
+      tracks.push({
+        trackId,
+        scheme: scheme || 'cenc',
+        ivSize: info.ivSize === undefined ? 8 : info.ivSize,
+        pattern: info.pattern || 0,
+        constantIv: info.constantIv || null,
+        kid: info.kid
+      });
     }
   }
   return tracks;
@@ -203,10 +229,145 @@ async function aesCtrDecrypt(keyBytes, ivBytes, data) {
     { name: 'AES-CTR', counter: counterBlock(ivBytes), length: 64 }, key, data));
 }
 
+
+// WebCrypto AES-CBC strips PKCS#7 padding from the last block, which is wrong for
+// CENC: cbcs encrypts whole 16-byte blocks with no padding at all. A 16-byte-in,
+// 16-byte-out block decrypt is required, so the AES-128 core is here (content
+// keys are 16 bytes; anything else falls back to WebCrypto).
+const AES_SBOX = new Uint8Array(256);
+const AES_INV_SBOX = new Uint8Array(256);
+
+function gmul(a, b) {
+  let r = 0;
+  for (let i = 0; i < 8; i++) {
+    if (b & 1) r ^= a;
+    const high = a & 0x80;
+    a = (a << 1) & 0xff;
+    if (high) a ^= 0x1b;
+    b >>= 1;
+  }
+  return r;
+}
+
+(() => {
+  for (let value = 0; value < 256; value++) {
+    let inverse = 0;
+    if (value) {
+      for (let candidate = 1; candidate < 256; candidate++) {
+        if (gmul(value, candidate) === 1) { inverse = candidate; break; }
+      }
+    }
+    const rot = (n) => ((inverse << n) | (inverse >>> (8 - n))) & 0xff;
+    AES_SBOX[value] = (inverse ^ rot(1) ^ rot(2) ^ rot(3) ^ rot(4) ^ 0x63) & 0xff;
+  }
+  for (let i = 0; i < 256; i++) AES_INV_SBOX[AES_SBOX[i]] = i;
+})();
+
+function aes128ExpandKey(key) {
+  if (key.length !== 16) {
+    return null;
+  }
+  const w = new Uint8Array(176);
+  w.set(key);
+  let rcon = 1;
+  for (let i = 16; i < 176; i += 4) {
+    let t0 = w[i - 4], t1 = w[i - 3], t2 = w[i - 2], t3 = w[i - 1];
+    if (i % 16 === 0) {
+      const tmp = t0;
+      t0 = AES_SBOX[t1] ^ rcon; t1 = AES_SBOX[t2]; t2 = AES_SBOX[t3]; t3 = AES_SBOX[tmp];
+      rcon = ((rcon << 1) ^ ((rcon & 0x80) ? 0x1b : 0)) & 0xff;
+    }
+    w[i] = w[i - 16] ^ t0;
+    w[i + 1] = w[i - 15] ^ t1;
+    w[i + 2] = w[i - 14] ^ t2;
+    w[i + 3] = w[i - 13] ^ t3;
+  }
+  return w;
+}
+
+function aes128DecryptBlock(roundKey, input) {
+  // state[r][c] = byte r + 4c, as FIPS-197 defines it
+  const state = [];
+  for (let c = 0; c < 4; c++) {
+    state[c] = [];
+    for (let r = 0; r < 4; r++) state[c][r] = input[r + 4 * c] ^ roundKey[160 + r + 4 * c];
+  }
+
+  for (let round = 9; round >= 1; round--) {
+    // InvShiftRows: row r rotates right by r
+    const shifted = [];
+    for (let c = 0; c < 4; c++) shifted[c] = state[c].slice();
+    for (let r = 1; r < 4; r++) {
+      for (let c = 0; c < 4; c++) shifted[(c + r) % 4][r] = state[c][r];
+    }
+    for (let c = 0; c < 4; c++) {
+      // InvSubBytes + AddRoundKey
+      for (let r = 0; r < 4; r++) state[c][r] = AES_INV_SBOX[shifted[c][r]] ^ roundKey[round * 16 + r + 4 * c];
+    }
+    // InvMixColumns
+    for (let c = 0; c < 4; c++) {
+      const a = state[c].slice();
+      state[c][0] = gmul(a[0], 14) ^ gmul(a[1], 11) ^ gmul(a[2], 13) ^ gmul(a[3], 9);
+      state[c][1] = gmul(a[0], 9) ^ gmul(a[1], 14) ^ gmul(a[2], 11) ^ gmul(a[3], 13);
+      state[c][2] = gmul(a[0], 13) ^ gmul(a[1], 9) ^ gmul(a[2], 14) ^ gmul(a[3], 11);
+      state[c][3] = gmul(a[0], 11) ^ gmul(a[1], 13) ^ gmul(a[2], 9) ^ gmul(a[3], 14);
+    }
+  }
+
+  const shifted = [];
+  for (let c = 0; c < 4; c++) shifted[c] = state[c].slice();
+  for (let r = 1; r < 4; r++) {
+    for (let c = 0; c < 4; c++) shifted[(c + r) % 4][r] = state[c][r];
+  }
+  const out = new Uint8Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) out[r + 4 * c] = AES_INV_SBOX[shifted[c][r]] ^ roundKey[r + 4 * c];
+  }
+  return out;
+}
+
 async function aesCbcDecrypt(keyBytes, ivBytes, data) {
-  const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-CBC' }, false, ['decrypt']);
-  return new Uint8Array(await crypto.subtle.decrypt(
-    { name: 'AES-CBC', iv: ivBytes }, key, data));
+  const roundKey = aes128ExpandKey(keyBytes);
+  if (!roundKey) {
+    const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-CBC' }, false, ['decrypt']);
+    return new Uint8Array(await crypto.subtle.decrypt(
+      { name: 'AES-CBC', iv: ivBytes }, key, data));
+  }
+  const out = new Uint8Array(data.length);
+  let previous = ivBytes.subarray(0, 16);
+  const block = new Uint8Array(16);
+  const blocks = Math.floor(data.length / 16);
+  for (let index = 0; index < blocks; index++) {
+    const start = index * 16;
+    block.set(data.subarray(start, start + 16));
+    const plain = aes128DecryptBlock(roundKey, block);
+    for (let i = 0; i < 16; i++) out[start + i] = plain[i] ^ previous[i];
+    previous = data.subarray(start, start + 16);
+  }
+  if (data.length % 16) out.set(data.subarray(blocks * 16), blocks * 16);
+  return out;
+}
+
+
+// cbcs pattern: only `crypt` of every `crypt + skip` 16-byte blocks are
+// encrypted; the rest travel in the clear. Each encrypted block chains from the
+// previous one, starting at the constant IV, so the chain is per sample.
+async function cbcPatternDecrypt(keyBytes, iv, data, crypt, skip) {
+  if (!crypt || !skip) {
+    return aesCbcDecrypt(keyBytes, iv.subarray(0, 16), data);
+  }
+  const out = new Uint8Array(data);
+  const blocks = Math.floor(data.length / 16);
+  let chain = iv.subarray(0, 16);
+  for (let block = 0; block < blocks; block++) {
+    if (block % (crypt + skip) >= crypt) {
+      continue;
+    }
+    const slice = data.subarray(block * 16, block * 16 + 16);
+    out.set(await aesCbcDecrypt(keyBytes, chain, slice), block * 16);
+    chain = slice;
+  }
+  return out;
 }
 
 // Decrypts one sample. For AES-CTR the keystream is a single stream over the
@@ -218,7 +379,7 @@ async function aesCbcDecrypt(keyBytes, ivBytes, data) {
 // Advancing by bytes is implemented by decrypting the whole sample from the IV
 // and using only the bytes that land in protected runs — the keystream position
 // is then correct by construction.
-async function decryptSample(sample, entry, keyBytes, scheme, _ivSize) {
+async function decryptSample(sample, entry, keyBytes, scheme, _ivSize, track) {
   const isCtr = CENC_SCHEME_CTR.has(scheme);
 
   if (isCtr) {
@@ -246,26 +407,36 @@ async function decryptSample(sample, entry, keyBytes, scheme, _ivSize) {
 
   // cbcs/cbc1: each protected run is a CBC chain; the IV for the first is the
   // sample IV, and later runs continue from the previous block's ciphertext.
+  const constantIv = track && track.constantIv ? track.constantIv : null;
+  const pattern = (track && track.pattern) || 0;
+  const crypt = pattern >> 4;
+  const skip = pattern & 0x0f;
+  const sampleIv = (entry && entry.iv && entry.iv.length >= 16)
+    ? entry.iv
+    : (constantIv || new Uint8Array(16));
+
   if (!entry.subsamples || entry.subsamples.length === 0) {
-    return aesCbcDecrypt(keyBytes, entry.iv.subarray(0, 16), sample);
+    return cbcPatternDecrypt(keyBytes, sampleIv, sample, crypt, skip);
   }
   const out = new Uint8Array(sample.length);
-  let iv = entry.iv;
+  let iv = sampleIv;
   let s2 = 0;
   let d2 = 0;
   for (const sub of entry.subsamples) {
     const clear = Math.min(sub.clear, sample.length - s2);
     out.set(sample.subarray(s2, s2 + clear), d2);
     s2 += clear; d2 += clear;
-    if (d2 >= 16) {
-      iv = out.subarray(d2 - 16, d2);
-    }
     const protectedEnd = Math.min(s2 + sub.protected, sample.length);
     const slice = sample.subarray(s2, protectedEnd);
     if (slice.length > 0) {
-      const plain = await aesCbcDecrypt(keyBytes, iv.subarray(0, 16), slice);
+      const plain = await cbcPatternDecrypt(keyBytes, iv, slice, crypt, skip);
       out.set(plain, d2);
       d2 += plain.length;
+      // The next run chains from this run's last CIPHERTEXT block. Reading it
+      // out of `out` took the plaintext, which decrypts the next run wrongly.
+      if (protectedEnd >= 16) {
+        iv = sample.subarray(protectedEnd - 16, protectedEnd);
+      }
     }
     s2 = protectedEnd;
   }
@@ -301,7 +472,7 @@ async function decryptSegment(segment, initTracks, keysByKid) {
       let baseDataOffset = (tfFlags & 0x1) ? readU64(bytes, tfhd.bodyStart + 8) : moof.start;
       const senc = findBox(bytes, traf.bodyStart, traf.end, 'senc');
       if (!senc) continue;
-      const entries = parseSenc(bytes, senc, track.ivSize || 8);
+      const entries = parseSenc(bytes, senc, track.ivSize ?? 8);
       const trun = findBox(bytes, traf.bodyStart, traf.end, 'trun');
       if (!trun) continue;
 
@@ -339,7 +510,7 @@ async function decryptSegment(segment, initTracks, keysByKid) {
         const end = Math.min(dataPos + size, bytes.length);
         if (end <= dataPos) break;
         const plain = await decryptSample(
-          bytes.subarray(dataPos, end), entries[i], key, track.scheme, track.ivSize);
+          bytes.subarray(dataPos, end), entries[i], key, track.scheme, track.ivSize, track);
         output.set(plain, dataPos);
         written += plain.length;
         dataPos = end;

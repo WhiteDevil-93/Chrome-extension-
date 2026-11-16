@@ -8,9 +8,13 @@
 </head>
 <body>
   <header>
+    <span class="brand-mark" aria-hidden="true"></span>
     <h1>Media Downloader <span class="version-badge" id="versionBadge"></span></h1>
-    <div class="status-indicator running"></div>
-    <span class="status-text">Active</span>
+    <span class="ui-scale" id="uiScale" role="group" aria-label="Interface size">
+      <button type="button" id="uiSmaller" title="Smaller">A-</button>
+      <button type="button" id="uiLarger" title="Larger">A+</button>
+    </span>
+    <p class="status-line"><span class="status-indicator running"></span><span class="status-text">Active</span></p>
   </header>
 
   <p class="host-status" id="hostStatusLine">Checking local tools…</p>
@@ -22,90 +26,51 @@
   <main>
 
   <section class="popup-section">
-    <h2>Media on this page <span class="section-count" id="detectedCount"></span></h2>
-    <!-- Primary action carries the label; the rest are plainly secondary and say what
-         scope they act on (this page / every tab). -->
-    <div class="media-grid" id="mediaGrid">
-      <span class="grid-corner"></span>
-      <span class="grid-head">Single</span>
-      <span class="grid-head">This tab</span>
-      <span class="grid-head">All tabs</span>
-
-      <span class="grid-type">Video</span>
-      <button type="button" class="grid-btn" data-kind="video" data-scope="single"
-              aria-label="Download video, the single best on this page"
-              title="The video on this page, fetched by the local yt-dlp engine.">Get</button>
-      <button type="button" class="grid-btn" data-kind="video" data-scope="tab"
-              aria-label="Download videos, this tab"
-              title="Every video the page serves, plus the ones already sniffed in this tab.">Get</button>
-      <button type="button" class="grid-btn" data-kind="video" data-scope="tabs"
-              aria-label="Download videos, all tabs"
-              title="Videos detected in every open tab.">Get</button>
-
-      <span class="grid-type">Images</span>
-      <button type="button" class="grid-btn" data-kind="image" data-scope="single"
-              aria-label="Download image, the single best on this page"
-              title="The largest image on this page.">Get</button>
-      <button type="button" class="grid-btn" data-kind="image" data-scope="tab"
-              aria-label="Download images, this tab"
-              title="Every image on this page.">Get</button>
-      <button type="button" class="grid-btn" data-kind="image" data-scope="tabs"
-              aria-label="Download images, all tabs"
-              title="Images detected in every open tab.">Get</button>
-
-      <span class="grid-type">GIFs</span>
-      <button type="button" class="grid-btn" data-kind="gif" data-scope="single"
-              aria-label="Download GIF, the single best on this page"
-              title="The largest GIF on this page.">Get</button>
-      <button type="button" class="grid-btn" data-kind="gif" data-scope="tab"
-              aria-label="Download GIFs, this tab"
-              title="Every GIF on this page.">Get</button>
-      <button type="button" class="grid-btn" data-kind="gif" data-scope="tabs"
-              aria-label="Download GIFs, all tabs"
-              title="GIFs detected in every open tab.">Get</button>
-
-      <span class="grid-type">Audio</span>
-      <button type="button" class="grid-btn" data-kind="audio" data-scope="single"
-              aria-label="Download audio, the single best on this page"
-              title="The largest audio file on this page.">Get</button>
-      <button type="button" class="grid-btn" data-kind="audio" data-scope="tab"
-              aria-label="Download audio files, this tab"
-              title="Every audio file on this page.">Get</button>
-      <button type="button" class="grid-btn" data-kind="audio" data-scope="tabs"
-              aria-label="Download audio files, all tabs"
-              title="Audio detected in every open tab.">Get</button>
+    <h2>Detected <span class="section-count" id="detectedCount"></span></h2>
+    <!-- One button, one method picked for you: the engine routes a manifest, a
+         progressive file or a page to the right downloader, so there is nothing to
+         choose first. Scope and media type stay available, but secondary. -->
+    <button type="button" class="grid-btn primary-btn" id="downloadPrimary"
+            aria-label="Download the best media here"
+            title="Downloads the best thing on this page with whichever method it needs.">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19.5h16"></path>
+      </svg>
+      <span>Download</span>
+    </button>
+    <p class="auto-hint" id="autoHint"></p>
+    <div class="scope-toggle" id="scopeToggle" role="group" aria-label="How much to take">
+      <button type="button" data-scope="single" class="active" title="Only the best item on this page">Item</button>
+      <button type="button" data-scope="tab" title="Every piece of media on this page">This page</button>
+      <button type="button" data-scope="tabs" title="Every page the sniffer has seen in any tab">All pages</button>
     </div>
-    <p class="button-hint">Single takes the best one. Video uses the local yt-dlp engine; GIF requests convert animated WebP/APNG to GIF, and other media is saved as served.</p>
+    <div class="kind-chips" id="kindChips" role="group" aria-label="Media type">
+      <button type="button" data-kind="auto" class="filter-chip active">Auto</button>
+      <button type="button" data-kind="video" class="filter-chip">Video</button>
+      <button type="button" data-kind="audio" class="filter-chip">Audio</button>
+      <button type="button" data-kind="image" class="filter-chip">Images</button>
+      <button type="button" data-kind="gif" class="filter-chip">GIFs</button>
+    </div>
+    <div class="secondary-row">
+      <label class="linked-toggle">
+        <input type="checkbox" id="includeLinked">
+        <span>Include media from linked pages</span>
+      </label>
+      <button type="button" id="fetchArticleButton" class="text-action">Save page text</button>
+    </div>
 
     <div class="download-list" id="detectedMediaList">
       <p class="no-downloads">No media detected yet.</p>
     </div>
 
-    <details class="advanced-actions">
-      <summary>More download tools</summary>
-      <div class="detected-actions-row">
-        <button id="ytdlpRelatedButton" type="button" class="mini-button kind-queue"
-                title="Queue every related video on this page as one yt-dlp job.">Related videos on this page</button>
-        <button id="downloadAllDetectedButton" type="button" class="mini-button kind-queue"
-                title="Save every media URL already detected on this page.">All detected media on this page</button>
-      </div>
-      <div class="detected-actions-row">
-        <button id="downloadAllTabsButton" type="button" class="mini-button kind-queue"
-                title="Save detected media from every open tab.">Detected media in every tab</button>
-        <button id="scanShortsButton" type="button" class="mini-button kind-scan"
-                title="Follow only this page's /shorts/ links and queue those clips.">Shorts linked from this page</button>
-      </div>
-      <div class="detected-actions-row">
-        <button id="scrapePageButton" type="button" class="mini-button kind-scan"
-                title="Scan this page and its related links for downloadable media files.">Media on this and linked pages</button>
-        <button id="fetchArticleButton" type="button" class="mini-button kind-text"
-                title="Save the page's full text as a .txt file.">Save page text</button>
-      </div>
-    </details>
   </section>
 
   <section class="popup-section">
-    <h2>Downloads</h2>
+    <div class="section-head">
+      <h2>Downloads</h2>
+      <button type="button" id="clearFinishedButton" class="text-action" disabled
+              title="Clears every finished and failed notice from this list. Saved files are kept.">Clear finished</button>
+    </div>
     <div class="filter-row" id="downloadFilters">
 <button class="filter-chip active" data-filter="all" type="button" aria-pressed="true">All</button>
 <button class="filter-chip" data-filter="active" type="button" aria-pressed="false">Downloading now</button>
@@ -143,11 +108,9 @@
 
       <div class="quick-actions">
         <!-- One pause/resume button: it says what the NEXT click does, so nobody
-             wonders which of a Pause/Resume pair applies. Likewise one clear button
-             that tidies finished AND failed downloads at once. -->
+             wonders which of a Pause/Resume pair applies. Clear finished sits in
+             the Downloads header, beside the rows it clears. -->
         <button id="pauseResumeButton" type="button" class="action-button" disabled>⏸ Pause downloads</button>
-        <button id="clearFinishedButton" type="button" class="action-button" disabled
-                title="Clears every finished notification and history row. Saved files are kept.">Clear all finished</button>
         <button id="testHostButton" type="button" class="action-button">🛠 Test local tools</button>
       </div>
     </div>

@@ -2,7 +2,7 @@
 
 A powerful browser extension for downloading media content with intelligent stream detection, ad blocking, and advanced download management.
 
-**Build status (verified 2026-11-12):** every npm workflow passes at version `2.1.21` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run test` (Jest, 8 suites / 145 assertions that load the real `background.js` and page scripts through `node:vm` — no mock copies), `npm run build` chaining both, and `npm run build:firefox` regenerating `dist/firefox/` plus the installable `.xpi`/`.zip`. There is no CI setup (`.github/` is empty; "workflows" here means these npm scripts). Caveats: `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on; plain `jest --watch` is fine on a locally mounted clone (which also needs at least one git commit for its file scan). The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment.
+**Build status (verified 2026-11-14):** every npm workflow passes at version `2.2.2` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`lint` + `test`; Jest, 16 suites / 368 assertions that load the real `background.js` and page scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on; plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment.
 
 ## Features
 
@@ -74,8 +74,7 @@ This produces two equivalent installable archives, plus the unpacked directory:
 
 ```
 dist/firefox/                            unpacked (for developers)
-dist/ablierated-media-downloader-tor.zip installable
-dist/ablierated-media-downloader-tor.xpi installable (same bytes, .xpi extension)
+dist/ablierated-media-downloader-tor.zip installable (the only package)
 ```
 
 Install in Tor Browser via `about:addons` -> gear menu -> **Install Add-on From File**,
@@ -188,10 +187,14 @@ is dropped and those handlers return "Cloud uploads are disabled in the Tor buil
 - Communicates with background script
 
 #### Popup Interface (`popup.html`/`popup.js`/`popup.css`)
-- User interface for download management
-- Real-time progress and status updates
-- Quick action buttons
-- Settings management
+- One primary Download button; the engine picks the method (chunked fetch,
+  manifest, native yt-dlp) from the URL
+- Scope switch (Item / This page / All pages) and type chips narrow the pick
+- Detection line shows what was found before you click; an optional linked-page
+  crawl widens a bulk pass
+- Download management with live progress, Open / Delete, and Retry on failures
+- Clear finished sits beside the rows it clears
+- Settings and local-tool checks fold away under Settings &amp; tools
 
 #### Options Page (`options.html`/`options.js`/`options.css`)
 - Comprehensive configuration
@@ -210,6 +213,22 @@ is dropped and those handlers return "Cloud uploads are disabled in the Tor buil
 - `chunks`: indexed by `byDownloadId` on the `downloadId` field
 
 ## JavaScript Architecture
+
+### Source layout
+
+```
+background.js        service worker; the inlined modules sit in sentinel blocks
+cenc.js              CENC/CTR decryption, inlined at build time
+lib/media-naming.js  what a URL, filename and container are; inlined at build time
+content.js           in-page detection
+popup/options        UI
+native-host/         yt-dlp, ffmpeg, Python helpers (Node, runs outside the browser)
+```
+
+`background.js` is the only file either browser loads as the worker, so shared
+code is inlined into it rather than imported: Chrome treats it as a module and
+Gecko as a classic script. Modules are edited in place and compiled in by
+`npm run inline-cenc`; `background.js` outside the sentinels is hand-written.
 
 ### Classes
 
@@ -279,6 +298,7 @@ background.js treats the presence of the `browser` namespace as the Gecko engine
 {
   "autoDownloadEnabled": true,
   "autoMergeChunks": true,
+  "sendReferer": true,
   "adBlockingEnabled": false,
   "trackersEnabled": false,
   "memoryOptimization": true,
@@ -303,16 +323,20 @@ background.js treats the presence of the `browser` namespace as the Gecko engine
 ### Permissions
 
 - `downloads`: Saves files via chrome.downloads
-- `activeTab`: Temporary access to the active tab for the toolbar action
+- `downloads.ui`: Fills in `DownloadItem.absolutePath`; the native host needs the absolute path for remux, mux and GIF conversion, and without it the extension hands ffmpeg a name relative to the Downloads folder
 - `storage`: Local storage for settings (chrome.storage.local)
+- `unlimitedStorage`: The download database and the content-hash index are not bounded by the 10 MB `storage.local` quota, which the index previously outgrew
 - `cookies`: Reads page cookies to build auth headers for media fetches
 - `alarms`: Schedules the periodic storage/quota check
 - `webRequest`: Sniffs media responses for the detection pipeline
+- `scripting`: Re-injects `content.js` into a tab that was open before the extension reloaded
 - `nativeMessaging`: Talks to the local yt-dlp/ffmpeg host
 - `declarativeNetRequest`: Ad/tracker blocking rules
-- `declarativeNetRequestWithHostAccess`: Lets DNR act on hosts the extension can access
 - `identity`: Google Drive / OneDrive cloud saves (dropped in the Gecko build)
 - `<all_urls>`: Cross-site media detection
+
+`downloads.ui` is Chrome-only and is dropped from the Gecko manifest; Firefox
+answers `absolutePath` on the strength of `downloads` alone.
 
 ## Performance Considerations
 
@@ -469,6 +493,245 @@ For issues, questions, or feature requests:
 
 ## Changelog
 
+### Version 2.2.2
+- **Three record actions called a method the engine never had.** `retryDownload`,
+  `removeDownload` and `clearFinishedDownloads` called `downloadEngine.deleteDownload`,
+  which exists only on `DownloadStorage` — a synchronous `TypeError` that no `.catch`
+  on the call site could catch. **Clear finished** answered `{success: true, count: 0}`
+  and deleted nothing; **Retry** queued its retry and then reported failure;
+  **Remove** never reached its dedup forget. The tests hid it by stubbing the missing
+  method onto the engine themselves, so the three now stub `storage.deleteDownload`
+  and the engine delegates.
+- **fMP4 HLS with a separate audio rendition destroyed its own video.** The mux output
+  name came from `videoPath.replace(/\.(ts|m2ts)$/i, '.mp4')`, and a CMAF stream's
+  staged video is already `.mp4` — so ffmpeg was told to write into the file it was
+  reading (`-y` truncates first) and the host's failure cleanup unlinked it. The
+  merged file could be garbage *or* gone. The output now moves to
+  `<name>.muxed.mp4` when it would collide, and the host refuses a mux whose output
+  names one of its inputs.
+- **A resumed Widevine DASH download saved ciphertext.** The resume pass skips every
+  staged index, including segment 0, and segment 0 is where the init box is parsed —
+  so no track was known to be encrypted and each later segment was staged as it
+  arrived. The licence had already been paid for. The staged init segment is now read
+  back (`DownloadStorage.getChunk`) before the loop.
+- **Pausing a download that had not started did nothing.** Only the stored record was
+  flipped; the queued task kept its status, so `processQueue` started it a moment
+  later and wrote `downloading` over the pause. The queued copy is flipped too, a
+  paused task is put back rather than discarded, and the queue pass is bounded so an
+  all-paused queue cannot spin.
+- **Absolute paths needed a permission.** Chrome only fills
+  `DownloadItem.absolutePath` when `downloads.ui` is granted; with `downloads` alone
+  the native host was handed `clip.ts` relative to the Downloads folder, so remux,
+  mux and GIF conversion failed with an input ffmpeg could not find. The tests always
+  stubbed `absolutePath`, which is why they never noticed.
+- **Pause/Resume acted on finished rows.** Both bulk actions walked
+  `getActiveDownloads`, which deliberately carries the recent finished rows, so
+  pausing flipped completed records to `paused` and the next Resume re-queued a file
+  already on disk. The click also used a different predicate from its own label, so a
+  mixed list showed "Pause" and resumed.
+- **The native host wrote into a dead pipe forever.** Once the browser's end is gone
+  every progress write raises EPIPE; the host logged it and kept going, which is how
+  `host-stderr.log` reached 5426 lines of which 5414 were EPIPE. The pipe is now
+  treated as terminal (writes suppressed, the child still finishes the file) and the
+  log is trimmed to its tail when the host starts.
+- **A licence with no content key is a failure.** `widevine.py` exits 0 for a licence
+  carrying only key-control keys; the host said `success: true` with an empty key set
+  and the engine reported "no content keys were obtained (null)". It now names the
+  key types it got.
+- Queue dedup, resume bookkeeping and small hardening: re-queueing an id replaces its
+  queued copy; a cancelled-while-paused download no longer leaves its staged chunks in
+  IndexedDB; `totalSize` on a resumed DASH/segments pass counts what was already
+  staged instead of starting from zero; `segmentNumber` tolerates a `/` in the query
+  string (a signed `?Signature=a/b` made every segment sort equal, and the merge fell
+  back to a compare that puts `seg-10` before `seg-2`); `removeDownload` forgets the
+  record's whole key set, not just `record.url`; a dead native port is reported as
+  "yt-dlp could not be started" with the row and its dedup keys wound back instead of
+  leaving a `downloading` row with no process; `sanitizeFilename` drops a trailing dot
+  or space, escapes a Windows device name (`CON`, `NUL`, `LPT1`), and no longer cuts
+  an emoji in half; the linked-page crawl labels each page with its own site; and the
+  `content.js` repair now injects into every frame, matching `all_frames: true`, so a
+  player inside an iframe is no longer left with a dead context — it falls back to the
+  top frame if a single frame refuses the injection.
+- **A shared directory name no longer becomes the filename.** Twinkaboo serves its
+  category icons from `.../cthumbnails/<name>.png`; `deriveVideoId` accepted the
+  directory as the asset id, so a whole batch landed as
+  `Title [cthumbnails].png` and the browser resolved the clash with `(1)`..`(n)`.
+  Where the id equals the file's own parent directory, the name now carries the
+  file stem plus the URL hash (`[blue-b9b9756]`); a one- or two-character stem
+  still falls back to the hash alone. Numeric and page ids are unchanged.
+- `buildDownloadFilename` reads the URL's last two path parts once, through
+  `pathParts`, instead of leaving naming with no idea which segment was a folder.
+- **The linked-page crawl no longer depends on the native host.** With the host
+  disconnected it returned nothing for every page and the popup blamed the page
+  ("No videos found here") while 29 detections sat in the list. Each crawled page
+  is now scraped in-extension first (cookies included); the native pass still runs
+  when the host is up and stops for the rest of the crawl after a host-level
+  failure. Pages that yielded nothing are no longer returned as empty records.
+- Tapping a result that produces nothing now says why: which other media was on
+  the page, that an embedded player needs the local tools, or that yt-dlp could
+  not be started. A Video pick with the host down used to be a silent no-op.
+- **The Widevine licence URL is discovered, not just configured.** Precedence is
+  the stream's own `<widevine:Laurl>` from the manifest, then the licence POST the
+  player itself made in the last ten minutes (captured from `webRequest`, keyed by
+  the page origin), then the Options setting. Most endpoints are token-gated and
+  a token expires, which is why the capture has a TTL and the setting still wins
+  after it.
+- Licence POSTs now carry the page's `Origin`/`Referer` and the site cookies.
+  They run from the native host, which has no browser session, so a token-gated
+  endpoint was answering 401/403 to an otherwise valid challenge.
+- `--header` in `widevine.py` splits on `": "`, not `"="`.
+- **The wake is patient, and clicks even when a preview plays.** Script-rendered
+  players mount after load and often show only a card preview until the real
+  player is clicked, so a single look found nothing useful and an 8-second
+  preview got queued. It now retries for ~3s for an element or a play control and
+  clicks whichever control it finds, not only when no element exists.
+- **Card detection waits for the right thing.** It returned on the first
+  non-empty sniff, which is the card's preview inside the first second — so the
+  manifest arriving a moment later was never seen and the preview was queued.
+  Detection now holds out for a manifest or a non-preview video and keeps what it
+  saw as the fallback when the window expires.
+- **Media inside escaped framework props is read.** `sources="[{&quot;src&quot;:&quot;…mp4&quot;}]"`
+  is how a Vue/Nuxt grid carries its cards; the entity-escaped text made every
+  URL regex miss. The HTML is unescaped first and a JSON `"src":"…"` form is
+  matched alongside the attribute forms.
+- **A listing page always crawls its cards** (bulk scope), toggle or not — a
+  category grid has no playable item of its own, so without it the pass returned
+  the single card that happened to be previewing.
+- **The poster/preview rule is per page, not per batch.** Judging all tabs as one
+  set meant a single ordinary video on any tab deleted every other tab's
+  previews — on a site whose clips are all called `preview` that left exactly one
+  video for the whole pass. Each page (or each resolved RedGifs card) now decides
+  for itself. Queued items are copies, so a shared candidate no longer keeps a
+  page stamp from an earlier run.
+- **The same video arriving once per tab collapses to one record.** `expires` on
+  its own was treated as a signature, which exempted `?md5=…&expires=…` URLs from
+  normalisation — so every tab minted a different canonical key and one video
+  landed as N files. Only a real signature (`Policy`/`Signature`/`Key-Pair-Id`,
+  `X-Amz-*`, `X-Goog-Signature`) now exempts a URL; `md5`, `st`, `hdnts`,
+  `keypairid` are added to the volatile set.
+- **A bulk pass starts the players.** A player that never ran has fetched
+  nothing, so there is nothing to sniff — the reason a mass download used to
+  bring back fragments (or nothing). `wakeForSniff` mutes and plays up to three
+  elements per tab, or clicks a play control when there is no element, and the
+  all-pages pass does that for every http(s) tab (capped at 20) before reading
+  the list, with a 2.5 s settle. Muted playback needs no user gesture, and the
+  content script does the work — the popup fans out, bubbles aside.
+- **A listing page no longer gets a yt-dlp job.** Category, search and short
+  `/videos/<token>` paths (faphouse's `/videos/vr`) hold no video of their own, so
+  the generic extractor answered "Unsupported URL" and the row failed. Those
+  paths skip the yt-dlp attempt and go to the page picker.
+- **Retry inherits a page when its record has none** (the active tab), so a row
+  queued before page stamping stops 403-ing on repeat.
+- `isVideoPageUrl` recognises eporner's `/login/<base64>` link as media, and a
+  related link that decodes to a file is **queued directly instead of going to
+  yt-dlp** — no extractor round trip, so no second helping of 429.
+- **Every queued item carries the page it came from.** Sniffer items have no
+  `pageUrl`, and without one no `Referer` is sent — erome's CDN answers 403 to
+  that and 206 with it (measured: `403` bare, `206` with
+  `Referer: https://www.erome.com/a/<id>`). The tab being acted on is used when
+  the item has none.
+- **cbcs: a second protected run in one sample decrypted with the wrong IV.** The
+  chain was taken from `out` (plaintext) instead of the previous ciphertext
+  block; AES-CBC needs the ciphertext. A test that encrypts two runs with the
+  correct chain now passes; the path had none before.
+- **A Range request answered 200 is now an error**, not a silent N-times merge:
+  a server that ignores ranges would otherwise have every chunk append the whole
+  file.
+- `scrapeMultiplePages` writes its `seenUrls` back and filters each page against
+  it, so a later page no longer re-returns what an earlier one already found
+  (`seenUrls` had never been populated).
+- `extractEmbeddedJsonText` only applies its src-name filter to scripts that
+  *have* a src; inline JSON was being skipped wholesale by it.
+- A `driveScroll` message that has to create a detector now `init()`s it, instead
+  of leaving an observer-less object behind for later mutation batches.
+- `currentTorSocks()` is single-flight (a burst of messages no longer runs the
+  same SOCKS probe N times) and `nativeRequest` starts its timeout only after the
+  message reaches the port, so a slow probe no longer reads as a slow host.
+- `scripts/register-native-host.ps1` is a read-modify-write that keeps existing
+  origins and `allowed_extensions`, and writes BOM-less UTF-8. `-Name '(Default)'`
+  was correct — verified with `GetValueNames()`, which returns one empty name.
+- **Eporner's `/login/<base64>` download links are unpacked** to the file path
+  they wrap, for the engine and for yt-dlp alike — yt-dlp answered them with
+  "Unsupported URL" and the engine had no extension to classify or name them by.
+- Multi-video yt-dlp runs are paced (`--sleep-requests 1 --sleep-interval 1`);
+  a burst of ten pages is what returns 429.
+- **RedGifs downloads the clip, not the poster.** The cards are `-poster.jpg`
+  art and the clip sits behind an id (`data-gif-id`, `/watch/<id>`), so following
+  the DOM produced stills. The popup now collects the ids and resolves each
+  through `api.redgifs.com/v2/gifs/<id>` (`hd` → `sd` → `silent`) before anything
+  else, for the page's own gif and for a whole listing.
+- **Empty responses are a failure, not a file.** A chunk that answers 200 with no
+  body used to merge into a 0-byte download; the engine now throws on it, and a
+  yt-dlp job that exits 0 having written nothing is reported as failed
+  (`nonEmptyFiles`) instead of being handed to the browser.
+- **A tab open across a reload is repaired, not abandoned.** With no content
+  script every `tabs.sendMessage` to that tab fails, which is why a bulk pass
+  stopped scrolling and its DOM half vanished. The popup now asks the background
+  to inject `content.js` (`scripting` permission) and retries once; `content.js`
+  is written to survive a second injection so no observer or listener doubles.
+- **Auto no longer ships a page's own thumbnails and card previews.** Once a
+  non-preview video is on the list, stills are dropped (they are the thumbnails
+  of that clip) and `preview_240p`-style clips go too — the case where a batch
+  arrived as "5-second clips and pictures". A page with no real video still
+  yields its stills, and the Images / Video chips keep their explicit meaning.
+- yt-dlp is told `--extractor-args generic:impersonate`, so Cloudflare's TLS
+  challenge no longer answers 403 to the generic extractor. That needs
+  `curl_cffi` in the host's Python — **and a version yt-dlp accepts**: 0.15.x
+  here, because yt-dlp 2026.07.04 rejects 0.17 with "Only curl_cffi versions
+  0.5.10 and 0.10.x through 0.15.x are supported". Without the package the flag
+  only warns; nothing else breaks.
+- Manifest permissions trimmed to what the code uses: `activeTab` (redundant
+  next to `<all_urls>`) and `declarativeNetRequestWithHostAccess` (the DNR rules
+  only ever `block`, and block rules need no host-permission variant). The
+  Gecko delta list loses the corresponding line. `identity` stays because Drive
+  backup is a real feature — remove it, `oauth2` and the Drive setting together
+  if you never use it.
+- The licence capture is split across two listeners on purpose: `requestBody` is
+  not an allowed `extraInfoSpec` for `onBeforeSendHeaders` (registering it there
+  fails with status 15 and takes the whole worker down). The body parks a
+  candidate on `onBeforeRequest`; the headers confirm it on
+  `onBeforeSendHeaders`, joined by request id.
+  `tests/webrequest-specs.test.js` now pins the allowed `extraInfoSpec` values
+  per event, because this class of mistake kills the service worker rather than
+  one feature.
+  `scripts/worker-load-probe.js` loads the worker top level against a chrome stub
+  that enforces the same rules, so the throw is reproduced without a browser.
+- The popup says "Extension worker not responding - reload on chrome://extensions"
+  when its first message is rejected, because a dead worker otherwise makes every
+  button look broken with no explanation.
+- Licence POSTs carry a browser `User-Agent` and `Accept-Language` by default
+  (some endpoints sniff both and refuse `Python-urllib`), and a 404 on a bare
+  licence URL retries once with the `/widevine` suffix these servers normally
+  end in — the VideoHelp thread is exactly two people supplying each other that
+  suffix.
+- **A header value is no longer cut at its first `=`.** Every value containing a
+  URL (`Referer: https://…`) used to become a header named `Referer: https`.
+- **Native-host manifest allows both extension ids.** The same folder is installed
+  twice in the profile (`gofecpm…`, key-derived, and `eomhgl…`, path-derived), and
+  `allowed_origins` named only the first — so a popup running under the other id
+  got "Native host disconnected" for every call. Re-running
+  `scripts\register-native-host.ps1` writes a single origin back, so keep both.
+
+### Version 2.2.1
+- The popup is one primary **Download** button with a three-way scope switch
+  (**Item / This page / All pages**) and type chips, replacing the button-per-type
+  grid whose top row never did anything useful. The button picks the method; the
+  scope and type narrow it.
+- The six secondary tools folded in: detected-media-in-this-tab and
+  detected-media-in-every-tab are the scope now, and **Include media from linked
+  pages** runs the one-level crawl (plus the yt-dlp related-link pass for video) as
+  part of the bulk download instead of a separate button. **Save page text** stays.
+  The toggle is remembered.
+- **Clear finished moved next to the rows it clears** (Downloads header). A
+  record that fails to delete no longer aborts the sweep: both the extension
+  records and the browser Download-history erase are guarded per entry, the toast
+  reports how many were cleared, and the list re-reads either way.
+- Failed and cancelled rows carry **Retry**, which re-queues the stored URL past
+  the dedup index (`force`) and drops the dead row.
+- The detection line under the button states what was found, so the count is
+  visible before a click. Section headings are uppercase, the header is a real
+  brand row, and `no-downloads`/empty-state copy follows the dark and light themes.
+
 ### Version 2.2.0
 - **Widevine L3 decryption.** A DASH stream that declares Widevine is no longer
   reported as unplayable: with an L3 device blob and a licence URL configured,
@@ -485,11 +748,35 @@ For issues, questions, or feature requests:
 - **`Referer`/`Origin` are now sent on every media fetch.** They were absent
   entirely, which is the usual cause of a media URL that works in the player
   returning 403 or an HTML page to a background request. Set from the page URL
-  on chunk, segment, key and magic-byte probes.
-- `cenc.js` is inlined into `background.js` by `npm run inline-cenc`, because
-  Chrome loads that file as a module and Gecko as a classic script — an `import`
-  cannot satisfy both.
-- New Options fields: **Widevine Device Blob** and **Widevine Licence URL**.
+  on chunk, segment, key and magic-byte probes. The **Send Referer / Origin**
+  setting turns both off for Tor users, at the cost of those 403s.
+- **The content-hash index moved out of `chrome.storage.local`** into the
+  download database, keyed per hash and evicting the oldest rows past 20 000.
+  It was one storage key rewritten in full per save, with no pruning: 6 061
+  entries on a working profile against a 10 MB quota, and a failed write there
+  lost the entry — which is what lets the same bytes download again. The old key
+  is imported once at startup and then removed.
+- `unlimitedStorage` is now requested, because `storage.local` still holds the
+  settings and the recent-download index.
+- **The native host validates what it is handed.** Only `http(s)` URLs are
+  accepted (a bare argument starting with `-` was read by yt-dlp as an option),
+  `outputDir` must be absolute, and a naming template that resolves outside the
+  output directory falls back to the default instead of writing elsewhere.
+- **`dist/` is tracked and stamped.** `dist/BUILD_INFO.json` carries a digest of
+  every build input and a test fails when the two disagree, so a stale package
+  cannot be committed. `npm run build` now inlines CENC, builds the Gecko
+  package, then runs `check` against the result; `npm run check` is lint + test
+  alone. `.github/workflows/ci.yml` runs the same sequence.
+- `cenc.js` and `lib/media-naming.js` are inlined into `background.js` by
+  `npm run inline-cenc`, because Chrome loads that file as a module and Gecko as
+  a classic script — an `import` cannot satisfy both. Edit the module, run the
+  build; the inliner refuses to run if a module's guard symbol has disappeared.
+- Naming, container typing and page-URL classification moved out of
+  `background.js` into `lib/media-naming.js` (28 assertions load it with a plain
+  `require`, no VM sandbox). `background.js` is still the service worker and
+  still large — popup, HLS/DASH parsing and the sniffing pipeline remain in it.
+- New Options fields: **Widevine Device Blob**, **Widevine Licence URL** and
+  **Send Referer / Origin**.
 
 ### Version 2.1.21
 - Gallery items no longer collapse onto one filename. A page that hands every asset

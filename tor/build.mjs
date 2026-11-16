@@ -5,6 +5,7 @@
 
 import { readFile, writeFile, mkdir, cp, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packXpi } from './xpi.mjs';
@@ -31,7 +32,7 @@ const GECKO_DELTAS = [
   'background.service_worker -> background.scripts (Gecko uses an event page)',
   'kept permission: nativeMessaging (yt-dlp host, routed through Tor SOCKS)',
   'dropped permission: identity (cloud uploads are refused in this build)',
-  'dropped permission: declarativeNetRequestWithHostAccess (Chrome-only)',
+  'dropped permission: downloads.ui (Chrome-only; Gecko answers absolutePath without it)',
   'dropped fields: key and oauth2 (Chrome Web Store identity and OAuth)',
   'added declarative_net_request rulesets (Gecko has no dynamic DNR rules)'
 ];
@@ -46,7 +47,7 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   }
 
   m.permissions = (m.permissions || []).filter((p) =>
-    !['identity', 'declarativeNetRequestWithHostAccess'].includes(p)
+    !['identity', 'declarativeNetRequestWithHostAccess', 'downloads.ui'].includes(p)
   );
 
   delete m.key;
@@ -71,6 +72,52 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
 
   m.version = addonVersion;
   return m;
+}
+
+// Digest of every source file the build consumes. Written into the build so a
+// dist that no longer matches the tree is detectable instead of silent.
+const DIGEST_INPUTS = [
+  'manifest.json',
+  'package.json',
+  ...COPY,
+  'lib/media-naming.js',
+  'cenc.js',
+  'rules/ads.json',
+  'rules/tracking.json',
+  ...COPY_DIRS.flatMap((dir) => ['icon16.png', 'icon48.png', 'icon128.png'].map((name) => `${dir}/${name}`))
+];
+
+export async function sourceDigest(rootDir) {
+  const hash = createHash('sha256');
+  for (const rel of [...new Set(DIGEST_INPUTS)].sort()) {
+    hash.update(rel);
+    hash.update('\0');
+    hash.update(await readFile(path.join(rootDir, rel)));
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+// Windows makes a file that another process still holds (an antivirus scan, an
+// Explorer preview, a browser installing it) *delete-pending*: it cannot be
+// unlinked, opened or overwritten until that handle closes, so the failure is
+// EPERM rather than a busy retry. Give the holder a moment, then report what is
+// actually blocking the build instead of a bare EPERM.
+async function removeIfLocked(target, attempts = 6) {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      await rm(target, { force: true });
+      return;
+    } catch (error) {
+      const locked = ['EPERM', 'EBUSY', 'EACCES'].includes(error.code);
+      if (!locked || attempt === attempts) {
+        throw new Error(locked
+          ? `${error.code}: ${path.relative(root, target)} is held open by another process - close whatever has dist/ open and rebuild`
+          : error.message);
+      }
+      await new Promise(resolve => setTimeout(resolve, 250 * attempt));
+    }
+  }
 }
 
 async function main() {
@@ -118,28 +165,42 @@ async function main() {
     JSON.stringify({ torBuild: true, version: addonVersion, deltas: GECKO_DELTAS }, null, 2) + '\n'
   );
 
-  // about:addons accepts either extension; the .zip matches the packaging form already
-  // used for this project's other Tor add-ons. Remove first: overwriting a file that a
-  // browser or scanner still holds open fails on Windows.
-  const xpiPath = path.join(root, 'dist', 'ablierated-media-downloader-tor.xpi');
+  // One installable, a .zip: about:addons installs it directly, and the extension is
+  // never signed, so a second .xpi copy of identical bytes was only ever redundancy.
+  // Remove first: overwriting a file a browser or scanner still holds open fails on Windows.
   const zipPath = path.join(root, 'dist', 'ablierated-media-downloader-tor.zip');
-  for (const p of [xpiPath, zipPath]) {
-    await rm(p, { force: true });
-  }
+  await removeIfLocked(zipPath);
 
-  const { entryCount } = packXpi(outDir, xpiPath);
-  packXpi(outDir, zipPath);
+  const { entryCount } = packXpi(outDir, zipPath);
+
+  // Recorded after packing so the stamp cannot describe a tree that was never
+  // written. dist/ carries this file; tests/build-consistency.test.js re-derives
+  // the digest from source and fails when they disagree.
+  await writeFile(
+    path.join(root, 'dist', 'BUILD_INFO.json'),
+    JSON.stringify({
+      version: addonVersion,
+      builtAt: new Date().toISOString(),
+      sourceDigest: await sourceDigest(root)
+    }, null, 2) + '\n'
+  );
 
   console.log(`Built Gecko/Tor target -> ${path.relative(root, outDir)}`);
-  console.log(`Packaged installable XPI -> ${path.relative(root, xpiPath)} (${entryCount} entries)`);
-  console.log(`Packaged installable ZIP -> ${path.relative(root, zipPath)}`);
+  console.log(`Packaged installable ZIP -> ${path.relative(root, zipPath)} (${entryCount} entries)`);
   console.log(`  version: ${addonVersion}`);
   for (const d of GECKO_DELTAS) {
     console.log(`  - ${d}`);
   }
 }
 
-main().catch((error) => {
-  console.error('build failed:', error.message);
-  process.exit(1);
-});
+// Run only as a script: the consistency test imports sourceDigest() and must not
+// trigger a rebuild on import.
+const invokedDirectly = process.argv[1]
+  && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (invokedDirectly) {
+  main().catch((error) => {
+    console.error('build failed:', error.message);
+    process.exit(1);
+  });
+}

@@ -22,6 +22,12 @@
       "rules": {
         "no-unused-vars": "off"
       }
+    },
+    {
+      "files": ["background.js"],
+      "rules": {
+        "max-lines": ["error", { "max": 6500, "skipBlankLines": true, "skipComments": true }]
+      }
     }
   ]
 }

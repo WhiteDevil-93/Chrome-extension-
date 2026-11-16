@@ -13,11 +13,40 @@ const DEFAULT_TEMPLATE = '%(title)s.%(ext)s';
 // written by this process rather than by a shell redirect.
 const DIAG_LOG = path.join(__dirname, 'host-stderr.log');
 
+const DIAG_LOG_MAX_BYTES = 1024 * 1024;
+const DIAG_LOG_KEEP_BYTES = 256 * 1024;
+
 function logDiag(label, detail) {
   try {
     fs.appendFileSync(DIAG_LOG, `${new Date().toISOString()} [${label}] ${detail}\n`);
   } catch (error) {
     // Diagnostics are best-effort; never let logging take the host down.
+  }
+}
+
+// This log has only ever grown: a host left running against a closed stdout pipe
+// appended one EPIPE line per progress message (5414 of the 5426 lines in the log
+// shipped with this checkout were EPIPE). Trim to the tail when the host starts,
+// which is the only moment a rewrite is cheap.
+function rotateDiagLog() {
+  try {
+    const stats = fs.statSync(DIAG_LOG);
+    if (stats.size <= DIAG_LOG_MAX_BYTES) {
+      return;
+    }
+    const handle = fs.openSync(DIAG_LOG, 'r');
+    const buffer = Buffer.alloc(DIAG_LOG_KEEP_BYTES);
+    let read = 0;
+    try {
+      read = fs.readSync(handle, buffer, 0, DIAG_LOG_KEEP_BYTES, stats.size - DIAG_LOG_KEEP_BYTES);
+    } finally {
+      fs.closeSync(handle);
+    }
+    // Drop the first (possibly half-written, possibly split mid-character) line.
+    const tail = buffer.slice(0, read).toString('utf8').replace(/^[^\n]*\n/, '');
+    fs.writeFileSync(DIAG_LOG, tail);
+  } catch (error) {
+    // Best-effort; a locked or missing log must not stop the host starting.
   }
 }
 
@@ -32,8 +61,23 @@ process.on('unhandledRejection', (reason) => {
 // A dead stdout pipe (the browser closed its end mid-write) must not kill the host:
 // EPIPE surfaces as an unhandled stream 'error', which would otherwise exit(1) here
 // and leave any running yt-dlp child orphaned with no one left to cancel it.
+//
+// The pipe is terminal — a native-messaging stdout that has EPIPE'd never takes a
+// message again — so after the first failure the host stops writing instead of
+// writing forever into a broken pipe. That keeps the child running to completion
+// (the file still lands, and the extension picks the record up on recovery) while
+// stopping the per-progress-line log growth.
+let stdoutDead = false;
 process.stdout.on('error', (error) => {
-  logDiag('stdout', `error: ${(error && error.code) || (error && error.message) || String(error)}`);
+  const detail = (error && error.code) || (error && error.message) || String(error);
+  if (!stdoutDead) {
+    logDiag('stdout', `pipe closed by the browser: ${detail}`);
+    stdoutDead = true;
+    // Writes that were accepted before the failure may never report back, and a
+    // non-zero pendingWrites holds maybeExit() forever once stdin closes.
+    pendingWrites = 0;
+    maybeExit();
+  }
 });
 process.on('exit', (code) => {
   if (code !== 0) {
@@ -186,8 +230,21 @@ function maybeExit() {
 // host down. The write callback still runs with an error, so pendingWrites is
 // released exactly once per accepted write, and a synchronously rejected write
 // (already-closed pipe) is caught here.
+//
+// Chrome's native-messaging limit is 4 MiB per message (1 MiB inbound). A probe or
+// a yt-dlp file list that grows past it is dropped by the browser with no error on
+// our side, so it is rejected here instead and reported like any other failure.
+const MAX_OUTBOUND_BYTES = 4 * 1024 * 1024;
+
 function sendMessage(message) {
+  if (stdoutDead) {
+    return false;
+  }
   const json = Buffer.from(JSON.stringify(message), 'utf8');
+  if (json.length > MAX_OUTBOUND_BYTES) {
+    logDiag('sendMessage', `refused ${json.length} bytes over the 4 MiB pipe limit`);
+    return false;
+  }
   const header = Buffer.alloc(4);
   header.writeUInt32LE(json.length, 0);
   const payload = Buffer.concat([header, json]);
@@ -197,10 +254,29 @@ function sendMessage(message) {
       pendingWrites--;
       maybeExit();
     });
+    return true;
   } catch (error) {
     pendingWrites--;
     logDiag('sendMessage', `stdout write failed: ${(error && error.code) || (error && error.message) || String(error)}`);
+    return false;
   }
+}
+
+// Tags and cover art are written into the file itself, not beside it, so they cost
+// nothing on disk and survive a rename. Off means a byte-for-byte copy of what the
+// site served. Both need ffmpeg; a cover cannot live in webm, so that format only
+// gets metadata.
+function metadataArgs({ hasFfmpeg, format, wanted }) {
+  if (!hasFfmpeg || wanted === false) {
+    return [];
+  }
+  const args = ['--add-metadata'];
+  if (!/webm|opus|vp9|av01/i.test(String(format || ''))) {
+    // PNG covers embed fine but the Windows shell and several players show nothing;
+    // JPEG is the form a cover is meant to be.
+    args.push('--embed-thumbnail', '--convert-thumbnails', 'jpg');
+  }
+  return args;
 }
 
 function readMessages(onMessage) {
@@ -431,6 +507,16 @@ async function handleConvertGif(message) {
   });
 }
 
+// Two paths the OS would treat as the same file. Windows paths are case-insensitive
+// and mix separators, which is why a plain string compare is not enough here.
+function sameFile(left, right) {
+  const resolvedLeft = path.resolve(String(left || ''));
+  const resolvedRight = path.resolve(String(right || ''));
+  return process.platform === 'win32'
+    ? resolvedLeft.toLowerCase() === resolvedRight.toLowerCase()
+    : resolvedLeft === resolvedRight;
+}
+
 // Two-input mux: a video input plus a separate-rendition audio input, both streams
 // copied into one MP4. Used for HLS masters whose sound ships as an EXT-X-MEDIA
 // rendition: without this, a master playlist downloaded directly saved silent.
@@ -442,6 +528,18 @@ async function handleMux(message) {
   }
 
   const args = ['-y', '-loglevel', 'error'];
+  // `-y` truncates the output file before ffmpeg has finished reading its inputs,
+  // and the cleanup below unlinks it on failure. An output that names an input
+  // therefore destroys the source instead of producing a muxed file.
+  if (inputs.some(input => sameFile(input, message.output))) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: 'mux output must not be one of its inputs'
+    });
+    return;
+  }
+
   for (const input of inputs) {
     args.push('-i', input);
   }
@@ -483,6 +581,13 @@ function addExtractorRuntimeArgs(args) {
     args.push('--remote-components', 'ejs:github');
   }
   args.push('--retries', '10', '--fragment-retries', '10', '--retry-sleep', '2');
+  // Cloudflare's anti-bot challenge answers a plain request with 403. The generic
+  // extractor gets past it by impersonating a browser TLS fingerprint, which yt-dlp
+  // does through curl_cffi. Harmless where no challenge exists.
+  args.push('--extractor-args', 'generic:impersonate');
+  // Ten pages in a row is a burst; tube sites answer it with 429. One request
+  // per second is enough to stop that without stalling a single download.
+  args.push('--sleep-requests', '1', '--sleep-interval', '1');
 }
 
 // Lists what a page or playlist would download, without downloading anything.
@@ -560,6 +665,41 @@ function rememberDestination(destinations, line) {
   }
 }
 
+// An absolute directory is required: a relative one would land wherever the
+// host process happens to have been started from.
+function resolveOutputDir(requested) {
+  if (requested && path.isAbsolute(requested)) {
+    return path.normalize(requested);
+  }
+  return path.join(process.env.USERPROFILE || '.', 'Downloads');
+}
+
+// The naming template comes from extension settings and is resolved against the
+// output directory, so a ".." in it would write outside the folders the user
+// chose. Anything that escapes falls back to the default template rather than
+// failing the download.
+function resolveTemplate(outputDir, requested) {
+  const fallback = path.join(outputDir, DEFAULT_TEMPLATE);
+  if (!requested || typeof requested !== 'string') {
+    return fallback;
+  }
+  const target = path.resolve(outputDir, requested);
+  const root = path.resolve(outputDir) + path.sep;
+  return target.startsWith(root) ? target : fallback;
+}
+
+// A zero-byte file is still a file to fs.existsSync, so a failed segment used to
+// arrive as a successful download of nothing.
+function nonEmptyFiles(files) {
+  return (files || []).filter((file) => {
+    try {
+      return fs.statSync(file).size > 0;
+    } catch (error) {
+      return false;
+    }
+  });
+}
+
 function scanOutputDir(outputDir, since) {
   try {
     return fs.readdirSync(outputDir)
@@ -585,18 +725,25 @@ async function handleDownload(message) {
     progress({ state: 'failed', success: false, error: 'download requires url' });
     return;
   }
+  // The URL is pushed as a bare argument, so one that starts with "-" is read by
+  // yt-dlp as an option. Only http(s) is a download anyway.
+  if (!/^https?:\/\//i.test(message.url)) {
+    progress({ state: 'failed', success: false, error: `not an http(s) url: ${message.url}` });
+    return;
+  }
   if (jobs.has(jobId)) {
     progress({ state: 'failed', success: false, error: `job ${jobId} is already running` });
     return;
   }
 
-  const outputDir = message.outputDir || path.join(process.env.USERPROFILE || '.', 'Downloads');
+  const outputDir = resolveOutputDir(message.outputDir);
   try {
     fs.mkdirSync(outputDir, { recursive: true });
   } catch (error) {
     progress({ state: 'failed', success: false, error: `Cannot create ${outputDir}: ${error.message}` });
     return;
   }
+  const template = resolveTemplate(outputDir, message.template);
 
   const socksUrl = await resolveProxy(message);
 
@@ -619,19 +766,16 @@ async function handleDownload(message) {
   // rather than failing every download on a missing post-processor.
   if (FFMPEG_PATH && fs.existsSync(FFMPEG_PATH)) {
     args.push('--ffmpeg-location', FFMPEG_PATH);
-    args.push('--add-metadata');
-    // A cover cannot be embedded in webm, so asking for it there forces an mkv remux and
-    // a warning. Only request it when the chosen format lands in a compatible container.
-    if (!/webm|opus|vp9|av01/i.test(String(message.format || ''))) {
-      // PNG covers embed fine but the Windows shell and several players show nothing;
-      // JPEG is the form a cover is meant to be.
-      args.push('--embed-thumbnail', '--convert-thumbnails', 'jpg');
-    }
   }
+  args.push(...metadataArgs({
+    hasFfmpeg: Boolean(FFMPEG_PATH && fs.existsSync(FFMPEG_PATH)),
+    format: message.format,
+    wanted: message.embedMetadata !== false
+  }));
   if (socksUrl) {
     args.push('--proxy', socksUrl);
   }
-  args.push('-o', path.join(outputDir, message.template || DEFAULT_TEMPLATE));
+  args.push('-o', template);
   if (message.playlist === false) {
     args.push('--no-playlist');
   }
@@ -655,9 +799,15 @@ async function handleDownload(message) {
 
   // One job can carry many pages: yt-dlp accepts a list of URLs and works through
   // them in order, which is what makes "download every related video" one click.
-  const targets = Array.isArray(message.urls) && message.urls.length > 0
+  // The same http(s) guard that protects message.url has to cover the list too:
+  // these come off the page, and a bare argument starting with "-" is an option.
+  const targets = (Array.isArray(message.urls) && message.urls.length > 0
     ? message.urls.filter(Boolean)
-    : [message.url];
+    : [message.url]).filter(url => /^https?:\/\//i.test(String(url)));
+  if (targets.length === 0) {
+    progress({ state: 'failed', success: false, error: 'no http(s) urls to download' });
+    return;
+  }
   args.push(...targets);
 
   const destinations = new Set();
@@ -691,7 +841,20 @@ async function handleDownload(message) {
     });
 
     if (code === 0) {
-      const found = files.length > 0 ? files : scanOutputDir(outputDir, startedAt);
+      // A zero-byte result is a successful exit with nothing in it — usually a
+      // segment that answered a 200 with no body. Report it instead of leaving a
+      // 0-byte file the reader only finds later.
+      const found = nonEmptyFiles(files.length > 0 ? files : scanOutputDir(outputDir, startedAt));
+      if (found.length === 0) {
+        progress({
+          state: 'failed',
+          success: false,
+          code,
+          files: [],
+          error: 'yt-dlp exited 0 but wrote no bytes (empty file)'
+        });
+        return;
+      }
       progress({ state: 'done', success: true, code, files: found, title: lastTitle });
     } else {
       progress({
@@ -890,15 +1053,37 @@ async function handleWidevine(message) {
     });
     return;
   }
+  const keys = Array.isArray(parsed.keys) ? parsed.keys : [];
+  const contentKeys = Array.isArray(parsed.content_keys) ? parsed.content_keys : [];
+  // A licence that answered 200 with only key-control keys (a revoked or
+  // unentitled device answers this way) is not a key the extension can decrypt
+  // with. Reporting it as success left the engine saying "no content keys were
+  // obtained (null)" with no idea why.
+  if (contentKeys.length === 0) {
+    const keyTypes = [...new Set(keys.map(key => key && key.type).filter(Boolean))].join('/') || 'none';
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      keys,
+      contentKeys,
+      error: `licence carried no CONTENT key (key types: ${keyTypes})`
+    });
+    return;
+  }
   sendMessage({
     requestId: message.requestId,
     success: true,
-    keys: parsed.keys || [],
-    contentKeys: parsed.content_keys || []
+    keys,
+    contentKeys
   });
 }
 
-readMessages((message) => {
+function main() {
+  rotateDiagLog();
+  readMessages(handleMessage);
+}
+
+function handleMessage(message) {
   switch (message.action) {
     case 'ping':
       return handlePing(message);
@@ -926,4 +1111,27 @@ readMessages((message) => {
       });
       return undefined;
   }
-});
+}
+
+// Only wire stdin when this file *is* the host. The tests require it for the
+// pure helpers and would otherwise leave a second reader attached to stdin.
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  DEFAULT_TEMPLATE,
+  MEDIA_EXTENSIONS,
+  resolveOutputDir,
+  resolveTemplate,
+  resolveTool,
+  torSocksUrl,
+  availableOutputPath,
+  addExtractorRuntimeArgs,
+  rememberDestination,
+  metadataArgs,
+  scanOutputDir,
+  nonEmptyFiles,
+  runProcess,
+  handleDownload
+};

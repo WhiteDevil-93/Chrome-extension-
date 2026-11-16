@@ -1,0 +1,1827 @@
+'use strict';
+
+let downloadList;
+// Set from the host-status probe: a site whose videos live in iframes (an
+// embedded YouTube/BoyFriendTV player) has no file in its HTML at all, so a
+// failed crawl means something specific when the local tools are missing.
+let nativeHostDown = false;
+let detectedMediaList;
+let statusIndicator;
+let statusText;
+
+// The Gecko/Tor build ships tor-build.json with torBuild: true. Its native yt-dlp/ffmpeg
+// path is removed because those run as OS processes and would leave the Tor circuit, so
+// the controls that drive it are reported as unavailable rather than failing obscurely.
+let torBuild = false;
+fetch(chrome.runtime.getURL('tor-build.json'))
+  .then((response) => response.ok ? response.json() : null)
+  .then((marker) => { torBuild = Boolean(marker && marker.torBuild === true); })
+  .catch(() => {});
+
+document.addEventListener('DOMContentLoaded', async () => {
+  downloadList = document.getElementById('downloadList');
+  detectedMediaList = document.getElementById('detectedMediaList');
+  statusIndicator = document.querySelector('.status-indicator');
+  statusText = document.querySelector('.status-text');
+
+  // Theme is a token swap chosen on the options page; apply it before first paint.
+  try {
+    const { theme } = await chrome.storage.local.get('theme');
+    if (theme) {
+      document.documentElement.dataset.theme = theme;
+    }
+  } catch (error) {
+    // Default (dark) tokens already apply without this.
+  }
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.theme) {
+      document.documentElement.dataset.theme = changes.theme.newValue || 'dark';
+    }
+  });
+
+  const versionBadge = document.getElementById('versionBadge');
+  if (versionBadge) {
+    versionBadge.textContent = `v${chrome.runtime.getManifest().version}`;
+  }
+
+  const adBlockingToggle = document.getElementById('adBlockingToggle');
+  const trackersToggle = document.getElementById('trackersToggle');
+  const autoDownloadToggle = document.getElementById('autoDownloadToggle');
+  const refreshButton = document.getElementById('refreshButton');
+  const optionsButton = document.getElementById('optionsButton');
+  const pauseResumeButton = document.getElementById('pauseResumeButton');
+  const clearFinishedButton = document.getElementById('clearFinishedButton');
+  const toolsToggle = document.getElementById('toolsToggle');
+  const toolsBody = document.getElementById('toolsBody');
+
+  if (toolsToggle && toolsBody && toolsToggle.dataset.wired !== 'true') {
+    // Guarded: wiring twice stacks two listeners, and a click then toggles twice and looks broken.
+    toolsToggle.dataset.wired = 'true';
+    toolsToggle.addEventListener('click', () => {
+      const nextOpen = toolsToggle.getAttribute('aria-expanded') !== 'true';
+      toolsToggle.setAttribute('aria-expanded', String(nextOpen));
+      // `hidden` is what guarantees the controls are gone, not just styled away.
+      toolsBody.hidden = !nextOpen;
+    });
+  }
+
+  await loadSettings();
+  await refreshDownloads();
+  await refreshDetectedMedia();
+
+  if (adBlockingToggle) {
+    adBlockingToggle.addEventListener('change', () => toggleSetting('toggleAdBlocking', 'adBlockingEnabled', adBlockingToggle.checked));
+  }
+  if (trackersToggle) {
+    trackersToggle.addEventListener('change', () => toggleSetting('toggleTrackers', 'trackersEnabled', trackersToggle.checked));
+  }
+  if (autoDownloadToggle) {
+    autoDownloadToggle.addEventListener('change', () => toggleSetting('toggleAutoDownload', 'autoDownloadEnabled', autoDownloadToggle.checked));
+  }
+  const autoScrollFeedToggle = document.getElementById('autoScrollFeedToggle');
+  if (autoScrollFeedToggle) {
+    autoScrollFeedToggle.addEventListener('change', () => toggleSetting('toggleAutoScrollFeeds', 'autoScrollFeeds', autoScrollFeedToggle.checked));
+  }
+  if (refreshButton) {
+    refreshButton.addEventListener('click', async () => {
+      await refreshDownloads();
+      await refreshDetectedMedia();
+    });
+  }
+  if (optionsButton) {
+    optionsButton.addEventListener('click', openOptions);
+  }
+  if (pauseResumeButton) {
+    // One button, labelled with what the NEXT click does. Which word it wears now
+    // follows the actual state (see syncToolAvailability), not the last click.
+    pauseResumeButton.addEventListener('click', async () => {
+      if (pauseButtonOffersResume()) {
+        await resumeAllDownloads();
+      } else {
+        await pauseAllDownloads();
+      }
+    });
+  }
+  if (clearFinishedButton) {
+    clearFinishedButton.addEventListener('click', async () => {
+      clearFinishedButton.disabled = true;
+      try {
+        const history = await chrome.runtime.sendMessage({ action: 'getLibraryDownloads' });
+        const finished = ((history && history.downloads) || []).filter(download =>
+          ['complete', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
+        if (finished === 0) {
+          showStatus('Nothing to clear');
+          return;
+        }
+        const plural = finished === 1 ? 'notice' : 'notices';
+        const result = await chrome.runtime.sendMessage({ action: 'clearFinishedDownloads' });
+        if (!result || result.success === false) {
+          throw new Error((result && result.error) || 'clear failed');
+        }
+        const cleared = result.count || 0;
+        const stranded = finished - cleared;
+        showStatus(stranded > 0
+          ? `Cleared ${cleared} of ${finished} ${plural}; ${stranded} could not be removed`
+          : `Cleared ${cleared} finished ${plural}; saved files kept`);
+      } catch (error) {
+        showStatus(`Could not clear finished notices: ${error.message}`);
+      } finally {
+        // Always re-read: a partial clear must still show what is left, and the
+        // button has to come back to the right enabled state either way.
+        await refreshDownloads();
+      }
+    });
+  }
+
+  // Type x scope matrix. "Single" takes the best one, "this tab" reads the page plus
+  // whatever the sniffer already saw, "all tabs" uses the sniffer across every tab.
+  const KIND_EXTENSIONS = {
+    video: /\.(mp4|webm|mkv|mov|m4v|m3u8|mpd|ts)$/i,
+    image: /\.(jpe?g|png|webp|avif|bmp|svg)$/i,
+    gif: /\.gif$/i,
+    audio: /\.(mp3|m4a|aac|ogg|opus|wav|flac)$/i
+  };
+
+  function classifyMedia(item) {
+    const mime = String((item && item.mimeType) || '').toLowerCase();
+    const stream = String((item && item.streamType) || '').toLowerCase();
+    let path = '';
+    try {
+      path = new URL(item.url).pathname;
+    } catch (error) {
+      path = String((item && item.url) || '');
+    }
+    let pagePath = '';
+    try {
+      pagePath = new URL(item.pageUrl || '').pathname;
+    } catch (error) {
+      pagePath = '';
+    }
+    const webpOnGifPage = /(?:^|\/)gifs?(?:\/|$)/i.test(pagePath) &&
+      (mime === 'image/webp' || /\.webp$/i.test(path));
+    // GIF before image: image/gif is an image MIME but wants its own row. Sites
+    // such as Sex.com serve the animated items on GIF listings as WebP.
+    if (mime === 'image/gif' || KIND_EXTENSIONS.gif.test(path) || webpOnGifPage) return 'gif';
+    if (mime.startsWith('image/') || KIND_EXTENSIONS.image.test(path)) return 'image';
+    if (mime.startsWith('audio/') || KIND_EXTENSIONS.audio.test(path)) return 'audio';
+    if (mime.startsWith('video/') || stream === 'hls' || stream === 'dash' ||
+        KIND_EXTENSIONS.video.test(path)) return 'video';
+    return null;
+  }
+
+  // A tab that was already open when the extension reloaded has no content
+  // script, so DOM work silently does nothing. Inject once and retry before
+  // giving up, rather than asking the reader to reload every tab by hand.
+  async function askTab(tabId, message) {
+    const first = await chrome.tabs.sendMessage(tabId, message).catch(() => null);
+    if (first) {
+      return first;
+    }
+    const injected = await chrome.runtime
+      .sendMessage({ action: 'ensureContentScript', tabId })
+      .catch(() => null);
+    if (!injected || !injected.success) {
+      return null;
+    }
+    return chrome.tabs.sendMessage(tabId, message).catch(() => null);
+  }
+
+  const SETTLE_MS = 2500;
+
+  // A player only requests its manifest once it starts, and muted playback needs
+  // no gesture. Waking every tab turns a mass download from "whatever the
+  // sniffer happened to catch" into the pages actually loading their media. Tabs
+  // off-screen count too: Chrome keeps them alive.
+  async function wakeTabs(tabIds) {
+    await Promise.all(tabIds.map((tabId) => askTab(tabId, { action: 'wakeForSniff' })));
+  }
+
+  async function settle() {
+    await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+  }
+
+  async function collectCandidates(scope, kind, tab) {
+    if (scope === 'tabs') {
+      const open = await chrome.tabs.query({}).catch(() => []);
+      const ids = (open || [])
+        .filter((entry) => entry.id != null && /^https?:/i.test(entry.url || ''))
+        .map((entry) => entry.id);
+      if (ids.length > 0) {
+        await wakeTabs(ids);
+        await settle();
+      }
+      const all = await chrome.runtime.sendMessage({ action: 'getAllDetectedMedia' });
+      const out = [];
+      for (const group of (all && all.tabs) || []) {
+        out.push(...(group.media || []).map(item => ({
+          ...item,
+          pageUrl: item.pageUrl || group.tabUrl || null
+        })));
+      }
+      return out;
+    }
+
+    if (pageCannotBeScanned(tab)) {
+      return null;
+    }
+    const [tabId, title] = await Promise.all([getActiveTabId(), getActiveTabTitle()]);
+    // Same reasoning as the all-tabs pass, but a single pick stays snappy: only
+    // a bulk action pays the settle delay.
+    if (scope !== 'single' && await askTab(tabId, { action: 'wakeForSniff' })) {
+      await settle();
+    }
+    const detected = await chrome.runtime.sendMessage({ action: 'getDetectedMedia', tabId });
+    const out = ((detected && detected.media) || []).map(item => ({
+      ...item,
+      pageUrl: item.pageUrl || tab.url || null
+    }));
+
+    if (kind === 'image' || kind === 'gif') {
+      try {
+        const dom = await askTab(tabId, { action: 'collectImages' });
+        for (const entry of (dom && dom.items) || []) {
+          // The alt text names this image; the page title is only the fallback.
+          out.push({ url: entry.url, pageUrl: tab.url || null, title: entry.alt || title });
+        }
+      } catch (error) {
+        // No content script (chrome:// or a page that blocked it): sniffed list stands.
+      }
+    }
+
+    // A page nobody has scrolled yet has nothing sniffed; read its HTML too.
+    if (tab && tab.url && /^https?:/i.test(tab.url)) {
+      try {
+        const scan = await chrome.runtime.sendMessage({ action: 'fetchArticle', url: tab.url, mode: 'media' });
+        if (scan && scan.success) {
+          const found = [
+            ...(scan.hls_streams || []),
+            ...(scan.video_sources || []),
+            ...(scan.images || [])
+          ];
+          for (const url of found) {
+            // The scan reports paths like "/clip.mp4"; the queue needs an absolute URL
+            // or the fetch throws "Failed to fetch".
+            try {
+              out.push({ url: new URL(url, tab.url).href, pageUrl: tab.url || null, title });
+            } catch (error) {
+              // Not resolvable: skip it rather than queue a broken entry.
+            }
+          }
+        }
+      } catch (error) {
+        // The scan is best effort; the sniffed list above still counts.
+      }
+    }
+    return out;
+  }
+
+  // A listing has no video of its own for yt-dlp to open, so the generic
+  // extractor answers "Unsupported URL" and the row fails. Category and search
+  // paths, plus the short /videos/<token> forms (faphouse's /videos/vr), are
+  // listings; a real slug is long and hyphenated.
+  function looksLikeListing(pageUrl) {
+    let path = '';
+    try {
+      path = new URL(pageUrl).pathname;
+    } catch (error) {
+      return false;
+    }
+    if (/^\/(?:c|best|tag|tags|studios?|pornstars?|channels?)\/[^/]+\/?$/i.test(path) ||
+        /^\/search(?:\/|$)/i.test(path)) {
+      return true;
+    }
+    if (/^\/videos?\/[a-z0-9]{1,6}\/?$/i.test(path)) {
+      return true;
+    }
+    return false;
+  }
+
+  async function startSingleVideo(tab) {
+    if (pageCannotBeScanned(tab)) {
+      showStatus(RESTRICTED_PAGE_MESSAGE, true);
+      return false;
+    }
+    if (!tab.url || !/^https?:/i.test(tab.url)) {
+      throw new Error('cannot download this page with yt-dlp');
+    }
+    const started = await startVideoWithYtDlp(tab);
+    showStatus(`Downloading via yt-dlp -> ${started.outputDir}`);
+    return true;
+  }
+
+  // Auto ranks whole media classes above stills: a page that offers one clip and
+  // forty thumbnails should hand you the clip.
+  const KIND_RANK = { video: 0, audio: 1, gif: 2, image: 3 };
+  // Below this an image is nearly always page furniture rather than content.
+  const AUTO_IMAGE_FLOOR = 25 * 1024;
+  // Trailers and hover previews are what fills a "mostly 5-15 second clips" list.
+  const PREVIEW_HINT = /(preview|trailer|teaser|promo|sample|thumb|poster|sprite|heatmap|[._-]tr\d{2,4}(?![\d]))/i;
+
+  async function runMatrix(button) {
+    const kind = primaryKind;
+    const scope = primaryScope;
+    button.disabled = true;
+    try {
+      const tab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+      if (pageCannotBeScanned(tab)) {
+        showStatus(RESTRICTED_PAGE_MESSAGE, true);
+        return;
+      }
+      const listing = looksLikeListing(tab.url);
+      const crawlListing = scope !== 'single' && listing;
+      if (crawlListing && (kind === 'video' || kind === 'auto')) {
+        const result = await chrome.runtime.sendMessage({
+          action: 'crawlCardsInTabs',
+          url: tab.url,
+          max: 20
+        });
+        if (!result || !result.success) {
+          throw new Error((result && result.error) || 'card crawl failed');
+        }
+        showStatus(result.cancelled
+          ? `Card crawl cancelled after ${result.done} of ${result.total}`
+          : `Queued ${result.queued} item${result.queued === 1 ? '' : 's'} from ${result.total} cards`);
+        await refreshDownloads();
+        return;
+      }
+      if ((kind === 'video' || kind === 'auto') && scope === 'single' && !listing) {
+        // The page's own video beats anything else when one exists; only fall
+        // through to the generic picker when it does not. In auto the throw from
+        // a non-page URL must not stop the fallback.
+        let started = false;
+        try {
+          // Only spend a yt-dlp job on a page that actually has a video; on an
+          // image or audio page it would fail after the fact and hide the real pick.
+          let hasVideo = kind === 'video';
+          if (!hasVideo) {
+            const tabId = await getActiveTabId();
+            const detected = await chrome.runtime.sendMessage({ action: 'getDetectedMedia', tabId });
+            hasVideo = ((detected && detected.media) || []).some((item) => classifyMedia(item) === 'video');
+          }
+          started = hasVideo ? await startSingleVideo(tab) : false;
+        } catch (error) {
+          started = false;
+        }
+        if (started) {
+          await refreshDownloads();
+          return;
+        }
+        if (kind === 'video') {
+          // Nothing was attempted, so silence here reads as a dead button.
+          showStatus(nativeHostDown
+            ? 'Could not start yt-dlp - the local tools are not reachable (Settings & tools)'
+            : 'Could not start yt-dlp for this page');
+          return;
+        }
+      }
+
+      // Bulk only: give the feed a scroll pass so lazy items mount before the
+      // scrape. A single pick stays put, which is what stops it fighting the reader.
+      if (scope !== 'single' && !pageCannotBeScanned(tab)) {
+        const scrolled = await askTab(tab.id, { action: 'driveScroll' });
+        if (!scrolled) {
+          showStatus('Could not reach this page to scroll it - reload the tab once', true);
+        }
+      }
+
+      const title = await getActiveTabTitle();
+      // Auto still wants the page's images scraped; it only ranks them last.
+      const scanned = await collectCandidates(scope, kind === 'auto' ? 'image' : kind, tab);
+      // Null means the page was gated inside; never fall through to "No ... found here".
+      if (!scanned) {
+        return;
+      }
+      let linked = [];
+      // A listing has no playable item of its own, only links to them, so the
+      // crawl is not optional there — otherwise a whole category page yields the
+      // one card that happens to be previewing.
+      const shouldCrawl = crawlListing ||
+        (includeLinkedInput && includeLinkedInput.checked);
+      if (scope !== 'single' && shouldCrawl) {
+        // Listing pages are where "related videos" actually live, and yt-dlp
+        // resolves them better than a raw crawl; run both and let the queue's
+        // dedup drop the overlap. The crawl also covers plain gallery pages.
+        if (kind === 'video' || kind === 'auto') {
+          if (!torBuild) {
+            chrome.runtime.sendMessage({
+              action: 'downloadRelatedWithYtDlp',
+              url: tab.url
+            }).catch(() => null);
+          }
+        }
+        linked = await collectFromLinkedPages(kind, tab);
+      }
+      // RedGifs: the cards are poster art and the clip is behind an id, so a
+      // "gif" download that follows the DOM gets a still. Resolve the ids (the
+      // page's own for a single pick, the cards' for a batch) and put the files
+      // in front of everything else.
+      let gifs = [];
+      if (/(^|\.)redgifs\.com$/i.test(new URL(tab.url).hostname)) {
+        const ownSlug = (String(tab.url).match(/\/watch\/([A-Za-z0-9]+)/) || [])[1];
+        const found = scope === 'single'
+          ? (ownSlug ? [ownSlug] : [])
+          : (((await askTab(tab.id, { action: 'collectGifSlugs' })) || {}).slugs || []);
+        const resolved = await Promise.all(found.slice(0, 40).map(async (slug) => {
+          const answer = await chrome.runtime
+            .sendMessage({ action: 'redGifsResolve', slug })
+            .catch(() => null);
+          if (!answer || !answer.success || !answer.media) {
+            return null;
+          }
+          return {
+            url: answer.media,
+            pageUrl: `https://www.redgifs.com/watch/${slug}`,
+            sourcePageUrl: tab.url,
+            title: answer.title || null,
+            site: 'redgifs'
+          };
+        }));
+        gifs = resolved.filter(Boolean);
+      }
+
+      const unsifted = scanned.concat(linked, gifs);
+      // A poster or a preview clip is furniture *of the page it sits on*, so the
+      // rule is applied per page, not across the batch. Judging all tabs as one
+      // set meant a single ordinary video anywhere deleted every other tab's
+      // previews — on a site whose clips are all named `preview` that left one.
+      const byPage = new Map();
+      for (const item of unsifted) {
+        if (!item || !item.url) {
+          continue;
+        }
+        const key = item.sourcePageUrl || item.pageUrl || '';
+        if (!byPage.has(key)) {
+          byPage.set(key, []);
+        }
+        byPage.get(key).push(item);
+      }
+      const narrowed = [];
+      for (const group of byPage.values()) {
+        const realHere = group.some((item) =>
+          classifyMedia(item) === 'video' && !PREVIEW_HINT.test(item.url));
+        for (const item of group) {
+          const itemKind = classifyMedia(item);
+          // Stills belong to their own page; a clip on another page must not
+          // suppress them. Resolved RedGifs clips share the listing's group key.
+          if (kind === 'auto' && realHere && (itemKind === 'image' || itemKind === 'gif')) {
+            continue;
+          }
+          // The same for the clip itself: a preview next to a real file is a look
+          // at that file, not a download.
+          if (realHere && kind !== 'image' && kind !== 'gif' &&
+            itemKind === 'video' && PREVIEW_HINT.test(item.url)) {
+            continue;
+          }
+          narrowed.push(item);
+        }
+      }
+      const candidates = narrowed
+        .map((item) => ({ item, kind: classifyMedia(item) }))
+        .filter((entry) => entry.item && entry.item.url)
+        .filter((entry) => (kind === 'auto' ? Boolean(entry.kind) : entry.kind === kind))
+        // Icons and theme art are images too; saving them is only ever noise.
+        .filter((entry) => (entry.kind === 'image' || entry.kind === 'gif')
+          ? !isStaticAssetUrl(entry.item.url)
+          : true);
+
+      // The sniffer and the DOM describe the same URL differently: the sniffer knows the
+      // type, the DOM knows the image's alt text. Merge by URL and keep the better title
+      // rather than letting whichever arrived first win.
+      const byUrl = new Map();
+      const unique = [];
+      for (const entry of candidates) {
+        const item = entry.item;
+        const prior = byUrl.get(item.url);
+        if (!prior) {
+          byUrl.set(item.url, item);
+          unique.push(item);
+          continue;
+        }
+        if (item.title && (!prior.title || prior.title === title)) {
+          prior.title = item.title;
+        }
+      }
+
+      if (unique.length === 0) {
+        // "No videos found here" over a page of thumbnails reads as a broken
+        // extension. Say what was there instead, and point at the way out.
+        const others = unsifted.filter((item) => item && item.url && classifyMedia(item) !== kind).length;
+        if (nativeHostDown && (kind === 'video' || kind === 'auto')) {
+          showStatus('No file on these pages - the players are embedded, so they need the local tools (Settings & tools -> Test local tools)');
+        } else if (kind !== 'auto' && others > 0) {
+          showStatus(`No ${kind}s here - ${others} other item${others === 1 ? '' : 's'} detected. Switch the type, or use Auto`);
+        } else {
+          showStatus(kind === 'auto' ? 'No media found here' : `No ${kind}s found here`);
+        }
+        return;
+      }
+
+      // Sites that keep the real title in their own API (RedGifs) get asked for it,
+      // otherwise the filename is just the niche page name.
+      const looksRedGifs = unique.some((item) => /redgifs\.com/i.test(item.url)
+        || /[?&]gif=/i.test(item.pageUrl || ''));
+      if (looksRedGifs && gifs.length === 0) {
+        await Promise.all(unique.slice(0, 12).map(async (item) => {
+          const response = await chrome.runtime.sendMessage({
+            action: 'resolveTitle',
+            url: item.pageUrl || item.url
+          }).catch(() => null);
+          if (response && response.title) {
+            item.title = response.title;
+          }
+        }));
+      }
+
+      const ranked = unique.slice().sort((a, b) => {
+        const rank = (KIND_RANK[classifyMedia(a)] ?? 9) - (KIND_RANK[classifyMedia(b)] ?? 9);
+        if (rank !== 0) {
+          return rank;
+        }
+        // Same class: a real asset outranks a preview of it, then size decides.
+        const preview = Number(PREVIEW_HINT.test(a.url)) - Number(PREVIEW_HINT.test(b.url));
+        return preview !== 0 ? preview : (b.size || 0) - (a.size || 0);
+      });
+
+      let picked;
+      if (scope === 'single') {
+        picked = [ranked[0]];
+      } else if (kind === 'auto') {
+        // Bulk: keep the media worth having. Stills below the floor are dropped
+        // unless they are all there is, so a gallery page does not bury the clip.
+        // An unknown size is kept: linked pages report no size, and guessing them
+        // away would silently thin every crawl.
+        const substantial = ranked.filter((item) =>
+          classifyMedia(item) !== 'image' || !item.size || (item.size || 0) >= AUTO_IMAGE_FLOOR);
+        picked = substantial.length > 0 ? substantial : ranked;
+      } else {
+        picked = unique;
+      }
+
+      let queued = 0;
+      for (const item of picked) {
+        // The queued request needs a page to send as Referer: erome's CDN (and
+        // every other hotlink guard) answers 403 without one, and sniffer items
+        // do not always carry their page. The tab is the page being acted on —
+        // spread rather than mutate, so a reused item keeps its own identity.
+        const toQueue = (item.pageUrl || !tab.url)
+          ? item
+          : { ...item, pageUrl: tab.url };
+        const id = await queueItem(toQueue, title, kind);
+        if (id) {
+          queued += 1;
+        }
+      }
+      showStatus(queued > 0
+        ? (kind === 'auto' ? `Queued ${queued} item${queued === 1 ? '' : 's'}` : `Queued ${queued} ${kind}${queued === 1 ? '' : 's'}`)
+        : 'Nothing new to queue - already have them');
+      await refreshDownloads();
+    } catch (error) {
+      showStatus(`${kind} download failed: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  let primaryKind = 'auto';
+  let primaryScope = 'single';
+
+  const includeLinkedInput = document.getElementById('includeLinked');
+  if (includeLinkedInput) {
+    chrome.storage.local.get('includeLinked').then((stored) => {
+      includeLinkedInput.checked = stored.includeLinked === true;
+    }).catch(() => {});
+    includeLinkedInput.addEventListener('change', () => {
+      // A preference, not a one-shot: the next popup keeps the choice.
+      chrome.storage.local.set({ includeLinked: includeLinkedInput.checked }).catch(() => {});
+    });
+  }
+
+  // The crawl for "include linked pages" is the same listing walk the old
+  // per-button panel ran; only the trigger changed.
+  const LINK_KINDS = {
+    auto: undefined,
+    video: ['video', 'shorts'],
+    audio: ['video', 'shorts', 'page'],
+    image: ['gallery', 'page'],
+    gif: ['gallery', 'page']
+  };
+
+  async function collectFromLinkedPages(kind, tab) {
+    if (!tab || !tab.url || !/^https?:/i.test(tab.url)) {
+      return [];
+    }
+    const response = await chrome.runtime.sendMessage({
+      action: 'scanLinks',
+      url: tab.url,
+      kinds: LINK_KINDS[kind],
+      maxLinks: looksLikeListing(tab.url) ? 20 : 25
+    }).catch(() => null);
+    if (!response || !response.success) {
+      return [];
+    }
+    const out = [];
+    for (const page of response.pages || []) {
+      const all = [
+        ...(page.hls_streams || []),
+        ...(page.video_sources || []),
+        ...(page.images || [])
+      ];
+      for (const url of all) {
+        out.push({ url, pageUrl: page.pageUrl || tab.url, site: page.site || null });
+      }
+    }
+    return out;
+  }
+
+  const smallerButton = document.getElementById('uiSmaller');
+  if (smallerButton) {
+    smallerButton.addEventListener('click', () => { shiftUiScale(-UI_SCALE_STEP); });
+  }
+  const largerButton = document.getElementById('uiLarger');
+  if (largerButton) {
+    largerButton.addEventListener('click', () => { shiftUiScale(UI_SCALE_STEP); });
+  }
+
+  const primaryButton = document.getElementById('downloadPrimary');
+  if (primaryButton) {
+    primaryButton.addEventListener('click', () => {
+      if (!primaryButton.disabled) {
+        runMatrix(primaryButton);
+      }
+    });
+  }
+  for (const group of [document.getElementById('scopeToggle'), document.getElementById('kindChips')]) {
+    if (!group) {
+      continue;
+    }
+    group.addEventListener('click', (event) => {
+      const choice = event.target.closest('button');
+      if (!choice) {
+        return;
+      }
+      for (const sibling of group.querySelectorAll('button')) {
+        sibling.classList.toggle('active', sibling === choice);
+      }
+      if (choice.dataset.scope) {
+        primaryScope = choice.dataset.scope;
+      }
+      if (choice.dataset.kind) {
+        primaryKind = choice.dataset.kind;
+      }
+    });
+  }
+
+  const testHostButton = document.getElementById('testHostButton');
+  if (testHostButton) {
+    testHostButton.addEventListener('click', async () => {
+      testHostButton.disabled = true;
+      testHostButton.textContent = 'Testing…';
+      try {
+        const response = await chrome.runtime.sendMessage({ action: 'testNativeHost' });
+        if (response && response.success && response.response && response.response.ffmpeg) {
+          testHostButton.textContent = 'Tools OK';
+          showStatus(`Local tools OK: ${response.response.ffmpeg}`);
+        } else {
+          testHostButton.textContent = 'Tools issue';
+          showStatus('Local tools reachable but ffmpeg is not runnable');
+        }
+      } catch (error) {
+        testHostButton.textContent = 'Tools unavailable';
+        showStatus(`Local tools failed: ${error.message}`);
+      }
+      setTimeout(() => {
+        testHostButton.disabled = false;
+        testHostButton.textContent = 'Test local tools';
+      }, 4000);
+    });
+  }
+
+  const hostStatusLine = document.getElementById('hostStatusLine');
+  if (hostStatusLine) {
+    chrome.runtime.sendMessage({ action: 'nativeStatus' }).then((response) => {
+      nativeHostDown = !(response && response.success && response.ytdlp);
+      if (!nativeHostDown) {
+        const tor = torBuild
+          ? (response.torSocksReachable === false
+              ? ` · Tor SOCKS unreachable (${response.torSocksError || 'unknown'})`
+              : ` · Tor SOCKS ${response.torSocks || ''}`.trimEnd())
+          : '';
+        hostStatusLine.textContent = `yt-dlp ${response.ytdlp} · ${response.ffmpeg ? 'ffmpeg ok' : 'ffmpeg missing'}${tor}`;
+      } else {
+        hostStatusLine.textContent = `Native host unavailable: ${(response && response.error) || 'no response'}`;
+      }
+    }).catch((error) => {
+      nativeHostDown = true;
+      hostStatusLine.textContent = `Native host unavailable: ${error.message}`;
+    });
+  }
+
+  const fetchArticleButton = document.getElementById('fetchArticleButton');
+  if (fetchArticleButton) {
+    fetchArticleButton.addEventListener('click', async () => {
+      fetchArticleButton.disabled = true;
+      const originalLabel = fetchArticleButton.textContent;
+      try {
+        const tab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+        if (pageCannotBeScanned(tab)) {
+          showStatus(RESTRICTED_PAGE_MESSAGE, true);
+          return;
+        }
+        if (!tab.url || !/^https?:/i.test(tab.url)) {
+          showStatus('Cannot read this page');
+          return;
+        }
+
+        fetchArticleButton.textContent = 'Fetching...';
+        const response = await chrome.runtime.sendMessage({
+          action: 'fetchArticle',
+          url: tab.url
+        });
+        if (!response || !response.success) {
+          throw new Error((response && response.error) || 'No full text found');
+        }
+
+        showStatus(`Full text via ${response.source} — saved to Downloads`);
+      } catch (error) {
+        showStatus(`Full text failed: ${error.message}`);
+      } finally {
+        fetchArticleButton.disabled = false;
+        fetchArticleButton.textContent = originalLabel;
+      }
+    });
+  }
+
+  const filterRow = document.getElementById('downloadFilters');
+  if (filterRow) {
+    filterRow.addEventListener('click', (event) => {
+      const chip = event.target.closest('.filter-chip');
+      if (!chip) {
+        return;
+      }
+      downloadFilter = chip.dataset.filter;
+      filterRow.querySelectorAll('.filter-chip').forEach(c => {
+      c.classList.toggle('active', c === chip);
+      c.setAttribute('aria-pressed', c === chip ? 'true' : 'false');
+    });
+      renderDownloads(lastDownloads);
+    });
+  }
+});
+
+let toastTimer = null;
+
+// Without the "tabs" permission a browser-internal page (chrome://, edge://, about:,
+// chrome-extension://) reports no URL at all, so page-reading flows would answer the
+// generic "nothing found" and leave the user guessing. isInfo keeps the explainer out
+// of the red error styling showStatus would otherwise derive from the word "cannot".
+const RESTRICTED_PAGE_SCHEMES = /^(chrome|edge|about|chrome-extension):/i;
+const RESTRICTED_PAGE_MESSAGE =
+  'Browser-internal pages cannot be scanned - open the page you want to download from';
+
+function pageCannotBeScanned(tab) {
+  return !tab || typeof tab.url !== 'string' || !tab.url ||
+    RESTRICTED_PAGE_SCHEMES.test(tab.url);
+}
+
+function showStatus(message, isInfo) {
+  // A dedicated toast, so the host-tools line under the header survives.
+  const toast = document.getElementById('toast');
+  if (!toast) {
+    return;
+  }
+  toast.textContent = message;
+  toast.classList.toggle('error', !isInfo && /fail|error|cannot|could not/i.test(message));
+  toast.hidden = false;
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+  }
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 8000);
+}
+
+// Interface size, persisted. Clamped so the popup cannot outgrow Chrome's 800px
+// limit or shrink into unreadability.
+const UI_SCALE_MIN = 0.9;
+const UI_SCALE_MAX = 1.6;
+const UI_SCALE_STEP = 0.1;
+
+function applyUiScale(scale) {
+  const clamped = Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, Number(scale) || 1));
+  document.body.style.zoom = String(clamped);
+  return clamped;
+}
+
+async function shiftUiScale(delta) {
+  const stored = await chrome.storage.local.get('uiScale').catch(() => ({}));
+  const next = applyUiScale((Number(stored.uiScale) || 1) + delta);
+  try {
+    await chrome.storage.local.set({ uiScale: next });
+  } catch (error) {
+    // Losing the preference only costs the setting, not this session's zoom.
+  }
+}
+
+async function loadSettings() {
+  try {
+    const saved = await chrome.storage.local.get([
+      'adBlockingEnabled',
+      'trackersEnabled',
+      'autoDownloadEnabled',
+      'autoScrollFeeds',
+      'uiScale'
+    ]);
+
+    const adBlockingToggle = document.getElementById('adBlockingToggle');
+    const trackersToggle = document.getElementById('trackersToggle');
+    const autoDownloadToggle = document.getElementById('autoDownloadToggle');
+    const autoScrollFeedToggle = document.getElementById('autoScrollFeedToggle');
+
+    if (adBlockingToggle) {
+      adBlockingToggle.checked = saved.adBlockingEnabled || false;
+    }
+    if (trackersToggle) {
+      trackersToggle.checked = saved.trackersEnabled || false;
+    }
+    if (autoDownloadToggle) {
+      autoDownloadToggle.checked = saved.autoDownloadEnabled !== false;
+    }
+    if (autoScrollFeedToggle) {
+      autoScrollFeedToggle.checked = saved.autoScrollFeeds === true;
+    }
+    applyUiScale(saved.uiScale);
+  } catch (error) {
+    console.error('Failed to load settings:', error);
+  }
+}
+
+async function toggleSetting(action, storageKey, enabled) {
+  try {
+    await chrome.storage.local.set({ [storageKey]: enabled });
+    await chrome.runtime.sendMessage({ action, enabled });
+  } catch (error) {
+    console.error(`Failed to toggle ${storageKey}:`, error);
+  }
+}
+
+// Last list rendered, kept so the tools section can decide what it may act on without
+// another round trip to the background.
+let lastDownloads = [];
+// Finished records in the whole library, not just the capped rows on screen.
+let finishedTotal = 0;
+
+function countByStatus(statuses) {
+  return lastDownloads.filter(download => statuses.includes(download.status)).length;
+}
+
+// One button, two words. The click handler and the label have to agree on a single
+// predicate: with something running *and* something paused, the label used to say
+// "Pause" while the click resumed.
+function pauseButtonOffersResume() {
+  return countByStatus(['downloading', 'pending']) === 0 && countByStatus(['paused']) > 0;
+}
+
+// A control that can do nothing should look like it, and the pause button's word has to
+// follow the state rather than the last click, or a finished queue leaves it saying
+// "Pause" with nothing to pause.
+function syncToolAvailability() {
+  const active = countByStatus(['downloading', 'pending']);
+  const paused = countByStatus(['paused']);
+
+  const pauseResumeButton = document.getElementById('pauseResumeButton');
+  if (pauseResumeButton) {
+    pauseResumeButton.disabled = active === 0 && paused === 0;
+    pauseResumeButton.textContent = pauseButtonOffersResume()
+      ? '▶ Resume downloads'
+      : '⏸ Pause downloads';
+  }
+
+  const clearFinishedButton = document.getElementById('clearFinishedButton');
+  if (clearFinishedButton) {
+    clearFinishedButton.disabled = finishedTotal === 0;
+  }
+}
+
+async function refreshDownloads() {
+  if (!downloadList) {
+    return;
+  }
+
+  try {
+    downloadList.innerHTML = '<p class="no-downloads">Loading downloads...</p>';
+
+    const response = await chrome.runtime.sendMessage({
+      action: 'getActiveDownloads'
+    });
+
+    if (response && response.success) {
+      lastDownloads = response.downloads || [];
+      finishedTotal = typeof response.finishedCount === 'number'
+        ? response.finishedCount
+        : lastDownloads.filter(download =>
+          ['complete', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
+      renderDownloads(response.downloads);
+    }
+  } catch (error) {
+    downloadList.innerHTML = '<p class="no-downloads">Failed to load downloads.</p>';
+    // A dead service worker rejects every message, so every button looks broken.
+    // Say that instead of leaving the popup silent about it.
+    const line = document.getElementById('hostStatusLine');
+    if (line) {
+      line.textContent = 'Extension worker not responding - reload on chrome://extensions';
+    }
+    console.error('Failed to refresh downloads:', error);
+  } finally {
+    syncToolAvailability();
+  }
+}
+
+async function getActiveTabId() {
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tabs.length > 0 ? tabs[0].id : null;
+}
+
+function formatMediaLabel(media) {
+  const size = media.size ? `${(media.size / (1024 * 1024)).toFixed(1)} MB` : '';
+
+  let host = '';
+  let path = '';
+  try {
+    const url = new URL(media.url);
+    host = url.hostname.replace(/^www\./i, '');
+    path = decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() || '');
+  } catch (error) {
+    path = String(media.url || '').split('/').pop() || '';
+  }
+
+  const looksLikeFile = /\.(mp4|webm|m4v|mkv|mov|m3u8|mpd|ts|mp3|m4a|ogg|opus|aac|wav)$/i.test(path);
+  let label;
+
+  if (looksLikeFile) {
+    label = path;
+  } else {
+    // Endpoints like /remote_control.php are real streams but tell a person
+    // nothing, so say what the thing is and where it came from instead.
+    const type = String(media.mimeType || media.streamType || '').toLowerCase();
+    const kind = type.includes('mpegurl') || type.includes('m3u8') ? 'HLS stream'
+      : type.includes('dash') ? 'DASH stream'
+        : type.includes('audio') ? 'audio stream'
+          : 'video stream';
+    label = `${kind} from ${host || 'this page'}`;
+  }
+
+  if (label.length > 44) {
+    label = label.slice(0, 41) + '...';
+  }
+  return size ? `${label} (${size})` : label;
+}
+
+// The browser title carries the site brand ("Breeding Niche GIFs | RedGIFs"). Names are
+// built from this, so drop the brand — but only when the tail really is the site, or
+// "Artist - Track" loses its second half.
+function stripSiteSuffix(title, pageUrl) {
+  const raw = String(title || '').trim();
+  if (!raw) {
+    return null;
+  }
+  let brand = '';
+  try {
+    brand = new URL(pageUrl).hostname.replace(/^www\./i, '').toLowerCase();
+  } catch (error) {
+    return raw;
+  }
+  const label = brand.split('.')[0];
+  const words = [brand, label, brand.split('.').pop()];
+  for (const separator of [' - ', ' | ', ' — ', ' · ']) {
+    const cut = raw.lastIndexOf(separator);
+    if (cut === -1) {
+      continue;
+    }
+    const tail = raw.slice(cut + separator.length).trim().toLowerCase().replace(/\s+/g, '');
+    if (tail && words.some((w) => tail === w || tail.startsWith(w) || w.startsWith(tail))) {
+      return raw.slice(0, cut).trim() || null;
+    }
+  }
+  return raw;
+}
+
+async function getActiveTabTitle() {
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tabs.length === 0) {
+    return null;
+  }
+  return stripSiteSuffix(tabs[0].title, tabs[0].url);
+}
+
+// Pages embed brand chrome — favicons, the web-app manifest, logo files — with
+// extensions that look like media, and the fetcher's images list hands those to
+// the queue like any real hit. This tool saves video/audio only (image payloads
+// are refused at the downloader), so drop asset-shaped URLs before they land in
+// the list as guaranteed failures. Checked on path and file name, not host:
+// onlyfans' branding sits under /static/prof-style trees on its own CDN, and a
+// CDN path beats a whitelist for every other site.
+function isStaticAssetUrl(url) {
+  let u;
+  try {
+    u = new URL(String(url));
+  } catch {
+    return false;
+  }
+  const path = (u.pathname || '').toLowerCase();
+  const file = path.split('/').filter(Boolean).pop() || '';
+  // icon/favicon/theme folders are brand chrome by definition, so they veto
+  // whatever sits inside them, mp4 included. /assets/ is different: upload
+  // trees there legitimately host clips, so only non-media names get dropped.
+  const strictDir = /(^|\/)(icons?|favicon|themes?)\//;
+  const staticTree = /^\/(?:_next\/)?static\/(?:prod|staging|test|live|f\/|u\/|v\d|media\/)/;
+  const uploadDir = /(^|\/)assets\//;
+  // .webmanifest is a manifest by definition; a bare /manifest.json at a path
+  // root is the web-app one too. Do not match any file merely named manifest-ish:
+  // "manifesto.mp3" is a real song.
+  const manifestFile = file.endsWith('.webmanifest') || /(^|\/)manifest\.json$/.test(path);
+  // A genuine video/audio extension is a deliberate media claim; directories
+  // like /assets/ legitimately serve uploaded clips, so let those through even
+  // when the folder name reads like an asset tree. Only the versioned-static
+  // brand tree above (static/prod-style) outranks that.
+  const mediaClaim = /(^|\/)(?!.*manifest).*\.(mp4|webm|m4v|mkv|mov|mp3|m4a|ogg|opus|wav|aac|ts|m3u8|mpd)$/;
+  // Photos ARE media now (photo-first sites like OnlyFans serve their posts as
+  // image/*), so no blanket image veto: only root-level favicons and bare SVG
+  // icons are chrome, and the brand trees above already cover the rest.
+  const rootFavicon = /^(favicon\.(ico|cur|png)|[^/]*\.svg)$/;
+  return staticTree.test(path) || strictDir.test(path) || manifestFile ||
+    rootFavicon.test(file) || (uploadDir.test(path) && !mediaClaim.test(path));
+}
+
+function queueMedia(url, title, meta) {
+  if (isStaticAssetUrl(url)) {
+    return Promise.resolve(null);
+  }
+  const titlePromise = title ? Promise.resolve(title) : getActiveTabTitle();
+  return titlePromise.then((resolvedTitle) =>
+    chrome.runtime.sendMessage({
+      action: 'download',
+      downloadOptions: {
+        url,
+        filename: null,
+        title: resolvedTitle,
+        site: (meta && meta.site) || null,
+        tags: (meta && meta.tags) || null,
+        pageUrl: (meta && meta.pageUrl) || null,
+        thumbnail: (meta && meta.thumbnail) || null
+      }
+    })
+  ).then((response) => (response && response.downloadId) || null)
+    .catch((error) => {
+      console.error('Failed to queue media:', error);
+      return null;
+    });
+}
+
+function queueItem(item, title, kind) {
+  const titlePromise = title ? Promise.resolve(title) : getActiveTabTitle();
+  return titlePromise.then((resolvedTitle) => {
+    const downloadOptions = {
+      filename: null,
+      kind: kind || item.kind || null,
+      title: item.title || resolvedTitle,
+      site: item.site || null,
+      tags: item.tags || null,
+      pageUrl: item.pageUrl || null,
+      thumbnail: item.thumbnail || null
+    };
+    if (item.synthetic && item.urls && item.urls.length > 0) {
+      downloadOptions.urls = item.urls;
+    } else {
+      downloadOptions.url = item.url;
+    }
+    return chrome.runtime.sendMessage({
+      action: 'download',
+      downloadOptions
+    });
+  }).then((response) => (response && response.downloadId) || null)
+    .catch((error) => {
+      console.error('Failed to queue media:', error);
+      return null;
+    });
+}
+
+async function startVideoWithYtDlp(tab) {
+  let started = await chrome.runtime.sendMessage({
+    action: 'downloadWithYtDlp',
+    url: tab.url,
+    playlist: false
+  });
+  const error = (started && started.error) || '';
+  if ((!started || !started.success) && /unsupported url/i.test(error)) {
+    // Listing/category pages have no single video for yt-dlp. Reuse the related-link
+    // extractor, but keep Single's scope to the first linked video page.
+    started = await chrome.runtime.sendMessage({
+      action: 'downloadRelatedWithYtDlp',
+      url: tab.url,
+      limit: 1
+    });
+  }
+  if (!started || !started.success) {
+    throw new Error((started && started.error) || 'could not start yt-dlp');
+  }
+  return started;
+}
+
+function createMediaEntry(item) {
+  const entry = document.createElement('div');
+  entry.className = 'detected-media-item';
+  entry.title = item.title ? `${item.title}\n${item.url}` : item.url;
+
+  if (item.thumbnail) {
+    const thumb = document.createElement('img');
+    thumb.className = 'detected-media-thumb';
+    thumb.src = item.thumbnail;
+    thumb.loading = 'lazy';
+    entry.appendChild(thumb);
+  }
+
+  const label = document.createElement('span');
+  label.className = 'detected-media-label';
+  label.textContent = item.title
+    ? item.title
+    : item.synthetic && item.label
+      ? `${item.label}${item.size ? ` (${(item.size / (1024 * 1024)).toFixed(1)} MB)` : ''}`
+      : formatMediaLabel(item);
+
+  const actions = document.createElement('div');
+  actions.className = 'detected-media-actions';
+
+  const info = el('div', 'detected-media-info');
+  info.appendChild(label);
+
+  const metaBits = [];
+  if (item.site) {
+    metaBits.push(item.site);
+  }
+  if (Array.isArray(item.tags) && item.tags.length > 0) {
+    metaBits.push(item.tags.slice(0, 3).join(', '));
+  }
+  if (metaBits.length > 0) {
+    info.appendChild(el('div', 'detected-media-meta', metaBits.join(' · ')));
+  }
+
+  entry.appendChild(info);
+  entry.appendChild(actions);
+
+  const markQueued = (text) => {
+    actions.innerHTML = '';
+    const queued = document.createElement('span');
+    queued.className = 'queued-label';
+    queued.textContent = text;
+    actions.appendChild(queued);
+  };
+
+  const renderVariantButtons = (variants) => {
+    actions.innerHTML = '';
+    variants.forEach((variant) => {
+      const btn = document.createElement('button');
+      btn.className = 'action-btn variant-btn';
+      btn.textContent = variant.label;
+      btn.title = `${variant.label}${variant.bandwidth ? ` (${Math.round(variant.bandwidth / 1000)} kbps)` : ''}`;
+      btn.addEventListener('click', async () => {
+        await queueMedia(variant.url);
+        markQueued(`Queued ${variant.label}`);
+        await refreshDownloads();
+      });
+      actions.appendChild(btn);
+    });
+  };
+
+  const renderDownloadButton = () => {
+    actions.innerHTML = '';
+    const downloadBtn = document.createElement('button');
+    downloadBtn.className = 'action-btn';
+    downloadBtn.textContent = 'Download';
+    downloadBtn.addEventListener('click', async () => {
+      if (!item.synthetic && /\.m3u8([?#]|$)/i.test(item.url)) {
+        try {
+          const response = await chrome.runtime.sendMessage({
+            action: 'getHlsVariants',
+            url: item.url
+          });
+          if (response && response.success && response.variants.length > 1) {
+            renderVariantButtons(response.variants);
+            return;
+          }
+        } catch (error) {
+          console.warn('Variant lookup failed, downloading source playlist:', error);
+        }
+      }
+      await queueItem(item);
+      markQueued('Queued');
+      await refreshDownloads();
+    });
+    actions.appendChild(downloadBtn);
+  };
+
+  renderDownloadButton();
+  return entry;
+}
+
+// The line under the Download button states what detection actually found. It is a
+// count, not a promise: on a page with nothing it says so before a click.
+function detectedSummary(media) {
+  const counts = { video: 0, audio: 0, gif: 0, image: 0 };
+  for (const item of media) {
+    const mime = String(item.mimeType || '').toLowerCase();
+    const path = String(item.url || '').toLowerCase();
+    if (mime.startsWith('video/') || item.streamType || /\.(mp4|webm|mkv|mov|m4v|m3u8|mpd|ts)(\?|$)/.test(path)) {
+      counts.video += 1;
+    } else if (mime.startsWith('audio/') || /\.(mp3|m4a|aac|ogg|opus|wav|flac)(\?|$)/.test(path)) {
+      counts.audio += 1;
+    } else if (mime === 'image/gif' || /\.gif(\?|$)/.test(path)) {
+      counts.gif += 1;
+    } else if (mime.startsWith('image/') || /\.(jpe?g|png|webp|avif|bmp|svg)(\?|$)/.test(path)) {
+      counts.image += 1;
+    }
+  }
+  const bits = [];
+  for (const [kind, label] of [['video', 'video'], ['audio', 'audio'], ['gif', 'GIF'], ['image', 'image']]) {
+    if (counts[kind] > 0) {
+      bits.push(`${counts[kind]} ${label}${counts[kind] === 1 ? '' : 's'}`);
+    }
+  }
+  return bits.length > 0 ? `Detected here: ${bits.join(' · ')}` : '';
+}
+
+async function refreshDetectedMedia() {
+  if (!detectedMediaList) {
+    return;
+  }
+
+  try {
+    const tab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+    // A restricted page has no URL to refresh with: the toast explains, the list
+    // keeps its static "No media detected yet." state.
+    if (pageCannotBeScanned(tab)) {
+      showStatus(RESTRICTED_PAGE_MESSAGE, true);
+      const staleHint = document.getElementById('autoHint');
+      if (staleHint) {
+        staleHint.textContent = '';
+      }
+      return;
+    }
+    const tabId = tab.id;
+
+    const response = await chrome.runtime.sendMessage({
+      action: 'getDetectedMedia',
+      tabId
+    });
+
+    if (!response || !response.success) {
+      return;
+    }
+
+    const media = response.media || [];
+    detectedMediaList.innerHTML = '';
+
+    // The heading carries the count so the answer to "did it find anything?" is visible
+    // without scrolling the list.
+    const countBadge = document.getElementById('detectedCount');
+    if (countBadge) {
+      countBadge.textContent = media.length > 0
+        ? `${media.length}${media.length > 15 ? ' (showing 15)' : ''}`
+        : '';
+    }
+    const hint = document.getElementById('autoHint');
+    if (hint) {
+      hint.textContent = detectedSummary(media);
+    }
+
+    if (media.length === 0) {
+      detectedMediaList.innerHTML = '<p class="no-downloads">Nothing detected on this page. Players that stream through blob/MSE hide the video from detection — use Get under Video → Single for those.</p>';
+      return;
+    }
+
+    media.slice(0, 15).forEach((item) => {
+      detectedMediaList.appendChild(createMediaEntry(item));
+    });
+  } catch (error) {
+    console.error('Failed to refresh detected media:', error);
+  }
+}
+
+let downloadFilter = 'all';
+
+const DOWNLOAD_FILTERS = {
+  all: () => true,
+  active: d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused',
+  done: d => d.status === 'complete',
+  failed: d => d.status === 'failed' || d.status === 'cancelled'
+};
+
+function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) {
+    return '';
+  }
+  if (n >= 1024 * 1024 * 1024) {
+    return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  }
+  if (n >= 1024 * 1024) {
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.round(n / 1024)} KB`;
+}
+
+// "downloading · 45% · 12.3 MB · 2.1 MB/s" — the active row answers size,
+// progress and speed at a glance; missing fields simply drop out.
+function activeStatusText(download, progress, isYtDlp) {
+  const bits = [download.status === 'pending' ? 'queued' : 'downloading', `${progress}%`];
+  if (isYtDlp) {
+    bits.push('yt-dlp');
+  }
+  const size = formatBytes(download.totalSize);
+  if (size) {
+    bits.push(size);
+  }
+  const speed = formatBytes(download.speed);
+  if (speed) {
+    bits.push(`${speed}/s`);
+  }
+  return bits.join(' · ');
+}
+
+function renderDownloads(downloads) {
+  lastDownloads = downloads || [];
+  const list = lastDownloads.filter(DOWNLOAD_FILTERS[downloadFilter] || DOWNLOAD_FILTERS.all);
+
+  // Take over the existing rows by id so unchanged rows survive a refresh:
+  // their hover, focus and scroll position are not reset by progress ticks.
+  const existing = new Map();
+  for (const node of downloadList.querySelectorAll('.download-item[data-id]')) {
+    existing.set(node.dataset.id, node);
+  }
+  downloadList.innerHTML = '';
+
+  const appendRow = (download) => {
+    let row = existing.get(download.id);
+    if (row && row.dataset.sig === rowSignature(download)) {
+      existing.delete(download.id);
+    } else if (row) {
+      updateDownloadRow(row, download);
+      row.dataset.sig = rowSignature(download);
+      existing.delete(download.id);
+    } else {
+      row = renderDownloadRow(download);
+    }
+    downloadList.appendChild(row);
+  };
+
+  const all = lastDownloads;
+  const active = all.filter(d => d.status === 'downloading' || d.status === 'pending').length;
+  const failed = all.filter(d => d.status === 'failed').length;
+  const done = all.filter(d => d.status === 'complete').length;
+
+  // The header is derived from the list, not from whichever event fired last, so
+  // a single failure no longer pins it at "Error" for the rest of the session.
+  if (active > 0) {
+    updateStatusIndicator('running', `Active - ${active} downloading`);
+  } else if (failed > 0) {
+    updateStatusIndicator('failed', `Idle - ${failed} failed`);
+  } else {
+    updateStatusIndicator('running', 'Active');
+  }
+
+  renderSummary({ active, done, failed });
+
+  if (list.length === 0) {
+    downloadList.appendChild(renderEmptyState(downloadFilter));
+    return;
+  }
+
+  if (downloadFilter !== 'all') {
+    for (const download of list) {
+      appendRow(download);
+    }
+    attachDownloadButtonListeners();
+    return;
+  }
+
+  const groups = [
+    {
+      title: 'In progress',
+      rows: list.filter(d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused')
+    },
+    {
+      title: 'Recently finished',
+      rows: list.filter(d => ['complete', 'failed', 'cancelled', 'skipped'].includes(d.status))
+    }
+  ];
+
+  for (const group of groups) {
+    if (group.rows.length === 0) {
+      continue;
+    }
+    downloadList.appendChild(el('div', 'download-group-title',
+      `${group.title} (${group.rows.length})`));
+    for (const download of group.rows) {
+      appendRow(download);
+    }
+  }
+
+  // Rows are rebuilt on every render, so their listeners are re-attached here.
+  attachDownloadButtonListeners();
+}
+
+// A one-line tally so the popup answers "what is going on" before you read any row.
+function renderSummary({ active, done, failed }) {
+  const bar = document.getElementById('downloadSummary');
+  if (!bar) {
+    return;
+  }
+  bar.innerHTML = '';
+  const parts = [
+    { label: 'active', value: active, tone: active > 0 ? 'busy' : 'idle' },
+    { label: 'finished', value: done, tone: 'ok' },
+    { label: 'failed', value: failed, tone: failed > 0 ? 'bad' : 'idle' }
+  ];
+  for (const part of parts) {
+    const chip = el('span', `summary-chip ${part.tone}`);
+    chip.appendChild(el('strong', null, String(part.value)));
+    chip.appendChild(document.createTextNode(' ' + part.label));
+    bar.appendChild(chip);
+  }
+}
+
+// Empty states should say what to do next, not just that nothing is here.
+function renderEmptyState(filter) {
+  const wrap = el('div', 'empty-state');
+  if (filter && filter !== 'all') {
+    wrap.appendChild(el('div', 'empty-title', `Nothing ${filter}`));
+    wrap.appendChild(el('p', 'no-downloads', 'Switch filter above, or queue something new.'));
+    return wrap;
+  }
+  wrap.appendChild(el('div', 'empty-title', 'No downloads yet'));
+  wrap.appendChild(el('p', 'no-downloads',
+    'Open a page with media, then press Download. If a player streams through blob/MSE so detection cannot see the file, switch the type to Video: yt-dlp finds it.'));
+  return wrap;
+}
+
+// Scraped metadata (site, tags) shown under the filename so a finished row
+// says what the file is, not just where it came from.
+function buildMetaLine(download) {
+  const bits = [];
+  if (download.site) {
+    bits.push(download.site);
+  }
+  if (Array.isArray(download.tags) && download.tags.length > 0) {
+    bits.push(download.tags.slice(0, 3).join(', '));
+  }
+  if (bits.length === 0) {
+    return null;
+  }
+  const line = el('div', 'download-meta', bits.join(' · '));
+  if (Array.isArray(download.tags) && download.tags.length > 3) {
+    line.title = download.tags.join(', ');
+  }
+  return line;
+}
+
+function renderDownloadRow(download) {
+  const item = document.createElement('div');
+  item.dataset.id = download.id;
+  updateDownloadRow(item, download);
+  item.dataset.sig = rowSignature(download);
+  return item;
+}
+
+// Cheap fingerprint of everything a rendered row shows. Rows whose fingerprint
+// has not changed are reused untouched, so progress ticks keep hover state,
+// focus, and scroll steady.
+function rowSignature(download) {
+  return [
+    download.status,
+    download.progress,
+    download.downloadedChunks,
+    download.totalChunks,
+    download.speed,
+    download.savedPath,
+    download.errorMessage,
+    download.filename
+  ].join('|');
+}
+
+function updateDownloadRow(item, download) {
+  item.className = `download-item ${download.status}`;
+  item.innerHTML = '';
+  const isYtDlp = download.viaYtDlp === true || !!download.jobId;
+  const progress = isYtDlp
+    ? Math.round(download.progress || 0)
+    : (download.totalChunks > 0
+      ? Math.round((download.downloadedChunks || 0) / download.totalChunks * 100)
+      : 0);
+
+  if (download.status === 'downloading' || download.status === 'pending') {
+      const info = el('div', 'download-item-info');
+      info.appendChild(el('div', 'download-filename', download.filename || 'Unknown file'));
+      const metaLine = buildMetaLine(download);
+      if (metaLine) {
+        info.appendChild(metaLine);
+      }
+      info.appendChild(el('div', 'download-status status-downloading',
+        activeStatusText(download, progress, isYtDlp)));
+
+      const progressWrap = el('div', 'download-progress');
+      const bar = el('div', 'download-progress-bar');
+      bar.style.width = `${progress}%`;
+      progressWrap.appendChild(bar);
+      info.appendChild(progressWrap);
+      item.prepend(el('span', 'status-dot'));
+      item.appendChild(info);
+
+      const actions = el('div', 'download-actions');
+      if (isYtDlp) {
+        const stop = el('button', 'action-btn cancel-btn', 'Stop');
+        stop.dataset.action = 'stopYtDlp';
+        stop.dataset.jobid = download.jobId || '';
+        stop.dataset.downloadid = download.id || '';
+        actions.appendChild(stop);
+      } else {
+        const pause = el('button', 'action-btn pause-btn', 'Pause');
+        pause.dataset.action = 'pause';
+        pause.dataset.id = download.id;
+        actions.appendChild(pause);
+
+        const cancel = el('button', 'action-btn cancel-btn', 'Cancel');
+        cancel.dataset.action = 'cancel';
+        cancel.dataset.id = download.id;
+        actions.appendChild(cancel);
+      }
+      item.appendChild(actions);
+    } else {
+      const statusLabel = {
+        complete: 'Complete',
+        paused: 'Paused',
+        failed: 'Failed',
+        cancelled: 'Cancelled'
+      }[download.status] || download.status;
+      // A bare "Error" in the header says something broke but not what, so the
+      // reason travels with the row that failed.
+      const reason = download.status === 'failed' && download.errorMessage
+        ? ` — ${download.errorMessage}`
+        : '';
+
+      const info = el('div', 'download-item-info');
+      const nameLine = el('div', 'download-filename', download.filename || 'Unknown file');
+      if (download.savedPath) {
+        nameLine.title = download.savedPath;
+      }
+      info.appendChild(nameLine);
+      const metaLine = buildMetaLine(download);
+      if (metaLine) {
+        info.appendChild(metaLine);
+      }
+      info.appendChild(el('div', `download-status status-${download.status}`,
+        `${statusLabel}${reason}`));
+
+      // Where it actually landed. Without this there is no way to find a finished
+      // download, since the extension never used to record the location.
+      if (download.savedPath) {
+        const dir = download.savedPath.replace(/[\\/][^\\/]*$/, '');
+        const pathLine = el('div', 'download-path', dir || download.savedPath);
+        pathLine.title = download.savedPath;
+        info.appendChild(pathLine);
+      }
+      item.prepend(el('span', 'status-dot'));
+      item.appendChild(info);
+
+      const actions = el('div', 'download-actions');
+      if (download.status === 'paused') {
+        const resume = el('button', 'action-btn resume-btn', 'Resume');
+        resume.dataset.action = 'resume';
+        resume.dataset.id = download.id;
+        actions.appendChild(resume);
+      }
+      if (download.status === 'failed' || download.status === 'cancelled') {
+        const retry = el('button', 'action-btn retry-btn', 'Retry');
+        retry.dataset.action = 'retry';
+        retry.dataset.id = download.id;
+        retry.title = 'Queue this URL again';
+        actions.appendChild(retry);
+      }
+      if (download.status === 'complete' && download.savedPath) {
+        const open = el('button', 'action-btn clear-btn', 'Open');
+        open.dataset.action = 'open';
+        open.dataset.id = download.id;
+        open.title = download.savedPath;
+        actions.appendChild(open);
+      }
+      const del = el('button', 'action-btn clear-btn', 'Delete');
+      del.dataset.action = 'cancel';
+      del.dataset.id = download.id;
+      actions.appendChild(del);
+      item.appendChild(actions);
+    }
+
+  return item;
+}
+
+// Builds an element with its class and text set as properties. Row content includes
+// filenames and yt-dlp error strings, so it is assigned as text rather than parsed as
+// HTML - that removes the injection surface instead of relying on escaping.
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) {
+    node.className = className;
+  }
+  if (text !== undefined && text !== null) {
+    node.textContent = text;
+  }
+  return node;
+}
+
+function attachDownloadButtonListeners() {
+  downloadList.querySelectorAll('.action-btn').forEach(button => {
+    // Rows survive refreshes unchanged now, so wiring must not stack a second
+    // listener on a button that already has one.
+    if (button.dataset.wired === 'true') {
+      return;
+    }
+    button.dataset.wired = 'true';
+    button.addEventListener('click', async () => {
+      // Stopping a yt-dlp job is not a chunk-engine action, so it is routed to
+      // the native host separately rather than through handleDownloadAction.
+      if (button.dataset.action === 'stopYtDlp') {
+        try {
+          if (button.dataset.jobid) {
+            await chrome.runtime.sendMessage({
+              action: 'cancelYtDlp',
+              jobId: button.dataset.jobid,
+              downloadId: button.dataset.downloadid || null
+            });
+            showStatus('Stopping the yt-dlp download...');
+          } else if (button.dataset.downloadid) {
+            // Stranded row from a closed tab: there is no job left to kill, so
+            // cancel the record directly — Clear Completed cannot see it while
+            // it still shows as downloading.
+            await chrome.runtime.sendMessage({
+              action: 'cancelDownload',
+              downloadId: button.dataset.downloadid
+            });
+            showStatus('Cleared the stuck download row');
+          }
+        } catch (error) {
+          showStatus(`Could not stop the download: ${error.message}`);
+        }
+        await refreshDownloads();
+        return;
+      }
+
+      if (button.dataset.action === 'open') {
+        // A worker that died between the render and the click rejects the message;
+        // without a catch here that became a silent no-op with no row to explain it.
+        const response = await chrome.runtime.sendMessage({
+          action: 'openDownload',
+          downloadId: button.dataset.id
+        }).catch((error) => ({ success: false, error: error.message }));
+        if (response && !response.success) {
+          showStatus(response.error || 'Could not open the file');
+        }
+        return;
+      }
+
+      if (button.dataset.action === 'retry') {
+        button.disabled = true;
+        const response = await chrome.runtime.sendMessage({
+          action: 'retryDownload',
+          downloadId: button.dataset.id
+        }).catch((error) => ({ success: false, error: error.message }));
+        showStatus(response && response.success
+          ? 'Retrying that download'
+          : `Retry failed: ${(response && response.error) || 'unknown error'}`);
+        await refreshDownloads();
+        return;
+      }
+
+      const action = button.dataset.action;
+      const downloadId = button.dataset.id;
+      await handleDownloadAction(action, downloadId);
+      await refreshDownloads();
+    });
+  });
+}
+
+async function handleDownloadAction(action, downloadId) {
+  const actionMap = {
+    pause: 'pauseDownload',
+    resume: 'resumeDownload',
+    cancel: 'cancelDownload'
+  };
+
+  const messageAction = actionMap[action];
+  if (!messageAction) {
+    return;
+  }
+
+  try {
+    await chrome.runtime.sendMessage({
+      action: messageAction,
+      downloadId
+    });
+  } catch (error) {
+    console.error(`Failed to ${action} download:`, error);
+  }
+}
+
+async function getActiveDownloads() {
+  try {
+    const response = await chrome.runtime.sendMessage({
+      action: 'getActiveDownloads'
+    });
+
+    if (response && response.success) {
+      return response.downloads;
+    }
+  } catch (error) {
+    console.error('Failed to get downloads:', error);
+  }
+  return [];
+}
+
+// getActiveDownloads answers with the active rows plus the most recent finished
+// ones, and both bulk actions used to walk the whole list. Pausing a row that was
+// already complete flipped that record to 'paused', and the next Resume re-queued
+// it as a fresh download of a file that was already on disk.
+async function pauseAllDownloads() {
+  const downloads = await getActiveDownloads();
+  for (const download of downloads.filter(item =>
+    item.status === 'downloading' || item.status === 'pending')) {
+    await handleDownloadAction('pause', download.id);
+  }
+  await refreshDownloads();
+}
+
+async function resumeAllDownloads() {
+  const downloads = await getActiveDownloads();
+  for (const download of downloads.filter(item => item.status === 'paused')) {
+    await handleDownloadAction('resume', download.id);
+  }
+  await refreshDownloads();
+}
+
+async function openOptions() {
+  try {
+    await chrome.runtime.openOptionsPage();
+  } catch (error) {
+    console.error('Failed to open options page:', error);
+  }
+}
+
+function updateStatusIndicator(status, text) {
+  if (statusIndicator) {
+    statusIndicator.className = `status-indicator ${status}`;
+  }
+  if (statusText) {
+    statusText.textContent = text;
+  }
+}
+
+chrome.runtime.onMessage.addListener((request) => {
+  switch (request.action) {
+    case 'crawlCardsProgress':
+      showStatus(`Card crawl: ${request.done}/${request.total} done, ${request.queued} queued`);
+      break;
+
+    case 'downloadProgress': {
+      if (downloadList) {
+        const item = downloadList.querySelector(`.download-item[data-id="${request.downloadId}"]`);
+        if (item) {
+          // A batch job reports which video it is on, so the row follows along
+          // instead of showing a stale label until the next full refresh.
+          const nameEl = item.querySelector('.download-filename');
+          if (nameEl && request.label) {
+            nameEl.textContent = request.label;
+          }
+          const progressBar = item.querySelector('.download-progress-bar');
+          if (progressBar && request.progress !== undefined) {
+            progressBar.style.width = `${request.progress}%`;
+          }
+          const statusLabel = item.querySelector('.download-status');
+          if (statusLabel) {
+            statusLabel.textContent = `downloading - ${request.progress || 0}%`;
+          }
+        }
+      }
+      break;
+    }
+
+    case 'downloadComplete':
+      updateStatusIndicator('completed', 'Completed');
+      refreshDownloads();
+      break;
+
+    case 'downloadFailed':
+      updateStatusIndicator('failed', 'Error');
+      refreshDownloads();
+      break;
+
+    case 'downloadSkipped':
+      updateStatusIndicator('completed', request.reason === 'duplicate-content' ? 'Duplicate skipped' : 'Skipped');
+      refreshDownloads();
+      break;
+  }
+});

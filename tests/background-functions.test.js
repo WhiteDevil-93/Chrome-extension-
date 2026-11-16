@@ -53,10 +53,27 @@ const EXPORT_NAMES = [
   'DownloadStorage',
   'galleryAssetNeedsSuffix',
   'shortUrlHash',
+  'epornerDirectUrl',
+  'widevineLaurlFromManifest',
+  'rememberLicenseRequest',
+  'noteLicenseCandidate',
+  'recentLicenseRequest',
   'isImageMedia',
   'EXTENSION_BY_CONTENT_TYPE',
   'rememberContentHash',
-  'findContentHash'
+  'findContentHash',
+  'CONTENT_HASH_LIMIT',
+  'hotlinkHeadersFor',
+  'mediaHeadersFor',
+  'clearKeysFromManifest',
+  'base64UrlToHex',
+  'handleYtDlpEvent',
+  'fallbackToInternalEngine',
+  'videoScraper',
+  'redGifsSlug',
+  'redGifsMediaUrl',
+  'resolveSiteTitle',
+  'isListingPageUrl'
 ];
 
 function deepStub(name) {
@@ -99,7 +116,7 @@ function deepStub(name) {
 const stubCache = new Map();
 let backgroundLoadCount = 0;
 
-function loadBackground({ browserNamespace = false, manifest = {} } = {}) {
+function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchOverride = null, indexedDB: idbOverride = null } = {}) {
   const source = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
   const chrome = deepStub(`chrome-${++backgroundLoadCount}`);
   chrome.runtime.getManifest = () => manifest;
@@ -116,12 +133,14 @@ function loadBackground({ browserNamespace = false, manifest = {} } = {}) {
     setInterval: () => 1,
     clearTimeout: () => {},
     clearInterval: () => {},
-    crypto: webcrypto, // randomUUID, SHA-256 content dedup and the AES-CBC path
+    crypto: webcrypto,
+    atob,
+    btoa, // randomUUID, SHA-256 content dedup and the AES-CBC path
     URL,
     Blob,
     TextDecoder,
     // Data-URL decoding is local; all other fetches answer "not there" for the tor probe.
-    fetch: (url) => {
+    fetch: fetchOverride || ((url) => {
       if (typeof url === 'string' && url.startsWith('data:')) {
         const data = url.slice(url.indexOf(',') + 1);
         return Promise.resolve({
@@ -129,9 +148,9 @@ function loadBackground({ browserNamespace = false, manifest = {} } = {}) {
         });
       }
       return Promise.resolve({ ok: false, text: () => '', json: () => ({}) });
-    },
+    }),
     chrome,
-    indexedDB: deepStub('indexedDB')
+    indexedDB: idbOverride || deepStub('indexedDB')
   };
   if (browserNamespace) {
     sandbox.browser = deepStub('browser');
@@ -190,7 +209,10 @@ describe('download record and inline-media actions', () => {
     const erased = [];
     let fileDeletes = 0;
     clearBg.downloadEngine.storage.getAllDownloads = async () => records;
-    clearBg.downloadEngine.deleteDownload = async (id) => { deleted.push(id); };
+    // Stubbed one level down on purpose: the handler calls the engine, which has to
+    // delegate to storage. Stubbing the engine itself hid that the method did not
+    // exist there at all.
+    clearBg.downloadEngine.storage.deleteDownload = async (id) => { deleted.push(id); };
     clearBg.chrome.runtime.id = 'extension-id';
     clearBg.chrome.downloads.removeFile = async () => { fileDeletes++; };
     clearBg.chrome.downloads.search = async () => [
@@ -208,13 +230,77 @@ describe('download record and inline-media actions', () => {
       clearBg.handleMessage({ action: 'clearFinishedDownloads' }, null, resolve);
     });
 
-    expect(response).toEqual({ success: true, count: 12, browserCount: 12 });
+    expect(response).toEqual({ success: true, count: 12, browserCount: 12, browserFound: 12 });
     expect(deleted).toHaveLength(12);
     expect(deleted).not.toContain('active');
     expect(erased).toHaveLength(12);
     expect(erased).not.toContain(99);
     expect(erased).not.toContain(100);
     expect(fileDeletes).toBe(0);
+  });
+
+  test('one unreadable record does not abort the clear sweep', async () => {
+    const clearBg = loadBackground();
+    const records = Array.from({ length: 4 }, (_, index) => ({
+      id: `done-${index}`,
+      status: 'complete'
+    }));
+    const deleted = [];
+    clearBg.downloadEngine.storage.getAllDownloads = async () => records;
+    clearBg.downloadEngine.deleteDownload = async (id) => {
+      if (id === 'done-1') {
+        throw new Error('already gone');
+      }
+      deleted.push(id);
+    };
+    clearBg.chrome.runtime.id = 'extension-id';
+    clearBg.chrome.downloads.search = async () => [];
+    clearBg.chrome.downloads.erase = async () => {};
+
+    const response = await new Promise((resolve) => {
+      clearBg.handleMessage({ action: 'clearFinishedDownloads' }, null, resolve);
+    });
+
+    expect(response.success).toBe(true);
+    expect(response.count).toBe(3);
+    expect(deleted).toEqual(['done-0', 'done-2', 'done-3']);
+  });
+
+  test('a failed download can be queued again from its own record', async () => {
+    const retryBg = loadBackground();
+    retryBg.downloadEngine.storage.getAllDownloads = async () => [
+      { id: 'dead', status: 'failed', url: 'https://cdn.test/clip.mp4', title: 'clip' }
+    ];
+    const queued = [];
+    retryBg.downloadEngine.addToQueue = async (options) => {
+      queued.push(options);
+      return 'retried-id';
+    };
+    const deleted = [];
+    retryBg.downloadEngine.deleteDownload = async (id) => { deleted.push(id); };
+
+    const response = await new Promise((resolve) => {
+      retryBg.handleMessage({ action: 'retryDownload', downloadId: 'dead' }, null, resolve);
+    });
+
+    expect(response).toEqual({ success: true, downloadId: 'retried-id' });
+    expect(queued).toHaveLength(1);
+    // force is what gets past the dedup index that still remembers the failure.
+    expect(queued[0].force).toBe(true);
+    expect(queued[0].url).toBe('https://cdn.test/clip.mp4');
+    expect(deleted).toEqual(['dead']);
+  });
+
+  test('retrying an unknown record answers instead of hanging', async () => {
+    const retryBg = loadBackground();
+    retryBg.downloadEngine.storage.getAllDownloads = async () => [];
+
+    const response = await new Promise((resolve) => {
+      retryBg.handleMessage({ action: 'retryDownload', downloadId: 'nope' }, null, resolve);
+    });
+
+    expect(response.success).toBe(false);
+    expect(response.error).toMatch(/unknown download/i);
   });
 
   test('inline data downloads obey the auto-download setting', async () => {
@@ -304,7 +390,7 @@ describe('content-hash deduplication', () => {
   }
 
   test('the same bytes saved twice produce one browser download', async () => {
-    const { storage, state, downloads } = setupDedup();
+    const { storage, downloads } = setupDedup();
     await stage(storage, 'first', [1, 2, 3, 4]);
     await stage(storage, 'second', [1, 2, 3, 4]);
 
@@ -318,11 +404,11 @@ describe('content-hash deduplication', () => {
       filename: 'same.webp'
     });
     expect(downloads).toHaveLength(1);
-    expect(Object.keys(state.contentHashIndex)).toHaveLength(1);
+    expect(await storage.hashCount()).toBe(1);
   });
 
   test('different bytes still download normally', async () => {
-    const { storage, state, downloads } = setupDedup();
+    const { storage, downloads } = setupDedup();
     await stage(storage, 'first', [1, 2, 3, 4]);
     await stage(storage, 'different', [1, 2, 3, 5]);
 
@@ -331,7 +417,7 @@ describe('content-hash deduplication', () => {
 
     expect(different.duplicate).toBeUndefined();
     expect(downloads).toHaveLength(2);
-    expect(Object.keys(state.contentHashIndex)).toHaveLength(2);
+    expect(await storage.hashCount()).toBe(2);
   });
 
   test('simultaneous identical saves are stopped by the in-flight guard', async () => {
@@ -348,29 +434,55 @@ describe('content-hash deduplication', () => {
     expect(downloads).toHaveLength(1);
   });
 
-  // The index is one storage key holding one object, so a concurrent
-  // read-modify-write drops entries. With three downloads in flight (the default
-  // concurrentDownloads) two of three hashes could vanish, and an unrecorded
-  // hash is exactly what lets the same bytes land again as "(1)".."(N)".
+  // The index used to be one storage key rewritten in full per save, so a
+  // concurrent read-modify-write dropped entries; an unrecorded hash is exactly
+  // what lets the same bytes land again as "(1)".."(N)".
   test('concurrent writes to the hash index keep every entry', async () => {
-    const { dedupBg, state } = setupDedup();
-    // Real latency between get and set, which is what opens the window.
-    const tick = () => new Promise(resolve => setTimeout(resolve, 1));
-    dedupBg.chrome.storage.local.get = async (keys) => {
-      const snapshot = JSON.parse(JSON.stringify(state));
-      await tick();
-      return typeof keys === 'string' ? { [keys]: snapshot[keys] } : {};
-    };
-    dedupBg.chrome.storage.local.set = async (values) => {
-      await tick();
-      Object.assign(state, JSON.parse(JSON.stringify(values)));
-    };
+    const { dedupBg } = setupDedup();
+    const storage = dedupBg.downloadEngine.storage;
+    storage.useMemoryStorage('test');
 
     await Promise.all(['aa', 'bb', 'cc', 'dd', 'ee'].map((seed, index) =>
       dedupBg.rememberContentHash(seed.repeat(32), `f${index}.webp`, `D:/DWhelper/f${index}.webp`)
     ));
 
-    expect(Object.keys(state.contentHashIndex)).toHaveLength(5);
+    expect(await storage.hashCount()).toBe(5);
+  });
+
+  // Unbounded growth was the other half of the problem: the store has a size
+  // ceiling, and a failed write loses the entry rather than reporting anything.
+  test('the hash index evicts the oldest entries past its cap', async () => {
+    const { dedupBg } = setupDedup();
+    const storage = dedupBg.downloadEngine.storage;
+    storage.useMemoryStorage('test');
+    for (let index = 0; index <= dedupBg.CONTENT_HASH_LIMIT; index++) {
+      storage.memory.hashes.set(`seed${index}`, { hash: `seed${index}`, at: index });
+    }
+
+    await storage.rememberHash('newest', 'n.webp', 'D:/DWhelper/n.webp');
+
+    expect(await storage.hashCount()).toBe(dedupBg.CONTENT_HASH_LIMIT);
+    expect(storage.memory.hashes.has('seed0')).toBe(false);
+    expect(storage.memory.hashes.has('newest')).toBe(true);
+  });
+
+  test('the legacy storage.local index is imported once and removed', async () => {
+    const { dedupBg } = setupDedup();
+    const storage = dedupBg.downloadEngine.storage;
+    storage.useMemoryStorage('test');
+    const hash = 'ab'.repeat(32);
+    dedupBg.chrome.storage.local.get = async () => ({
+      contentHashIndex: { [hash]: { filename: 'old.webp', savedPath: 'D:/DWhelper/old.webp' } }
+    });
+    let removed = null;
+    dedupBg.chrome.storage.local.remove = async (key) => { removed = key; };
+
+    await dedupBg.downloadEngine.migrateContentHashIndex();
+
+    expect(await storage.findHash(hash)).toEqual(
+      expect.objectContaining({ filename: 'old.webp', savedPath: 'D:/DWhelper/old.webp' })
+    );
+    expect(removed).toBe('contentHashIndex');
   });
 
   test('inline data with identical bytes is skipped too', async () => {
@@ -682,6 +794,114 @@ describe('magic-byte payload gate (v2.1.6/2.1.7)', () => {
   });
 });
 
+describe('RedGifs JSON endpoint resolution (v2.2.0 non-media-body fix)', () => {
+  // The player fetches /v2/gifs/<slug> before the clip, so the sniffer offers the
+  // JSON endpoint as the page's media. Downloading it saved JSON under a .mp4
+  // name and failed with "Server sent a non-media body for a video URL".
+  test('the slug is taken from the API, the watch page or a gif= parameter', () => {
+    expect(bg.redGifsSlug('https://api.redgifs.com/v2/gifs/evilspecifickingsnake')).toBe('evilspecifickingsnake');
+    expect(bg.redGifsSlug('https://www.redgifs.com/watch/evilspecifickingsnake')).toBe('evilspecifickingsnake');
+    expect(bg.redGifsSlug('https://www.redgifs.com/niches/real-cock?gif=abc123')).toBe('abc123');
+    expect(bg.redGifsSlug('https://example.test/clip.mp4')).toBe(null);
+  });
+
+  test('the JSON endpoint is swapped for the file it names', async () => {
+    const calls = [];
+    const redBg = loadBackground({
+      fetch: async (url) => {
+        calls.push(url);
+        if (url.endsWith('/v2/auth/temporary')) {
+          return { ok: true, json: async () => ({ token: 'temp-token' }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({ gif: { urls: { hd: 'https://media.redgifs.com/EvilSpecificKingsnake.mp4', sd: 'https://media.redgifs.com/x-sd.mp4' } } })
+        };
+      }
+    });
+
+    const resolved = await redBg.redGifsMediaUrl('https://api.redgifs.com/v2/gifs/evilspecifickingsnake');
+
+    expect(resolved).toBe('https://media.redgifs.com/EvilSpecificKingsnake.mp4');
+    expect(calls.some(u => String(u).endsWith('/v2/gifs/evilspecifickingsnake'))).toBe(true);
+  });
+
+  test('a repeated lookup is served from cache, and auth is not re-fetched', async () => {
+    let authCalls = 0;
+    const redBg = loadBackground({
+      fetch: async (url) => {
+        if (url.endsWith('/v2/auth/temporary')) {
+          authCalls++;
+          return { ok: true, json: async () => ({ token: 'temp-token' }) };
+        }
+        return { ok: true, json: async () => ({ gif: { urls: { hd: 'https://media.redgifs.com/Clip.mp4' } } }) };
+      }
+    });
+
+    await redBg.redGifsMediaUrl('https://www.redgifs.com/watch/abc123');
+    await redBg.redGifsMediaUrl('https://api.redgifs.com/v2/gifs/abc123');
+
+    expect(authCalls).toBe(1);
+  });
+
+  test('a failed lookup rejects instead of yielding the JSON URL', async () => {
+    const redBg = loadBackground({
+      fetch: async (url) => (url.endsWith('/v2/auth/temporary')
+        ? { ok: true, json: async () => ({ token: 't' }) }
+        : { ok: false, status: 404, json: async () => ({}) })
+    });
+
+    await expect(redBg.redGifsMediaUrl('https://api.redgifs.com/v2/gifs/gone'))
+      .rejects.toThrow('gif lookup failed (404)');
+  });
+});
+
+describe('hotlink headers', () => {
+  const page = 'https://site.test/watch/clip';
+  const media = 'https://cdn.other.test/clip.mp4';
+
+  test('the page URL is sent as Referer and its origin as Origin', () => {
+    const headers = bg.hotlinkHeadersFor(page, media);
+    expect(headers.Referer).toBe('https://site.test/watch/clip');
+    expect(headers.Origin).toBe('https://site.test');
+  });
+
+  test('a same-origin media URL sends no Origin', () => {
+    const headers = bg.hotlinkHeadersFor(page, 'https://site.test/clip.mp4');
+    expect(headers.Origin).toBeUndefined();
+    expect(headers.Referer).toBe('https://site.test/watch/clip');
+  });
+
+  test('no page URL means no headers at all', () => {
+    expect(bg.hotlinkHeadersFor(null, media)).toEqual({});
+  });
+
+  // Privacy switch: the same header set is what tells the CDN which page you left.
+  test('sendReferer:false suppresses both headers', async () => {
+    const quietBg = loadBackground();
+    quietBg.chrome.storage.local.get = async () => ({ sendReferer: false });
+    await quietBg.downloadEngine.loadSettings();
+    expect(quietBg.hotlinkHeadersFor(page, media)).toEqual({});
+  });
+
+  // The setting has to reach the request path, not just the helper.
+  test('the merged media headers drop Referer/Origin when the setting is off', async () => {
+    const quietBg = loadBackground();
+    quietBg.chrome.storage.local.get = async () => ({ sendReferer: false });
+    await quietBg.downloadEngine.loadSettings();
+
+    const off = await quietBg.mediaHeadersFor(media, page);
+    expect(off.Referer).toBeUndefined();
+    expect(off.Origin).toBeUndefined();
+
+    const loudBg = loadBackground();
+    loudBg.chrome.storage.local.get = async () => ({ sendReferer: true });
+    await loudBg.downloadEngine.loadSettings();
+    const on = await loudBg.mediaHeadersFor(media, page);
+    expect(on.Referer).toBe('https://site.test/watch/clip');
+  });
+});
+
 describe('volatile-token URL dedup', () => {
   test('regenerated query tokens and fragments are stripped', () => {
     expect(bg.normalizeMediaUrl('https://a.test/v.mp4?ts=123&token=abc&quality=high#frag')).toBe('https://a.test/v.mp4?quality=high');
@@ -689,6 +909,29 @@ describe('volatile-token URL dedup', () => {
 
   test('non-volatile parameters survive', () => {
     expect(bg.normalizeMediaUrl('https://a.test/v.mp4?quality=high&sig=x')).toBe('https://a.test/v.mp4?quality=high');
+  });
+
+  test('two tokenised spellings of one file produce one key', () => {
+    const a = bg.normalizeMediaUrl('https://a.test/v.mp4?token=one&expires=100&quality=hd');
+    const b = bg.normalizeMediaUrl('https://a.test/v.mp4?token=two&expires=200&quality=hd');
+    expect(a).toBe('https://a.test/v.mp4?quality=hd');
+    expect(b).toBe(a);
+  });
+
+  test('only a complete CloudFront signature preserves volatile parameters', () => {
+    expect(bg.normalizeMediaUrl('https://a.test/v.mp4?Policy=p&Signature=s&ts=1&quality=hd'))
+      .toBe('https://a.test/v.mp4?quality=hd');
+    const signed = 'https://a.test/v.mp4?Policy=p&Signature=s&Key-Pair-Id=k&ts=1';
+    expect(bg.normalizeMediaUrl(signed)).toBe(signed);
+  });
+
+  test('AWS and Google signatures survive, but a credential alone is not a signature', () => {
+    const amz = 'https://a.test/v.mp4?X-Amz-Signature=s&X-Amz-Expires=60&token=t';
+    const google = 'https://a.test/v.mp4?X-Goog-Signature=s&X-Goog-Expires=60&token=t';
+    expect(bg.normalizeMediaUrl(amz)).toBe(amz);
+    expect(bg.normalizeMediaUrl(google)).toBe(google);
+    expect(bg.normalizeMediaUrl('https://a.test/v.mp4?X-Amz-Credential=c&X-Amz-Expires=60&token=t&quality=hd'))
+      .toBe('https://a.test/v.mp4?quality=hd');
   });
 
   test('unparseable URLs are returned untouched', () => {
@@ -756,6 +999,67 @@ describe('HLS byte-range and encryption parsing', () => {
   test('ISO durations parse to seconds', () => {
     expect(bg.parseIsoDuration('PT1H2M3.5S')).toBeCloseTo(3723.5, 5);
     expect(bg.parseIsoDuration('')).toBe(0);
+  });
+});
+
+describe('Range responses cannot be merged as duplicate whole bodies', () => {
+  const task = {
+    id: 'range-task',
+    url: 'https://cdn.test/movie.mp4',
+    pageUrl: 'https://site.test/watch/movie',
+    filename: 'movie.mp4',
+    totalChunks: 2,
+    totalSize: 20,
+    status: 'downloading'
+  };
+
+  test('a ranged progressive chunk answered 200 throws before reading the body', async () => {
+    let bodyReads = 0;
+    let saves = 0;
+    const rangeBg = loadBackground({
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'video/mp4' },
+        arrayBuffer: async () => { bodyReads += 1; return new ArrayBuffer(20); }
+      })
+    });
+    rangeBg.downloadEngine.storage.saveChunk = async () => { saves += 1; };
+
+    await expect(rangeBg.downloadEngine.downloadChunk(task, 1)).rejects.toThrow(/206/);
+    expect(bodyReads).toBe(0);
+    expect(saves).toBe(0);
+  });
+
+  test('a ranged HLS or DASH segment answered 200 also throws', async () => {
+    const rangeBg = loadBackground({
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'video/mp4' },
+        arrayBuffer: async () => new ArrayBuffer(20)
+      })
+    });
+
+    await expect(rangeBg.downloadEngine.fetchArrayBufferWithRetry(
+      'https://cdn.test/segment.m4s', 0, { start: 10, end: 19 }, task.pageUrl
+    )).rejects.toThrow(/refusing to merge duplicate segment bodies/);
+  });
+
+  test('a 206 segment response is accepted', async () => {
+    const rangeBg = loadBackground({
+      fetch: async () => ({
+        ok: true,
+        status: 206,
+        headers: { get: () => 'video/mp4' },
+        arrayBuffer: async () => Uint8Array.from([1, 2, 3]).buffer
+      })
+    });
+
+    const result = await rangeBg.downloadEngine.fetchArrayBufferWithRetry(
+      'https://cdn.test/segment.m4s', 0, { start: 0, end: 2 }, task.pageUrl
+    );
+    expect(result.byteLength).toBe(3);
   });
 });
 
@@ -905,5 +1209,691 @@ describe('auto-download while an infinite-scrolling page keeps loading clips', (
     });
 
     expect(queued.map(item => item.uniqueSuffix)).toEqual([false, true]);
+  });
+});
+
+describe('DASH manifest served from a plain URL', () => {
+  // justfor.fans/blurred/<token> returns the manifest with no .mpd suffix, so
+  // the URL never matches isDashUrl. Without this the manifest is saved as one
+  // XML file and the magic-byte gate calls it a non-media body.
+  function setup(contentType, dashImpl) {
+    const dashBg = loadBackground();
+    const engine = dashBg.downloadEngine;
+    let dashed = 0;
+    engine.getFileMetadata = async () => ({ contentType, size: 0, supportsRange: false });
+    engine.runDashDownload = async () => { dashed++; return dashImpl(); };
+    engine.downloadChunkWithRetry = async (task) => { task.status = 'downloading'; };
+    engine.storage.getChunkIndices = async () => [];
+    engine.updateDownloadIgnoreMissing = async () => {};
+    return { engine, dashed: () => dashed };
+  }
+
+  test('application/dash+xml is routed to the DASH parser', async () => {
+    const { engine, dashed } = setup('application/dash+xml', () => true);
+    const task = { id: 't1', url: 'https://t.test/blurred/abc', filename: 'clip.mp4', status: 'downloading' };
+
+    expect(await engine.runHttpDownload(task)).toBe(true);
+    expect(dashed()).toBe(1);
+  });
+
+  test('a lying content type falls back to saving the body as a file', async () => {
+    const { engine, dashed } = setup('application/dash+xml', () => { throw new Error('bad xml'); });
+    const task = { id: 't2', url: 'https://t.test/blurred/abc', filename: 'clip.mp4', status: 'downloading' };
+
+    await expect(engine.runHttpDownload(task)).resolves.toBe(true);
+    expect(dashed()).toBe(1);
+  });
+
+  test('a video content type never touches the DASH parser', async () => {
+    const { engine, dashed } = setup('video/mp4', () => true);
+    const task = { id: 't3', url: 'https://t.test/v.mp4', filename: 'v.mp4', status: 'downloading' };
+
+    await engine.runHttpDownload(task);
+    expect(dashed()).toBe(0);
+  });
+});
+
+describe('yt-dlp Unsupported URL falls back to the built-in engine', () => {
+  // yt-dlp has no extractor for sites like justfor.fans and answers exactly
+  // "Unsupported URL" for the profile page. Dying there leaves a video the
+  // extension can actually fetch.
+  function setup(record) {
+    const ytBg = loadBackground();
+    const storage = ytBg.downloadEngine.storage;
+    storage.useMemoryStorage('test');
+    storage.downloads?.set?.(record.id, record);
+    const updates = [];
+    const queued = [];
+    const ctor = ytBg.DownloadStorage;
+    void ctor;
+    storage.getDownload = async () => record;
+    storage.updateDownload = async (id, patch) => { updates.push(patch); };
+    ytBg.downloadEngine.addToQueue = async (options) => { queued.push(options); return `q${queued.length}`; };
+    ytBg.downloadEngine.storage.updateDownload = storage.updateDownload;
+    return { ytBg, storage, updates, queued };
+  }
+
+  const failed = (message) => ({ state: 'failed', error: message });
+
+  test('a media URL is re-queued through the internal engine', async () => {
+    const { ytBg, updates, queued } = setup({
+      id: 'd1',
+      url: 'https://cdn.test/clip.mp4',
+      filename: 'clip.mp4',
+      pageUrl: 'https://site.test/post'
+    });
+
+    await ytBg.handleYtDlpEvent('d1', failed('ERROR: Unsupported URL: https://site.test/post'));
+
+    expect(queued).toHaveLength(1);
+    expect(queued[0].url).toBe('https://cdn.test/clip.mp4');
+    expect(queued[0].pageUrl).toBe('https://site.test/post');
+    // the yt-dlp row becomes a success that points at the fallback
+    expect(updates.at(-1)).toMatchObject({ status: 'complete', savedPath: 'built-in engine' });
+  });
+
+  test('a page URL is resolved to its media first', async () => {
+    const { ytBg, queued } = setup({ id: 'd2', url: 'https://site.test/watch/1', filename: 'p' });
+    ytBg.videoScraper.scrapeVideoPage = async () => [
+      { kind: 'media', url: 'https://cdn.test/real.mp4', size: 9e6 }
+    ];
+
+    await ytBg.handleYtDlpEvent('d2', failed('ERROR: Unsupported URL'));
+
+    expect(queued.map((q) => q.url)).toEqual(['https://cdn.test/real.mp4']);
+  });
+
+  test('an unresolvable page keeps the original failure', async () => {
+    const { ytBg, updates, queued } = setup({ id: 'd3', url: 'https://site.test/profile', filename: 'p' });
+    ytBg.videoScraper.scrapeVideoPage = async () => [];
+
+    await ytBg.handleYtDlpEvent('d3', failed('ERROR: Unsupported URL'));
+
+    expect(queued).toHaveLength(0);
+    expect(updates.at(-1)).toMatchObject({ status: 'failed' });
+  });
+
+  test('other yt-dlp failures do not fall back', async () => {
+    const { ytBg, updates } = setup({ id: 'd4', url: 'https://cdn.test/x.mp4', filename: 'x' });
+    let queued = 0;
+    ytBg.downloadEngine.addToQueue = async () => { queued++; return 'q1'; };
+
+    await ytBg.handleYtDlpEvent('d4', failed('ERROR: HTTP Error 403: Forbidden'));
+
+    expect(queued).toBe(0);
+    expect(updates.at(-1)).toMatchObject({ status: 'failed', errorMessage: expect.stringContaining('403') });
+  });
+});
+
+describe('DASH prefers an HLS twin when one exists', () => {
+  function setup(respond) {
+    const dashBg = loadBackground();
+    const engine = dashBg.downloadEngine;
+    const calls = [];
+    engine.fetchTextWithRetry = async (url, attempts) => { calls.push(['fetch', url, attempts]); return respond(url); };
+    engine.runHlsDownload = async (task) => { calls.push(['hls', task.url]); return true; };
+    return { engine, calls };
+  }
+
+  const task = () => ({ id: 'x', url: 'https://site.test/v/clip.mpd?sig=1', filename: 'clip.mp4', status: 'downloading' });
+
+  test('an m3u8 twin is used instead of parsing the MPD', async () => {
+    const playlist = ['#EXTM3U', '#EXTINF:1,', ''].join('\n');
+    const { engine, calls } = setup((url) => (url.includes('.m3u8') ? playlist : '<MPD/>'));
+    const job = task();
+
+    expect(await engine.runDashDownload(job)).toBe(true);
+    expect(calls[0][1]).toBe('https://site.test/v/clip.m3u8?sig=1');
+    expect(calls.some(([kind, url]) => kind === 'hls' && url.endsWith('.m3u8?sig=1'))).toBe(true);
+    expect(job.url).toBe('https://site.test/v/clip.m3u8?sig=1');
+  });
+
+  test('without a twin the MPD itself is fetched', async () => {
+    const { engine, calls } = setup((url) => {
+      if (url.includes('.m3u8')) {
+        throw new Error('404');
+      }
+      return '<MPD><Period/></MPD>';
+    });
+
+    await expect(engine.runDashDownload(task())).rejects.toThrow('No representations');
+    // the failed probe then the real manifest, once
+    expect(calls.filter(([kind]) => kind === 'fetch')).toHaveLength(2);
+    expect(calls.every(([kind]) => kind !== 'hls')).toBe(true);
+  });
+});
+
+describe('hosts known to publish an HLS twin skip the probe', () => {
+  test('justfor.fans is switched to the m3u8 without a request', async () => {
+    const bg2 = loadBackground();
+    const engine = bg2.downloadEngine;
+    const calls = [];
+    engine.fetchTextWithRetry = async (url) => { calls.push(url); throw new Error('should not be probed'); };
+    engine.runHlsDownload = async (task) => { calls.push('hls:' + task.url); return true; };
+
+    await engine.runDashDownload({
+      id: 'z',
+      url: 'https://justfor.fans/blurred/abc.mpd',
+      filename: 'c.mp4',
+      status: 'downloading'
+    });
+
+    expect(calls).toEqual(['hls:https://justfor.fans/blurred/abc.m3u8']);
+  });
+});
+
+describe('ClearKey DRM carried in the manifest', () => {
+  const kid = Buffer.from('00112233445566778899aabbccddeeff', 'hex').toString('base64url');
+  const key = Buffer.from('0f0e0d0c0b0a09080706050403020100', 'hex').toString('base64url');
+  const manifest = (protection) =>
+    '<MPD><Period><AdaptationSet mimeType="video/mp4">' + protection +
+    '<Representation id="v" bandwidth="1000">' +
+    '<SegmentList><Initialization sourceURL="init.mp4"/>' +
+    '<SegmentURL media="s1.m4s"/></SegmentList>' +
+    '</Representation></AdaptationSet></Period></MPD>';
+
+  test('base64url decodes to hex', () => {
+    expect(bg.base64UrlToHex(kid)).toBe('00112233445566778899aabbccddeeff');
+    expect(bg.base64UrlToHex(key)).toBe('0f0e0d0c0b0a09080706050403020100');
+  });
+
+  test('the inline key is read and keyed by KID', async () => {
+    const found = await bg.clearKeysFromManifest(manifest(
+      `<ContentProtection schemeIdUri="urn:uuid:e2719d58-a985-b3c9-98a5-3d9c6b4b3f0f">` +
+      `<clearkey>{"keys":[{"kty":"oct","kid":"${kid}","k":"${key}"}],"type":"temporary"}</clearkey>` +
+      '</ContentProtection>'
+    ));
+    expect(found.size).toBe(1);
+    expect([...found.keys()]).toEqual(['00112233445566778899aabbccddeeff']);
+    // a different realm inside the sandbox, so check the shape not the constructor
+    const bytes = [...found.values()][0];
+    expect(bytes.constructor.name).toBe('Uint8Array');
+    expect(bytes).toHaveLength(16);
+  });
+
+  test('an MPD without clearkey yields an empty map', async () => {
+    expect((await bg.clearKeysFromManifest(manifest(''))).size).toBe(0);
+  });
+
+  test('malformed clearkey JSON is ignored, not thrown', async () => {
+    const found = await bg.clearKeysFromManifest(manifest(
+      '<ContentProtection><clearkey>{oops}</clearkey></ContentProtection>'
+    ));
+    expect(found.size).toBe(0);
+  });
+
+  // The decisive one: a ClearKey manifest must not reach the licence host, which
+  // is stubbed to fail here, so falling through would throw.
+  test('a ClearKey stream downloads without a licence round-trip', async () => {
+    const ck = loadBackground();
+    const engine = ck.downloadEngine;
+    const clearManifest = manifest(
+      '<ContentProtection schemeIdUri="urn:uuid:e2719d58-a985-b3c9-98a5-3d9c6b4b3f0f">' +
+      `<clearkey>{"keys":[{"kty":"oct","kid":"${kid}","k":"${key}"}]}</clearkey></ContentProtection>`
+    );
+    engine.fetchTextWithRetry = async () => clearManifest;
+    engine.fetchArrayBufferWithRetry = async () => Uint8Array.from([1, 2, 3]).buffer;
+    engine.storage.getChunkIndices = async () => [];
+    engine.storage.saveChunk = async () => {};
+    engine.updateDownloadIgnoreMissing = async () => {};
+    ck.chrome.storage.local.get = async () => ({});
+
+    const task = { id: 'ck1', url: 'https://t.test/a.mpd', filename: 'a.mp4', status: 'downloading' };
+    try { await engine.runDashDownload(task); } catch (e) { console.error('STACK', e.stack); throw e; }
+    expect(task.totalChunks).toBe(2);
+    expect(task.isDash).toBe(true);
+  });
+});
+
+describe('ClearKey delivered by a key server', () => {
+  // api.xvid.com ships <clearkey:Laurl> instead of inline keys. Fetching it is
+  // what makes those streams need no CDM at all.
+  const kid = Buffer.from('00112233445566778899aabbccddeeff', 'hex').toString('base64url');
+  const key = Buffer.from('0f0e0d0c0b0a09080706050403020100', 'hex').toString('base64url');
+  const manifestWith = (laurl) =>
+    '<MPD><Period><AdaptationSet mimeType="video/mp4">' +
+    '<ContentProtection schemeIdUri="urn:uuid:1077efec-c0b2-4d02-ace3-3c1e52e2fb4b">' +
+    `<clearkey:Laurl Lic_type="EME-1.0">${laurl}</clearkey:Laurl>` +
+    '</ContentProtection></AdaptationSet></Period></MPD>';
+
+  test('the key server answer is parsed into KID -> key', async () => {
+    const keyBg = loadBackground({
+      fetch: async () => ({
+        ok: true,
+        text: async () => JSON.stringify({ keys: [{ kty: 'oct', kid, k: key }] }),
+        arrayBuffer: async () => new TextEncoder().encode(JSON.stringify({ keys: [{ kty: 'oct', kid, k: key }] })).buffer
+      })
+    });
+
+    const found = await keyBg.clearKeysFromManifest(
+      manifestWith('https://keys.test/k?kid=1&amp;sig=2'),
+      'https://site.test/watch'
+    );
+
+    expect(found.size).toBe(1);
+    expect([...found.keys()]).toEqual(['00112233445566778899aabbccddeeff']);
+  });
+
+  test('an escaped ampersand is sent as a plain one', async () => {
+    let seen = '';
+    const keyBg = loadBackground({
+      fetch: async (url) => {
+        seen = String(url);
+        return { ok: true, arrayBuffer: async () => new TextEncoder().encode('{"keys":[]}').buffer };
+      }
+    });
+
+    await keyBg.clearKeysFromManifest(manifestWith('https://keys.test/k?kid=1&amp;sig=2'), null);
+    expect(seen).toBe('https://keys.test/k?kid=1&sig=2');
+  });
+
+  test('a failing key server leaves an empty map rather than throwing', async () => {
+    const keyBg = loadBackground({ fetch: async () => ({ ok: false }) });
+    await expect(keyBg.clearKeysFromManifest(manifestWith('https://keys.test/k'), null))
+      .resolves.toHaveProperty('size', 0);
+  });
+});
+
+describe('ClearKey key server answering bare key bytes', () => {
+  // api.xvid.com answers 16 raw octets for the KID named in the request.
+  const kidHex = 'b39ebe4b068b9cd91cd9be5a5d63650c';
+  const manifest = (laurl) =>
+    '<MPD><Period><AdaptationSet mimeType="video/mp4">' +
+    `<ContentProtection cbcs:default_KID="${kidHex}" schemeIdUri="urn:uuid:1077efec-c0b2-4d02-ace3-3c1e52e2fb4b">` +
+    `<clearkey:Laurl>${laurl}</clearkey:Laurl>` +
+    '</ContentProtection></AdaptationSet></Period></MPD>';
+  const keyBytes = Uint8Array.from([0xa1, 0xdb, 3, 0xed, 0x31, 0xfa, 0x81, 0x3d,
+    0xbf, 0xba, 0xab, 0x33, 0xef, 0x50, 0, 0x44]);
+
+  test('the 16 octets are keyed by the KID in the URL', async () => {
+    const kBg = loadBackground({ fetch: async () => ({ ok: true, arrayBuffer: async () => keyBytes.buffer }) });
+    const found = await kBg.clearKeysFromManifest(
+      manifest(`https://keys.test/k?kid=${kidHex}&sig=1`), null);
+    expect(found.size).toBe(1);
+    expect([...found.keys()]).toEqual([kidHex]);
+    expect([...found.values()][0]).toHaveLength(16);
+  });
+
+  test('with no kid in the URL the manifest default_KID is used', async () => {
+    const kBg = loadBackground({ fetch: async () => ({ ok: true, arrayBuffer: async () => keyBytes.buffer }) });
+    const found = await kBg.clearKeysFromManifest(manifest('https://keys.test/k'), null);
+    expect([...found.keys()]).toEqual([kidHex]);
+  });
+
+  test('a 20-byte answer is not mistaken for a key', async () => {
+    const kBg = loadBackground({ fetch: async () => ({ ok: true, arrayBuffer: async () => new Uint8Array(20).buffer }) });
+    const found = await kBg.clearKeysFromManifest(manifest(`https://keys.test/k?kid=${kidHex}`), null);
+    expect(found.size).toBe(0);
+  });
+});
+
+describe('HTTP failures are reported as such', () => {
+  test('a 403 says so instead of blaming the content type', async () => {
+    const badBg = loadBackground();
+    badBg.downloadEngine.getFileMetadata = async () => ({ status: 403, contentType: 'application/xml', size: 0, supportsRange: false });
+
+    await expect(badBg.downloadEngine.runHttpDownload({ id: 'x', url: 'https://d.test/a.mp3', filename: 'a.mp3' }))
+      .rejects.toThrow(/HTTP 403/);
+  });
+});
+
+describe('a page queued as a file resolves instead of failing', () => {
+  function setup(scrape) {
+    const pgBg = loadBackground();
+    const engine = pgBg.downloadEngine;
+    const queued = [];
+    let marked = null;
+    engine.getFileMetadata = async () => ({ status: 200, contentType: 'text/html; charset=UTF-8', size: 0, supportsRange: false });
+    engine.addToQueue = async (options) => { queued.push(options); return 'q1'; };
+    engine.updateDownloadIgnoreMissing = async (id, patch) => { marked = patch; };
+    pgBg.videoScraper.scrapeVideoPage = async () => scrape;
+    return { engine, queued, marked: () => marked };
+  }
+
+  const task = () => ({ id: 'p1', url: 'https://site.test/watch/440929-x.html', filename: 'x.html', status: 'downloading' });
+
+  test('the media the page names is queued in its place', async () => {
+    const { engine, queued, marked } = setup([{ kind: 'media', url: 'https://cdn.test/real.mp4', size: 9e6 }]);
+
+    expect(await engine.runHttpDownload(task())).toBe(false);
+    expect(queued.map((q) => q.url)).toEqual(['https://cdn.test/real.mp4']);
+    // forced: the page and its stream share a video id, and a plain re-queue
+    // would dedupe against the page that is resolving right now.
+    expect(queued[0].force).toBe(true);
+    expect(marked()).toMatchObject({ status: 'skipped', skipReason: 'resolved-to-media' });
+  });
+
+  test('a page naming nothing still fails with the content-type message', async () => {
+    const { engine, queued } = setup([]);
+    await expect(engine.runHttpDownload(task())).rejects.toThrow(/Refusing to save non-media response/);
+    expect(queued).toHaveLength(0);
+  });
+
+  test('resolution happens once, so a self-referencing page cannot loop', async () => {
+    const { engine, queued } = setup([{ kind: 'media', url: 'https://site.test/watch/440929-x.html' }]);
+    const job = task();
+    await expect(engine.runHttpDownload(job)).rejects.toThrow(/Refusing to save/);
+    expect(queued).toHaveLength(0);
+    job.resolvedFromPage = true;
+    await expect(engine.runHttpDownload(job)).rejects.toThrow(/Refusing to save/);
+  });
+});
+
+describe('page sweep for media links', () => {
+  const html = '<div><video src="https://v.test/1/preview_240p.mp4"></video>' +
+    '<script>var cfg={"src":"https://v.test/1/hd.m3u8?x=1"}</script>' +
+    '<a href="/plain/page.html">x</a></div>';
+
+  test('media links are found in attributes and in JSON', async () => {
+    const swBg = loadBackground({ fetch: async () => ({ ok: true, text: async () => html }) });
+    const links = await swBg.downloadEngine.mediaLinksInPage('https://site.test/v/1');
+
+    expect(links.map((l) => l.url)).toEqual([
+      'https://v.test/1/preview_240p.mp4',
+      'https://v.test/1/hd.m3u8?x=1'
+    ]);
+  });
+
+  test('the page sweep decodes framework props before matching URLs', async () => {
+    const escaped = '<div sources="[{&quot;src&quot;:&quot;https://v.test/1/full.mp4?quality=hd&amp;token=abc&quot;}]"></div>';
+    const swBg = loadBackground({ fetch: async () => ({ ok: true, text: async () => escaped }) });
+
+    const links = await swBg.downloadEngine.mediaLinksInPage('https://site.test/videos/vr');
+
+    expect(links.map((link) => link.url)).toEqual([
+      'https://v.test/1/full.mp4?quality=hd&token=abc'
+    ]);
+  });
+
+  test('a page with no media links yields an empty list', async () => {
+    const swBg = loadBackground({ fetch: async () => ({ ok: true, text: async () => '<p>nothing</p>' }) });
+    expect(await swBg.downloadEngine.mediaLinksInPage('https://site.test/v/2')).toEqual([]);
+  });
+
+  test('a 403 page yields nothing rather than throwing', async () => {
+    const swBg = loadBackground({ fetch: async () => ({ ok: false, status: 403, text: async () => '' }) });
+    expect(await swBg.downloadEngine.mediaLinksInPage('https://site.test/v/3')).toEqual([]);
+  });
+});
+
+describe('related links that already name a file', () => {
+  test('an eporner download link is queued directly, not sent to yt-dlp', async () => {
+    const file = '/dload/abc/720/14695463-720p.mp4';
+    const wrapped = Buffer.from(file).toString('base64');
+    const html = `<a href="/login/${wrapped}">one</a>`;
+    const queued = [];
+    const hostCalls = [];
+    const relBg = loadBackground({
+      fetch: async () => ({ ok: true, text: async () => html })
+    });
+    relBg.downloadEngine.addToQueue = async (options) => { queued.push(options); return 'id1'; };
+    relBg.chrome.runtime.connectNative = () => { throw new Error('Native host disconnected'); };
+    relBg.sendNativeJob = undefined;
+    // startYtDlpDownload is only reached for non-file links; with all links
+    // decoded, the job list stays empty.
+    const response = await new Promise((resolve) => {
+      relBg.handleMessage({ action: 'downloadRelatedWithYtDlp', url: 'https://www.eporner.com/video-x/' }, null, resolve);
+    });
+
+    expect(response.success).toBe(true);
+    expect(response.queuedDirectly).toBe(1);
+    expect(queued.map((q) => q.url)).toEqual(['https://www.eporner.com/dload/abc/720/14695463-720p.mp4']);
+    expect(queued[0].pageUrl).toBe('https://www.eporner.com/video-x/');
+    expect(hostCalls).toEqual([]);
+  });
+});
+
+describe('media in escaped framework props', () => {
+  test('an entity-escaped sources attribute still yields its url', () => {
+    const html = '<div sources="[{&quot;src&quot;:&quot;https://cdn.test/preview/big-720-abc.mp4&quot;}]"></div>';
+    const found = bg.videoScraper.scrapeHtmlWithRegex(html, 'https://site.test/videos/vr');
+    expect(found.map((item) => item.url)).toContain('https://cdn.test/preview/big-720-abc.mp4');
+  });
+
+  test('JSON, src, data-src and media href forms are matched after decoding', () => {
+    const html = '<div sources="[{&quot;src&quot; : &quot;https://cdn.test/json.mp4&quot;}]"></div>' +
+      '<video data-src="https://cdn.test/lazy.mp4?a=1&amp;b=2"></video>' +
+      '<audio src="https://cdn.test/sound.mp3"></audio>' +
+      '<a href="https://cdn.test/linked.webm">play</a>';
+    const found = bg.videoScraper.scrapeHtmlWithRegex(html, 'https://site.test/videos/vr');
+
+    expect(found.map((item) => item.url)).toEqual([
+      'https://cdn.test/lazy.mp4?a=1&b=2',
+      'https://cdn.test/sound.mp3',
+      'https://cdn.test/json.mp4',
+      'https://cdn.test/linked.webm'
+    ]);
+    expect(found.every((item) => item.pageUrl === 'https://site.test/videos/vr')).toBe(true);
+  });
+});
+
+describe('listing page recognition and card crawl', () => {
+  test.each([
+    'https://site.test/c/asian/',
+    'https://site.test/best/week/',
+    'https://site.test/tag/4k/',
+    'https://site.test/search/?q=rain',
+    'https://site.test/studios/acme/',
+    'https://site.test/videos/vr',
+    'https://site.test/videos/abcdef/'
+  ])('treats %s as a listing', (url) => {
+    expect(bg.isListingPageUrl(url)).toBe(true);
+  });
+
+  test.each([
+    'https://site.test/c/asian/videos/a-real-card',
+    'https://site.test/videos/longer-than-six',
+    'https://site.test/watch/abc'
+  ])('does not treat a detail page %s as a listing', (url) => {
+    expect(bg.isListingPageUrl(url)).toBe(false);
+  });
+
+  test('a service-worker crawl follows at most 20 same-origin card links', async () => {
+    const listingUrl = 'https://site.test/videos/vr';
+    const cards = Array.from({ length: 22 }, (_, index) =>
+      `https://site.test/videos/card-${String(index).padStart(2, '0')}`);
+    const listingHtml = cards.map((url) => `<a href="${url}">card</a>`).join('') +
+      '<a href="https://other.test/videos/not-ours">external</a>';
+    const fetchedCards = [];
+    const crawlBg = loadBackground({
+      fetch: async (url) => {
+        if (url === listingUrl) {
+          return { ok: true, text: async () => listingHtml };
+        }
+        const index = cards.indexOf(url);
+        if (index >= 0) {
+          fetchedCards.push(url);
+          return {
+            ok: true,
+            text: async () => `<div sources="[{&quot;src&quot;:&quot;https://cdn.test/${index}.mp4&quot;}]"></div>`
+          };
+        }
+        return { ok: false, status: 404, text: async () => '' };
+      }
+    });
+    crawlBg.chrome.runtime.connectNative = () => { throw new Error('Native host disconnected'); };
+
+    const response = await new Promise((resolve) => {
+      crawlBg.handleMessage({ action: 'scanLinks', url: listingUrl, kinds: ['video'], maxLinks: 25 }, null, resolve);
+    });
+
+    expect(response.success).toBe(true);
+    expect(fetchedCards).toEqual(cards.slice(0, 20));
+    expect(response.pages.map((page) => page.pageUrl)).toEqual(cards.slice(0, 20));
+    expect(response.pages.every((page) => page.video_sources.length === 1)).toBe(true);
+    expect(response.pages.some((page) => page.pageUrl.includes('other.test'))).toBe(false);
+  });
+});
+
+describe('link crawl without the native host', () => {
+  test('the in-extension scrape still yields the page media', async () => {
+    const noHostBg = loadBackground({
+      fetch: async () => ({
+        ok: true,
+        text: async () => '<html><head><title>Clip</title></head>' +
+          '<body><video src="https://cdn.test/clip.mp4"></video></body></html>'
+      })
+    });
+    // What a missing host looks like: connectNative throws on the first use.
+    noHostBg.chrome.runtime.connectNative = () => {
+      throw new Error('Native host disconnected');
+    };
+
+    const response = await new Promise((resolve) => {
+      noHostBg.handleMessage({ action: 'scanLinks', url: 'https://a.test/list' }, null, resolve);
+    });
+
+    expect(response.success).toBe(true);
+    expect(response.pages[0].pageUrl).toBe('https://a.test/list');
+    expect(response.pages[0].video_sources).toEqual(['https://cdn.test/clip.mp4']);
+  });
+
+  test('a page with nothing on it is dropped rather than returned empty', async () => {
+    const noHostBg = loadBackground({
+      fetch: async () => ({ ok: true, text: async () => '<p>nothing here</p>' })
+    });
+    noHostBg.chrome.runtime.connectNative = () => {
+      throw new Error('Native host disconnected');
+    };
+
+    const response = await new Promise((resolve) => {
+      noHostBg.handleMessage({ action: 'scanLinks', url: 'https://a.test/empty' }, null, resolve);
+    });
+
+    expect(response.success).toBe(true);
+    expect(response.pages).toEqual([]);
+  });
+});
+
+describe('eporner login-wrapper links', () => {
+  const wrap = (path) => `https://www.eporner.com/login/${Buffer.from(path).toString('base64')}`;
+
+  test('the base64 payload is unpacked to the file it names', () => {
+    expect(bg.epornerDirectUrl(wrap('/dload/abc/1080/14695463-1080p.mp4')))
+      .toBe('https://www.eporner.com/dload/abc/1080/14695463-1080p.mp4');
+  });
+
+  test('a non-file payload is left alone', () => {
+    expect(bg.epornerDirectUrl(wrap('/profile/settings'))).toBeNull();
+  });
+
+  test('an unrelated url and junk base64 are ignored', () => {
+    expect(bg.epornerDirectUrl('https://a.test/x.mp4')).toBeNull();
+    expect(bg.epornerDirectUrl('https://www.eporner.com/login/!!!')).toBeNull();
+  });
+});
+
+describe('Widevine licence URL discovery', () => {
+  const manifest = `<MPD><Period><AdaptationSet>
+    <ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed">
+      <cenc:pssh>AAAA</cenc:pssh>
+      <widevine:Laurl licensetype="EME">https://drm.test/license?a=1&amp;b=2</widevine:Laurl>
+    </ContentProtection></AdaptationSet></Period></MPD>`;
+
+  test('the manifest Laurl is read and its entities unescaped', () => {
+    expect(bg.widevineLaurlFromManifest(manifest)).toBe('https://drm.test/license?a=1&b=2');
+  });
+
+  test('a manifest without one yields null, not an empty string', () => {
+    expect(bg.widevineLaurlFromManifest('<MPD></MPD>')).toBeNull();
+    expect(bg.widevineLaurlFromManifest(undefined)).toBeNull();
+  });
+
+  // Two listeners, because requestBody is only an allowed extraInfoSpec on
+  // onBeforeRequest: the body parks a candidate, the headers confirm it.
+  const seen = (details) => {
+    const merged = {
+      requestId: String(Math.random()),
+      method: 'POST',
+      requestBody: { raw: [{ bytes: new Uint8Array(4000) }] },
+      requestHeaders: [{ name: 'Content-Type', value: 'application/octet-stream' }],
+      ...details
+    };
+    bg.noteLicenseCandidate(merged);
+    bg.rememberLicenseRequest(merged);
+  };
+
+  test('a licence POST from the page is remembered per origin', () => {
+    seen({ url: 'https://drm.test/license?token=abc', initiator: 'https://tube.test' });
+    expect(bg.recentLicenseRequest('https://tube.test/watch/1')).toBe('https://drm.test/license?token=abc');
+    expect(bg.recentLicenseRequest('https://other.test/watch/1')).toBeNull();
+  });
+
+  test('the path hint is enough when the content type is unhelpful', () => {
+    seen({
+      url: 'https://drm.test/widevine',
+      initiator: 'https://hint.test',
+      requestHeaders: [{ name: 'Content-Type', value: 'application/x-www-form-urlencoded' }]
+    });
+    expect(bg.recentLicenseRequest('https://hint.test/')).toBe('https://drm.test/widevine');
+  });
+
+  test('a big POST to an unnamed endpoint is still rejected', () => {
+    seen({
+      url: 'https://site.test/upload',
+      initiator: 'https://upload.test',
+      requestHeaders: [{ name: 'Content-Type', value: 'multipart/form-data' }]
+    });
+    expect(bg.recentLicenseRequest('https://upload.test/')).toBeNull();
+  });
+
+  test('a small form post never parks a candidate', () => {
+    seen({
+      url: 'https://tube.test/login',
+      initiator: 'https://login.test',
+      requestBody: { raw: [{ bytes: new Uint8Array(8) }] },
+      requestHeaders: [{ name: 'Content-Type', value: 'application/x-www-form-urlencoded' }]
+    });
+    expect(bg.recentLicenseRequest('https://login.test/')).toBeNull();
+  });
+
+  test('a GET never counts as a licence request', () => {
+    seen({ method: 'GET', url: 'https://drm.test/license', initiator: 'https://get.test' });
+    expect(bg.recentLicenseRequest('https://get.test/')).toBeNull();
+  });
+});
+
+describe('manifest fetches carry the session and referer', () => {
+  test('the playlist request sends credentials and a page referer', async () => {
+    let seen = null;
+    const hBg = loadBackground({
+      fetch: async (url, options) => {
+        seen = options || {};
+        return { ok: true, text: async () => '#EXTM3U' };
+      }
+    });
+
+    const text = await hBg.downloadEngine.fetchTextWithRetry(
+      'https://cdn.test/a.m3u8', 0, 'https://page.test/watch/1');
+
+    expect(text).toBe('#EXTM3U');
+    expect(seen.credentials).toBe('include');
+    expect(seen.headers.Referer).toBe('https://page.test/watch/1');
+  });
+});
+
+describe('yt-dlp naming template carries the id', () => {
+  test('the shipped default includes the id token', () => {
+    expect(bg.DEFAULT_SETTINGS.filenameTemplate).toContain('%(id)s');
+  });
+
+  test('a profile still on the old bare-title default is migrated', async () => {
+    const tBg = loadBackground();
+    const seen = {};
+    tBg.chrome.storage.local.get = async () => ({ filenameTemplate: '%(title)s.%(ext)s' });
+    tBg.chrome.storage.local.set = async (values) => { Object.assign(seen, values); };
+
+    await tBg.downloadEngine.migrateFilenameTemplate();
+    expect(seen.filenameTemplate).toBe(bg.DEFAULT_SETTINGS.filenameTemplate);
+  });
+
+  test('a customised template is left alone', async () => {
+    const tBg = loadBackground();
+    let wrote = false;
+    tBg.chrome.storage.local.get = async () => ({ filenameTemplate: '%(uploader)s - %(title)s.%(ext)s' });
+    tBg.chrome.storage.local.set = async () => { wrote = true; };
+
+    await tBg.downloadEngine.migrateFilenameTemplate();
+    expect(wrote).toBe(false);
   });
 });

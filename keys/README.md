@@ -3,6 +3,12 @@
 Two `.wvd` files pulled from public repos, kept here so the option has something
 to point at. **Neither currently gets keys past a licence server** — see below.
 
+`keys/*.wvd` is in `.gitignore`: the blobs are credentials, not source. A fresh
+clone therefore starts with this README and no device — point Options → Widevine
+Device Blob at your own file, or fetch one of the two below. If you would rather
+the repo ship them, drop the ignore rule, but read "Raising confidence further"
+first: a blob that has been passed around is one others are using too.
+
 | File | Source | Type | Device system id | Repo last pushed |
 |---|---|---|---|---|
 | `community-android-generic-L3.wvd` | `medvm/widevine_keys` `cdm/devices/android_generic` | Android L3 | 4464 | 2023-01-14 |

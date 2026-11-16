@@ -1,11 +1,12 @@
 {
-    "path":  "\\\\10.254.46.1\\A\\ablierated-media-downloader\\native-host\\com.ablierated.media_downloader.bat",
+    "path":  "A:\\ablierated-media-downloader\\native-host\\com.ablierated.media_downloader.bat",
     "description":  "Ablierated Media Downloader ffmpeg native host (TS to MP4 remux)",
     "name":  "com.ablierated.media_downloader",
-    "allowed_origins":  [
-                            "chrome-extension://gofecpmebnbiioellhdpnfggeedmobgg/"
-                        ],
     "type":  "stdio",
+    "allowed_origins":  [
+                            "chrome-extension://gofecpmebnbiioellhdpnfggeedmobgg/",
+                            "chrome-extension://eomhglfhckjdbcihlknampcoenkoohjp/"
+                        ],
     "allowed_extensions":  [
                                "ablierated-media-downloader@ablierated"
                            ]

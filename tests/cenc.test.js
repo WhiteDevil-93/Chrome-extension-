@@ -282,3 +282,32 @@ describe('CENC sample decryption', () => {
     expect(Buffer.from(out).equals(plain)).toBe(true);
   });
 });
+
+describe('cbcs cross-subsample chaining', () => {
+  // AES-CBC chains from the previous CIPHERTEXT block. A protected run that
+  // follows another one must continue from the first run's last ciphertext
+  // block; plaintext there decrypts the second run with the wrong IV.
+  const zeroIv = Buffer.alloc(16);
+
+  function encrypt(plain, iv, key) {
+    const cipher = crypto.createCipheriv('aes-128-cbc', key, iv);
+    cipher.setAutoPadding(false);
+    return Buffer.concat([cipher.update(plain), cipher.final()]);
+  }
+
+  test('two protected runs in one sample each decrypt with their own chain', async () => {
+    const rawA = Buffer.alloc(32, 0x11);
+    const rawB = Buffer.alloc(32, 0x22);
+    const encryptA = encrypt(rawA, zeroIv, KEY);
+    const encryptB = encrypt(rawB, encryptA.subarray(16), KEY);
+    const cipherSample = Buffer.concat([encryptA, encryptB]);
+
+    const out = await cenc.decryptSample(
+      new Uint8Array(cipherSample),
+      { iv: new Uint8Array(zeroIv), subsamples: [{ clear: 0, protected: 32 }, { clear: 0, protected: 32 }] },
+      new Uint8Array(KEY), 'cbcs', 16, { pattern: 0x10 }
+    );
+
+    expect(Buffer.from(out).equals(Buffer.concat([rawA, rawB]))).toBe(true);
+  });
+});

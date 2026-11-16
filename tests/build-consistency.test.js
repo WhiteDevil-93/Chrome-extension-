@@ -8,6 +8,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('node:crypto');
 
 const ROOT = path.resolve(__dirname, '..');
 const readJson = (...parts) => JSON.parse(fs.readFileSync(path.join(ROOT, ...parts), 'utf8'));
@@ -27,7 +28,7 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   }
 
   m.permissions = (m.permissions || []).filter(
-    (p) => !['identity', 'declarativeNetRequestWithHostAccess'].includes(p)
+    (p) => !['identity', 'declarativeNetRequestWithHostAccess', 'downloads.ui'].includes(p)
   );
 
   delete m.key;
@@ -84,7 +85,17 @@ describe('Chrome manifest stays the superset', () => {
 
   test('Chrome-only capabilities are present', () => {
     expect(chromeManifest.permissions).toEqual(expect.arrayContaining(
-      ['declarativeNetRequestWithHostAccess', 'identity']
+      ['identity']
+    ));
+  });
+
+  // absolutePath is only filled in when downloads.ui is granted, and the native
+  // host needs that absolute path for remux, mux and GIF conversion: with just
+  // "downloads" the host is handed a name relative to the Downloads folder and
+  // ffmpeg cannot find its input.
+  test('the finished download path is readable by the native host', () => {
+    expect(chromeManifest.permissions).toEqual(expect.arrayContaining(
+      ['downloads', 'downloads.ui']
     ));
   });
 
@@ -161,20 +172,54 @@ describe('icons travel with both trees', () => {
   });
 });
 
-describe('installable packages', () => {
-  const zipPath = path.join(ROOT, 'dist', 'ablierated-media-downloader-tor.zip');
-  const xpiPath = path.join(ROOT, 'dist', 'ablierated-media-downloader-tor.xpi');
+describe('build freshness', () => {
+  const infoPath = path.join(ROOT, 'dist', 'BUILD_INFO.json');
 
-  test('both dist packages exist and start with the ZIP magic', () => {
-    for (const p of [zipPath, xpiPath]) {
-      expect(fs.existsSync(p)).toBe(true);
-      const head = fs.readFileSync(p).subarray(0, 2);
-      expect(head.toString('latin1')).toBe('PK');
-    }
+  test('the build carries a source digest and a timestamp', () => {
+    expect(fs.existsSync(infoPath)).toBe(true);
+    const info = JSON.parse(fs.readFileSync(infoPath, 'utf8'));
+    expect(info.sourceDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(Number.isNaN(Date.parse(info.builtAt))).toBe(false);
   });
 
-  test('zip and xpi pack the same tree (identical size)', () => {
-    expect(fs.statSync(xpiPath).size).toBe(fs.statSync(zipPath).size);
+  test('dist still matches the sources it claims to be built from', () => {
+    const info = JSON.parse(fs.readFileSync(infoPath, 'utf8'));
+    // Re-derived here rather than imported: jest's CJS runner cannot import the
+    // ESM build script without --experimental-vm-modules. Keep in step with
+    // DIGEST_INPUTS in tor/build.mjs.
+    const inputs = [
+      'manifest.json',
+      'package.json',
+      ...COPY,
+      'lib/media-naming.js',
+      'cenc.js',
+      'rules/ads.json',
+      'rules/tracking.json',
+      'icons/icon16.png',
+      'icons/icon48.png',
+      'icons/icon128.png'
+    ];
+    const hash = createHash('sha256');
+    for (const rel of [...new Set(inputs)].sort()) {
+      hash.update(Buffer.concat([Buffer.from(rel), Buffer.from('\0')]));
+      hash.update(Buffer.concat([fs.readFileSync(path.join(ROOT, rel)), Buffer.from('\0')]));
+    }
+    // A mismatch means someone edited a source and did not rebuild.
+    expect(hash.digest('hex')).toBe(info.sourceDigest);
+    expect(info.version).toBe(pkg.version);
+  });
+});
+
+describe('installable packages', () => {
+  const zipPath = path.join(ROOT, 'dist', 'ablierated-media-downloader-tor.zip');
+
+  test('the package exists and starts with the ZIP magic', () => {
+    expect(fs.existsSync(zipPath)).toBe(true);
+    expect(fs.readFileSync(zipPath).subarray(0, 2).toString('latin1')).toBe('PK');
+  });
+
+  test('no .xpi is shipped alongside it', () => {
+    expect(fs.existsSync(path.join(ROOT, 'dist', 'ablierated-media-downloader-tor.xpi'))).toBe(false);
   });
 
   test('manifest.json sits at the package root', () => {

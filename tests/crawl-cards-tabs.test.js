@@ -1,0 +1,342 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
+
+const ROOT = path.resolve(__dirname, '..');
+const LISTING = 'https://site.test/videos/vr';
+
+function deepStub(name) {
+  const cache = deepStub.cache;
+  if (cache.has(name)) {
+    return cache.get(name);
+  }
+  const stub = new Proxy(function () {}, {
+    get(target, key) {
+      if (key === 'then') {
+        return undefined;
+      }
+      if (Object.prototype.hasOwnProperty.call(target, key)) {
+        return target[key];
+      }
+      return typeof key === 'string' ? deepStub(`${name}.${key}`) : undefined;
+    },
+    set(target, key, value) {
+      target[key] = value;
+      return true;
+    },
+    apply() {
+      return [];
+    },
+    construct() {
+      return {};
+    }
+  });
+  cache.set(name, stub);
+  return stub;
+}
+deepStub.cache = new Map();
+
+function media(url) {
+  return { url, mimeType: 'video/mp4', size: 1024 * 1024, timestamp: 1 };
+}
+
+function setup(options = {}) {
+  const cards = options.cards || [
+    'https://site.test/videos/card-one',
+    'https://site.test/videos/card-two',
+    'https://site.test/videos/card-three'
+  ];
+  const detected = options.detected || {};
+  const fallback = options.fallback || {};
+  const chrome = deepStub(`crawl-chrome-${Math.random()}`);
+  const created = [];
+  const removed = [];
+  const wakes = [];
+  const queued = [];
+  const progress = [];
+  const live = new Map();
+  let active = 0;
+  let maxActive = 0;
+
+  chrome.runtime.sendMessage = async (message) => {
+    progress.push(message);
+    return { success: true };
+  };
+  chrome.tabs.create = async ({ url, active: shouldActivate }) => {
+    const id = created.length + 1;
+    const tab = { id, url, status: options.autoComplete === false ? 'loading' : 'loading' };
+    created.push({ id, url, active: shouldActivate });
+    live.set(id, tab);
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    if (options.completeAfterTwo && created.length === 2) {
+      for (const open of live.values()) {
+        open.status = 'complete';
+      }
+    } else if (options.autoComplete !== false && (!options.completeAfterTwo || created.length > 2)) {
+      tab.status = 'complete';
+    }
+    return { ...tab };
+  };
+  chrome.tabs.get = async (id) => {
+    const tab = live.get(id);
+    if (!tab) {
+      throw new Error('tab closed');
+    }
+    if ((options.failGetFor || []).includes(tab.url)) {
+      throw new Error('tab inspection failed');
+    }
+    return { ...tab };
+  };
+  chrome.tabs.sendMessage = async (id, message) => {
+    const tab = live.get(id);
+    wakes.push({ id, action: message.action });
+    const found = tab && detected[tab.url];
+    if (found) {
+      api.detectedMediaByTab.set(id, new Map(found.map(item => [item.url, item])));
+    }
+    return { success: true, started: found ? 1 : 0 };
+  };
+  chrome.tabs.remove = async (id) => {
+    if (live.delete(id)) {
+      active -= 1;
+      removed.push(id);
+    }
+  };
+
+  const fetch = options.fetch || (async (url) => {
+    if (url !== LISTING) {
+      throw new Error(`unexpected fetch ${url}`);
+    }
+    const html = cards.map(card => `<a href="${card}">card</a>`).join('');
+    return { ok: true, text: async () => html };
+  });
+  const sandbox = {
+    console: { log: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    crypto: webcrypto,
+    URL,
+    Date,
+    Blob,
+    TextDecoder,
+    atob,
+    btoa,
+    fetch,
+    chrome,
+    indexedDB: deepStub('crawl-idb')
+  };
+  const source = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+  const script = new vm.Script(`${source}\n;({ handleMessage, downloadEngine, detectedMediaByTab, videoScraper });`);
+  const api = script.runInContext(vm.createContext(sandbox));
+  api.downloadEngine.addToQueue = async (item) => {
+    queued.push(item);
+    return `queued-${queued.length}`;
+  };
+  api.videoScraper.scrapeVideoPage = async (url) => fallback[url] || [];
+
+  const send = (action, payload = {}) => new Promise(resolve => {
+    api.handleMessage({ action, ...payload }, null, resolve);
+  });
+  return {
+    send,
+    created,
+    removed,
+    wakes,
+    queued,
+    progress,
+    live,
+    maxActive: () => maxActive,
+    seen: api.detectedMediaByTab
+  };
+}
+
+describe('worker-driven card tabs', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  test('the action canonically dedupes cards, stays same-origin, and honors max', async () => {
+    const first = 'https://site.test/videos/card-one?token=one';
+    const second = 'https://site.test/videos/card-two';
+    const crawl = setup({
+      cards: [
+        first,
+        'https://site.test/videos/card-one?token=two',
+        'https://other.test/videos/not-ours',
+        second,
+        'https://site.test/videos/card-three'
+      ],
+      detected: {
+        [first]: [media('https://cdn.test/one.mp4')],
+        [second]: [media('https://cdn.test/two.mp4')]
+      }
+    });
+
+    const result = await crawl.send('crawlCardsInTabs', { url: LISTING, max: 2, jobId: 'dedupe' });
+
+    expect(crawl.queued.map(item => item.url)).toEqual(['https://cdn.test/one.mp4', 'https://cdn.test/two.mp4']);
+    expect(result).toMatchObject({ success: true, total: 2, done: 2, queued: 2 });
+    expect(crawl.created.map(tab => tab.url)).toEqual([first, second]);
+    expect(crawl.created.every(tab => tab.active === false)).toBe(true);
+  });
+
+  test('the pool never exceeds two and every tab closes on success', async () => {
+    const detected = Object.fromEntries([
+      'https://site.test/videos/card-one',
+      'https://site.test/videos/card-two',
+      'https://site.test/videos/card-three'
+    ].map((url, index) => [url, [media(`https://cdn.test/${index}.mp4`)]]));
+    const crawl = setup({ detected, completeAfterTwo: true });
+
+    const pending = crawl.send('crawlCardsInTabs', { url: LISTING, jobId: 'pool' });
+    await jest.advanceTimersByTimeAsync(100);
+    const result = await pending;
+
+    expect(result.success).toBe(true);
+    expect(crawl.maxActive()).toBe(2);
+    expect(crawl.created).toHaveLength(3);
+    expect(crawl.removed.sort()).toEqual([1, 2, 3]);
+    expect(crawl.live.size).toBe(0);
+    expect(crawl.wakes.every(call => call.action === 'wakeForSniff')).toBe(true);
+    expect(crawl.queued.every(item => /^https:\/\/site\.test\/videos\//.test(item.pageUrl))).toBe(true);
+    expect(crawl.progress.at(-1)).toMatchObject({
+      action: 'crawlCardsProgress', done: 3, total: 3, queued: 3
+    });
+  });
+
+  test('a tab failure closes it and does not stop the next card', async () => {
+    const first = 'https://site.test/videos/card-one';
+    const second = 'https://site.test/videos/card-two';
+    const crawl = setup({
+      cards: [first, second],
+      failGetFor: [first],
+      detected: { [second]: [media('https://cdn.test/two.mp4')] }
+    });
+
+    const result = await crawl.send('crawlCardsInTabs', { url: LISTING });
+
+    expect(result).toMatchObject({ success: true, done: 2, queued: 1 });
+    expect(crawl.removed.sort()).toEqual([1, 2]);
+    expect(crawl.queued[0].pageUrl).toBe(second);
+  });
+
+  test('an empty detection result uses HTML fallback and an empty card continues', async () => {
+    const first = 'https://site.test/videos/card-one';
+    const second = 'https://site.test/videos/card-two';
+    const crawl = setup({
+      cards: [first, second],
+      fallback: {
+        [second]: [{ kind: 'media', url: 'https://cdn.test/fallback.mp4', title: 'Fallback' }]
+      }
+    });
+
+    const pending = crawl.send('crawlCardsInTabs', { url: LISTING });
+    await jest.advanceTimersByTimeAsync(6100);
+    expect(crawl.live.size).toBe(0);
+    const result = await pending;
+
+    expect(result).toMatchObject({ success: true, done: 2, total: 2, queued: 1 });
+    expect(crawl.queued).toHaveLength(1);
+    expect(crawl.queued[0]).toMatchObject({
+      url: 'https://cdn.test/fallback.mp4',
+      pageUrl: second
+    });
+    expect(crawl.live.size).toBe(0);
+  });
+
+  test('a preview does not end detection; the manifest that follows wins', async () => {
+    const card = 'https://site.test/videos/card-one';
+    const crawl = setup({
+      cards: [card],
+      // The sniffer reports the card's preview immediately, as a real player does.
+      detected: {
+        [card]: [{ url: 'https://cdn.test/preview/big-720-abc.mp4', mimeType: 'video/mp4', size: null }]
+      }
+    });
+
+    const pending = crawl.send('crawlCardsInTabs', { url: LISTING });
+    await jest.advanceTimersByTimeAsync(1200);
+    const tabId = [...crawl.live.keys()][0];
+    const real = crawl.seen.get(tabId);
+    real.set('https://cdn.test/master.m3u8', {
+      url: 'https://cdn.test/master.m3u8', mimeType: 'application/vnd.apple.mpegurl', size: 1200
+    });
+    real.set('https://cdn.test/preview/big-720-abc.mp4', {
+      url: 'https://cdn.test/preview/big-720-abc.mp4', mimeType: 'video/mp4', size: 900 * 1024
+    });
+
+    await jest.advanceTimersByTimeAsync(3000);
+    const result = await pending;
+
+    expect(result).toMatchObject({ success: true, queued: 1 });
+    expect(crawl.queued.map((item) => item.url)).toEqual(['https://cdn.test/master.m3u8']);
+  });
+
+  test('a card with only a preview still yields it once the window expires', async () => {
+    const card = 'https://site.test/videos/card-one';
+    const crawl = setup({
+      cards: [card],
+      detected: { [card]: [{ url: 'https://cdn.test/preview/big-720-abc.mp4', mimeType: 'video/mp4', size: null }] }
+    });
+
+    const pending = crawl.send('crawlCardsInTabs', { url: LISTING });
+    await jest.advanceTimersByTimeAsync(6100);
+    const result = await pending;
+
+    expect(result).toMatchObject({ success: true, queued: 1 });
+    expect(crawl.queued.map((item) => item.url)).toEqual(['https://cdn.test/preview/big-720-abc.mp4']);
+    expect(crawl.live.size).toBe(0);
+  });
+
+  test('load timeout closes the tab and returns a completed empty card', async () => {
+    const crawl = setup({ cards: ['https://site.test/videos/card-one'], autoComplete: false });
+
+    const pending = crawl.send('crawlCardsInTabs', { url: LISTING });
+    await jest.advanceTimersByTimeAsync(8100);
+    expect(crawl.live.size).toBe(0);
+    const result = await pending;
+
+    expect(result).toMatchObject({ success: true, done: 1, queued: 0 });
+    expect(crawl.removed).toEqual([1]);
+    expect(crawl.live.size).toBe(0);
+  });
+
+  test('cancellation drains the pool, closes open tabs, and stops new tabs', async () => {
+    const crawl = setup({ autoComplete: false });
+
+    const pending = crawl.send('crawlCardsInTabs', { url: LISTING, jobId: 'stop-me' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(crawl.created).toHaveLength(2);
+
+    const cancelled = await crawl.send('cancelCrawlCardsInTabs', { jobId: 'stop-me' });
+    const result = await pending;
+
+    expect(cancelled).toEqual({ success: true, cancelled: 1 });
+    expect(result).toMatchObject({ success: true, cancelled: true, total: 3 });
+    expect(crawl.created).toHaveLength(2);
+    expect(crawl.removed.sort()).toEqual([1, 2]);
+    expect(crawl.live.size).toBe(0);
+    expect(crawl.queued).toHaveLength(0);
+  });
+
+  test('the overall deadline rejects a stuck listing without opening tabs', async () => {
+    const crawl = setup({ fetch: async () => new Promise(() => {}) });
+
+    const pending = crawl.send('crawlCardsInTabs', { url: LISTING });
+    await jest.advanceTimersByTimeAsync(120000);
+    const result = await pending;
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/overall timeout/);
+    expect(crawl.created).toHaveLength(0);
+  });
+});

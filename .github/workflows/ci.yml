@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      # package-lock.json is tracked; --ci forbids a silent lock rewrite.
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      # The build is what a user installs. Running it also proves the Gecko
+      # manifest still derives from the Chrome one.
+      - name: Build the Tor/Firefox package
+        run: npm run build
+
+      # A build that changes tracked files means dist/ was committed stale.
+      # BUILD_INFO.json carries a fresh timestamp every run, so it is excluded.
+      - name: dist is up to date
+        run: git diff --exit-code -- ':!dist/BUILD_INFO.json'

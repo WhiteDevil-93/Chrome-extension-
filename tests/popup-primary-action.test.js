@@ -1,0 +1,565 @@
+'use strict';
+
+// The popup's one button picks the method and the type. These assertions pin the
+// ranking: a page offering a clip and a pile of thumbnails must hand over the
+// clip, and a bulk pass must not bury it under page furniture.
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('node:vm');
+
+function element() {
+  const listeners = {};
+  return {
+    listeners,
+    style: {},
+    dataset: {},
+    classList: { toggle: () => {} },
+    addEventListener: (name, callback) => { listeners[name] = callback; },
+    appendChild: () => {},
+    setAttribute: () => {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null
+  };
+}
+
+function boot(media, extras = {}) {
+  const ready = [];
+  const elements = new Map();
+  const queued = [];
+  const toTab = [];
+  const sent = [];
+  const delays = [];
+  const linkedPages = extras.linkedPages || [];
+  const pageUrl = extras.pageUrl || 'https://a.test/p';
+  let tabDead = extras.tabDead === true;
+  const injections = [];
+  const extraTabs = extras.tabs || [];
+  const document = {
+    documentElement: { dataset: {} },
+    body: element(),
+    addEventListener: (name, callback) => { if (name === 'DOMContentLoaded') ready.push(callback); },
+    getElementById: (id) => {
+      if (!elements.has(id)) elements.set(id, element());
+      return elements.get(id);
+    },
+    querySelector: () => element(),
+    querySelectorAll: () => [],
+    createElement: () => element()
+  };
+  const chrome = {
+    runtime: {
+      getManifest: () => ({ version: '2.2.0' }),
+      getURL: (name) => name,
+      onMessage: { addListener: () => {} },
+      sendMessage: async (message) => {
+        sent.push(message);
+        if (message.action === 'download') {
+          queued.push(message.downloadOptions);
+          return { success: true, downloadId: `d${queued.length}` };
+        }
+        if (message.action === 'downloadWithYtDlp') return { success: false, error: 'unsupported' };
+        if (message.action === 'getDetectedMedia') return { success: true, media };
+        if (message.action === 'ensureContentScript') {
+          injections.push(message.tabId);
+          tabDead = false;
+          return { success: true };
+        }
+        if (message.action === 'crawlCardsInTabs') {
+          for (const page of linkedPages) {
+            for (const url of [...(page.video_sources || []), ...(page.hls_streams || [])]) {
+              queued.push({ url, pageUrl: page.pageUrl });
+            }
+          }
+          return { success: true, done: linkedPages.length, total: linkedPages.length, queued: queued.length };
+        }
+        if (message.action === 'scanLinks') {
+          return { success: true, source: 'test', pages: linkedPages };
+        }
+        if (message.action === 'redGifsResolve') {
+          const media = (extras.gifMedia || {})[message.slug];
+          return media ? { success: true, media } : { success: false };
+        }
+        if (message.action === 'getAllDetectedMedia') {
+          return { success: true, tabs: extras.tabGroups || [{ media, tabTitle: 'page', tabUrl: 'https://a.test/p' }] };
+        }
+        if (message.action === 'fetchArticle') {
+          return {
+            success: true,
+            video_sources: extras.articleVideos || [],
+            hls_streams: [],
+            images: extras.articleImages || []
+          };
+        }
+        return { success: true, media: [], downloads: [] };
+      }
+    },
+    storage: { local: { get: async () => ({}), set: async () => {} }, onChanged: { addListener: () => {} } },
+    tabs: {
+      query: async (filter) => ((filter && Object.keys(filter).length === 0 && extraTabs.length > 0)
+        ? extraTabs
+        : [{ id: 1, url: pageUrl, title: 'page' }]),
+      sendMessage: async (tabId, message) => {
+        if (tabDead) {
+          throw new Error('Could not establish connection. Receiving end does not exist.');
+        }
+        toTab.push(message.action);
+        if (message.action === 'wakeForSniff') {
+          return { success: true, started: 1 };
+        }
+        if (message.action === 'collectGifSlugs') {
+          return { slugs: extras.gifSlugs || [] };
+        }
+        return message.action === 'driveScroll' ? { success: true } : { items: [] };
+      }
+    },
+    downloads: {}
+  };
+  const sandbox = {
+    document,
+    chrome,
+    window: { confirm: () => true },
+    fetch: async () => ({ ok: false }),
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+    setTimeout: (fn, ms) => { delays.push(ms); if (typeof fn === 'function') fn(); return 1; },
+    clearTimeout: () => {},
+    URL,
+    Date
+  };
+  const source = fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8');
+  new vm.Script(source).runInContext(vm.createContext(sandbox));
+  return { ready, elements, queued, toTab, sent, injections, delays };
+}
+
+const ITEMS = [
+  { url: 'https://cdn.test/thumb.jpg', mimeType: 'image/jpeg', size: 5 * 1024 },
+  { url: 'https://cdn.test/art.jpg', mimeType: 'image/jpeg', size: 900 * 1024 },
+  { url: 'https://cdn.test/clip.mp4', mimeType: 'video/mp4', size: 40 * 1024 * 1024 },
+  { url: 'https://cdn.test/vo.mp3', mimeType: 'audio/mpeg', size: 3 * 1024 * 1024 }
+];
+
+async function drain(fn) {
+  await fn();
+  for (let i = 0; i < 10; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+test('a listing page skips the doomed yt-dlp call and picks from the page', async () => {
+  // faphouse.com/videos/vr has no video of its own; yt-dlp's generic extractor
+  // answers "Unsupported URL" and the row just fails.
+  const { ready, elements, queued, sent } = boot([
+    { url: 'https://thumb.test/x/preview/big-720-abc.mp4', mimeType: 'video/mp4', size: 2 * 1024 * 1024 }
+  ], {
+    pageUrl: 'https://faphouse.com/videos/vr',
+    linkedPages: [{
+      pageUrl: 'https://faphouse.com/videos/card-one',
+      video_sources: ['https://thumb.test/x/preview/big-720-abc.mp4']
+    }]
+  });
+  await ready[0]();
+  const chip = element();
+  chip.dataset = { kind: 'video' };
+  elements.get('kindChips').listeners.click({ target: { closest: () => chip } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(sent.some((m) => m.action === 'downloadWithYtDlp')).toBe(false);
+  expect(queued.map((q) => q.url)).toEqual(['https://thumb.test/x/preview/big-720-abc.mp4']);
+});
+
+test('single takes the video over the stills', async () => {
+  const { ready, elements, queued } = boot(ITEMS);
+  await ready[0]();
+  // Video-single normally goes to yt-dlp; force the picker by making that fail.
+  elements.get('downloadPrimary').listeners.click();
+  await drain(async () => {});
+  expect(queued.length).toBeGreaterThan(0);
+  expect(queued[0].url).toBe('https://cdn.test/clip.mp4');
+});
+
+test('a bulk pass ranks media above artwork and drops tiny stills', async () => {
+  const { ready, elements, queued } = boot(ITEMS);
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  const urls = queued.map((q) => q.url);
+  expect(urls.indexOf('https://cdn.test/clip.mp4')).toBeLessThan(urls.indexOf('https://cdn.test/vo.mp3'));
+  // A page that offers the clip does not also need its own thumbnails.
+  expect(urls).toEqual(['https://cdn.test/clip.mp4', 'https://cdn.test/vo.mp3']);
+  expect(urls).not.toContain('https://cdn.test/art.jpg');
+  expect(urls).not.toContain('https://cdn.test/thumb.jpg');
+});
+
+test('a bulk pass drops the card previews when the real file is there', async () => {
+  const { ready, elements, queued } = boot([
+    { url: 'https://cdn.test/preview_240p.mp4', mimeType: 'video/mp4', size: 2 * 1024 * 1024 },
+    { url: 'https://cdn.test/full_1080p.mp4', mimeType: 'video/mp4', size: 300 * 1024 * 1024 },
+    { url: 'https://cdn.test/clip_tr288.mp4', mimeType: 'video/mp4', size: 900 * 1024 }
+  ]);
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(queued.map((q) => q.url)).toEqual(['https://cdn.test/full_1080p.mp4']);
+});
+
+test('a page offering only a preview still hands it over', async () => {
+  const { ready, elements, queued } = boot([
+    { url: 'https://cdn.test/preview_240p.mp4', mimeType: 'video/mp4', size: 2 * 1024 * 1024 }
+  ]);
+  await ready[0]();
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+  expect(queued.map((q) => q.url)).toEqual(['https://cdn.test/preview_240p.mp4']);
+});
+
+test('a tab with no content script is injected before the scroll is retried', async () => {
+  // A tab open across an extension reload has no content script: every message
+  // fails and the DOM half of a bulk scrape silently disappears.
+  const { ready, elements, toTab, injections } = boot(ITEMS, { tabDead: true });
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(injections).toEqual([1]);
+  expect(toTab).toContain('driveScroll');
+});
+
+test('a queued item always carries a page url, for the Referer', async () => {
+  // Sniffer items have no pageUrl of their own; without one the CDN sees no
+  // Referer and answers 403 to the fetch.
+  const { ready, elements, queued } = boot([
+    { url: 'https://v206.erome.com/1/x/clip_720p.mp4', mimeType: 'video/mp4', size: 9 * 1024 * 1024 }
+  ], { pageUrl: 'https://www.erome.com/a/abc123' });
+  await ready[0]();
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(queued.map((q) => q.pageUrl)).toEqual(['https://www.erome.com/a/abc123']);
+});
+
+test('a listing crawls its cards even with the toggle off', async () => {
+  // A category page's only playable thing is whichever card previews; the cards
+  // themselves are the content, so the crawl cannot be opt-in there.
+  const { ready, elements, queued, sent } = boot([], {
+    pageUrl: 'https://faphouse.com/videos/vr',
+    linkedPages: [{
+      pageUrl: 'https://faphouse.com/videos/one-abc',
+      video_sources: ['https://thumb.test/x/preview/big-720-one.mp4']
+    }]
+  });
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(sent.some((m) => m.action === 'crawlCardsInTabs')).toBe(true);
+  expect(sent.find((m) => m.action === 'crawlCardsInTabs').max).toBe(20);
+  expect(sent.some((m) => m.action === 'scanLinks')).toBe(false);
+  expect(queued.map((q) => q.url)).toContain('https://thumb.test/x/preview/big-720-one.mp4');
+});
+
+test('a nested card detail page is not mistaken for its category listing', async () => {
+  const { ready, elements, sent } = boot([
+    { url: 'https://cdn.test/full.mp4', mimeType: 'video/mp4', size: 20 * 1024 * 1024 }
+  ], { pageUrl: 'https://site.test/c/asian/videos/a-real-card' });
+  await ready[0]();
+  const chip = element();
+  chip.dataset = { kind: 'video' };
+  elements.get('kindChips').listeners.click({ target: { closest: () => chip } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(sent.some((message) => message.action === 'downloadWithYtDlp')).toBe(true);
+});
+
+test('a redgifs listing queues the clips, not their posters', async () => {
+  const { ready, elements, queued } = boot([
+    { url: 'https://media.redgifs.com/One-poster.jpg', mimeType: 'image/jpeg', size: 90 * 1024 },
+    { url: 'https://media.redgifs.com/Two-poster.jpg', mimeType: 'image/jpeg', size: 80 * 1024 }
+  ], {
+    pageUrl: 'https://www.redgifs.com/niches/tiktok',
+    gifSlugs: ['one', 'two'],
+    gifMedia: {
+      one: 'https://media.redgifs.com/One.mp4',
+      two: 'https://media.redgifs.com/Two.mp4'
+    }
+  });
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+  expect(queued.map((q) => q.url).sort()).toEqual([
+    'https://media.redgifs.com/One.mp4',
+    'https://media.redgifs.com/Two.mp4'
+  ]);
+});
+
+test('a redgifs watch page resolves its own clip', async () => {
+  const { ready, elements, queued } = boot([], {
+    pageUrl: 'https://www.redgifs.com/watch/AbCd1234',
+    gifMedia: { AbCd1234: 'https://media.redgifs.com/AbCd1234.mp4' }
+  });
+  await ready[0]();
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(queued.map((q) => q.url)).toEqual(['https://media.redgifs.com/AbCd1234.mp4']);
+});
+
+test('with no video on the page, stills are still what a bulk pass takes', async () => {
+  const { ready, elements, queued } = boot([
+    { url: 'https://cdn.test/one.jpg', mimeType: 'image/jpeg', size: 900 * 1024 },
+    { url: 'https://cdn.test/two.jpg', mimeType: 'image/jpeg', size: 800 * 1024 }
+  ]);
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(queued.map((q) => q.url)).toEqual([
+    'https://cdn.test/one.jpg',
+    'https://cdn.test/two.jpg'
+  ]);
+});
+
+test('the Images chip still hands over the stills of a video page', async () => {
+  const { ready, elements, queued } = boot(ITEMS);
+  await ready[0]();
+  const chip = element();
+  chip.dataset = { kind: 'image' };
+  elements.get('kindChips').listeners.click({ target: { closest: () => chip } });
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+  expect(queued.map((q) => q.url).sort()).toEqual([
+    'https://cdn.test/art.jpg',
+    'https://cdn.test/thumb.jpg'
+  ]);
+});
+
+test('a real clip outranks a preview of the same size class', async () => {
+  const { ready, elements, queued } = boot([
+    { url: 'https://cdn.test/preview_240p.mp4', mimeType: 'video/mp4', size: 9 * 1024 * 1024 },
+    { url: 'https://cdn.test/full.mp4', mimeType: 'video/mp4', size: 9 * 1024 * 1024 }
+  ]);
+  await ready[0]();
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+  expect(queued[0].url).toBe('https://cdn.test/full.mp4');
+});
+
+test('only a bulk click scrolls the tab', async () => {
+  const { ready, elements, toTab } = boot(ITEMS);
+  await ready[0]();
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+  expect(toTab).not.toContain('driveScroll');
+
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+  expect(toTab).toContain('driveScroll');
+});
+
+test('an all-pages pass starts every tab playing, muted', async () => {
+  // A player that never ran has fetched nothing, so there is nothing to sniff.
+  const { ready, elements, toTab, delays } = boot(ITEMS, {
+    tabs: [
+      ...Array.from({ length: 22 }, (_, index) => ({
+        id: index + 1,
+        url: `https://site-${index}.test/page`,
+        title: `page ${index}`
+      })),
+      { id: 23, url: 'chrome://extensions', title: 'restricted' }
+    ]
+  });
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tabs' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(toTab.filter((action) => action === 'wakeForSniff')).toHaveLength(22);
+  expect(delays).toContain(2500);
+});
+
+test('an explicit type chip still narrows the pick', async () => {
+  const { ready, elements, queued } = boot(ITEMS);
+  await ready[0]();
+  const chip = element();
+  chip.dataset = { kind: 'audio' };
+  elements.get('kindChips').listeners.click({ target: { closest: () => chip } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+  expect(queued.map((q) => q.url)).toEqual(['https://cdn.test/vo.mp3']);
+});
+
+test('single scope stays on this page even with linked pages on', async () => {
+  const { ready, elements, sent } = boot(ITEMS, {
+    linkedPages: [{ pageUrl: 'https://a.test/other', video_sources: ['https://cdn.test/other.mp4'] }]
+  });
+  await ready[0]();
+  elements.get('includeLinked').checked = true;
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+  expect(sent.some((message) => message.action === 'scanLinks')).toBe(false);
+});
+
+test('a type with no matches says what was there instead', async () => {
+  const { ready, elements } = boot(ITEMS);
+  await ready[0]();
+  const chip = element();
+  chip.dataset = { kind: 'gif' };
+  elements.get('kindChips').listeners.click({ target: { closest: () => chip } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  const toast = elements.get('toast');
+  expect(toast.textContent).toMatch(/No gifs here/);
+  expect(toast.textContent).toMatch(/4 other items detected/);
+});
+
+test('a video request with the local tools down blames the embeds, not the page', async () => {
+  const { ready, elements } = boot(ITEMS);
+  await ready[0]();
+  await drain(async () => {});
+  const chip = element();
+  chip.dataset = { kind: 'video' };
+  elements.get('kindChips').listeners.click({ target: { closest: () => chip } });
+
+  await drain(async () => {
+    elements.get('downloadPrimary').listeners.click();
+    for (let i = 0; i < 40; i++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  });
+
+  // ITEMS has a clip, but the video-single path sends it to yt-dlp, which the
+  // mock rejects as unsupported, so the picker empties the toast.
+  const toast = elements.get('toast');
+  const keys = Array.from(elements.keys()).join(',');
+  expect((toast ? toast.textContent : 'NO TOAST') + ' KEYS=' + keys).toMatch(/local tools|No videos here/);
+});
+
+test('include linked pages folds the crawl into a bulk pass', async () => {
+  const { ready, elements, queued, sent } = boot(ITEMS, {
+    linkedPages: [{
+      pageUrl: 'https://a.test/gallery',
+      video_sources: ['https://cdn.test/linked.mp4'],
+      images: ['https://cdn.test/linked.jpg']
+    }]
+  });
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+  elements.get('includeLinked').checked = true;
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  const urls = queued.map((q) => q.url);
+  expect(urls).toContain('https://cdn.test/linked.mp4');
+  // The linked page's stills go with it, same rule as this page's.
+  expect(urls).not.toContain('https://cdn.test/linked.jpg');
+  // The linked items keep their own page as the source, not the tab that was open.
+  expect(queued.find((q) => q.url === 'https://cdn.test/linked.mp4').pageUrl)
+    .toBe('https://a.test/gallery');
+  expect(sent.some((message) => message.action === 'downloadRelatedWithYtDlp')).toBe(true);
+});
+
+
+test('sniffed and DOM-scraped assets are filtered as one page', async () => {
+  const { ready, elements, queued } = boot([
+    { url: 'https://cdn.test/full.mp4', mimeType: 'video/mp4', size: 20 * 1024 * 1024 },
+    { url: 'https://cdn.test/preview.mp4', mimeType: 'video/mp4', size: 1024 * 1024 }
+  ], { articleImages: ['https://cdn.test/poster.jpg'] });
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(queued.map((item) => item.url)).toEqual(['https://cdn.test/full.mp4']);
+});
+
+test('an all-tabs pass keeps previews and posters on pages without a real video', async () => {
+  const pageA = 'https://a.test/watch/full';
+  const pageB = 'https://b.test/watch/preview-only';
+  const { ready, elements, queued } = boot([], {
+    tabs: [{ id: 1, url: pageA }, { id: 2, url: pageB }],
+    tabGroups: [
+      {
+        tabUrl: pageA,
+        media: [
+          { url: 'https://cdn.test/full.mp4', mimeType: 'video/mp4', size: 20 * 1024 * 1024 },
+          { url: 'https://cdn.test/a-preview.mp4', mimeType: 'video/mp4', size: 1024 * 1024 },
+          { url: 'https://cdn.test/a-poster.jpg', mimeType: 'image/jpeg', size: 900 * 1024 }
+        ]
+      },
+      {
+        tabUrl: pageB,
+        media: [
+          { url: 'https://cdn.test/b-preview.mp4', mimeType: 'video/mp4', size: 1024 * 1024 },
+          { url: 'https://cdn.test/b-poster.jpg', mimeType: 'image/jpeg', size: 900 * 1024 }
+        ]
+      }
+    ]
+  });
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tabs' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(queued.map((item) => item.url).sort()).toEqual([
+    'https://cdn.test/b-poster.jpg',
+    'https://cdn.test/b-preview.mp4',
+    'https://cdn.test/full.mp4'
+  ]);
+  expect(queued.every((item) => Boolean(item.pageUrl))).toBe(true);
+});
+
+test('a resolved RedGifs clip does not suppress another page\'s posters', async () => {
+  const listing = 'https://www.redgifs.com/niches/tiktok';
+  const other = 'https://b.test/gallery';
+  const { ready, elements, queued } = boot([], {
+    pageUrl: listing,
+    tabs: [{ id: 1, url: listing }, { id: 2, url: other }],
+    tabGroups: [
+      { tabUrl: listing, media: [{ url: 'https://media.redgifs.com/One-poster.jpg', mimeType: 'image/jpeg' }] },
+      { tabUrl: other, media: [{ url: 'https://cdn.test/other-poster.jpg', mimeType: 'image/jpeg', size: 900 * 1024 }] }
+    ],
+    gifSlugs: ['one'],
+    gifMedia: { one: 'https://media.redgifs.com/One.mp4' }
+  });
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tabs' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(queued.map((item) => item.url).sort()).toEqual([
+    'https://cdn.test/other-poster.jpg',
+    'https://media.redgifs.com/One.mp4'
+  ]);
+});

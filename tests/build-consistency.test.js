@@ -28,7 +28,7 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   }
 
   m.permissions = (m.permissions || []).filter(
-    (p) => !['identity', 'declarativeNetRequestWithHostAccess', 'downloads.ui', 'downloads.moveDownload'].includes(p)
+    (p) => !['identity', 'declarativeNetRequestWithHostAccess', 'downloads.ui'].includes(p)
   );
 
   delete m.key;
@@ -99,17 +99,22 @@ describe('Chrome manifest stays the superset', () => {
     ));
   });
 
-  // An extension may only *write* inside the browser's download folder, so a
-  // drive-rooted destination ("C:\Media\Video", an indexer's watch folder) is reached
-  // by moving the finished file. moveDownload is the escape hatch, and it is gated
-  // on its own permission: without the grant the move fails and the file stays put.
-  test('the Chrome build may relocate a finished download', () => {
-    expect(chromeManifest.permissions).toContain('downloads.moveDownload');
+  // Chrome 157's own embedded downloads schema lists download, search, pause, resume,
+  // cancel, getFileIcon, open, show, showDefaultFolder, erase, removeFile, acceptDanger and
+  // setUiOptions. There is no moveDownload, and "downloads.moveDownload" does not occur
+  // anywhere in chrome.dll, so declaring it only earns an "unrecognised permission" error
+  // in chrome://extensions. This test stops the move being re-implemented against an API
+  // that does not exist: relocating a finished file belongs to native-host/host.js, which
+  // is why the host needs the absolute path granted above.
+  test('the manifest does not claim a downloads.moveDownload permission', () => {
+    expect(chromeManifest.permissions).not.toContain('downloads.moveDownload');
+    expect(chromeManifest.permissions).toContain('downloads');
   });
 
-  test('the Gecko build drops the Chrome-only move permission', () => {
+  test('the Gecko build drops the Chrome-only ui permission', () => {
     const ff = JSON.parse(fs.readFileSync(firefoxManifestPath, 'utf8'));
-    expect(ff.permissions).not.toContain('downloads.moveDownload');
+    expect(ff.permissions).not.toContain('downloads.ui');
+    expect(ff.permissions).toContain('downloads');
   });
 
   // The all-tabs scope used to read only the sniffer map, so tabs whose player never

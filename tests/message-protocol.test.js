@@ -86,10 +86,10 @@ describe('native host protocol', () => {
     [...hostSource.matchAll(/\bcase\s+'([a-zA-Z][a-zA-Z0-9]*)'\s*:/g)].map((m) => m[1])
   );
 
-  test('host switch implements exactly the documented nine actions', () => {
+  test('host switch implements exactly the documented ten actions', () => {
     expect(hostActions).toEqual(
       new Set(['ping', 'probe', 'download', 'remux', 'convertGif', 'mux', 'cancel',
-        'fetchArticle', 'widevine'])
+        'fetchArticle', 'widevine', 'moveFile'])
     );
   });
 

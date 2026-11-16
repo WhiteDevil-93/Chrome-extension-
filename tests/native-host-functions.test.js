@@ -304,3 +304,73 @@ describe('session cookie jar', () => {
     expect(host.writeCookieJar('sid=x', 'not a url')).toBe(null);
   });
 });
+
+// Neither engine can write outside the browser's download folder, so the host is the
+// only thing that can put a file in an indexer's watch folder. These tests use the real
+// file system because the promise is exactly that: bytes end up somewhere else.
+describe('a finished download can be handed to a folder outside the browser', () => {
+  test('the file lands in the target and the source disappears', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-move-'));
+    const downloads = path.join(root, 'Downloads');
+    const target = path.join(root, 'Media', 'Video');
+    fs.mkdirSync(downloads);
+    const source = path.join(downloads, 'ASS - Playlist.mp4');
+    fs.writeFileSync(source, Buffer.alloc(2048, 0x41));
+
+    await host.handleMoveFile({
+      requestId: 'r-move',
+      input: source,
+      output: path.join(target, 'ASS - Playlist.mp4')
+    });
+
+    expect(fs.existsSync(source)).toBe(false);
+    const landed = path.join(target, 'ASS - Playlist.mp4');
+    expect(fs.existsSync(landed)).toBe(true);
+    expect(fs.statSync(landed).size).toBe(2048);
+  });
+
+  test('the target folder is created on demand', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-move-'));
+    const source = path.join(root, 'a.mp4');
+    fs.writeFileSync(source, 'bytes');
+    const nested = path.join(root, 'deep', 'darker', 'still');
+    await host.handleMoveFile({
+      requestId: 'r-mkdir',
+      input: source,
+      output: path.join(nested, 'a.mp4')
+    });
+    expect(fs.statSync(path.join(nested, 'a.mp4')).size).toBe(5);
+  });
+
+  test('a missing source leaves nothing behind and does not throw', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-move-'));
+    await host.handleMoveFile({
+      requestId: 'r-gone',
+      input: path.join(root, 'gone.mp4'),
+      output: path.join(root, 'Media', 'gone.mp4')
+    });
+    expect(fs.existsSync(path.join(root, 'Media'))).toBe(false);
+  });
+
+  test('relative paths are refused, not resolved against the host working directory', async () => {
+    const before = fs.existsSync(path.join(process.cwd(), 'Media'));
+    await host.handleMoveFile({ requestId: 'r-rel', input: 'a.mp4', output: 'Media/a.mp4' });
+    expect(fs.existsSync(path.join(process.cwd(), 'Media'))).toBe(before);
+  });
+
+  test('a file already in the right place is a no-op, not a deletion', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-move-'));
+    const only = path.join(root, 'a.mp4');
+    fs.writeFileSync(only, 'bytes');
+    // Windows answers case-insensitively and mixes separators, which is why a
+    // string compare would wrongly treat this pair as two files and move one onto
+    // the other.
+    await host.handleMoveFile({
+      requestId: 'r-same',
+      input: only,
+      output: path.join(root, 'A.MP4')
+    });
+    expect(fs.existsSync(only)).toBe(true);
+    expect(fs.statSync(only).size).toBe(5);
+  });
+});

@@ -268,8 +268,10 @@ function hostAcceptsTorSocks(socksUrl) {
 // absolute path: Chrome documents that absolute paths "cause an error", and Firefox ignores
 // the directory part outside its own download tree. So the file is always *written* inside
 // the browser's download folder. What changed in 2.2.3 is what happens after it completes:
-// a drive-rooted custom location is now a real destination, reached with downloads.moveDownload
-// (mode 'move'), instead of being flattened into a mirror folder under Downloads.
+// a drive-rooted custom location is now a real destination, reached by asking the native
+// host to move the finished file (mode 'move'), instead of being flattened into a mirror
+// folder under Downloads. No browser API can relocate a completed download, so the host
+// is the only route; without it the file stays in the download folder.
 async function pickDownloadFolder() {
   const settings = await chrome.storage.local.get(['storageLocation', 'customLocationPath']);
   const custom = (settings.customLocationPath || '').trim();
@@ -331,15 +333,13 @@ function joinNativePath(dir, leaf) {
 
 // Relocates a finished download to an absolute folder. This is the only way an extension
 // can hand a file to something outside the browser's download tree - an indexer's watch
-// folder, a library, a network drive. moveDownload needs the "downloads.moveDownload"
-// permission; a runtime without it, or a failed move, must never lose the file, so every
-// failure path returns null and the caller keeps the copy in the download folder.
-async function moveDownloadTo(chromeDownloadId, targetDir, savedPath) {
-  if (!chromeDownloadId || !targetDir || !savedPath) {
-    return null;
-  }
-  if (!chrome.downloads || typeof chrome.downloads.moveDownload !== 'function') {
-    console.warn('downloads.moveDownload is unavailable in this runtime; the file stays in the download folder');
+// folder, a library, a network drive. Neither engine can do it itself: chrome.downloads.download
+// is confined to the download folder, and Chrome's downloads API has no move method at all
+// (its schema lists removeFile, which deletes the file). The native host performs the move,
+// so a runtime without the host - or a failed move - keeps the copy in the download folder
+// rather than losing the download.
+async function relocateDownload(savedPath, targetDir) {
+  if (!savedPath || !targetDir) {
     return null;
   }
   const leaf = String(savedPath).split(/[\\/]/).pop();
@@ -351,8 +351,16 @@ async function moveDownloadTo(chromeDownloadId, targetDir, savedPath) {
     return destination;
   }
   try {
-    await chrome.downloads.moveDownload(chromeDownloadId, destination);
-    return destination;
+    const response = await nativeRequest({
+      action: 'moveFile',
+      input: savedPath,
+      output: destination
+    }, 120000);
+    if (!response || !response.success) {
+      console.warn(`Could not move the finished file to "${destination}"; keeping the copy in the download folder`);
+      return null;
+    }
+    return response.output || destination;
   } catch (error) {
     console.warn(`Could not move the finished file to "${destination}" (${error.message}); keeping the copy in the download folder`);
     return null;
@@ -2181,10 +2189,11 @@ class DownloadStorage {
       // costs the path, not the file.
       const savedPath = await this.resolveSavedPath(chromeDownloadId);
       // The browser may only write inside its own download folder, so an absolute
-      // destination is reached by moving the finished file. A failed move keeps the
-      // copy where it is rather than losing the download.
+      // destination is reached by asking the native host to move the finished file. A
+      // missing host or a failed move keeps the copy where it is rather than losing
+      // the download.
       const movedTo = absoluteTarget
-        ? await moveDownloadTo(chromeDownloadId, absoluteTarget, savedPath)
+        ? await relocateDownload(savedPath, absoluteTarget)
         : null;
       return { chromeDownloadId, savedPath: movedTo || savedPath, movedTo };
     } finally {

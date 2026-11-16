@@ -499,10 +499,12 @@ For issues, questions, or feature requests:
   used to be flattened into a mirror folder under Downloads (`Media/Video`) and whatever watches
   the real folder — a library, an indexer, a sync client — never saw the file. `pickDownloadFolder`
   now returns a `move` mode for drive-rooted paths: the file is written at the download root and
-  then relocated with `chrome.downloads.moveDownload`, which does accept an absolute path. The
-  manifest grants `downloads.moveDownload`; the Gecko build drops it because Gecko has no
-  `moveDownload`, and the runtime guard keeps the file in the download folder on any failure
-  rather than losing the download.
+  then relocated by the native host, which added a `moveFile` action (create the target folder,
+  rename, and fall back to copy-then-delete when the two folders sit on different drives).
+  No browser API can do this: Chrome 157's own downloads schema lists `removeFile`, which deletes
+  the file, and has no `moveDownload` at all, so the manifest no longer declares that permission
+  and Chrome does not report an unrecognised grant in `chrome://extensions`. Without the host
+  installed, or on a failed move, the file stays in the download folder rather than being lost.
 - **"Download all tabs" read only the sniffer.** The tabs scope asked for `getAllDetectedMedia`,
   which is what each tab's player happened to request during this service-worker session: a tab
   nobody scrolled, or whose player never started, contributed nothing — and `scrapeAllTabs`, the

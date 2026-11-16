@@ -508,6 +508,104 @@ async function handleConvertGif(message) {
   });
 }
 
+// Both engines confine chrome.downloads.download to the browser's own download folder,
+// and neither can relocate a finished file: Chrome 157's own downloads schema lists
+// removeFile (which deletes) and has no moveDownload at all. So an indexer's watch folder,
+// a library, or a network drive is reached here, in the host - a normal process on the
+// same machine, with no sandbox around its file system.
+async function handleMoveFile(message) {
+  const source = String(message.input || '');
+  const destination = String(message.output || '');
+  if (!source || !destination || !path.isAbsolute(source) || !path.isAbsolute(destination)) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: 'moveFile requires absolute input and output paths'
+    });
+    return;
+  }
+
+  if (sameFile(source, destination)) {
+    sendMessage({ requestId: message.requestId, success: true, output: destination, unchanged: true });
+    return;
+  }
+
+  let sourceSize;
+  try {
+    sourceSize = fs.statSync(source).size;
+  } catch (error) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: `Source file is missing: ${source}`
+    });
+    return;
+  }
+
+  const target = availableOutputPath(destination);
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+  } catch (error) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: `Cannot create "${path.dirname(target)}": ${error.message}`
+    });
+    return;
+  }
+
+  try {
+    fs.renameSync(source, target);
+  } catch (error) {
+    // A download folder on another drive or mount makes rename illegal; Windows reports
+    // EPERM there and POSIX reports EXDEV. Copy-then-delete is the same visible result.
+    if (error.code !== 'EXDEV' && error.code !== 'EPERM' && error.code !== 'EACCES') {
+      sendMessage({
+        requestId: message.requestId,
+        success: false,
+        error: `Move failed: ${error.message}`
+      });
+      return;
+    }
+    try {
+      fs.copyFileSync(source, target);
+      fs.unlinkSync(source);
+    } catch (fallbackError) {
+      try {
+        fs.unlinkSync(target);
+      } catch (cleanupError) {
+        // Partial copy cleanup is best-effort; the source is never removed on failure.
+      }
+      sendMessage({
+        requestId: message.requestId,
+        success: false,
+        error: `Move failed: ${fallbackError.message}`
+      });
+      return;
+    }
+  }
+
+  try {
+    if (fs.statSync(target).size !== sourceSize) {
+      sendMessage({
+        requestId: message.requestId,
+        success: false,
+        error: 'Moved file size does not match the source'
+      });
+      return;
+    }
+  } catch (error) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: `Moved file is unreadable: ${error.message}`
+    });
+    return;
+  }
+
+  sendMessage({ requestId: message.requestId, success: true, output: target });
+}
+
 // Two paths the OS would treat as the same file. Windows paths are case-insensitive
 // and mix separators, which is why a plain string compare is not enough here.
 function sameFile(left, right) {
@@ -1192,6 +1290,8 @@ function handleMessage(message) {
       return handleRemux(message);
     case 'convertGif':
       return handleConvertGif(message);
+    case 'moveFile':
+      return handleMoveFile(message);
     case 'mux':
       return handleMux(message);
     case 'probe':
@@ -1235,6 +1335,7 @@ module.exports = {
   nonEmptyFiles,
   runProcess,
   handleDownload,
+  handleMoveFile,
   writeCookieJar,
   removeCookieJar
 };

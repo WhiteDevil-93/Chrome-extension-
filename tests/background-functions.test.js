@@ -83,7 +83,7 @@ const EXPORT_NAMES = [
   'clearDownloadHeaders',
   'absoluteDownloadTarget',
   'joinNativePath',
-  'moveDownloadTo',
+  'relocateDownload',
   'pickDownloadFolder',
   'SCRAPE_ALL_TABS_BUDGET_MS'
 ];
@@ -1213,7 +1213,7 @@ describe('storage subdirectory guard', () => {
   });
 });
 
-describe('absolute delivery through downloads.moveDownload', () => {
+describe('absolute delivery through the native host', () => {
   test('a drive-rooted location is a destination, not a mirror folder', () => {
     expect(bg.absoluteDownloadTarget('C:\\Media\\Video')).toBe('C:\\Media\\Video');
     expect(bg.absoluteDownloadTarget('C:/Media/Video/')).toBe('C:/Media/Video');
@@ -1249,35 +1249,63 @@ describe('absolute delivery through downloads.moveDownload', () => {
     expect(await scoped.pickDownloadFolder()).toEqual({ mode: 'subdir', sub: 'Media/Video' });
   });
 
-  test('the finished file is relocated and the new path is reported', async () => {
+  test('the finished file is relocated through the host and the new path is reported', async () => {
     const scoped = loadBackground();
-    const moves = [];
-    scoped.chrome.downloads.moveDownload = (id, newPath) => {
-      moves.push({ id, newPath });
-      return Promise.resolve();
-    };
-    const moved = await scoped.moveDownloadTo(
-      7, 'C:\\Media\\Video', 'C:\\Users\\USERPC\\Downloads\\a.mp4'
+    const sent = [];
+    let listener = null;
+    scoped.chrome.runtime.connectNative = () => ({
+      onMessage: { addListener: (fn) => { listener = fn; } },
+      onDisconnect: { addListener: () => {} },
+      postMessage: (message) => {
+        sent.push(message);
+        listener({ ...message, success: true, output: 'C:\\Media\\Video\\a.mp4' });
+      }
+    });
+    const moved = await scoped.relocateDownload(
+      'C:\\Users\\USERPC\\Downloads\\a.mp4', 'C:\\Media\\Video'
     );
-    expect(moves).toEqual([{ id: 7, newPath: 'C:\\Media\\Video\\a.mp4' }]);
+    // The worker probes the host (a ping) before it will route a request through it, so
+    // the move is not the first message on the wire.
+    const moveCall = sent.find((message) => message.action === 'moveFile');
+    expect(moveCall).toBeTruthy();
+    expect(moveCall.input).toBe('C:\\Users\\USERPC\\Downloads\\a.mp4');
+    expect(moveCall.output).toBe('C:\\Media\\Video\\a.mp4');
     expect(moved).toBe('C:\\Media\\Video\\a.mp4');
   });
 
-  test('a missing permission or a failed move never loses the download', async () => {
+  test('a missing host or a failed move never loses the download', async () => {
     const scoped = loadBackground();
-    scoped.chrome.downloads.moveDownload = undefined;
-    expect(await scoped.moveDownloadTo(7, 'C:\\Media', 'C:\\Downloads\\a.mp4')).toBe(null);
+    let listener = null;
+    scoped.chrome.runtime.connectNative = () => {
+      throw new Error('Native host not installed');
+    };
+    expect(await scoped.relocateDownload('C:\\Downloads\\a.mp4', 'C:\\Media')).toBe(null);
 
-    scoped.chrome.downloads.moveDownload = () => Promise.reject(
-      new Error('Permission denied for downloads.moveDownload')
-    );
-    expect(await scoped.moveDownloadTo(7, 'C:\\Media', 'C:\\Downloads\\a.mp4')).toBe(null);
-    expect(await scoped.moveDownloadTo(null, 'C:\\Media', 'C:\\Downloads\\a.mp4')).toBe(null);
+    scoped.chrome.runtime.connectNative = () => ({
+      onMessage: { addListener: (fn) => { listener = fn; } },
+      onDisconnect: { addListener: () => {} },
+      postMessage: (message) => {
+        listener({ ...message, success: false, error: 'Access denied to C:\\Media' });
+      }
+    });
+    expect(await scoped.relocateDownload('C:\\Downloads\\a.mp4', 'C:\\Media')).toBe(null);
+    expect(await scoped.relocateDownload('C:\\Downloads\\a.mp4', '')).toBe(null);
+    expect(await scoped.relocateDownload('', 'C:\\Media')).toBe(null);
   });
 
-  test('the manifest grants the move permission', () => {
+  test('a file already inside the target folder needs no move', async () => {
+    const scoped = loadBackground();
+    scoped.chrome.runtime.connectNative = () => {
+      throw new Error('must not connect');
+    };
+    expect(await scoped.relocateDownload('C:\\Media\\Video\\a.mp4', 'C:\\Media\\Video')).toBe(
+      'C:\\Media\\Video\\a.mp4'
+    );
+  });
+
+  test('the manifest does not grant a permission Chrome does not know', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
-    expect(manifest.permissions).toContain('downloads.moveDownload');
+    expect(manifest.permissions).not.toContain('downloads.moveDownload');
   });
 
   test('the all-tabs pass is bounded so a big browser cannot outlive the popup', () => {

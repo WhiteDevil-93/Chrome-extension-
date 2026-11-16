@@ -12,7 +12,6 @@
   "permissions": [
     "downloads",
     "downloads.ui",
-    "downloads.moveDownload",
     "storage",
     "unlimitedStorage",
     "cookies",

@@ -264,15 +264,23 @@ function hostAcceptsTorSocks(socksUrl) {
   });
 }
 
-// Resolves where downloads should be written. Note that a browser download destination
-// cannot be an absolute path: Chrome documents that absolute paths "cause an error", and
-// Firefox ignores the directory part outside its own download tree. So the only portable
-// destination control is a subdirectory of the browser's own download folder.
+// Resolves where downloads should be written. A browser download destination cannot be an
+// absolute path: Chrome documents that absolute paths "cause an error", and Firefox ignores
+// the directory part outside its own download tree. So the file is always *written* inside
+// the browser's download folder. What changed in 2.2.3 is what happens after it completes:
+// a drive-rooted custom location is now a real destination, reached with downloads.moveDownload
+// (mode 'move'), instead of being flattened into a mirror folder under Downloads.
 async function pickDownloadFolder() {
   const settings = await chrome.storage.local.get(['storageLocation', 'customLocationPath']);
   const custom = (settings.customLocationPath || '').trim();
 
   if (settings.storageLocation === 'custom' && custom) {
+    const absolute = absoluteDownloadTarget(custom);
+    if (absolute) {
+      // No subdirectory: writing into a mirror of the target path and then moving
+      // the file leaves the copy double-nested when the move fails.
+      return { mode: 'move', sub: null, absolute };
+    }
     const sub = toSubdirectory(custom);
     if (!sub) {
       return { mode: 'browser', reason: `not a usable subdirectory: ${custom}`, rejected: custom };
@@ -303,6 +311,58 @@ function toSubdirectory(input) {
   }
   return parts.join('/');
 }
+
+// Recognises a drive-rooted destination: "C:\Media\Video", "D:/Media", "/mnt/c/Media".
+// Anything else is a folder *inside* the browser's download tree and stays a subdirectory.
+function absoluteDownloadTarget(input) {
+  const raw = String(input || '').trim().replace(/[\\/]+$/, '');
+  if (!raw) {
+    return null;
+  }
+  return /^(?:[A-Za-z]:[\\/]|[\\/])/.test(raw) ? raw : null;
+}
+
+// Joins a directory and a filename with the separator the directory already uses, so a
+// Windows target does not end up with a mixed "C:\Media/Video\file.mp4" path.
+function joinNativePath(dir, leaf) {
+  const separator = dir.includes('\\') && !dir.includes('/') ? '\\' : '/';
+  return `${dir.replace(/[\\/]+$/, '')}${separator}${leaf}`;
+}
+
+// Relocates a finished download to an absolute folder. This is the only way an extension
+// can hand a file to something outside the browser's download tree - an indexer's watch
+// folder, a library, a network drive. moveDownload needs the "downloads.moveDownload"
+// permission; a runtime without it, or a failed move, must never lose the file, so every
+// failure path returns null and the caller keeps the copy in the download folder.
+async function moveDownloadTo(chromeDownloadId, targetDir, savedPath) {
+  if (!chromeDownloadId || !targetDir || !savedPath) {
+    return null;
+  }
+  if (!chrome.downloads || typeof chrome.downloads.moveDownload !== 'function') {
+    console.warn('downloads.moveDownload is unavailable in this runtime; the file stays in the download folder');
+    return null;
+  }
+  const leaf = String(savedPath).split(/[\\/]/).pop();
+  if (!leaf) {
+    return null;
+  }
+  const destination = joinNativePath(targetDir, leaf);
+  if (destination === savedPath) {
+    return destination;
+  }
+  try {
+    await chrome.downloads.moveDownload(chromeDownloadId, destination);
+    return destination;
+  } catch (error) {
+    console.warn(`Could not move the finished file to "${destination}" (${error.message}); keeping the copy in the download folder`);
+    return null;
+  }
+}
+
+// A per-tab scrape is a network round trip, and a browser can hold 50+ tabs. 25 s is
+// the point where a human has already given up on the popup; past it, return what was
+// found rather than nothing.
+const SCRAPE_ALL_TABS_BUDGET_MS = 25000;
 
 // chrome.storage.session does not exist in Firefox; local storage is the fallback.
 // Firefox exposes a chrome.storage.session object in some versions but does not implement
@@ -2072,7 +2132,9 @@ class DownloadStorage {
           result.fellBackFrom = folder.sub;
         }
       } else {
-        result = await this.startDownload(downloadUrl, leaf);
+        // mode 'move': write at the download root, then relocate to the absolute
+        // destination once the file is complete (see startDownload).
+        result = await this.startDownload(downloadUrl, leaf, null, folder.absolute || null);
       }
 
       await this.rememberHash(hash, filename, result.savedPath);
@@ -2086,7 +2148,7 @@ class DownloadStorage {
     }
   }
 
-  async startDownload(url, filename, pageUrl = null) {
+  async startDownload(url, filename, pageUrl = null, absoluteTarget = null) {
     // A hotlink-protected URL handed straight to chrome.downloads used to leave
     // with the extension's own referer and no cookie, which is the commonest cause
     // of a stream that plays in the tab returning 403 on disk.
@@ -2118,7 +2180,13 @@ class DownloadStorage {
       // Wait for it to land so the caller can report the real path. A timeout here only
       // costs the path, not the file.
       const savedPath = await this.resolveSavedPath(chromeDownloadId);
-      return { chromeDownloadId, savedPath };
+      // The browser may only write inside its own download folder, so an absolute
+      // destination is reached by moving the finished file. A failed move keeps the
+      // copy where it is rather than losing the download.
+      const movedTo = absoluteTarget
+        ? await moveDownloadTo(chromeDownloadId, absoluteTarget, savedPath)
+        : null;
+      return { chromeDownloadId, savedPath: movedTo || savedPath, movedTo };
     } finally {
       await clearDownloadHeaders(ruleId);
     }
@@ -4899,9 +4967,26 @@ function getDetectedMediaForTab(tabId) {
   // preview assets once a real candidate is on the table.
   const bySize = streams.slice().sort((a, b) => (b.size || 0) - (a.size || 0));
   const hasRealCandidate = bySize.some(media => (media.size || 0) >= 5 * 1024 * 1024);
-  return (hasRealCandidate
+  const ranked = hasRealCandidate
     ? bySize.filter(media => !PREVIEW_URL_PATTERN.test(media.url))
-    : bySize).concat(images);
+    : bySize;
+
+  // One or two segments never reach the reconstruction threshold above, and a lone
+  // fragment used to win this ranking: the user got "<title>.ts" on disk - one 8-10
+  // second piece of the stream, named after the page - and read it as a missing or
+  // broken download. Prefer any complete stream over fragments, and when fragments
+  // are all the tab ever asked for, keep them but say they are partial.
+  const complete = ranked.filter(media => !isSegmentMedia(media));
+  if (complete.length > 0) {
+    return complete.concat(images);
+  }
+  return ranked
+    .map(media => ({
+      ...media,
+      partial: true,
+      label: `${media.label || 'Stream'} (partial: ${ranked.length} segment${ranked.length === 1 ? '' : 's'} only)`
+    }))
+    .concat(images);
 }
 
 // Trailer and preview assets are short clips; `_tr288.mp4` is a 288p trailer,
@@ -7082,10 +7167,29 @@ function handleMessage(request, sender, sendResponse) {
         // "already scraped" index, so repeat passes only fetch new media.
         const tabs = (await chrome.tabs.query({}))
           .filter(tab => /^https?:/i.test(tab.url || ''));
+        // Sequential scraping over dozens of tabs is what made "all tabs" look broken:
+        // the popup that asked for it closed long before the pass finished, and the
+        // result was thrown away. So the pass is bounded by a wall-clock budget and
+        // reports how far it got; the caller keeps whatever it collected.
+        const maxTabs = Math.min(request.maxTabs || tabs.length, tabs.length);
+        const budgetMs = Math.min(request.budgetMs || SCRAPE_ALL_TABS_BUDGET_MS, 60000);
+        const startedAt = Date.now();
         const seen = new Set();
         const videos = [];
-        for (const tab of tabs) {
+        let scanned = 0;
+        let partial = false;
+        for (const tab of tabs.slice(0, maxTabs)) {
+          if (Date.now() - startedAt > budgetMs) {
+            partial = true;
+            break;
+          }
           captureSiteAuth(tab.url);
+          // A listing page that nobody scrolled has no items in the DOM yet, so its
+          // scrape returns nothing. Drive the lazy loader first, on listing-ish pages
+          // only, where scrolling is what reveals the items.
+          if (isListingPageUrl(tab.url)) {
+            await chrome.tabs.sendMessage(tab.id, { action: 'driveScroll' }).catch(() => null);
+          }
           const scraped = await videoScraper.scrapeVideoPage(tab.url).catch(() => []);
           const sniffed = getDetectedMediaForTab(tab.id).map(media => ({
             url: media.url,
@@ -7116,8 +7220,16 @@ function handleMessage(request, sender, sendResponse) {
             seen.add(key);
             videos.push({ ...item, tabTitle: tab.title || null, pageUrl: tab.url });
           }
+          scanned++;
         }
-        respond({ success: true, videos, count: videos.length, tabs: tabs.length });
+        respond({
+          success: true,
+          videos,
+          count: videos.length,
+          tabs: scanned,
+          openTabs: tabs.length,
+          partial
+        });
         break;
       }
 

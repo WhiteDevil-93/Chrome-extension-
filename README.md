@@ -493,6 +493,30 @@ For issues, questions, or feature requests:
 
 ## Changelog
 
+### Version 2.2.3
+- **A drive-rooted download location is now a real destination.** `chrome.downloads.download`
+  may only write inside the browser's own download folder, so a location like `C:\Media\Video`
+  used to be flattened into a mirror folder under Downloads (`Media/Video`) and whatever watches
+  the real folder — a library, an indexer, a sync client — never saw the file. `pickDownloadFolder`
+  now returns a `move` mode for drive-rooted paths: the file is written at the download root and
+  then relocated with `chrome.downloads.moveDownload`, which does accept an absolute path. The
+  manifest grants `downloads.moveDownload`; the Gecko build drops it because Gecko has no
+  `moveDownload`, and the runtime guard keeps the file in the download folder on any failure
+  rather than losing the download.
+- **"Download all tabs" read only the sniffer.** The tabs scope asked for `getAllDetectedMedia`,
+  which is what each tab's player happened to request during this service-worker session: a tab
+  nobody scrolled, or whose player never started, contributed nothing — and `scrapeAllTabs`, the
+  handler that also reads each tab's HTML, had no caller anywhere. The scope now calls it, merges
+  both sources by URL, and drives the lazy loader on listing pages. The pass is bounded by a
+  wall-clock budget (25 s in the worker, 20 s in the popup) and reports `partial`, because dozens
+  of sequential page fetches used to outlive the popup that asked for them and the result was
+  discarded with the popup.
+- **A lone HLS fragment could win the ranking.** Below three segments the reconstruction pass
+  does not run, and the fallback ranking did not exclude fragments, so one 8-10 second `.ts`
+  segment became the "best" stream for a tab and landed on disk as `<page title>.ts` — a file
+  that reads as missing or broken. A complete stream now beats any fragment; when fragments are
+  all the tab ever requested they are kept and labelled `partial: N segment(s) only`.
+
 ### Version 2.2.2
 - **Three record actions called a method the engine never had.** `retryDownload`,
   `removeDownload` and `clearFinishedDownloads` called `downloadEngine.deleteDownload`,

@@ -80,7 +80,12 @@ const EXPORT_NAMES = [
   'FORBIDDEN_DOWNLOAD_HEADERS',
   'downloadHeaderPairs',
   'applyDownloadHeaders',
-  'clearDownloadHeaders'
+  'clearDownloadHeaders',
+  'absoluteDownloadTarget',
+  'joinNativePath',
+  'moveDownloadTo',
+  'pickDownloadFolder',
+  'SCRAPE_ALL_TABS_BUDGET_MS'
 ];
 
 function deepStub(name) {
@@ -1205,6 +1210,102 @@ describe('storage subdirectory guard', () => {
   test('illegal filename characters reject the whole value', () => {
     expect(bg.toSubdirectory('bad*name')).toBe(null);
     expect(bg.toSubdirectory('')).toBe(null);
+  });
+});
+
+describe('absolute delivery through downloads.moveDownload', () => {
+  test('a drive-rooted location is a destination, not a mirror folder', () => {
+    expect(bg.absoluteDownloadTarget('C:\\Media\\Video')).toBe('C:\\Media\\Video');
+    expect(bg.absoluteDownloadTarget('C:/Media/Video/')).toBe('C:/Media/Video');
+    expect(bg.absoluteDownloadTarget('/mnt/c/Media')).toBe('/mnt/c/Media');
+    expect(bg.absoluteDownloadTarget('Media/Video')).toBe(null);
+    expect(bg.absoluteDownloadTarget('')).toBe(null);
+  });
+
+  test('the separator follows the target directory', () => {
+    expect(bg.joinNativePath('C:\\Media\\Video', 'a.mp4')).toBe('C:\\Media\\Video\\a.mp4');
+    expect(bg.joinNativePath('/mnt/c/Media/', 'a.mp4')).toBe('/mnt/c/Media/a.mp4');
+  });
+
+  test('an absolute custom location selects move mode with no subdirectory', async () => {
+    const scoped = loadBackground();
+    scoped.chrome.storage.local.get = () => Promise.resolve({
+      storageLocation: 'custom',
+      customLocationPath: 'C:\\Media\\Video'
+    });
+    expect(await scoped.pickDownloadFolder()).toEqual({
+      mode: 'move',
+      sub: null,
+      absolute: 'C:\\Media\\Video'
+    });
+  });
+
+  test('a relative custom location still means a subdirectory of the download folder', async () => {
+    const scoped = loadBackground();
+    scoped.chrome.storage.local.get = () => Promise.resolve({
+      storageLocation: 'custom',
+      customLocationPath: 'Media/Video'
+    });
+    expect(await scoped.pickDownloadFolder()).toEqual({ mode: 'subdir', sub: 'Media/Video' });
+  });
+
+  test('the finished file is relocated and the new path is reported', async () => {
+    const scoped = loadBackground();
+    const moves = [];
+    scoped.chrome.downloads.moveDownload = (id, newPath) => {
+      moves.push({ id, newPath });
+      return Promise.resolve();
+    };
+    const moved = await scoped.moveDownloadTo(
+      7, 'C:\\Media\\Video', 'C:\\Users\\USERPC\\Downloads\\a.mp4'
+    );
+    expect(moves).toEqual([{ id: 7, newPath: 'C:\\Media\\Video\\a.mp4' }]);
+    expect(moved).toBe('C:\\Media\\Video\\a.mp4');
+  });
+
+  test('a missing permission or a failed move never loses the download', async () => {
+    const scoped = loadBackground();
+    scoped.chrome.downloads.moveDownload = undefined;
+    expect(await scoped.moveDownloadTo(7, 'C:\\Media', 'C:\\Downloads\\a.mp4')).toBe(null);
+
+    scoped.chrome.downloads.moveDownload = () => Promise.reject(
+      new Error('Permission denied for downloads.moveDownload')
+    );
+    expect(await scoped.moveDownloadTo(7, 'C:\\Media', 'C:\\Downloads\\a.mp4')).toBe(null);
+    expect(await scoped.moveDownloadTo(null, 'C:\\Media', 'C:\\Downloads\\a.mp4')).toBe(null);
+  });
+
+  test('the manifest grants the move permission', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+    expect(manifest.permissions).toContain('downloads.moveDownload');
+  });
+
+  test('the all-tabs pass is bounded so a big browser cannot outlive the popup', () => {
+    expect(bg.SCRAPE_ALL_TABS_BUDGET_MS).toBeLessThanOrEqual(30000);
+    expect(bg.SCRAPE_ALL_TABS_BUDGET_MS).toBeGreaterThan(5000);
+  });
+});
+
+describe('fragment ranking in the detected-media list', () => {
+  test('a lone HLS fragment loses to a complete stream', () => {
+    const scoped = loadBackground();
+    scoped.detectedMediaByTab.set(901, new Map([
+      ['a', { url: 'https://cdn.test/seg-1.ts', mimeType: 'video/mp2t', size: 3 * 1024 * 1024, timestamp: 2 }],
+      ['b', { url: 'https://cdn.test/full.mp4', mimeType: 'video/mp4', size: 2 * 1024 * 1024, timestamp: 1 }]
+    ]));
+    expect(scoped.getDetectedMediaForTab(901).map(media => media.url))
+      .toEqual(['https://cdn.test/full.mp4']);
+  });
+
+  test('fragments-only media is kept but labelled partial', () => {
+    const scoped = loadBackground();
+    scoped.detectedMediaByTab.set(902, new Map([
+      ['a', { url: 'https://cdn.test/seg-1.ts', mimeType: 'video/mp2t', size: 3 * 1024 * 1024, timestamp: 1 }]
+    ]));
+    const media = scoped.getDetectedMediaForTab(902);
+    expect(media.length).toBe(1);
+    expect(media[0].partial).toBe(true);
+    expect(media[0].label).toContain('partial: 1 segment only');
   });
 });
 

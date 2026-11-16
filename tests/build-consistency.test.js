@@ -28,7 +28,7 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   }
 
   m.permissions = (m.permissions || []).filter(
-    (p) => !['identity', 'declarativeNetRequestWithHostAccess', 'downloads.ui'].includes(p)
+    (p) => !['identity', 'declarativeNetRequestWithHostAccess', 'downloads.ui', 'downloads.moveDownload'].includes(p)
   );
 
   delete m.key;
@@ -97,6 +97,31 @@ describe('Chrome manifest stays the superset', () => {
     expect(chromeManifest.permissions).toEqual(expect.arrayContaining(
       ['downloads', 'downloads.ui']
     ));
+  });
+
+  // An extension may only *write* inside the browser's download folder, so a
+  // drive-rooted destination ("C:\Media\Video", an indexer's watch folder) is reached
+  // by moving the finished file. moveDownload is the escape hatch, and it is gated
+  // on its own permission: without the grant the move fails and the file stays put.
+  test('the Chrome build may relocate a finished download', () => {
+    expect(chromeManifest.permissions).toContain('downloads.moveDownload');
+  });
+
+  test('the Gecko build drops the Chrome-only move permission', () => {
+    const ff = JSON.parse(fs.readFileSync(firefoxManifestPath, 'utf8'));
+    expect(ff.permissions).not.toContain('downloads.moveDownload');
+  });
+
+  // The all-tabs scope used to read only the sniffer map, so tabs whose player never
+  // started contributed nothing. scrapeAllTabs is the handler that also reads each
+  // tab's HTML; if the popup stops calling it, "download all tabs" silently degrades
+  // back to "whatever the sniffer happened to catch".
+  test('the all-tabs scope calls the scraper, not just the sniffer', () => {
+    const popup = fs.readFileSync(path.join(ROOT, 'popup.js'), 'utf8');
+    expect(popup).toContain("'scrapeAllTabs'");
+    expect(popup).toContain('getAllDetectedMedia');
+    const background = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+    expect(background).toContain("case 'scrapeAllTabs'");
   });
 
   test('feed detection runs inside cross-origin frames', () => {

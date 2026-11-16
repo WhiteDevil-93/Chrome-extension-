@@ -66,15 +66,15 @@
           <span class="setting-label">Save Downloads To</span>
           <select id="storageLocation" class="select">
             <option value="browser">Browser download folder</option>
-            <option value="custom">A subfolder of it</option>
+            <option value="custom">A folder I choose</option>
           </select>
-          <span class="setting-description">Browsers only allow a download destination inside their own download folder, so this is a subfolder of it rather than an arbitrary path.</span>
+          <span class="setting-description">Chrome writes inside its own download folder and then moves the finished file to the folder you name, so a full path works. Firefox and Tor have no move step, so a full path there is used as a subfolder name.</span>
         </label>
 
         <label class="setting-item" id="customLocationRow" style="display: none;">
-          <span class="setting-label">Subfolder</span>
-          <input type="text" id="customLocationPath" class="select" style="max-width: 420px; width: 100%;" placeholder="Media\Video">
-          <span class="setting-description">Relative to the browser's download folder, created if missing. Use a folder name, not a drive path.</span>
+          <span class="setting-label">Folder</span>
+          <input type="text" id="customLocationPath" class="select" style="max-width: 420px; width: 100%;" placeholder="C:\Media\Video">
+          <span class="setting-description">A relative name stays inside the browser's download folder and is created if missing. A full path such as C:\Media\Video or /mnt/c/Media is reached by moving the file once it finishes - Chrome only, and the copy stays in the download folder if the move fails.</span>
         </label>
 
         <label class="setting-item">

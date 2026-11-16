@@ -33,6 +33,7 @@ const GECKO_DELTAS = [
   'kept permission: nativeMessaging (yt-dlp host, routed through Tor SOCKS)',
   'dropped permission: identity (cloud uploads are refused in this build)',
   'dropped permission: downloads.ui (Chrome-only; Gecko answers absolutePath without it)',
+  'dropped permission: downloads.moveDownload (Chrome-only; Gecko has no moveDownload, so the Tor build keeps files in the download folder)',
   'dropped fields: key and oauth2 (Chrome Web Store identity and OAuth)',
   'added declarative_net_request rulesets (Gecko has no dynamic DNR rules)'
 ];
@@ -47,7 +48,7 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   }
 
   m.permissions = (m.permissions || []).filter((p) =>
-    !['identity', 'declarativeNetRequestWithHostAccess', 'downloads.ui'].includes(p)
+    !['identity', 'declarativeNetRequestWithHostAccess', 'downloads.ui', 'downloads.moveDownload'].includes(p)
   );
 
   delete m.key;

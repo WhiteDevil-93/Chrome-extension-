@@ -188,6 +188,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const SETTLE_MS = 2500;
 
+  // The service worker caps its own all-tabs pass at 25 s; the popup stops waiting a
+  // little earlier so the UI stays responsive and the queue starts on what is already
+  // known. The scrape keeps running either way; its results land on the next pass.
+  const SCRAPE_ALL_TABS_POPUP_BUDGET_MS = 20000;
+
   // A player only requests its manifest once it starts, and muted playback needs
   // no gesture. Waking every tab turns a mass download from "whatever the
   // sniffer happened to catch" into the pages actually loading their media. Tabs
@@ -200,7 +205,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
   }
 
+  // Set when the all-tabs scrape ran out of its time budget, so the final status line
+  // can say how much of the browser was actually covered.
+  let lastScrapeNote = null;
+
   async function collectCandidates(scope, kind, tab) {
+    lastScrapeNote = null;
     if (scope === 'tabs') {
       const open = await chrome.tabs.query({}).catch(() => []);
       const ids = (open || [])
@@ -210,13 +220,41 @@ document.addEventListener('DOMContentLoaded', async () => {
         await wakeTabs(ids);
         await settle();
       }
+
+      // The sniffer only knows what a tab actually requested: a tab nobody scrolled,
+      // or whose player never started, contributes nothing - which is why "all tabs"
+      // used to return a handful of items out of dozens of tabs. scrapeAllTabs reads
+      // each tab's HTML in the service worker too, under a wall-clock budget, so a
+      // big browser cannot outlive the popup that asked for it. The sniffed list is
+      // kept either way; the scrape only adds to it.
       const all = await chrome.runtime.sendMessage({ action: 'getAllDetectedMedia' });
+      const scraped = await Promise.race([
+        chrome.runtime.sendMessage({ action: 'scrapeAllTabs', maxTabs: ids.length })
+          .catch(() => null),
+        new Promise((resolve) => setTimeout(resolve, SCRAPE_ALL_TABS_POPUP_BUDGET_MS, null))
+      ]);
+
       const out = [];
+      const seenUrls = new Set();
+      const add = (item) => {
+        const key = String((item && item.url) || '').split('#')[0];
+        if (!key || seenUrls.has(key)) {
+          return;
+        }
+        seenUrls.add(key);
+        out.push(item);
+      };
+
       for (const group of (all && all.tabs) || []) {
-        out.push(...(group.media || []).map(item => ({
-          ...item,
-          pageUrl: item.pageUrl || group.tabUrl || null
-        })));
+        for (const item of (group.media || [])) {
+          add({ ...item, pageUrl: item.pageUrl || group.tabUrl || null });
+        }
+      }
+      for (const item of (scraped && scraped.videos) || []) {
+        add(item);
+      }
+      if (scraped && scraped.partial) {
+        lastScrapeNote = `scraped ${scraped.tabs} of ${scraped.openTabs} tabs in the time budget`;
       }
       return out;
     }
@@ -572,7 +610,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
       }
       showStatus(queued > 0
-        ? (kind === 'auto' ? `Queued ${queued} item${queued === 1 ? '' : 's'}` : `Queued ${queued} ${kind}${queued === 1 ? '' : 's'}`)
+        ? (kind === 'auto' ? `Queued ${queued} item${queued === 1 ? '' : 's'}` : `Queued ${queued} ${kind}${queued === 1 ? '' : 's'}`) +
+          (lastScrapeNote ? ` (${lastScrapeNote}; the rest land on the next pass)` : '')
         : 'Nothing new to queue - already have them');
       await refreshDownloads();
     } catch (error) {

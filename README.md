@@ -505,6 +505,8 @@ For issues, questions, or feature requests:
   the file, and has no `moveDownload` at all, so the manifest no longer declares that permission
   and Chrome does not report an unrecognised grant in `chrome://extensions`. Without the host
   installed, or on a failed move, the file stays in the download folder rather than being lost.
+  The move covers every download that goes through the download engine; a handful of direct saves
+  (inline data, article text) still write straight into the download folder.
 - **"Download all tabs" read only the sniffer.** The tabs scope asked for `getAllDetectedMedia`,
   which is what each tab's player happened to request during this service-worker session: a tab
   nobody scrolled, or whose player never started, contributed nothing — and `scrapeAllTabs`, the

@@ -1147,6 +1147,21 @@ function parseIsoDuration(iso) {
     parseFloat(match[3] || '0');
 }
 
+// Ported from Video Download Helper 10.7.1.2: it orders renditions by resolution
+// first and bitrate only as the tiebreak. Bandwidth alone is wrong here, because a
+// variant that omits BANDWIDTH (common on preview-only masters) would otherwise
+// rank below a 360p variant that bothers to declare one.
+function rankRenditions(renditions) {
+  return renditions.slice().sort((a, b) => {
+    const heightA = a.height || 0;
+    const heightB = b.height || 0;
+    if (heightA !== heightB) {
+      return heightB - heightA;
+    }
+    return (b.bandwidth || 0) - (a.bandwidth || 0);
+  });
+}
+
 async function parseHlsVariants(playlistUrl) {
   const headers = await authHeadersFor(playlistUrl);
   const playlistText = await (await fetchWithTimeout(playlistUrl, { headers })).text();
@@ -1183,8 +1198,7 @@ async function parseHlsVariants(playlistUrl) {
     }
   }
 
-  variants.sort((a, b) => (b.bandwidth || 0) - (a.bandwidth || 0));
-  return variants;
+  return rankRenditions(variants);
 }
 
 // Chunks at or above this index belong to a separate rendition (the EXT-X-MEDIA
@@ -2072,17 +2086,42 @@ class DownloadStorage {
     }
   }
 
-  async startDownload(url, filename) {
-    const chromeDownloadId = await chrome.downloads.download({
+  async startDownload(url, filename, pageUrl = null) {
+    // A hotlink-protected URL handed straight to chrome.downloads used to leave
+    // with the extension's own referer and no cookie, which is the commonest cause
+    // of a stream that plays in the tab returning 403 on disk.
+    const pairs = await downloadHeaderPairs(url, pageUrl);
+    const ruleId = await applyDownloadHeaders(url, pairs);
+    const options = {
       url,
       filename,
       conflictAction: 'uniquify',
       saveAs: false
-    });
-    // Wait for it to land so the caller can report the real path. A timeout here only
-    // costs the path, not the file.
-    const savedPath = await this.resolveSavedPath(chromeDownloadId);
-    return { chromeDownloadId, savedPath };
+    };
+    if (pairs.length > 0) {
+      options.headers = pairs;
+    }
+    let chromeDownloadId;
+    try {
+      chromeDownloadId = await chrome.downloads.download(options);
+    } catch (error) {
+      // Older runtimes reject the headers member outright; the session rule still
+      // carries them, so retrying without it keeps the download alive.
+      chromeDownloadId = await chrome.downloads.download({
+        url,
+        filename,
+        conflictAction: 'uniquify',
+        saveAs: false
+      });
+    }
+    try {
+      // Wait for it to land so the caller can report the real path. A timeout here only
+      // costs the path, not the file.
+      const savedPath = await this.resolveSavedPath(chromeDownloadId);
+      return { chromeDownloadId, savedPath };
+    } finally {
+      await clearDownloadHeaders(ruleId);
+    }
   }
 
   // Chunks are only staging data: once merged they are dead weight. The download record
@@ -3175,14 +3214,20 @@ class DownloadEngine {
           if (next && !next.startsWith('#')) {
             const bandwidthMatch = line.match(/BANDWIDTH=(\d+)/);
             const bandwidth = bandwidthMatch ? parseInt(bandwidthMatch[1], 10) : 0;
+            const variantResolution = line.match(/RESOLUTION=(\d+)x(\d+)/);
+            const variantHeight = variantResolution ? parseInt(variantResolution[2], 10) : 0;
             let variantUrl;
             try {
               variantUrl = new URL(next, playlistUrl).href;
             } catch {
               continue;
             }
-            if (!best || bandwidth > best.bandwidth) {
-              best = { bandwidth, url: variantUrl };
+            // Same precedence as rankRenditions: resolution wins, bandwidth only breaks
+            // a tie. A 1080p variant with no BANDWIDTH must not lose to a 360p one.
+            if (!best
+              || variantHeight > best.height
+              || (variantHeight === best.height && bandwidth > best.bandwidth)) {
+              best = { height: variantHeight, bandwidth, url: variantUrl };
               const groupMatch = line.match(/AUDIO="([^"]+)"/);
               bestAudioGroup = groupMatch ? groupMatch[1] : null;
             }
@@ -4955,6 +5000,78 @@ async function captureSiteAuth(url) {
   }
 }
 
+// Ported from Video Download Helper 10.7.1.2 (service/main.js): it attaches the
+// headers it sniffed to the request with a declarativeNetRequest *session* rule
+// rather than a dynamic one. Session rules live in their own store, so the ad/tracker
+// blocklist refresh - which rewrites every dynamic rule id in this file - cannot
+// wipe them, and they die with the browser session so a captured cookie cannot leak
+// into the next one.
+// chrome.downloads.download also accepts a headers member, but it wants an ARRAY of
+// {name, value} pairs, not the object shape fetch accepts.
+const FORBIDDEN_DOWNLOAD_HEADERS = /^(accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|dnt|expect|keep-alive|permissions-policy|te|trailer|transfer-encoding|upgrade|via|host)$/i;
+
+async function downloadHeaderPairs(url, pageUrl) {
+  if (!/^https?:/i.test(String(url))) {
+    // blob: and data: handoffs are extension-internal; there is nothing to authenticate.
+    return [];
+  }
+  const merged = await mediaHeadersFor(url, pageUrl);
+  const pairs = [];
+  for (const [name, value] of Object.entries(merged)) {
+    if (FORBIDDEN_DOWNLOAD_HEADERS.test(name)) {
+      // VDH keeps the same list: fetch forbids these and DNR rejects them outright.
+      continue;
+    }
+    if (typeof value === 'string' && value.length > 0) {
+      pairs.push({ name, value });
+    }
+  }
+  return pairs.slice(0, 12);
+}
+
+let downloadRuleSeq = 0;
+
+async function applyDownloadHeaders(url, pairs) {
+  if (!pairs || pairs.length === 0) {
+    return null;
+  }
+  const dnr = chrome.declarativeNetRequest;
+  if (!dnr || typeof dnr.updateSessionRules !== 'function') {
+    return null;
+  }
+  // Session-rule ids are a separate namespace from the 1000+ block rules, so
+  // reusing an id here cannot collide with the filter list.
+  const id = 9000 + (++downloadRuleSeq % 900);
+  try {
+    await dnr.updateSessionRules({
+      removeRuleIds: [id],
+      addRules: [{
+        id,
+        priority: 1,
+        action: { type: 'modifyHeaders', requestHeaders: pairs },
+        // No resourceTypes on purpose: a chrome.downloads request is not a page
+        // subresource, so restricting by type would miss the very request these
+        // headers are meant for.
+        condition: { urlFilter: String(url).slice(0, 1000) }
+      }]
+    });
+    return id;
+  } catch (error) {
+    return null;
+  }
+}
+
+async function clearDownloadHeaders(ruleId) {
+  if (ruleId === null || ruleId === undefined) {
+    return;
+  }
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] });
+  } catch (error) {
+    // A leftover session rule expires with the session; nothing to unwind.
+  }
+}
+
 async function authHeadersFor(url) {
   try {
     const entry = (await getSiteAuthMap())[new URL(url).origin];
@@ -6237,7 +6354,28 @@ function handleMessage(request, sender, sendResponse) {
             const extension = filename.split('.').pop();
             outputFilename = `${folder}/${title} [${shortUrlHash(url).slice(0, 8)}].${extension}`;
           }
-          await chrome.downloads.download({ url, filename: outputFilename, saveAs: false });
+          const headerPairs = await downloadHeaderPairs(url, mediaInfo.pageUrl);
+          const headerRuleId = await applyDownloadHeaders(url, headerPairs);
+          try {
+            if (headerPairs.length > 0) {
+              await chrome.downloads.download({
+                url,
+                filename: outputFilename,
+                saveAs: false,
+                headers: headerPairs
+              });
+            } else {
+              await chrome.downloads.download({ url, filename: outputFilename, saveAs: false });
+            }
+          } catch (error) {
+            // A runtime that rejects the headers member still gets them from the
+            // session rule; losing the member must not lose the file.
+            await chrome.downloads.download({ url, filename: outputFilename, saveAs: false });
+          }
+          // The rule must outlive the call rather than the request: download() returns
+          // before Chrome has issued the request, so clearing here could strip the
+          // headers before they are ever sent. Session rules expire with the session.
+          setTimeout(() => clearDownloadHeaders(headerRuleId), 15000);
           await rememberContentHash(hash, outputFilename, outputFilename);
           respond({ success: true });
         } finally {

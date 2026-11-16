@@ -75,7 +75,12 @@ const EXPORT_NAMES = [
   'redGifsMediaUrl',
   'resolveSiteTitle',
   'isListingPageUrl',
-  'suppressPageDialogs'
+  'suppressPageDialogs',
+  'rankRenditions',
+  'FORBIDDEN_DOWNLOAD_HEADERS',
+  'downloadHeaderPairs',
+  'applyDownloadHeaders',
+  'clearDownloadHeaders'
 ];
 
 function deepStub(name) {
@@ -118,7 +123,7 @@ function deepStub(name) {
 const stubCache = new Map();
 let backgroundLoadCount = 0;
 
-function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchOverride = null, indexedDB: idbOverride = null, scriptingExecute = null } = {}) {
+function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchOverride = null, indexedDB: idbOverride = null, scriptingExecute = null, dnrSessionRules = null } = {}) {
   const source = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
   const chrome = deepStub(`chrome-${++backgroundLoadCount}`);
   chrome.runtime.getManifest = () => manifest;
@@ -126,6 +131,10 @@ function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchO
     // The deep stub answers every call with [], which satisfies an await but
     // records nothing, so the dialog-suppression test swaps in a recorder.
     chrome.scripting.executeScript = scriptingExecute;
+  }
+  if (dnrSessionRules) {
+    // Same reason: the header-porting test needs the rule object, not an empty answer.
+    chrome.declarativeNetRequest.updateSessionRules = dnrSessionRules;
   }
   const sandbox = {
     console: {
@@ -197,6 +206,70 @@ describe('Gecko/Tor detection', () => {
     // that made Tor stop detecting media, so the multiplier is pinned here.
     expect(chromeBg.fetchWindowScale()).toBe(1);
     expect(geckoBg.fetchWindowScale()).toBe(2);
+  });
+});
+
+describe('Video Download Helper ports: rendition ranking and download headers', () => {
+  test('resolution outranks bandwidth when choosing a rendition', () => {
+    const ranked = bg.rankRenditions([
+      { url: 'no-info', height: null, bandwidth: null },
+      { url: '360p', height: 360, bandwidth: 5000000 },
+      { url: '1080p', height: 1080, bandwidth: null }
+    ]);
+    // A 1080p variant that omits BANDWIDTH used to sort last, which is how a
+    // preview rendition could win the pick.
+    expect(ranked.map(v => v.url)).toEqual(['1080p', '360p', 'no-info']);
+    const input = [{ url: 'a', height: 360, bandwidth: 1 }, { url: 'b', height: 720, bandwidth: 1 }];
+    bg.rankRenditions(input);
+    expect(input[0].url).toBe('a');
+  });
+
+  test('headers the fetch layer forbids never reach the handoff', async () => {
+    expect(bg.FORBIDDEN_DOWNLOAD_HEADERS.test('Content-Length')).toBe(true);
+    expect(bg.FORBIDDEN_DOWNLOAD_HEADERS.test('accept-encoding')).toBe(true);
+    expect(bg.FORBIDDEN_DOWNLOAD_HEADERS.test('Host')).toBe(true);
+    expect(bg.FORBIDDEN_DOWNLOAD_HEADERS.test('Referer')).toBe(false);
+    expect(await bg.downloadHeaderPairs('blob:1234-abcd', 'https://example.com/p')).toEqual([]);
+  });
+
+  test('a hotlink-protected stream leaves with referer and origin', async () => {
+    const pairs = await bg.downloadHeaderPairs(
+      'https://cdn.example.com/v.mp4',
+      'https://example.com/watch'
+    );
+    // The page-scoped referer, not the bare origin: that is the stricter of the
+    // two hotlink checks and it is what the fetch path already sends.
+    expect(pairs).toEqual([
+      { name: 'Referer', value: 'https://example.com/watch' },
+      { name: 'Origin', value: 'https://example.com' }
+    ]);
+  });
+
+  test('the sniffed headers ride a session rule the blocklist refresh cannot wipe', async () => {
+    const calls = [];
+    const dnred = loadBackground({
+      dnrSessionRules: (options) => {
+        calls.push(options);
+        return Promise.resolve();
+      }
+    });
+    const pairs = [{ name: 'Referer', value: 'https://example.com/' }];
+    const ruleId = await dnred.applyDownloadHeaders('https://cdn.example.com/v.mp4', pairs);
+    expect(typeof ruleId).toBe('number');
+    // Session-rule ids stay clear of the 1000+ ids the ad/tracker engine rewrites
+    // on every settings change, which is why VDH uses the session store at all.
+    expect(ruleId).toBeGreaterThanOrEqual(9000);
+    expect(calls.length).toBe(1);
+    expect(calls[0].addRules[0].action.type).toBe('modifyHeaders');
+    expect(calls[0].addRules[0].action.requestHeaders).toEqual(pairs);
+    // A chrome.downloads request is not a page subresource: pinning resourceTypes
+    // would make the rule miss the very request these headers are meant for.
+    expect(calls[0].addRules[0].condition.resourceTypes).toBeUndefined();
+    expect(calls[0].addRules[0].condition.urlFilter).toBe('https://cdn.example.com/v.mp4');
+    await dnred.clearDownloadHeaders(ruleId);
+    expect(calls[1].removeRuleIds).toEqual([ruleId]);
+    expect(await dnred.applyDownloadHeaders('https://cdn.example.com/v.mp4', [])).toBeNull();
+    expect(calls.length).toBe(2);
   });
 });
 

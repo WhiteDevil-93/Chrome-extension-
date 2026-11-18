@@ -78,6 +78,12 @@
         </label>
 
         <label class="setting-item">
+          <input type="checkbox" id="autoLibraryToggle" checked>
+          <span class="setting-label">Use The Library Folder The Companion Tool Reports</span>
+          <span class="setting-description">The companion tool can see the filesystem, the browser cannot, so it decides where the library lives on this machine: the first writable folder listed in native-host\library-target.txt. This applies only while "Save Downloads To" is the browser download folder - a folder you choose always wins. Untick it to keep finished files in the browser's own download folder.</span>
+        </label>
+
+        <label class="setting-item">
           <span class="setting-label">Filename Pattern</span>
           <input type="text" id="namingTemplate" class="select" style="max-width: 420px; width: 100%;" placeholder="{site} - {title} [{id}].{ext}">
           <span class="setting-description">Tokens: {title} {id} {site} {ext} {date} {quality}. Leave empty for the built-in "Title [id]".</span>

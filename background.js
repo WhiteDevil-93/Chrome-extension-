@@ -264,6 +264,37 @@ function hostAcceptsTorSocks(socksUrl) {
   });
 }
 
+// The library index walks the share, and the share is a filesystem fact the worker
+// cannot observe: no fs API, no mount table, and a mapped drive letter that only exists
+// in the session that mapped it. The native host is the only component that can answer,
+// so the destination is asked for once per session instead of typed into a settings box
+// on every machine. A dead host (Tor build, unregistered manifest, missing node) resolves
+// to null, which means "stay in the browser folder" rather than an error.
+const LIBRARY_TARGET_TTL_MS = 5 * 60 * 1000;
+let libraryTargetCache = null;
+let libraryTargetCheckedAt = 0;
+
+async function hostLibraryTarget() {
+  if (libraryTargetCheckedAt && Date.now() - libraryTargetCheckedAt < LIBRARY_TARGET_TTL_MS) {
+    return libraryTargetCache;
+  }
+  libraryTargetCheckedAt = Date.now();
+  try {
+    const reply = await nativeRequest({ action: 'libraryTarget' }, 8000);
+    libraryTargetCache = (reply && reply.success && reply.path) ? reply.path : null;
+  } catch (error) {
+    libraryTargetCache = null;
+  }
+  return libraryTargetCache;
+}
+
+// Fire and forget: the reply is the log line, and a host that cannot answer must never
+// cost the user a click. This is what makes the other machine's behaviour readable from
+// this one after the fact, which no amount of console.warn in a service worker does.
+function logNativeEvent(event, detail) {
+  nativeRequest({ action: 'logEvent', event, detail }, 5000).catch(() => null);
+}
+
 // Resolves where downloads should be written. A browser download destination cannot be an
 // absolute path: Chrome documents that absolute paths "cause an error", and Firefox ignores
 // the directory part outside its own download tree. So the file is always *written* inside
@@ -273,7 +304,9 @@ function hostAcceptsTorSocks(socksUrl) {
 // folder under Downloads. No browser API can relocate a completed download, so the host
 // is the only route; without it the file stays in the download folder.
 async function pickDownloadFolder() {
-  const settings = await chrome.storage.local.get(['storageLocation', 'customLocationPath']);
+  const settings = await chrome.storage.local.get(
+    ['storageLocation', 'customLocationPath', 'autoLibraryTarget']
+  );
   const custom = (settings.customLocationPath || '').trim();
 
   if (settings.storageLocation === 'custom' && custom) {
@@ -288,6 +321,19 @@ async function pickDownloadFolder() {
       return { mode: 'browser', reason: `not a usable subdirectory: ${custom}`, rejected: custom };
     }
     return { mode: 'subdir', sub };
+  }
+
+  // "Browser download folder" is the default nobody chose deliberately, and it is the
+  // reason a finished file can be invisible to the library: the index only walks the
+  // share. When the user has not named a location, the host's answer is the location,
+  // so downloads land where they get indexed, deduped and organised with no settings
+  // work. autoLibraryTarget:false in storage restores the old behaviour for anyone who
+  // wants the file to stay in the browser's own folder.
+  if (settings.autoLibraryTarget !== false) {
+    const target = await hostLibraryTarget();
+    if (target) {
+      return { mode: 'move', sub: null, absolute: target, source: 'host' };
+    }
   }
 
   return { mode: 'browser' };
@@ -338,7 +384,7 @@ function joinNativePath(dir, leaf) {
 // (its schema lists removeFile, which deletes the file). The native host performs the move,
 // so a runtime without the host - or a failed move - keeps the copy in the download folder
 // rather than losing the download.
-async function relocateDownload(savedPath, targetDir) {
+async function relocateDownload(savedPath, targetDir, metadata) {
   if (!savedPath || !targetDir) {
     return null;
   }
@@ -354,23 +400,63 @@ async function relocateDownload(savedPath, targetDir) {
     const response = await nativeRequest({
       action: 'moveFile',
       input: savedPath,
-      output: destination
+      output: destination,
+      // The scraped record only exists in the browser's IndexedDB, which is gone
+      // the moment the profile moves or the service worker restarts. The host writes
+      // it beside the file so the library keeps a copy that outlives the browser.
+      metadata: metadata || null
     }, 120000);
     if (!response || !response.success) {
+      logNativeEvent('move-failed', {
+        from: savedPath,
+        to: destination,
+        error: (response && response.error) || 'no response from the host'
+      });
       console.warn(`Could not move the finished file to "${destination}"; keeping the copy in the download folder`);
       return null;
     }
+    logNativeEvent('moved', { from: savedPath, to: response.output || destination });
     return response.output || destination;
   } catch (error) {
+    logNativeEvent('move-failed', { from: savedPath, to: destination, error: error.message });
     console.warn(`Could not move the finished file to "${destination}" (${error.message}); keeping the copy in the download folder`);
     return null;
   }
+}
+
+// What the library should know about a finished file once the browser forgets it.
+// thumbnail is a URL rather than bytes, so the sidecar stays small; tags are already
+// capped at 20 upstream. Kept separate from the download record because that record
+// also carries chunk data and queue state nobody wants in a library folder.
+function sidecarRecord(downloadTask) {
+  return {
+    title: downloadTask.title || null,
+    site: downloadTask.site || null,
+    pageUrl: downloadTask.pageUrl || null,
+    sourceUrl: downloadTask.url || null,
+    videoId: downloadTask.videoId || null,
+    kind: downloadTask.kind || null,
+    tags: downloadTask.tags || null,
+    thumbnail: downloadTask.thumbnail || null,
+    sizeBytes: downloadTask.totalSize || null,
+    downloadMs: downloadTask.downloadTime || null
+  };
 }
 
 // A per-tab scrape is a network round trip, and a browser can hold 50+ tabs. 25 s is
 // the point where a human has already given up on the popup; past it, return what was
 // found rather than nothing.
 const SCRAPE_ALL_TABS_BUDGET_MS = 25000;
+
+// Chrome opens at most 6 connections per origin, so a 7th concurrent scrape just
+// waits in the browser's own queue. Six workers is the ceiling that actually helps.
+const SCRAPE_ALL_TABS_CONCURRENCY = 6;
+
+// Injecting content.js into a tab that predates the extension reload makes that tab
+// re-scan its DOM and re-send mediaDetected; those messages are async round trips, so
+// the pass needs a moment before reading the sniffer back. 250 ms covers a page with
+// a handful of media elements and is paid once per dead tab, not once per pass.
+const SNIFF_SETTLE_MS = 250;
 
 // chrome.storage.session does not exist in Firefox; local storage is the fallback.
 // Firefox exposes a chrome.storage.session object in some versions but does not implement
@@ -400,13 +486,28 @@ async function getRecentDownloadKeys() {
   }
 }
 
-async function rememberDownloadKey(canonicalKey, status) {
+async function rememberDownloadKey(canonicalKey, status, meta) {
   if (!canonicalKey) {
     return;
   }
   try {
     const recent = await getRecentDownloadKeys();
-    recent[canonicalKey] = { status, at: Date.now() };
+    const previous = recent[canonicalKey] || {};
+    const entry = { status, at: Date.now() };
+    // v2.2.8: the entry carries the artifact it stands for, not just a status word.
+    // A status alone can only claim "we once queued this", which is how one failed
+    // relocate left an asset waving "already have them" forever.
+    if (meta && meta.size) {
+      entry.size = meta.size;
+    } else if (previous.size) {
+      entry.size = previous.size;
+    }
+    if (meta && meta.path) {
+      entry.path = meta.path;
+    } else if (previous.path) {
+      entry.path = previous.path;
+    }
+    recent[canonicalKey] = entry;
 
     const entries = Object.entries(recent);
     if (entries.length > RECENT_DOWNLOAD_LIMIT) {
@@ -433,6 +534,58 @@ async function forgetDownloadKey(canonicalKey) {
     }
   } catch (error) {
     // Nothing to do; the entry will age out of the cap.
+  }
+}
+
+// A `pending`/`downloading` entry is a promise about work that may have died with
+// the service worker, and a `complete` entry is a promise about a file that may
+// have been deleted, renamed, or never relocated since. Neither used to be checked,
+// so a single bad entry made an asset unqueueable for the life of the index.
+// Steal from the downloaders that ship a receipt: Video Download Helper's download
+// worker gates completion on content-length ("end_of_file" versus an error), and
+// Internet Download Manager re-stats the target before it marks a job finished.
+const STALE_INDEX_ENTRY_MS = 30 * 60 * 1000;
+
+async function indexEntryIsStale(entry) {
+  if (!entry) {
+    return false;
+  }
+
+  if (entry.status === 'pending' || entry.status === 'downloading') {
+    // Work that has not advanced in half an hour is not running: the worker that
+    // queued it was replaced. The download record itself is the arbiter downstream,
+    // so an expired hint must not hold the queue open.
+    return (Date.now() - (entry.at || 0)) > STALE_INDEX_ENTRY_MS;
+  }
+
+  if (!entry.path) {
+    // Written before the artifact was recorded. Trust it: re-downloading a library
+    // the index cannot describe is worse than one stale claim.
+    return false;
+  }
+
+  try {
+    const stat = await nativeRequest({ action: 'statFile', path: entry.path }, 15000);
+    if (!stat || !stat.success) {
+      // No host on this machine, or the host is busy. The index stays authoritative
+      // rather than turning an infrastructure gap into a re-download storm.
+      return false;
+    }
+    if (stat.exists && (stat.size === null || stat.size > 0)) {
+      return false;
+    }
+    // exists:false or size 0 means the library does not hold this asset, whatever
+    // the index says, so the next visit is allowed to fetch it again.
+    logNativeEvent('dedupe-stale', {
+      status: entry.status,
+      path: entry.path,
+      exists: stat.exists === true,
+      size: stat.size === undefined ? null : stat.size
+    });
+    return true;
+  } catch (error) {
+    // A host that cannot answer is not evidence the file is gone.
+    return false;
   }
 }
 
@@ -1122,6 +1275,13 @@ function normalizeMediaUrl(url) {
   }
 }
 
+// yt-dlp calls this clean_ext. These stems describe a *fragment or manifest* the
+// URL pointed at, not the container that arrived: ".m4s" is an ISO fragmented-MP4
+// segment, ".ism"/".mss" Smooth Streaming, ".mpd"/".m3u8" a manifest. Leaving one
+// on the base name and then appending the container default is what produced
+// "Title.m4s.mp4" in the library.
+const STREAM_STEM_EXTENSIONS = /\.(m4s|ism|mss|m2ts|mpd|m3u8)$/i;
+
 function ensureMediaExtension(filename, contentType) {
   const baseType = (contentType || '').split(';')[0].trim().toLowerCase();
   const extension = EXTENSION_BY_CONTENT_TYPE[baseType];
@@ -1150,6 +1310,12 @@ function ensureMediaExtension(filename, contentType) {
   // a thumbnail URL and cannot be trusted — drop it so the caller appends
   // the container default exactly once, instead of Chrome stacking .jpg.mp4.
   if (IMAGE_MEDIA_EXTENSIONS.test(filename) && !/^image\//i.test(baseType)) {
+    return filename.replace(/\.[a-z0-9]{1,5}$/i, '');
+  }
+  // A stream stem is not a container either, and the caller is about to append
+  // ".mp4" because the name still does not look like media. Strip the fragment
+  // marker so the container lands exactly once instead of stacking.
+  if (STREAM_STEM_EXTENSIONS.test(filename)) {
     return filename.replace(/\.[a-z0-9]{1,5}$/i, '');
   }
   return filename;
@@ -2086,7 +2252,7 @@ class DownloadStorage {
     }
   }
 
-  async mergeChunks(downloadId, filename, indexFilter = null) {
+  async mergeChunks(downloadId, filename, indexFilter = null, metadata = null) {
     const allChunks = await this.getChunks(downloadId);
     const chunks = indexFilter
       ? allChunks.filter(chunk => indexFilter(chunk.chunkIndex))
@@ -2142,7 +2308,7 @@ class DownloadStorage {
       } else {
         // mode 'move': write at the download root, then relocate to the absolute
         // destination once the file is complete (see startDownload).
-        result = await this.startDownload(downloadUrl, leaf, null, folder.absolute || null);
+        result = await this.startDownload(downloadUrl, leaf, null, folder.absolute || null, metadata);
       }
 
       await this.rememberHash(hash, filename, result.savedPath);
@@ -2156,7 +2322,11 @@ class DownloadStorage {
     }
   }
 
-  async startDownload(url, filename, pageUrl = null, absoluteTarget = null) {
+  async startDownload(url, filename, pageUrl = null, absoluteTarget = null, metadata = null) {
+    // Whether chrome.downloads was reached at all is the question nobody can answer from
+    // the UI: a scrape that found nothing and a download Chrome refused look identical
+    // on screen, and only the machine that ran it has the answer.
+    logNativeEvent('download-start', { url, filename, absoluteTarget });
     // A hotlink-protected URL handed straight to chrome.downloads used to leave
     // with the extension's own referer and no cookie, which is the commonest cause
     // of a stream that plays in the tab returning 403 on disk.
@@ -2193,8 +2363,14 @@ class DownloadStorage {
       // missing host or a failed move keeps the copy where it is rather than losing
       // the download.
       const movedTo = absoluteTarget
-        ? await relocateDownload(savedPath, absoluteTarget)
+        ? await relocateDownload(savedPath, absoluteTarget, metadata)
         : null;
+      logNativeEvent('download-complete', {
+        chromeDownloadId,
+        savedPath,
+        movedTo,
+        where: movedTo ? 'library' : 'browser folder'
+      });
       return { chromeDownloadId, savedPath: movedTo || savedPath, movedTo };
     } finally {
       await clearDownloadHeaders(ruleId);
@@ -2592,7 +2768,10 @@ class DownloadEngine {
     }
   }
 
-  async addToQueue(downloadOptions) {
+  // `report` lets one caller ask *why* nothing was queued. Returning null covers
+  // both "already in the library" and a genuine failure, which is how the popup
+  // ended up claiming "already have them" for a request that never reached Chrome.
+  async addToQueue(downloadOptions, report) {
     const primaryUrl = downloadOptions.url ||
       (downloadOptions.urls && downloadOptions.urls.length > 0 ? downloadOptions.urls[0] : '');
 
@@ -2615,12 +2794,29 @@ class DownloadEngine {
     // v2: identity is checked per URL *and* per site+asset-id, so tokenised
     // re-queues of a file that already landed are waved off, not uniquified.
     const recent = await getRecentDownloadKeys();
+    const indexHit = recent[canonicalKey] || (assetKey ? recent[assetKey] : null) || null;
     // `force` is for a caller that holds a genuinely different URL for an asset
     // that is already known — resolving a page to its stream, where both share
     // the page's video id and would otherwise dedupe into nothing.
-    if (!downloadOptions.force && (recent[canonicalKey] || (assetKey && recent[assetKey]))) {
-      console.log('Queue dedup: already downloaded', canonicalKey.slice(0, 80));
-      return null;
+    if (!downloadOptions.force && indexHit) {
+      if (await indexEntryIsStale(indexHit)) {
+        // The index claimed the asset; the file or the work disagreed. Drop the
+        // claim so the fresh download can rewrite it with a real path and size.
+        console.log('Queue dedup: index claim is stale, re-queueing', canonicalKey.slice(0, 80), indexHit.status);
+        await forgetDownloadKey(canonicalKey);
+        if (assetKey) {
+          await forgetDownloadKey(assetKey);
+        }
+        if (report) {
+          report.stale = indexHit.status;
+        }
+      } else {
+        console.log('Queue dedup: already downloaded', canonicalKey.slice(0, 80));
+        if (report) {
+          report.deduped = 'index';
+        }
+        return null;
+      }
     }
 
     try {
@@ -2630,6 +2826,9 @@ class DownloadEngine {
         ['pending', 'downloading', 'complete'].includes(record.status));
       if (duplicate) {
         console.log('Queue dedup: already have', canonicalKey.slice(0, 80), '(', duplicate.status, ')');
+        // The id is returned so callers can point at the live record, but it is not
+        // new work: the popup must not count it as queued.
+        if (report) { report.deduped = 'record'; }
         return duplicate.id;
       }
     } catch (error) {
@@ -2754,7 +2953,8 @@ class DownloadEngine {
           const merged = await this.storage.mergeChunks(
             downloadTask.id,
             downloadTask.filename,
-            hasAudioTrack ? index => index < AUDIO_SEGMENT_BASE : null
+            hasAudioTrack ? index => index < AUDIO_SEGMENT_BASE : null,
+            sidecarRecord(downloadTask)
           );
           if (merged.duplicate) {
             await this.storage.deleteChunks(downloadTask.id);
@@ -2856,6 +3056,19 @@ class DownloadEngine {
         }
       } catch (error) {
         console.error('Remote save failed:', error);
+      }
+
+      // The index stops being a promise and becomes a receipt: the path the bytes
+      // actually landed at plus their size, so a later wave-off can be checked
+      // against the file on the share instead of against a key alone. This is the
+      // point where savedPath is final - after merge, GIF conversion and mux.
+      const artifactMeta = {
+        size: downloadTask.totalSize || null,
+        path: downloadTask.savedPath || null
+      };
+      await rememberDownloadKey(downloadTask.canonicalKey, 'complete', artifactMeta);
+      if (downloadTask.assetKey) {
+        await rememberDownloadKey(downloadTask.assetKey, 'complete', artifactMeta);
       }
 
       safeSendMessage({
@@ -4928,6 +5141,107 @@ function segmentNumber(url) {
   return lastRun ? parseInt(lastRun[1], 10) : Number.MAX_SAFE_INTEGER;
 }
 
+// The page keeps its own network history. performance.getEntriesByType('resource')
+// lists every URL the document fetched, including the media it fetched *before this
+// extension existed* — and before the service worker last restarted, which is the
+// state the sniffer map cannot recover from. Reading it needs no content script, no
+// injection of content.js and no settle wait, so it covers the whole class of tab
+// that produced "found 3" out of 16 open tabs.
+// Stolen from Video Download Helper's per-tab media history (content/history.js),
+// with one difference: VDH builds that list from its own listeners, while Chrome
+// already keeps the list inside the page, so reading it is the cheaper answer.
+// Serialized into the page by chrome.scripting, so it cannot close over anything:
+// the pattern is repeated here on purpose, and the return value is plain JSON.
+function collectPageMediaHistory() {
+  const found = [];
+  const pattern = /\.(mp4|webm|m4v|mkv|mov|mp3|m4a|ogg|opus|m3u8|mpd|gif|jpe?g|png|webp|avif|ts|m2ts|ism)([?#]|$)/i;
+
+  try {
+    for (const entry of performance.getEntriesByType('resource')) {
+      const name = entry && entry.name;
+      if (name && pattern.test(name)) {
+        // transferSize is 0 for a cross-origin response without Timing-Allow-Origin,
+        // which is the common case; a null size stays "unknown" rather than becoming
+        // a 0-byte file that the size filter would then discard.
+        found.push({ url: name, size: entry.transferSize > 0 ? entry.transferSize : null });
+      }
+    }
+  } catch (error) {
+    // Timing entries are hidden in some sandboxed frames; the DOM pass still runs.
+  }
+
+  try {
+    const nodes = document.querySelectorAll(
+      'video, audio, source, meta[property="og:video"], meta[property="og:video:url"], link[rel="preload"][as="video"]'
+    );
+    for (const node of nodes) {
+      // currentSrc is what is actually playing; src is what the markup asked for.
+      // og:video and a video preload are how a player advertises its file without
+      // having fetched it yet.
+      const value = node.currentSrc || node.src || node.content || node.href;
+      if (value) {
+        found.push({ url: String(value), size: null });
+      }
+    }
+  } catch (error) {
+    // Malformed selector list on an odd document; the timing pass already ran.
+  }
+
+  return found;
+}
+
+async function harvestTabHistory(tabId) {
+  let injection;
+  try {
+    injection = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: collectPageMediaHistory
+    });
+  } catch (error) {
+    // Restricted tab (chrome://, or navigated away between query and injection).
+    return 0;
+  }
+
+  const collected = injection && injection[0] && injection[0].result;
+  if (!Array.isArray(collected) || collected.length === 0) {
+    return 0;
+  }
+
+  let tabMedia = detectedMediaByTab.get(tabId);
+  if (!tabMedia) {
+    tabMedia = new Map();
+    detectedMediaByTab.set(tabId, tabMedia);
+  }
+
+  let added = 0;
+  for (const item of collected) {
+    const url = String(item.url || '');
+    // A blob: or data: URL is an in-page object, not a request the downloads API
+    // can fetch; turning those into files is the MSE hook's job, not this one's.
+    if (!/^https?:/i.test(url)) {
+      continue;
+    }
+    if (tabMedia.has(url)) {
+      continue;
+    }
+    if (tabMedia.size >= MAX_MEDIA_PER_TAB) {
+      break;
+    }
+    tabMedia.set(url, {
+      url,
+      mimeType: 'unknown',
+      size: item.size === undefined ? null : item.size,
+      timestamp: Date.now()
+    });
+    added++;
+  }
+
+  if (added > 0) {
+    scheduleDetectedMediaPersist();
+  }
+  return added;
+}
+
 function getDetectedMediaForTab(tabId) {
   const tabMedia = detectedMediaByTab.get(tabId);
   if (!tabMedia) {
@@ -5507,6 +5821,14 @@ function handleNativeMessage(message) {
 }
 
 function nativeRequest(message, timeoutMs = 30000) {
+  // The Gecko/Tor build ships no host: yt-dlp and ffmpeg are OS processes that
+  // would leave the circuit. Every call used to reach connectNative and fail
+  // with "Attempt to postMessage on disconnected port", which read as a broken
+  // install rather than a deliberate absence.
+  if (isTorBuild()) {
+    return Promise.reject(new Error(
+      'native tools are disabled in the Tor build (yt-dlp and ffmpeg would leave the Tor circuit)'));
+  }
   return new Promise((resolve, reject) => {
     let port;
     try {
@@ -6293,6 +6615,44 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   }
 });
 
+// This extension is loaded UNPACKED from a network share, so a new version sits on disk
+// until someone presses Reload in chrome://extensions. Three separate "it is still dead"
+// reports were exactly that: the files were fixed and the worker was still running the
+// old one. onInstalled fires on install and on update, and chrome.runtime.reload() restarts
+// the extension, so the new worker is live without a manual click.
+//
+// The stored marker is what makes it safe. Chrome can fire onInstalled again after a
+// reload of an unpacked extension, and an unguarded reload() is a loop that starves the
+// download queue forever: one reload per version this worker has not already reloaded for.
+// The write is awaited before the reload so the marker is committed even if the restart
+// lands in the same tick.
+//
+// Cost, stated honestly: a reload mid-download drops this worker's in-memory task map,
+// which leaves the file in the browser download folder instead of the library. That is
+// the same shape as a worker death, and the size-and-path receipt plus statFile expiry
+// make the next pass re-queue it instead of losing it.
+async function maybeSelfReload(details) {
+  const version = chrome.runtime.getManifest().version;
+  const stored = await chrome.storage.local.get(['selfReloadVersion']);
+  if (stored && stored.selfReloadVersion === version) {
+    // Already reloaded for this version: nothing to do, and no second reload.
+    return false;
+  }
+  await chrome.storage.local.set({ selfReloadVersion: version });
+  logNativeEvent('self-reload',
+    `restarting worker for version ${version} reason=${(details && details.reason) || 'unknown'}`);
+  chrome.runtime.reload();
+  return true;
+}
+
+if (chrome.runtime.onInstalled && chrome.runtime.reload) {
+  chrome.runtime.onInstalled.addListener((details) => {
+    // Fire and forget: a reload that fails must not leave an unhandled rejection, and
+    // the worker that is already running keeps working either way.
+    Promise.resolve(maybeSelfReload(details)).catch(() => null);
+  });
+}
+
 async function initialize() {
   try {
     await downloadEngine.initialize();
@@ -6306,6 +6666,13 @@ async function initialize() {
     chrome.alarms.create('storageQuotaCheck', { periodInMinutes: 5 });
 
     console.log('Ablierated Media Downloader initialized');
+    // Which version is actually running was the fact that cost three rounds of arguing
+    // in the field, and a console.log in a service worker nobody can read. The host log
+    // survives the worker, so every later event line can be dated to a version.
+    if (!isTorBuild()) {
+      logNativeEvent('worker-start',
+        `version ${chrome.runtime.getManifest().version} host reachable`);
+    }
   } catch (error) {
     console.error('Initialization failed:', error);
   }
@@ -6394,8 +6761,9 @@ function handleMessage(request, sender, sendResponse) {
             request.downloadOptions = dlOpts;
           }
         }
-        const downloadId = await downloadEngine.addToQueue(request.downloadOptions);
-        respond({ success: true, downloadId });
+        const dedupeReport = {};
+        const downloadId = await downloadEngine.addToQueue(request.downloadOptions, dedupeReport);
+        respond({ success: true, downloadId, deduped: dedupeReport.deduped || null });
         break;
       }
 
@@ -6513,6 +6881,14 @@ function handleMessage(request, sender, sendResponse) {
 
       case 'testNativeHost':
       case 'nativeStatus': {
+        if (isTorBuild()) {
+          respond({
+            success: false,
+            torBuild: true,
+            error: 'native tools disabled in this build (yt-dlp and ffmpeg would leave the Tor circuit)'
+          });
+          break;
+        }
         try {
           const response = await nativeRequest({ action: 'ping' }, 15000);
           // Flat fields for new callers, plus the original nested `response`
@@ -6996,7 +7372,15 @@ function handleMessage(request, sender, sendResponse) {
         // what it can see; the total travels with the response instead.
         const finishedCount = all.filter(download =>
           ['complete', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
-        respond({ success: true, downloads: active.concat(finished), finishedCount });
+        // The popup's tiles were counted from the capped list above, so "finished" could
+        // never pass 8 and `skipped` rows appeared in no tile at all - a session that
+        // waved off 21 duplicates read as "3 finished, 0 failed". The true totals travel
+        // with the response so the tiles can be honest about the whole store.
+        const statusCounts = {};
+        for (const download of all) {
+          statusCounts[download.status] = (statusCounts[download.status] || 0) + 1;
+        }
+        respond({ success: true, downloads: active.concat(finished), finishedCount, statusCounts });
         break;
       }
 
@@ -7182,16 +7566,50 @@ function handleMessage(request, sender, sendResponse) {
         // reports how far it got; the caller keeps whatever it collected.
         const maxTabs = Math.min(request.maxTabs || tabs.length, tabs.length);
         const budgetMs = Math.min(request.budgetMs || SCRAPE_ALL_TABS_BUDGET_MS, 60000);
+        const concurrency = Math.max(1,
+          Math.min(request.concurrency || SCRAPE_ALL_TABS_CONCURRENCY, 8));
         const startedAt = Date.now();
-        const seen = new Set();
-        const videos = [];
+        const queue = tabs.slice(0, maxTabs);
+        const results = new Array(queue.length).fill(null);
+        let nextIndex = 0;
         let scanned = 0;
         let partial = false;
-        for (const tab of tabs.slice(0, maxTabs)) {
-          if (Date.now() - startedAt > budgetMs) {
-            partial = true;
-            break;
+        // "found 3" out of 16 tabs is not answerable from the old event line, so the
+        // two ways a tab contributes nothing get counted separately: one is a tab whose
+        // content script died with the previous worker session (fixable by injecting),
+        // the other is a tab that genuinely holds no media.
+        let injectedTabs = 0;
+        let emptyTabs = 0;
+        // The harvest counter is the one that answers "why was this tab empty before":
+        // media the page fetched before the extension had any listeners to hear about
+        // it. If harvestedTabs is large and found is still small, the loss is downstream
+        // (preview filter or dedup index), not in detection.
+        let harvestedTabs = 0;
+        let harvestedItems = 0;
+
+        // A tab opened before the extension reloaded has no content script at all, so
+        // its DOM half of the scrape is silently gone and the sniffer has nothing for
+        // it. content.js tolerates a second injection and re-sends mediaDetected on
+        // load, so injecting revives the tab instead of scoring it as empty. allFrames
+        // first because a player parked in an iframe is the common case; one
+        // inaccessible frame rejects the whole call, so retry the top frame alone.
+        const reviveTab = async (tab) => {
+          for (const allFrames of [true, false]) {
+            try {
+              await chrome.scripting.executeScript({
+                target: { tabId: tab.id, allFrames },
+                files: ['content.js']
+              });
+              return true;
+            } catch {
+              // Unreadable tab (chrome://, restricted frame); the next attempt or the
+              // pass itself continues regardless.
+            }
           }
+          return false;
+        };
+
+        const scrapeOneTab = async (tab) => {
           captureSiteAuth(tab.url);
           // A listing page that nobody scrolled has no items in the DOM yet, so its
           // scrape returns nothing. Drive the lazy loader first, on listing-ish pages
@@ -7199,7 +7617,27 @@ function handleMessage(request, sender, sendResponse) {
           if (isListingPageUrl(tab.url)) {
             await chrome.tabs.sendMessage(tab.id, { action: 'driveScroll' }).catch(() => null);
           }
+          // Durable first: the page's own resource history covers the case the sniffer
+          // structurally cannot — a tab opened before the extension was installed, or
+          // before the worker restarted, has nothing recorded no matter how healthy it
+          // is. Cheap (one injection, no settle wait), so it runs for every tab.
+          const harvested = await harvestTabHistory(tab.id);
+          if (harvested > 0) {
+            harvestedTabs++;
+            harvestedItems += harvested;
+          }
+          // Only revive tabs the sniffer knows nothing about: a tab with media already
+          // captured has a live script, and re-injecting 16 healthy tabs is wasted
+          // work inside a 25 s budget.
+          let injected = false;
+          if (getDetectedMediaForTab(tab.id).length === 0 &&
+            Date.now() - startedAt < budgetMs) {
+            injected = await reviveTab(tab);
+          }
           const scraped = await videoScraper.scrapeVideoPage(tab.url).catch(() => []);
+          if (injected) {
+            await new Promise(resolve => setTimeout(resolve, SNIFF_SETTLE_MS));
+          }
           const sniffed = getDetectedMediaForTab(tab.id).map(media => ({
             url: media.url,
             urls: media.urls || null,
@@ -7210,7 +7648,50 @@ function handleMessage(request, sender, sendResponse) {
             tags: [],
             pageUrl: tab.url
           }));
-          const tabItems = scraped.concat(sniffed);
+          return { items: scraped.concat(sniffed), injected };
+        };
+
+        // Tabs are independent network round trips, so the pool is what makes the
+        // budget useful: sequential scraping covered ~12 tabs in 25 s and the rest
+        // silently vanished. Six at a time is where a page's own connection limit
+        // (6 per origin in Chrome) stops helping, and past it the waits just queue.
+        const worker = async () => {
+          while (nextIndex < queue.length) {
+            // Checked before starting a tab, never mid-scrape: an in-flight scrape
+            // completes instead of being abandoned, so `partial` means "tabs nobody
+            // started", not "work thrown away".
+            if (Date.now() - startedAt > budgetMs) {
+              partial = true;
+              return;
+            }
+            const index = nextIndex++;
+            const tab = queue[index];
+            const outcome = await scrapeOneTab(tab).catch(() => ({ items: [], injected: false }));
+            results[index] = { tab, items: outcome.items };
+            scanned++;
+            if (outcome.injected) {
+              injectedTabs++;
+            }
+            if (outcome.items.length === 0) {
+              emptyTabs++;
+            }
+          }
+        };
+        await Promise.all(
+          Array.from({ length: Math.min(concurrency, queue.length) }, () => worker())
+        );
+
+        // Merged in tab order so the dedupe winner is deterministic: the earliest
+        // tab holding a URL supplies the record, whatever order the workers finished
+        // in. A Set filled during the race would make the winner depend on timing.
+        const seen = new Set();
+        const videos = [];
+        for (const entry of results) {
+          if (!entry) {
+            continue;
+          }
+          const tab = entry.tab;
+          const tabItems = entry.items;
           const tabMediaCount = tabItems.filter(item => item.kind === 'media').length;
           for (const item of tabItems) {
             if (item.kind !== 'media') {
@@ -7229,15 +7710,29 @@ function handleMessage(request, sender, sendResponse) {
             seen.add(key);
             videos.push({ ...item, tabTitle: tab.title || null, pageUrl: tab.url });
           }
-          scanned++;
         }
+        logNativeEvent('scrape-all-tabs', {
+          scanned,
+          openTabs: tabs.length,
+          found: videos.length,
+          partial,
+          harvestedTabs,
+          harvestedItems,
+          injectedTabs,
+          emptyTabs,
+          ms: Date.now() - startedAt
+        });
         respond({
           success: true,
           videos,
           count: videos.length,
           tabs: scanned,
           openTabs: tabs.length,
-          partial
+          partial,
+          harvestedTabs,
+          harvestedItems,
+          injectedTabs,
+          emptyTabs
         });
         break;
       }

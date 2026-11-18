@@ -17,9 +17,28 @@ const DIAG_LOG = path.join(__dirname, 'host-stderr.log');
 const DIAG_LOG_MAX_BYTES = 1024 * 1024;
 const DIAG_LOG_KEEP_BYTES = 256 * 1024;
 
+// One download-start line carried the whole 6.6 MB base64 of a data: URL and turned a
+// 256 KB diagnostic into a 6.9 MB file with a single line in it, unreadable from the
+// other end of the share. Values are what make lines long, so the cap belongs where
+// the line is written, not in each caller.
+const DIAG_LINE_MAX_CHARS = 4096;
+
+// Rotation only ran at host start, and a long-lived session spamming one line per
+// progress message (the EPIPE case: 5413 lines in one session) grew past the cap
+// until the next launch. Rotating every 500 appends costs one stat over SMB, which
+// is nothing next to a spawn.
+let diagAppends = 0;
+
 function logDiag(label, detail) {
   try {
-    fs.appendFileSync(DIAG_LOG, `${new Date().toISOString()} [${label}] ${detail}\n`);
+    const text = String(detail);
+    const clipped = text.length > DIAG_LINE_MAX_CHARS
+      ? `${text.slice(0, DIAG_LINE_MAX_CHARS)}... [+${text.length - DIAG_LINE_MAX_CHARS} chars]`
+      : text;
+    fs.appendFileSync(DIAG_LOG, `${new Date().toISOString()} [${label}] ${clipped}\n`);
+    if (++diagAppends % 500 === 0) {
+      rotateDiagLog();
+    }
   } catch (error) {
     // Diagnostics are best-effort; never let logging take the host down.
   }
@@ -143,12 +162,46 @@ function checkTorSocks(socksUrl, timeoutMs = 5000) {
 }
 
 
+// Machine-local tool locations, same pattern as library-target.txt. Chrome spawns this
+// host with its own environment: the interactive shell's PATH is not inherited, and a
+// drive letter mapped in one session does not exist in another. So the paths that matter
+// are written down beside the host instead of being guessed from the environment.
+// Keys are the bare tool names; unknown keys are ignored.
+const TOOL_PATH_FILE = path.join(__dirname, 'tool-paths.txt');
+
+function toolConfig() {
+  // The override exists so a test, or an install that keeps its configuration outside
+  // the extension folder, can point at a different file without editing the real one.
+  const configuredFile = String(process.env.ABLIERATED_TOOL_PATH_FILE || TOOL_PATH_FILE).trim();
+  try {
+    const config = {};
+    for (const rawLine of fs.readFileSync(configuredFile, 'utf8').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) {
+        continue;
+      }
+      const separator = line.indexOf('=');
+      if (separator < 1) {
+        continue;
+      }
+      config[line.slice(0, separator).trim().toLowerCase()] = line.slice(separator + 1).trim();
+    }
+    return config;
+  } catch (error) {
+    // No file: this machine has no local overrides, which is the normal case for a
+    // clone that has never been configured.
+    return {};
+  }
+}
+
 // Resolve a tool to a concrete path when one exists, otherwise fall back to the
 // bare name and let the OS resolve it via PATH. A hardcoded path that moves
 // would otherwise fail silently and only surface as a confusing download error.
+// Order: environment variable, tool-paths.txt, hardcoded candidates, PATH walk.
 function resolveTool(envVar, candidates, bareName) {
   const fromEnv = envVar ? process.env[envVar] : null;
-  for (const candidate of [fromEnv].concat(candidates).filter(Boolean)) {
+  const configured = toolConfig()[String(bareName).toLowerCase()];
+  for (const candidate of [fromEnv, configured].concat(candidates).filter(Boolean)) {
     if (candidate === bareName) {
       continue;
     }
@@ -179,13 +232,28 @@ function resolveTool(envVar, candidates, bareName) {
   return bareName;
 }
 
+// ffmpeg is the one tool with no reliable PATH entry on this deployment: the WinGet
+// links folder that holds it is a per-user PATH addition, which Chrome's host process
+// does not inherit, and "A:\HypnoForge\tools" is how the *other* machine spells the
+// share root - drive letters are session-scoped, so the UNC form and the local C:
+// copy have to be listed as well. tool-paths.txt overrides all of these when present.
+const WINGET_LINKS_DIR = process.env.LOCALAPPDATA
+  ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links')
+  : null;
+
 const FFMPEG_PATH = resolveTool('ABLIERATED_FFMPEG_PATH', [
-  'A:\\HypnoForge\\tools\\ffmpeg.exe'
+  'A:\\HypnoForge\\tools\\ffmpeg.exe',
+  '\\\\10.254.46.1\\A\\HypnoForge\\tools\\ffmpeg.exe',
+  'C:\\AI-Apps\\HypnoForge\\tools\\ffmpeg.exe',
+  WINGET_LINKS_DIR ? path.join(WINGET_LINKS_DIR, 'ffmpeg.exe') : null
 ], 'ffmpeg');
 
 const YTDLP_PATH = resolveTool('ABLIERATED_YTDLP_PATH', [
   'C:\\Python314\\Scripts\\yt-dlp.exe',
-  'C:\\Python314\\Scripts\\yt-dlp'
+  'C:\\Python314\\Scripts\\yt-dlp',
+  // A second install location on this machine; the Scripts folder above is not on
+  // every PATH, and neither is this one, so the absolute path is the only guarantee.
+  'C:\\Users\\USERPC\\AppData\\Local\\Programs\\Python\\Python314\\Scripts\\yt-dlp.exe'
 ], 'yt-dlp');
 
 const PYTHON_PATH = resolveTool('ABLIERATED_PYTHON_PATH', [
@@ -263,21 +331,56 @@ function sendMessage(message) {
   }
 }
 
-// Tags and cover art are written into the file itself, not beside it, so they cost
-// nothing on disk and survive a rename. Off means a byte-for-byte copy of what the
-// site served. Both need ffmpeg; a cover cannot live in webm, so that format only
-// gets metadata.
+// Tags and cover art go into the file itself, so they cost nothing on disk and survive
+// a rename. Off means a byte-for-byte copy of what the site served. The cover needs
+// ffmpeg and cannot live in webm, so that format gets metadata plus the info.json
+// sidecar only.
 function metadataArgs({ hasFfmpeg, format, wanted }) {
-  if (!hasFfmpeg || wanted === false) {
+  if (wanted === false) {
     return [];
   }
-  const args = ['--add-metadata'];
+  // yt-dlp's own artifact, and it needs no ffmpeg. This is the record that survives
+  // when the container cannot hold a cover (webm/opus/VP9/AV1) or when the box has
+  // no ffmpeg at all, which is the case people mean when they ask "did it keep the
+  // metadata?". Written as <media file>.info.json beside the download.
+  const args = ['--write-info-json'];
+  if (!hasFfmpeg) {
+    return args;
+  }
+  args.push('--add-metadata');
   if (!/webm|opus|vp9|av01/i.test(String(format || ''))) {
     // PNG covers embed fine but the Windows shell and several players show nothing;
     // JPEG is the form a cover is meant to be.
     args.push('--embed-thumbnail', '--convert-thumbnails', 'jpg');
   }
   return args;
+}
+
+// The chunk engine fetches bytes itself, so nothing on the network side knows the
+// title, the page it came from, or the site. Without a sidecar the library holds an
+// opaque blob and the scraped record dies with the browser's IndexedDB. Named
+// <media basename>.json so a name index lists it next to the file it describes and
+// a media dedupe pass still sees exactly one media item per download.
+function writeSidecar(target, metadata) {
+  if (!metadata || typeof metadata !== 'object') {
+    return null;
+  }
+  const base = path.basename(target);
+  const ext = path.extname(base);
+  const stem = ext ? base.slice(0, -ext.length) : base;
+  const sidecar = path.join(path.dirname(target), `${stem}.json`);
+  const record = Object.assign({}, metadata, {
+    savedPath: target,
+    savedAt: new Date().toISOString()
+  });
+  try {
+    fs.writeFileSync(sidecar, JSON.stringify(record, null, 2), 'utf8');
+    return sidecar;
+  } catch (error) {
+    // The media file is delivered; the record is a bonus. Never fail a move over it.
+    logDiag('sidecar', `write failed for ${sidecar}: ${error.message}`);
+    return null;
+  }
 }
 
 function readMessages(onMessage) {
@@ -513,6 +616,46 @@ async function handleConvertGif(message) {
 // removeFile (which deletes) and has no moveDownload at all. So an indexer's watch folder,
 // a library, or a network drive is reached here, in the host - a normal process on the
 // same machine, with no sandbox around its file system.
+// The extension's dedup index claims a file is already in the library. A claim is
+// not a receipt: the file can be deleted later, moved by hand, or never have landed
+// at all after a relocate that failed. One stat answers it, and the answer decides
+// whether the next visit re-downloads or is waved off.
+// success:true with exists:false is a fact rather than a failure, the same shape
+// handleLibraryTarget uses for "no configured target is writable" - the worker has
+// to be able to tell "the file is not there" from "this machine has no host".
+function handleStatFile(message) {
+  const target = String(message.path || '');
+  if (!target || !path.isAbsolute(target)) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: 'statFile requires an absolute path'
+    });
+    return;
+  }
+
+  try {
+    const stats = fs.statSync(target);
+    sendMessage({
+      requestId: message.requestId,
+      success: true,
+      exists: stats.isFile(),
+      size: stats.isFile() ? stats.size : null,
+      modifiedAt: Math.round(stats.mtimeMs)
+    });
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EPERM') {
+      sendMessage({ requestId: message.requestId, success: true, exists: false, size: null });
+      return;
+    }
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: `stat failed: ${error.message}`
+    });
+  }
+}
+
 async function handleMoveFile(message) {
   const source = String(message.input || '');
   const destination = String(message.output || '');
@@ -526,7 +669,8 @@ async function handleMoveFile(message) {
   }
 
   if (sameFile(source, destination)) {
-    sendMessage({ requestId: message.requestId, success: true, output: destination, unchanged: true });
+    const sidecar = writeSidecar(destination, message.metadata);
+    sendMessage({ requestId: message.requestId, success: true, output: destination, unchanged: true, sidecar });
     return;
   }
 
@@ -603,7 +747,8 @@ async function handleMoveFile(message) {
     return;
   }
 
-  sendMessage({ requestId: message.requestId, success: true, output: target });
+  const sidecar = writeSidecar(target, message.metadata);
+  sendMessage({ requestId: message.requestId, success: true, output: target, sidecar });
 }
 
 // Two paths the OS would treat as the same file. Windows paths are case-insensitive
@@ -1279,7 +1424,99 @@ async function handleWidevine(message) {
 
 function main() {
   rotateDiagLog();
+  // One line per host launch. Chrome hands this process an environment nobody can
+  // inspect from the browser, and every "native host unavailable" report so far has
+  // been a launch or PATH problem rather than a code problem. This is the only way to
+  // learn after the fact what the host actually saw.
+  logDiag('startup', `node=${process.execPath} ffmpeg=${FFMPEG_PATH} ytdlp=${YTDLP_PATH} python=${PYTHON_PATH} path=${process.env.PATH || '(empty)'}`);
   readMessages(handleMessage);
+}
+
+// The browser has no filesystem, so it cannot know whether the library share is mounted
+// on the machine it happens to be running on, let alone where. The host can, so the
+// destination lives in one file beside this script and the extension asks for it instead
+// of keeping a path correct in two settings boxes on two machines. UNC is the form that
+// survives both: a mapped drive letter exists only inside the session that mapped it, and
+// Chrome spawns this host outside that session, so "L:\Downloads" is a coin flip here
+// while "\\10.254.46.1\A\Downloads" is not.
+const LIBRARY_TARGET_FILE = path.join(__dirname, 'library-target.txt');
+
+function libraryTargetCandidates() {
+  const candidates = [];
+  const fromEnv = String(process.env.ABLIERATED_LIBRARY_TARGET || '').trim();
+  if (fromEnv) {
+    candidates.push(fromEnv);
+  }
+  // The override exists so a test, or an install that keeps its configuration outside
+  // the extension folder, can point at a different file without editing the real one.
+  const targetFile = String(process.env.ABLIERATED_LIBRARY_TARGET_FILE || LIBRARY_TARGET_FILE).trim();
+  try {
+    const first = fs.readFileSync(targetFile, 'utf8').split(/\r?\n/)[0];
+    const configured = String(first || '').trim();
+    if (configured) {
+      candidates.push(configured);
+    }
+  } catch (error) {
+    // No file means the share is not configured on this machine, which is a normal
+    // state for a laptop with no library mount, not an error to report.
+  }
+  return candidates;
+}
+
+// fs.accessSync(W_OK) lies on a read-only SMB mount, so the check writes a probe file
+// and removes it. The dot-prefixed name keeps a name index from treating it as media,
+// and it is deleted before the reply goes out, so the window is one round trip wide.
+function writableDirectory(candidate) {
+  try {
+    if (!fs.statSync(candidate).isDirectory()) {
+      return null;
+    }
+    fs.accessSync(candidate, fs.constants.W_OK);
+    const probe = path.join(candidate, '.abl-write-probe.tmp');
+    fs.writeFileSync(probe, 'probe');
+    fs.unlinkSync(probe);
+    return candidate;
+  } catch (error) {
+    return null;
+  }
+}
+
+function handleLibraryTarget(message) {
+  const candidates = libraryTargetCandidates();
+  for (const candidate of candidates) {
+    const target = writableDirectory(candidate);
+    if (target) {
+      sendMessage({ requestId: message.requestId, success: true, path: target, writable: true });
+      return;
+    }
+  }
+  // success:true with path:null is a fact, not a failure: the worker keeps the browser
+  // folder and nothing is lost. Reporting it as an error would make every laptop without
+  // the share look broken.
+  sendMessage({
+    requestId: message.requestId,
+    success: true,
+    path: null,
+    writable: false,
+    reason: candidates.length
+      ? `none of the configured targets is writable: ${candidates.join(' | ')}`
+      : 'no library target is configured on this machine'
+  });
+}
+
+// The service worker's console is invisible to anyone not sitting at that browser, and
+// a download that silently stays in the browser folder is indistinguishable from one
+// that never started. Every interesting decision the extension makes gets one line here,
+// in the same rotating log the host already writes, so the machine that ran it can be
+// read from the other end of the share.
+function handleLogEvent(message) {
+  const detail = message.detail === undefined || message.detail === null
+    ? ''
+    : (typeof message.detail === 'string'
+      ? message.detail
+      : JSON.stringify(message.detail));
+  logDiag('event', `${message.event || 'unnamed'} ${detail}`);
+  sendMessage({ requestId: message.requestId, success: true });
 }
 
 function handleMessage(message) {
@@ -1292,6 +1529,12 @@ function handleMessage(message) {
       return handleConvertGif(message);
     case 'moveFile':
       return handleMoveFile(message);
+    case 'statFile':
+      return handleStatFile(message);
+    case 'libraryTarget':
+      return handleLibraryTarget(message);
+    case 'logEvent':
+      return handleLogEvent(message);
     case 'mux':
       return handleMux(message);
     case 'probe':
@@ -1336,6 +1579,11 @@ module.exports = {
   runProcess,
   handleDownload,
   handleMoveFile,
+  handleStatFile,
+  libraryTargetCandidates,
+  writableDirectory,
+  handleLibraryTarget,
+  handleLogEvent,
   writeCookieJar,
   removeCookieJar
 };

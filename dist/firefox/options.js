@@ -11,7 +11,8 @@ const CHECKBOX_SETTING_MAP = {
   memoryOptimization: 'memoryOptimization',
   saveToGoogleDrive: 'saveToGoogleDrive',
   saveToOneDrive: 'saveToOneDrive',
-  useYtDlp: 'useYtDlp'
+  useYtDlp: 'useYtDlp',
+  autoLibraryToggle: 'autoLibraryTarget'
 };
 
 const TEXT_SETTINGS = [
@@ -50,6 +51,9 @@ const DEFAULTS = {
   maxRelatedPages: 10,
   storageLocation: 'browser',
   customLocationPath: '',
+  // The native host decides where the library is on this machine; on by default so
+  // a fresh install reaches the share without the user editing two fields per machine.
+  autoLibraryTarget: true,
   namingTemplate: '',
   useYtDlp: true,
   ytDlpOutputDir: '',

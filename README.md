@@ -2,7 +2,7 @@
 
 A powerful browser extension for downloading media content with intelligent stream detection, ad blocking, and advanced download management.
 
-**Build status (verified 2026-11-16):** every npm workflow passes at version `2.2.2` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`lint` + `test`; Jest, 16 suites / 377 tests that load the real `background.js` and page scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on; plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment.
+**Build status (verified 2026-11-16):** every npm workflow passes at version `2.2.3` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`lint` + `test`; Jest, 16 suites / 377 tests that load the real `background.js` and page scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on; plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment.
 
 ## Features
 
@@ -493,6 +493,165 @@ For issues, questions, or feature requests:
 
 ## Changelog
 
+### Version 2.2.9
+- **The version on disk is now the version that runs.** This extension is loaded UNPACKED
+  from a network share, so an edit landed on disk while the service worker kept running the
+  old code until someone pressed Reload in `chrome://extensions` - three separate "it is
+  still dead" reports were that and nothing else. `onInstalled` now calls
+  `chrome.runtime.reload()` for a version it has not already reloaded for, with the marker
+  written to `chrome.storage.local` *before* the restart so the replacement worker does not
+  reload again; Chrome can re-fire `install` after reloading an unpacked extension, and an
+  unguarded reload is a restart loop that starves the download queue. A reload mid-download
+  drops the worker's in-memory task map, which is the same shape as a worker death, and the
+  size-and-path receipt plus `statFile` expiry re-queue the asset on the next pass instead
+  of losing it.
+- **The host log says which version was running.** `initialize()` writes a `worker-start`
+  event carrying `chrome.runtime.getManifest().version`, and the native host log outlives the
+  worker that wrote it, so "the worker is still 2.2.2" is now a line in a file rather than
+  an argument. Skipped in Tor/Gecko builds, which have no host.
+
+### Version 2.2.8
+- **Detection no longer depends on when the service worker started.** The sniffer map
+  can only ever contain traffic that happened after the worker began, so a tab opened
+  before an extension reload had nothing recorded and scored as an empty tab - that is
+  the measured "Detected 3" out of 16 open tabs. The all-tabs pass now reads each page's
+  own network history (`performance.getEntriesByType('resource')`) plus its `<video>`/
+  `<audio>`/`<source>`/`og:video` elements through one injected collector, which needs
+  no content script and no settle wait. `blob:` and `data:` URLs are skipped because the
+  downloads API cannot fetch them. The host log line gained `harvestedTabs`/`harvestedItems`
+  so the next report can say which layer produced which candidate. Technique taken from
+  Video Download Helper's per-tab media history (`content/history.js`); reading Chrome's
+  own timing entries instead of building a listener-fed list is the cheaper answer.
+- **A dedup claim is now a receipt.** Index entries used to store only `{status, at}`,
+  so `addToQueue` waved an asset off forever on the strength of a key that could stand
+  for a download that failed, a relocate that never ran, or a file deleted by hand. Entries
+  now carry the artifact's `size` and `path`, a completion write records them, and a
+  claim is checked against the real file through the new `statFile` host action:
+  `exists: false` or a 0-byte file re-queues the asset and logs `dedupe-stale`. A
+  `pending`/`downloading` entry older than 30 minutes is expired rather than trusted,
+  and a host that cannot answer is never read as evidence the file is gone.
+- **`Title.m4s.mp4` is fixed at the naming layer.** `.m4s` (ISO fragmented-MP4 segment)
+  and `.ism`/`.mss` (Smooth Streaming) describe what the URL pointed at, not the container
+  that arrived, so keeping the stem and then appending the container default stacked
+  two extensions. Stream stems are stripped when the content type is unmappable - the
+  same rule yt-dlp calls `clean_ext`.
+- **Host protocol grew a thirteenth action** (`statFile`), and `success: true` with
+  `exists: false` is deliberately a fact rather than a failure, matching `libraryTarget`'s
+  shape, so the worker can tell "the library does not have this" from "this machine has
+  no host".
+- Verified: 16 jest suites / 426 tests green, including the injected collector run in a
+  bare context to prove it closes over nothing, and a live probe of the real launcher
+  that confirms the `statFile` shapes over the length-prefixed protocol on both a local
+  file and the library share.
+
+### Version 2.2.7
+- **The summary tiles stopped counting the display window.** `active`/`finished`/`failed`
+  were counted from the list Chrome sends, which carries at most 8 finished rows, so
+  "finished" could never pass 8 and `skipped`/`cancelled` rows appeared in no tile at all -
+  a run that waved off 21 duplicates read as "3 finished, 0 failed" under a heading of
+  "Detected 24". The worker now sends `statusCounts` for every record it holds and the
+  tiles use them, with a `dupes` chip for content already in the library.
+- **"Nothing new to queue" says who waved the items off.** `addToQueue` returned null for
+  both an index hit and a real failure, so the popup guessed. It now accepts an optional
+  report and the `download` response carries `deduped: 'index' | 'record'`, so the status
+  line can say `Nothing new to queue - 3 items already in library` instead of a bare
+  assertion, and name items the worker actually rejected.
+- **An existing record no longer counts as queued.** The duplicate-record path returned
+  its id, which the popup counted as `Queued 1` while nothing started.
+- **Idle header says Idle.** With 0 active and 0 failed the header read "Active"; it now
+  reads `Idle - N finished, M already in library`.
+
+### Version 2.2.6
+- **"All tabs" no longer scores dead tabs as empty.** A tab that was open before the
+  extension reloaded has no content script, so its DOM half of the scrape vanished and
+  the sniffer had nothing for it - 16 open tabs produced 3 results and the pass looked
+  broken. `scrapeAllTabs` now injects `content.js` into tabs the sniffer knows nothing
+  about (all frames, top-frame fallback), waits `SNIFF_SETTLE_MS` for the re-sent
+  `mediaDetected` messages, and then reads the sniffer. Healthy tabs are left alone.
+- **The pass reports why it found what it found.** `scrape-all-tabs` now logs and returns
+  `injectedTabs` and `emptyTabs` next to `scanned`/`found`, so "3 of 16" is answerable
+  instead of arguable.
+- **One diagnostic line can no longer be 6.6 MB.** A `download-start` event carried the
+  whole base64 of a `data:` URL and turned the 256 KB host log into a 6.9 MB single-line
+  file nobody could read over SMB. `logDiag` clips every line at 4096 chars and rotates
+  the log every 500 appends, not only at host start.
+
+### Version 2.2.5
+- **Downloads reach the library without a settings change.** When the user has not chosen a
+  location, `pickDownloadFolder` asks the native host for the library target and moves the
+  finished file there, so the file gets indexed, deduped and organised instead of sitting in
+  the browser's download folder where the index never looks. The answer is cached for five
+  minutes per service-worker session. The options page now has a "Use The Library Folder The
+  Companion Tool Reports" checkbox, on by default, that writes `autoLibraryTarget`; untick it
+  for the old behaviour of keeping the file in the browser's own folder.
+- **The destination is a filesystem fact, so it lives with the filesystem.** The target is
+  the first line of `native-host/library-target.txt`, or `ABLIERATED_LIBRARY_TARGET`, and the
+  host returns the first candidate it can actually write. A browser has no mount table and no
+  fs API, so a path typed into a settings box is wrong on every machine that does not spell
+  the share the same way; the host is the only component that can check. UNC is the form that
+  survives, because a mapped drive letter exists only inside the session that mapped it and
+  Chrome spawns the host outside that session. Writability is a probe file that is deleted
+  before the reply, because `fs.accessSync(W_OK)` lies on a read-only SMB mount.
+- **The machine that ran a download can be read from the other end of the share.** The host
+  gained a `logEvent` action, and the worker records `download-start`, `download-complete`,
+  `moved`, `move-failed` and `scrape-all-tabs` into the log it already keeps
+  (`native-host/host-stderr.log`, rotating at 1 MiB). A file that silently stayed in the
+  browser folder is now distinguishable from a download that never started, which is the
+  difference between "the scraper found nothing" and "Chrome refused it".
+- **A bulk scrape says what happened.** The popup used to swallow the error and report
+  "Nothing new to queue", which is the same sentence as an empty result. It now distinguishes
+  an unreachable service worker, a scrape that never answered inside the budget, and partial
+  tab coverage.
+- **"Native host unavailable" was a launcher problem, not a code problem.** The batch
+  wrapper looked for node at `C:\nvm4w\nodejs\node.exe`, which does not exist on this machine,
+  and otherwise fell back to bare `node` on PATH. Chrome spawns the host with its own
+  environment, and that PATH carries only the system folders, so the wrapper exited 9009 with
+  "'node' is not recognized" and the host never started. It now resolves node from absolute
+  locations (`ABLIERATED_NODE_PATH`, `C:\Program Files\nodejs`, `C:\nvm4w\nodejs`,
+  `%LOCALAPPDATA%\Programs\nodejs`, `%ProgramFiles(x86)%\nodejs`) and, when none of them
+  exist, writes the reason to `native-host/host-launcher.log` - stdout at that point is the
+  browser's message pipe, so stderr is the only channel nobody else is holding.
+- **ffmpeg is named, not guessed.** `native-host/tool-paths.txt` carries absolute
+  `ffmpeg=`, `ytdlp=` and `python=` entries, read before the hardcoded candidates and the
+  PATH walk. The only ffmpeg candidate used to be `A:\HypnoForge\tools\ffmpeg.exe`, a drive
+  letter that is not mapped in the session Chrome spawns the host in, so `ping` answered
+  `ffmpeg: null` and the popup said "ffmpeg is not runnable" while a working ffmpeg sat two
+  folders away. Every host launch now logs the node, ffmpeg, yt-dlp and python paths it
+  resolved plus the PATH it was handed, so the next report of a missing tool is readable
+  from the other end of the share instead of arguable.
+- **`register-native-host.ps1` gained `-LibraryTarget`, `-AsUNC`, `-FfmpegPath`,
+  `-YtdlpPath` and `-PythonPath`.** The last three write `tool-paths.txt`. `-AsUNC` rewrites
+  the launcher path through the drive mapping and refuses to register a path it cannot verify,
+  because a dead launcher path fails the whole host with no message anyone sees. Both
+  configuration files are gitignored: they are machine facts, and `host.js` falls back to
+  its candidate list and a PATH walk when they are absent.
+
+### Version 2.2.4
+- **The scraped record survives the browser.** A move to an absolute folder now writes a
+  `<media stem>.json` sidecar beside the file: title, site, page URL, source URL, id, kind,
+  tags, thumbnail URL, size and download time, plus the final path and the moment it landed.
+  Before this the description of a download lived only in the extension's IndexedDB, which is
+  gone when the profile moves or the service worker restarts, so the library folder held an
+  opaque blob with no way to recover what it was. The sidecar shares the media stem, so a name
+  index lists the pair together and a media-only dedupe pass still counts one item per download.
+  A move with no metadata writes nothing, and a failed sidecar write never fails the move.
+  This covers the chunk engine, which fetches bytes itself; the yt-dlp path writes its own
+  record instead, and with `storageLocation: "browser"` there is no move and no sidecar.
+- **yt-dlp writes its own record too.** `--write-info-json` joins the metadata flags, so the
+  yt-dlp path leaves `<file>.mp4.info.json` even where no cover can be embedded (webm, opus,
+  VP9, AV1) and on a box with no ffmpeg at all, where `--add-metadata` cannot run.
+  `embedMetadata: false` still writes nothing.
+- **"All pages" scrapes six tabs at a time.** The pass was sequential, so one wall-clock budget
+  covered a dozen tabs out of dozens and the rest silently vanished. Six workers is where Chrome's
+  own per-origin connection limit stops helping. Results merge in tab order, so the dedupe winner
+  is the earliest tab rather than whichever worker finished first. The popup now sends its own
+  `budgetMs` and waits 3 s past it, so the worker's partial answer — carrying the tab count —
+  wins the race instead of the popup timing out and discarding the scrape.
+- **The name-index walker takes its root as an argument.** `--walk`, `--prefix`, `--db`,
+  `--status`: a machine that reaches the share as `L:\` rather than `A:\` can refresh the same
+  index, and rows stay stored under the canonical prefix, so refreshing through a different
+  mapping neither rewrites every row nor splits one file across two spellings.
+
 ### Version 2.2.3
 - **A drive-rooted download location is now a real destination.** `chrome.downloads.download`
   may only write inside the browser's own download folder, so a location like `C:\Media\Video`
@@ -608,6 +767,13 @@ For issues, questions, or feature requests:
   They run from the native host, which has no browser session, so a token-gated
   endpoint was answering 401/403 to an otherwise valid challenge.
 - `--header` in `widevine.py` splits on `": "`, not `"="`.
+- **The Gecko build reports its missing native host instead of failing.** Every
+  native call went to `connectNative` and came back as "Attempt to postMessage on
+  disconnected port", which reads as a broken install. `nativeRequest` now refuses
+  up front with the reason (`nativeRequest` guard), `nativeStatus` answers
+  `{torBuild: true}` without connecting, and the popup says "Tor build: yt-dlp and
+  ffmpeg are disabled by design". Detection uses the Gecko manifest, so it holds
+  even before `tor-build.json` has loaded.
 - **The wake is patient, and clicks even when a preview plays.** Script-rendered
   players mount after load and often show only a card preview until the real
   player is clicked, so a single look found nothing useful and an 8-second
@@ -678,6 +844,15 @@ For issues, questions, or feature requests:
 - `scripts/register-native-host.ps1` is a read-modify-write that keeps existing
   origins and `allowed_extensions`, and writes BOM-less UTF-8. `-Name '(Default)'`
   was correct — verified with `GetValueNames()`, which returns one empty name.
+- The manifest's `path` is an absolute launcher path Chrome resolves when it spawns the host,
+  so it has to be valid on the machine doing the spawning, and the script derives it from its
+  own location. A drive letter mapped with `net use` is per-session, so a manifest written
+  where the letter existed can point at a letter that is simply absent elsewhere — Chrome
+  then answers "Specified program is not registered" while the registry key, the manifest and
+  the `.bat` all look correct. Run the script from the copy of this folder the machine can
+  actually see, and re-run it after the mapping changes; a UNC path survives that boundary
+  where a mapped letter does not. One shared manifest cannot carry two machine-specific
+  paths, so a second machine points its registry value at its own manifest copy.
 - **Eporner's `/login/<base64>` download links are unpacked** to the file path
   they wrap, for the engine and for yt-dlp alike — yt-dlp answered them with
   "Unsupported URL" and the engine had no extension to classify or name them by.

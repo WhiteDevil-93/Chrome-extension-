@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Ablierated Media Downloader",
-  "version": "2.2.3",
+  "version": "2.2.9",
   "description": "Advanced media download extension with ad blocking and intelligent stream detection",
   "icons": {
     "16": "icons/icon16.png",

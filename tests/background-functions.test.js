@@ -85,7 +85,14 @@ const EXPORT_NAMES = [
   'joinNativePath',
   'relocateDownload',
   'pickDownloadFolder',
-  'SCRAPE_ALL_TABS_BUDGET_MS'
+  'SCRAPE_ALL_TABS_BUDGET_MS',
+  'STALE_INDEX_ENTRY_MS',
+  'rememberDownloadKey',
+  'getRecentDownloadKeys',
+  'indexEntryIsStale',
+  'harvestTabHistory',
+  'collectPageMediaHistory',
+  'maybeSelfReload'
 ];
 
 function deepStub(name) {
@@ -1988,6 +1995,45 @@ describe('listing page recognition and card crawl', () => {
   });
 });
 
+describe('Gecko build has no native host', () => {
+  test('nativeStatus answers without trying to connect', async () => {
+    const geckoBg = loadBackground({
+      browserNamespace: true,
+      manifest: { browser_specific_settings: { gecko: { id: 'ablierated@example.test' } } }
+    });
+    let connected = 0;
+    geckoBg.chrome.runtime.connectNative = () => {
+      connected += 1;
+      throw new Error('should not be called');
+    };
+
+    const response = await new Promise((resolve) => {
+      geckoBg.handleMessage({ action: 'nativeStatus' }, null, resolve);
+    });
+
+    expect(connected).toBe(0);
+    expect(response).toMatchObject({ success: false, torBuild: true });
+    expect(response.error).toMatch(/disabled in this build/);
+  });
+
+  test('any native request is refused with the reason', async () => {
+    const geckoBg = loadBackground({
+      browserNamespace: true,
+      manifest: { browser_specific_settings: { gecko: { id: 'ablierated@example.test' } } }
+    });
+    geckoBg.chrome.runtime.connectNative = () => {
+      throw new Error('should not be called');
+    };
+
+    const response = await new Promise((resolve) => {
+      geckoBg.handleMessage({ action: 'testNativeHost' }, null, resolve);
+    });
+
+    expect(response.success).toBe(false);
+    expect(response.error).toMatch(/disabled in this build|Tor build/i);
+  });
+});
+
 describe('link crawl without the native host', () => {
   test('the in-extension scrape still yields the page media', async () => {
     const noHostBg = loadBackground({
@@ -2158,5 +2204,250 @@ describe('yt-dlp naming template carries the id', () => {
 
     await tBg.downloadEngine.migrateFilenameTemplate();
     expect(wrote).toBe(false);
+  });
+});
+
+describe('v2.2.8 root-cause fix 1: detection that does not depend on when the worker started', () => {
+  // The sniffer map is filled by webRequest listeners, so it can only ever contain
+  // traffic that happened after the worker began. A tab opened before the extension
+  // was installed - or before a reload replaced the worker - has nothing recorded,
+  // which is the measured "found 3 of 16 tabs". The page's own resource history is
+  // the durable answer, and it needs no content script and no settle wait.
+  test('a tab that loaded before the extension still yields its media', async () => {
+    const tBg = loadBackground({
+      scriptingExecute: () => Promise.resolve([
+        {
+          result: [
+            { url: 'https://cdn.test/v/clip.mp4', size: null },
+            { url: 'blob:https://player.test/6f2a-1122', size: null },
+            { url: 'https://cdn.test/v/clip.mp4', size: null },
+            { url: 'https://cdn.test/poster.jpg', size: 4096 }
+          ]
+        }
+      ])
+    });
+
+    const added = await tBg.harvestTabHistory(42);
+    // blob: is an in-page object the downloads API cannot fetch, and the repeated
+    // URL collapses onto the same map key.
+    expect(added).toBe(2);
+    expect([...tBg.detectedMediaByTab.get(42).keys()]).toEqual([
+      'https://cdn.test/v/clip.mp4',
+      'https://cdn.test/poster.jpg'
+    ]);
+    // The harvest feeds the same ranking the sniffer does, so the popup and the
+    // all-tabs pass see the same thing for a revived tab.
+    expect(tBg.getDetectedMediaForTab(42).map(media => media.url)).toEqual([
+      'https://cdn.test/v/clip.mp4',
+      'https://cdn.test/poster.jpg'
+    ]);
+  });
+
+  test('an unreadable tab costs nothing and is not scored as empty media', async () => {
+    const tBg = loadBackground({
+      scriptingExecute: () => Promise.reject(new Error('Frame was disconnected'))
+    });
+    expect(await tBg.harvestTabHistory(7)).toBe(0);
+    expect(tBg.detectedMediaByTab.has(7)).toBe(false);
+  });
+
+  test('the collector is self-contained because chrome.scripting serializes it', () => {
+    const source = bg.collectPageMediaHistory.toString();
+    expect(source).toContain('performance.getEntriesByType');
+    // A closure over a module constant would be undefined inside the page, and the
+    // pattern would silently match nothing.
+    expect(source).not.toContain('HISTORY_MEDIA_PATTERN');
+    // currentSrc is what is playing; src is only what the markup asked for.
+    expect(source).toContain('currentSrc');
+    expect(source).toContain('og:video');
+  });
+
+  test('the collector runs against page globals and nothing else', () => {
+    // The real injection contract: chrome.scripting sends the function source to the
+    // page, so a name that only exists in the worker module would be undefined there.
+    // A bare vm context is the only way to catch that, and the failure it prevents is
+    // a harvest that returns zero rows and looks like an empty tab.
+    const context = vm.createContext({
+      performance: {
+        getEntriesByType: () => [
+          { name: 'https://cdn.test/v/clip.mp4?token=9', transferSize: 0 },
+          { name: 'https://cdn.test/v/seg-1.ts', transferSize: 812 },
+          { name: 'https://cdn.test/style.css', transferSize: 4096 },
+          { name: 'blob:https://cdn.test/6f2a', transferSize: 12 }
+        ]
+      },
+      document: {
+        querySelectorAll: () => [
+          { currentSrc: 'https://cdn.test/v/clip.mp4?token=9' },
+          { content: 'https://cdn.test/v/trailer.m3u8' },
+          { src: '' }
+        ]
+      }
+    });
+    const collected = vm.runInNewContext(`(${bg.collectPageMediaHistory.toString()})()`, context);
+    expect(collected).toEqual([
+      // transferSize 0 is a cross-origin response without Timing-Allow-Origin, which
+      // is the common case: unknown size must stay null, not become a 0-byte file.
+      { url: 'https://cdn.test/v/clip.mp4?token=9', size: null },
+      { url: 'https://cdn.test/v/seg-1.ts', size: 812 },
+      { url: 'https://cdn.test/v/clip.mp4?token=9', size: null },
+      { url: 'https://cdn.test/v/trailer.m3u8', size: null }
+    ]);
+  });
+});
+
+describe('v2.2.8 root-cause fix 2: the dedup index is a receipt, not a promise', () => {
+  test('an index entry records the artifact it stands for', async () => {
+    const tBg = loadBackground();
+    const store = {};
+    tBg.chrome.storage.local.get = async () => ({ recentDownloads: store });
+    tBg.chrome.storage.local.set = async (values) => { Object.assign(store, values.recentDownloads); };
+
+    await tBg.rememberDownloadKey('key:bell', 'complete', {
+      size: 4963561,
+      path: 'L:\\Downloads\\Babe Blonde Boobs.m4s.mp4'
+    });
+    expect(store['key:bell'].size).toBe(4963561);
+    expect(store['key:bell'].path).toBe('L:\\Downloads\\Babe Blonde Boobs.m4s.mp4');
+
+    // A later status write that carries no meta must not forget where the bytes are:
+    // losing the path is what made every subsequent wave-off unverifiable.
+    await tBg.rememberDownloadKey('key:bell', 'skipped');
+    expect(store['key:bell'].status).toBe('skipped');
+    expect(store['key:bell'].path).toBe('L:\\Downloads\\Babe Blonde Boobs.m4s.mp4');
+    expect(store['key:bell'].size).toBe(4963561);
+  });
+
+  test('work that stopped advancing expires instead of holding the queue open', async () => {
+    // The worker that queued a pending entry can be replaced at any moment, and
+    // nothing ever reclaimed the entry, so one death made an asset unqueueable.
+    expect(await bg.indexEntryIsStale({ status: 'pending', at: Date.now() - 61 * 60 * 1000 })).toBe(true);
+    expect(await bg.indexEntryIsStale({ status: 'downloading', at: Date.now() - 60 * 1000 })).toBe(false);
+    expect(bg.STALE_INDEX_ENTRY_MS).toBe(30 * 60 * 1000);
+  });
+
+  test('a legacy entry with no path is trusted rather than guessed away', async () => {
+    // Entries written before the artifact was recorded cannot be verified at all.
+    // Re-downloading a library the index cannot describe is worse than one stale claim.
+    expect(await bg.indexEntryIsStale({ status: 'complete', at: Date.now() - 90 * 24 * 3600 * 1000 })).toBe(false);
+  });
+
+  test('the host saying the file is gone outranks the index claiming it is there', async () => {
+    const tBg = loadBackground();
+    const posted = [];
+    // success:true with exists:false is a fact about the library, not a host failure,
+    // so it has to be able to contradict the index. The port is cached per worker,
+    // so each host scenario needs its own loaded background.
+    tBg.chrome.runtime.connectNative = () => hostPort(posted, { success: true, exists: false, size: null });
+
+    expect(await tBg.indexEntryIsStale({
+      status: 'complete',
+      at: Date.now(),
+      path: 'L:\\Downloads\\Deleted By Hand.mp4'
+    })).toBe(true);
+    expect(posted.some(message => message.action === 'statFile'
+      && message.path === 'L:\\Downloads\\Deleted By Hand.mp4')).toBe(true);
+  });
+
+  test('a present file is waved off, a zero-byte one is not', async () => {
+    const present = loadBackground();
+    present.chrome.runtime.connectNative = () => hostPort([], { success: true, exists: true, size: 4963561 });
+    // The 4,963,561-byte MP4 the library really holds on this machine.
+    expect(await present.indexEntryIsStale({
+      status: 'complete', at: Date.now(), path: 'L:\\Downloads\\Babe Blonde Boobs.m4s.mp4'
+    })).toBe(false);
+
+    // A download that died after creating the file leaves an empty artifact behind;
+    // "there is a file by that name" is not the same claim as "the library has it".
+    const truncated = loadBackground();
+    truncated.chrome.runtime.connectNative = () => hostPort([], { success: true, exists: true, size: 0 });
+    expect(await truncated.indexEntryIsStale({
+      status: 'complete', at: Date.now(), path: 'L:\\Downloads\\Truncated.mp4'
+    })).toBe(true);
+  });
+
+  test('a host that cannot answer is not evidence of absence', async () => {
+    const tBg = loadBackground();
+    // No connectNative stub: the deep stub's port cannot postMessage, so the request
+    // rejects. An infrastructure gap must not become a re-download storm.
+    expect(await tBg.indexEntryIsStale({
+      status: 'complete', at: Date.now(), path: 'L:\\Downloads\\Unknown.mp4'
+    })).toBe(false);
+  });
+});
+
+function hostPort(posted, response) {
+  let listener = null;
+  return {
+    onMessage: { addListener: (fn) => { listener = fn; } },
+    onDisconnect: { addListener: () => {} },
+    disconnect: () => {},
+    postMessage: (message) => {
+      posted.push(message);
+      // The host answers asynchronously, exactly as the length-prefixed protocol does.
+      Promise.resolve().then(() => listener({ requestId: message.requestId, ...response }));
+    }
+  };
+}
+
+describe('the version on disk becomes the version that runs', () => {
+  test('a new version restarts the worker once', async () => {
+    const tBg = loadBackground({ manifest: { version: '2.2.9' } });
+    const written = {};
+    tBg.chrome.storage.local.get = async () => ({ selfReloadVersion: '2.2.8' });
+    tBg.chrome.storage.local.set = async (values) => { Object.assign(written, values); };
+    let reloaded = 0;
+    tBg.chrome.runtime.reload = () => { reloaded++; };
+
+    expect(await tBg.maybeSelfReload({ reason: 'update' })).toBe(true);
+    expect(reloaded).toBe(1);
+    // The marker must be committed before the restart, or the replacement worker reloads
+    // again and the queue starves.
+    expect(written).toEqual({ selfReloadVersion: '2.2.9' });
+  });
+
+  test('the version already reloaded for does not reload again', async () => {
+    const tBg = loadBackground({ manifest: { version: '2.2.9' } });
+    tBg.chrome.storage.local.get = async () => ({ selfReloadVersion: '2.2.9' });
+    let wrote = false;
+    tBg.chrome.storage.local.set = async () => { wrote = true; };
+    let reloaded = 0;
+    tBg.chrome.runtime.reload = () => { reloaded++; };
+
+    // Chrome can fire onInstalled again after reloading an unpacked extension; without
+    // this guard that is an infinite restart loop.
+    expect(await tBg.maybeSelfReload({ reason: 'update' })).toBe(false);
+    expect(reloaded).toBe(0);
+    expect(wrote).toBe(false);
+  });
+
+  test('a first install restarts rather than skipping', async () => {
+    const tBg = loadBackground({ manifest: { version: '2.2.9' } });
+    tBg.chrome.storage.local.get = async () => ({});
+    let reloaded = 0;
+    tBg.chrome.runtime.reload = () => { reloaded++; };
+    expect(await tBg.maybeSelfReload({ reason: 'install' })).toBe(true);
+    expect(reloaded).toBe(1);
+  });
+
+  test('a storage failure never reaches the reload', async () => {
+    const tBg = loadBackground({ manifest: { version: '2.2.9' } });
+    tBg.chrome.storage.local.get = async () => { throw new Error('storage busy'); };
+    let reloaded = 0;
+    tBg.chrome.runtime.reload = () => { reloaded++; };
+    // An unreadable marker means "unknown", and unknown must not restart a working
+    // worker: the listener swallows the rejection, so this is the whole blast radius.
+    await expect(tBg.maybeSelfReload({ reason: 'update' })).rejects.toThrow('storage busy');
+    expect(reloaded).toBe(0);
+  });
+
+  test('the running version lands in the host log, which outlives the worker', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+    expect(source).toContain("logNativeEvent('worker-start'");
+    // A Tor/Gecko build has no native host, so the stamp must be inside the guard.
+    expect(source).toMatch(/if \(!isTorBuild\(\)\) \{[\s\S]{0,160}logNativeEvent\('worker-start'/);
+    // The marker key is what makes the restart idempotent; a rename would break the loop
+    // guard silently, in a path that only fires once per version.
+    expect(source).toContain("'selfReloadVersion'");
   });
 });

@@ -258,20 +258,210 @@ describe('download request rejection', () => {
   });
 });
 
+describe('library target and diagnostics', () => {
+  function captureOutput() {
+    const frames = [];
+    const original = process.stdout.write;
+    process.stdout.write = (chunk, callback) => {
+      frames.push(Buffer.from(chunk));
+      if (typeof callback === 'function') {
+        callback();
+      }
+      return true;
+    };
+    return {
+      frames,
+      restore: () => { process.stdout.write = original; }
+    };
+  }
+
+  function decode(frames) {
+    return frames.map((frame) => JSON.parse(frame.subarray(4).toString('utf8')));
+  }
+
+  // handleMessage is not exported (it owns the stdin loop), so the tests call the
+  // handler the switch would have chosen.
+  function replyFor(handler, message) {
+    const output = captureOutput();
+    try {
+      handler(message);
+    } finally {
+      output.restore();
+    }
+    return decode(output.frames)[0];
+  }
+
+  test('a mapped file or a missing folder is not a usable target', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-target-'));
+    try {
+      const file = path.join(dir, 'not-a-folder.txt');
+      fs.writeFileSync(file, 'x');
+      expect(host.writableDirectory(file)).toBe(null);
+      expect(host.writableDirectory(path.join(dir, 'never-mounted'))).toBe(null);
+      expect(host.writableDirectory(dir)).toBe(dir);
+      // The writability check writes a probe file, so it must not leave litter in the
+      // library folder it is checking.
+      expect(fs.readdirSync(dir)).toEqual(['not-a-folder.txt']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('the configured target is reported with its path', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-lib-'));
+    process.env.ABLIERATED_LIBRARY_TARGET = dir;
+    try {
+      const reply = replyFor(host.handleLibraryTarget, { action: 'libraryTarget', requestId: 'lt-1' });
+      expect(reply.success).toBe(true);
+      expect(reply.path).toBe(dir);
+      expect(reply.writable).toBe(true);
+    } finally {
+      delete process.env.ABLIERATED_LIBRARY_TARGET;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('an unmounted share answers with a fact, not an error', () => {
+    // A laptop with no library mount must not look broken: path:null is the normal
+    // "keep it in the browser folder" state. Both sources are pointed at nothing, so
+    // the machine's real library-target.txt cannot decide the outcome.
+    process.env.ABLIERATED_LIBRARY_TARGET = path.join(os.tmpdir(), 'definitely-not-mounted');
+    process.env.ABLIERATED_LIBRARY_TARGET_FILE = path.join(os.tmpdir(), 'definitely-not-mounted.txt');
+    try {
+      const reply = replyFor(host.handleLibraryTarget, { action: 'libraryTarget', requestId: 'lt-2' });
+      expect(reply.success).toBe(true);
+      expect(reply.path).toBe(null);
+      expect(reply.writable).toBe(false);
+      expect(reply.reason).toMatch(/configured targets is writable/);
+    } finally {
+      delete process.env.ABLIERATED_LIBRARY_TARGET;
+      delete process.env.ABLIERATED_LIBRARY_TARGET_FILE;
+    }
+  });
+
+  test('a configured file is the fallback when the environment target is gone', () => {
+    // The two-machine case: the env override belongs to one shell, the file to the
+    // install. Losing the first must not lose the share.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-lib-file-'));
+    const file = path.join(dir, 'library-target.txt');
+    fs.writeFileSync(file, `${dir}\n`);
+    process.env.ABLIERATED_LIBRARY_TARGET = path.join(os.tmpdir(), 'not-mounted');
+    process.env.ABLIERATED_LIBRARY_TARGET_FILE = file;
+    try {
+      const reply = replyFor(host.handleLibraryTarget, { action: 'libraryTarget', requestId: 'lt-3' });
+      expect(reply.path).toBe(dir);
+      expect(reply.writable).toBe(true);
+    } finally {
+      delete process.env.ABLIERATED_LIBRARY_TARGET;
+      delete process.env.ABLIERATED_LIBRARY_TARGET_FILE;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('logEvent acknowledges without touching the download', () => {
+    const reply = replyFor(host.handleLogEvent, {
+      action: 'logEvent',
+      requestId: 'ev-1',
+      event: 'test-log-event',
+      detail: { scanned: 3, found: 1, partial: false }
+    });
+    expect(reply).toEqual({ requestId: 'ev-1', success: true });
+  });
+});
+
+describe('tool locations come from the machine, not the environment', () => {
+  // Chrome spawns the host with a PATH that carries only the system directories, so a
+  // tool installed anywhere else has to be named in writing. These tests pin that
+  // precedence: environment variable, then tool-paths.txt, then the hardcoded list.
+  function withEnvironment(name, value, run) {
+    const previous = process.env[name];
+    if (value === null) {
+      delete process.env[name];
+    } else {
+      process.env[name] = value;
+    }
+    try {
+      run();
+    } finally {
+      if (previous === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = previous;
+      }
+    }
+  }
+
+  test('tool-paths.txt names a tool that PATH does not carry', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-tools-'));
+    try {
+      const tool = path.join(dir, 'ffmpeg.exe');
+      fs.writeFileSync(tool, 'x');
+      const config = path.join(dir, 'tool-paths.txt');
+      fs.writeFileSync(config, `# comment\r\nffmpeg=${tool}\r\nnot-a-pair\r\n  =ignored\r\n`);
+      withEnvironment('ABLIERATED_TOOL_PATH_FILE', config, () => {
+        // 'ffmpeg' as a candidate is the bare name, which resolveTool skips, so the
+        // only way this can resolve is through the config file.
+        expect(host.resolveTool(null, ['ffmpeg'], 'ffmpeg')).toBe(tool);
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('the environment variable still outranks the file', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-tools-env-'));
+    try {
+      const fromFile = path.join(dir, 'file-ffmpeg.exe');
+      const fromEnv = path.join(dir, 'env-ffmpeg.exe');
+      fs.writeFileSync(fromFile, 'x');
+      fs.writeFileSync(fromEnv, 'x');
+      const config = path.join(dir, 'tool-paths.txt');
+      fs.writeFileSync(config, `ffmpeg=${fromFile}\n`);
+      withEnvironment('ABLIERATED_TOOL_PATH_FILE', config, () => {
+        withEnvironment('ABLIERATED_FFMPEG_PATH', fromEnv, () => {
+          expect(host.resolveTool('ABLIERATED_FFMPEG_PATH', [fromFile], 'ffmpeg')).toBe(fromEnv);
+        });
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a missing config file is normal and leaves the candidates in charge', () => {
+    withEnvironment('ABLIERATED_TOOL_PATH_FILE', path.join(os.tmpdir(), 'abl-no-such-file.txt'), () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-tools-candidates-'));
+      try {
+        const tool = path.join(dir, 'ffmpeg.exe');
+        fs.writeFileSync(tool, 'x');
+        expect(host.resolveTool(null, [tool], 'ffmpeg')).toBe(tool);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+});
+
 describe('metadata flags', () => {
   test('tags and a jpg cover are embedded when ffmpeg is present', () => {
     expect(host.metadataArgs({ hasFfmpeg: true, format: null, wanted: true }))
-      .toEqual(['--add-metadata', '--embed-thumbnail', '--convert-thumbnails', 'jpg']);
+      .toEqual(['--write-info-json', '--add-metadata', '--embed-thumbnail', '--convert-thumbnails', 'jpg']);
   });
 
   test('webm gets tags but no cover', () => {
     expect(host.metadataArgs({ hasFfmpeg: true, format: 'bv*[ext=webm]', wanted: true }))
-      .toEqual(['--add-metadata']);
+      .toEqual(['--write-info-json', '--add-metadata']);
   });
 
-  test('switching it off drops both, and no ffmpeg drops both', () => {
+  test('the sidecar survives without ffmpeg, the embedded tags do not', () => {
+    // The info.json is yt-dlp's own artifact and needs no ffmpeg, so a box without
+    // one still gets a readable record beside the file.
+    expect(host.metadataArgs({ hasFfmpeg: false, format: null, wanted: true }))
+      .toEqual(['--write-info-json']);
+  });
+
+  test('switching it off writes nothing at all', () => {
     expect(host.metadataArgs({ hasFfmpeg: true, format: null, wanted: false })).toEqual([]);
-    expect(host.metadataArgs({ hasFfmpeg: false, format: null, wanted: true })).toEqual([]);
+    expect(host.metadataArgs({ hasFfmpeg: false, format: null, wanted: false })).toEqual([]);
   });
 });
 
@@ -329,6 +519,50 @@ describe('a finished download can be handed to a folder outside the browser', ()
     expect(fs.statSync(landed).size).toBe(2048);
   });
 
+  test('the scraped record travels with the file as a sidecar', async () => {
+    // The chunk engine fetches bytes itself, so the title, the page and the site
+    // exist only in the browser's IndexedDB. A move is the last moment they can be
+    // written down where the library can read them after the browser forgets.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-side-'));
+    const source = path.join(root, 'Title [abc].mp4');
+    fs.writeFileSync(source, 'bytes');
+    await host.handleMoveFile({
+      requestId: 'r-side',
+      input: source,
+      output: path.join(root, 'Library', 'Title [abc].mp4'),
+      metadata: {
+        title: 'Title',
+        site: 'example',
+        pageUrl: 'https://example.com/p',
+        tags: ['one', 'two']
+      }
+    });
+
+    const sidecar = path.join(root, 'Library', 'Title [abc].json');
+    expect(fs.existsSync(sidecar)).toBe(true);
+    const record = JSON.parse(fs.readFileSync(sidecar, 'utf8'));
+    expect(record.title).toBe('Title');
+    expect(record.tags).toEqual(['one', 'two']);
+    expect(record.savedPath).toBe(path.join(root, 'Library', 'Title [abc].mp4'));
+    expect(record.savedAt).toBeTruthy();
+    // Same stem as the media file, so a name index lists the pair together and a
+    // media-only dedupe pass still counts one item per download.
+    expect(path.basename(sidecar)).toBe('Title [abc].json');
+  });
+
+  test('a move with no metadata writes no sidecar', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-side-'));
+    const source = path.join(root, 'plain.mp4');
+    fs.writeFileSync(source, 'bytes');
+    await host.handleMoveFile({
+      requestId: 'r-noside',
+      input: source,
+      output: path.join(root, 'Library', 'plain.mp4')
+    });
+    expect(fs.existsSync(path.join(root, 'Library', 'plain.mp4'))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'Library', 'plain.json'))).toBe(false);
+  });
+
   test('the target folder is created on demand', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-move-'));
     const source = path.join(root, 'a.mp4');
@@ -372,5 +606,90 @@ describe('a finished download can be handed to a folder outside the browser', ()
     });
     expect(fs.existsSync(only)).toBe(true);
     expect(fs.statSync(only).size).toBe(5);
+  });
+});
+
+describe('the stat that verifies a dedup claim', () => {
+  function captureOutput() {
+    const frames = [];
+    const original = process.stdout.write;
+    process.stdout.write = (chunk, callback) => {
+      frames.push(Buffer.from(chunk));
+      if (typeof callback === 'function') {
+        callback();
+      }
+      return true;
+    };
+    return {
+      frames,
+      restore: () => { process.stdout.write = original; }
+    };
+  }
+
+  function replyFor(handler, message) {
+    const output = captureOutput();
+    try {
+      handler(message);
+    } finally {
+      output.restore();
+    }
+    return JSON.parse(output.frames[0].subarray(4).toString('utf8'));
+  }
+
+  let root;
+
+  beforeAll(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-stat-'));
+    fs.writeFileSync(path.join(root, 'Babe Blonde Boobs.m4s.mp4'), 'bytes');
+    fs.mkdirSync(path.join(root, 'Mobile Devices'));
+  });
+
+  afterAll(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('a real artifact is reported with its size', () => {
+    const reply = replyFor(host.handleStatFile, {
+      action: 'statFile',
+      requestId: 'st-1',
+      path: path.join(root, 'Babe Blonde Boobs.m4s.mp4')
+    });
+    expect(reply.success).toBe(true);
+    expect(reply.exists).toBe(true);
+    expect(reply.size).toBe(5);
+    expect(typeof reply.modifiedAt).toBe('number');
+  });
+
+  test('a missing file is a fact, not a host failure', () => {
+    // The worker has to tell "the library does not have this" from "this machine
+    // has no host", because the first answer re-queues and the second must not.
+    const reply = replyFor(host.handleStatFile, {
+      action: 'statFile',
+      requestId: 'st-2',
+      path: path.join(root, 'Deleted By Hand.mp4')
+    });
+    expect(reply.success).toBe(true);
+    expect(reply.exists).toBe(false);
+    expect(reply.size).toBe(null);
+  });
+
+  test('a folder wearing the claimed name does not count as the artifact', () => {
+    const reply = replyFor(host.handleStatFile, {
+      action: 'statFile',
+      requestId: 'st-3',
+      path: path.join(root, 'Mobile Devices')
+    });
+    expect(reply.success).toBe(true);
+    expect(reply.exists).toBe(false);
+  });
+
+  test('a relative path is refused rather than resolved against the host cwd', () => {
+    const reply = replyFor(host.handleStatFile, {
+      action: 'statFile',
+      requestId: 'st-4',
+      path: 'Downloads/Title.mp4'
+    });
+    expect(reply.success).toBe(false);
+    expect(reply.error).toContain('absolute');
   });
 });

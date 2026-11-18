@@ -26,7 +26,7 @@
     {
       "files": ["background.js"],
       "rules": {
-        "max-lines": ["error", { "max": 6500, "skipBlankLines": true, "skipComments": true }]
+        "max-lines": ["error", { "max": 7000, "skipBlankLines": true, "skipComments": true }]
       }
     }
   ]

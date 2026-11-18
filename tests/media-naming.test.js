@@ -86,6 +86,25 @@ describe('extension handling', () => {
     expect(naming.ensureMediaExtension('thumb.jpg', 'application/octet-stream')).toBe('thumb');
   });
 
+  // v2.2.8: the library held "Babe Blonde Boobs Cute OnlyFans Pussy Teen Tits.m4s.mp4"
+  // (4,963,561 bytes, ffprobe-valid). The URL pointed at an ISO fragmented-MP4
+  // segment, the server sent a content type we cannot map, so the name kept the
+  // segment stem and the caller appended its container default on top of it.
+  test('a stream stem is not a container and does not survive the default', () => {
+    expect(naming.ensureMediaExtension('Babe Blonde Boobs [abc].m4s', 'application/octet-stream'))
+      .toBe('Babe Blonde Boobs [abc]');
+    expect(naming.ensureMediaExtension('Stream [123].ism', ''))
+      .toBe('Stream [123]');
+    // A mapped content type already relabels correctly; this is the same answer
+    // the caller would build by hand.
+    expect(naming.ensureMediaExtension('Stream [123].m4s', 'video/mp4')).toBe('Stream [123].mp4');
+  });
+
+  test('a real container on the name is still trusted when the type is unmappable', () => {
+    expect(naming.ensureMediaExtension('Title [abc].mp4', 'application/octet-stream')).toBe('Title [abc].mp4');
+    expect(naming.ensureMediaExtension('Title [abc].m4a', 'application/octet-stream')).toBe('Title [abc].m4a');
+  });
+
   test('deriveExtension only accepts real containers', () => {
     expect(naming.deriveExtension('https://t.test/a/clip.webm?x=1')).toBe('webm');
     expect(naming.deriveExtension('https://t.test/a/page.html')).toBe('');

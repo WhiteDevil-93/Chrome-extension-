@@ -45,6 +45,12 @@ keys/*.wvd
 media-out/
 kimi-export-session_*.md
 
+# Machine-local host configuration: absolute paths that exist on one box only.
+# host.js falls back to its candidate list and a PATH walk when these are absent,
+# so a fresh clone is not broken by their absence.
+native-host/library-target.txt
+native-host/tool-paths.txt
+
 # Python
 __pycache__/
 *.pyc

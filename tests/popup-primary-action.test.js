@@ -50,11 +50,14 @@ function boot(media, extras = {}) {
   };
   const chrome = {
     runtime: {
-      getManifest: () => ({ version: '2.2.0' }),
+      getManifest: () => (extras.manifest || { version: '2.2.0' }),
       getURL: (name) => name,
       onMessage: { addListener: () => {} },
       sendMessage: async (message) => {
         sent.push(message);
+        if (message.action === 'nativeStatus') {
+          return extras.nativeStatus || { success: true, ytdlp: '2026.01.01', ffmpeg: true };
+        }
         if (message.action === 'download') {
           queued.push(message.downloadOptions);
           return { success: true, downloadId: `d${queued.length}` };
@@ -167,6 +170,18 @@ test('a listing page skips the doomed yt-dlp call and picks from the page', asyn
 
   expect(sent.some((m) => m.action === 'downloadWithYtDlp')).toBe(false);
   expect(queued.map((q) => q.url)).toEqual(['https://thumb.test/x/preview/big-720-abc.mp4']);
+});
+
+test('a Gecko build says the native tools are off by design', async () => {
+  const { ready, elements } = boot(ITEMS, {
+    manifest: { version: '2.2.3', browser_specific_settings: { gecko: { id: 'x@y' } } },
+    nativeStatus: { success: false, torBuild: true, error: 'native tools disabled in this build' }
+  });
+  await ready[0]();
+  await drain(async () => {});
+
+  expect(elements.get('hostStatusLine').textContent)
+    .toBe('Tor build: yt-dlp and ffmpeg are disabled by design');
 });
 
 test('single takes the video over the stills', async () => {
@@ -437,7 +452,9 @@ test('a type with no matches says what was there instead', async () => {
 });
 
 test('a video request with the local tools down blames the embeds, not the page', async () => {
-  const { ready, elements } = boot(ITEMS);
+  const { ready, elements } = boot(ITEMS, {
+    nativeStatus: { success: false, error: 'Native host disconnected' }
+  });
   await ready[0]();
   await drain(async () => {});
   const chip = element();
@@ -453,9 +470,7 @@ test('a video request with the local tools down blames the embeds, not the page'
 
   // ITEMS has a clip, but the video-single path sends it to yt-dlp, which the
   // mock rejects as unsupported, so the picker empties the toast.
-  const toast = elements.get('toast');
-  const keys = Array.from(elements.keys()).join(',');
-  expect((toast ? toast.textContent : 'NO TOAST') + ' KEYS=' + keys).toMatch(/local tools|No videos here/);
+  expect(elements.get('toast').textContent).toMatch(/local tools|No videos here/);
 });
 
 test('include linked pages folds the crawl into a bulk pass', async () => {

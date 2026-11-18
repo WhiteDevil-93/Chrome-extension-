@@ -44,6 +44,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     versionBadge.textContent = `v${chrome.runtime.getManifest().version}`;
   }
 
+  // The Gecko manifest carries browser_specific_settings, so the build can be
+  // recognised synchronously — before tor-build.json has finished loading.
+  const geckoManifest = Boolean(
+    chrome.runtime.getManifest().browser_specific_settings
+    || (chrome.runtime.getManifest().browser_specific_settings || {}).gecko);
+  const noNativeTools = () => torBuild || geckoManifest;
+
   const adBlockingToggle = document.getElementById('adBlockingToggle');
   const trackersToggle = document.getElementById('trackersToggle');
   const autoDownloadToggle = document.getElementById('autoDownloadToggle');
@@ -188,10 +195,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const SETTLE_MS = 2500;
 
-  // The service worker caps its own all-tabs pass at 25 s; the popup stops waiting a
-  // little earlier so the UI stays responsive and the queue starts on what is already
-  // known. The scrape keeps running either way; its results land on the next pass.
+  // The worker caps its own all-tabs pass at 25 s. The popup asks for a shorter
+  // budget so both sides stop at the same moment, then waits a little past it: the
+  // worker's own partial answer (which carries how many tabs it covered) wins the
+  // race instead of the popup timing out and throwing the whole scrape away.
   const SCRAPE_ALL_TABS_POPUP_BUDGET_MS = 20000;
+  const SCRAPE_ALL_TABS_POPUP_GRACE_MS = 3000;
 
   // A player only requests its manifest once it starts, and muted playback needs
   // no gesture. Waking every tab turns a mass download from "whatever the
@@ -227,11 +236,30 @@ document.addEventListener('DOMContentLoaded', async () => {
       // each tab's HTML in the service worker too, under a wall-clock budget, so a
       // big browser cannot outlive the popup that asked for it. The sniffed list is
       // kept either way; the scrape only adds to it.
-      const all = await chrome.runtime.sendMessage({ action: 'getAllDetectedMedia' });
+      // A silent null is what made "all tabs" look like a broken button: if the service
+      // worker was restarting, or the scrape threw, the popup showed "nothing new" and
+      // the reason existed only in a console nobody was looking at.
+      let sniffError = null;
+      const all = await chrome.runtime.sendMessage({ action: 'getAllDetectedMedia' })
+        .catch((error) => {
+          sniffError = error;
+          return null;
+        });
+      let scrapeError = null;
       const scraped = await Promise.race([
-        chrome.runtime.sendMessage({ action: 'scrapeAllTabs', maxTabs: ids.length })
-          .catch(() => null),
-        new Promise((resolve) => setTimeout(resolve, SCRAPE_ALL_TABS_POPUP_BUDGET_MS, null))
+        chrome.runtime.sendMessage({
+          action: 'scrapeAllTabs',
+          maxTabs: ids.length,
+          budgetMs: SCRAPE_ALL_TABS_POPUP_BUDGET_MS
+        }).catch((error) => {
+          scrapeError = error;
+          return null;
+        }),
+        new Promise((resolve) => setTimeout(
+          resolve,
+          SCRAPE_ALL_TABS_POPUP_BUDGET_MS + SCRAPE_ALL_TABS_POPUP_GRACE_MS,
+          null
+        ))
       ]);
 
       const out = [];
@@ -253,8 +281,21 @@ document.addEventListener('DOMContentLoaded', async () => {
       for (const item of (scraped && scraped.videos) || []) {
         add(item);
       }
-      if (scraped && scraped.partial) {
-        lastScrapeNote = `scraped ${scraped.tabs} of ${scraped.openTabs} tabs in the time budget`;
+      if (scrapeError) {
+        // "Receiving end does not exist" is the service worker restarting mid-click;
+        // it is the single most common reason a bulk button appears dead.
+        lastScrapeNote = `the all-tabs scrape failed: ${scrapeError.message}`;
+      } else if (scraped === null) {
+        lastScrapeNote =
+          `the all-tabs scrape did not answer within ` +
+          `${(SCRAPE_ALL_TABS_POPUP_BUDGET_MS + SCRAPE_ALL_TABS_POPUP_GRACE_MS) / 1000}s`;
+      } else if (scraped && scraped.partial) {
+        lastScrapeNote =
+          `scraped ${scraped.tabs} of ${scraped.openTabs} tabs in the time budget; ` +
+          'the rest land on the next pass';
+      }
+      if (sniffError && !lastScrapeNote) {
+        lastScrapeNote = `the sniffed list was unavailable: ${sniffError.message}`;
       }
       return out;
     }
@@ -596,6 +637,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       let queued = 0;
+      let alreadyKnown = 0;
+      let rejected = 0;
       for (const item of picked) {
         // The queued request needs a page to send as Referer: erome's CDN (and
         // every other hotlink guard) answers 403 without one, and sniffer items
@@ -604,15 +647,31 @@ document.addEventListener('DOMContentLoaded', async () => {
         const toQueue = (item.pageUrl || !tab.url)
           ? item
           : { ...item, pageUrl: tab.url };
-        const id = await queueItem(toQueue, title, kind);
-        if (id) {
+        const outcome = await queueItem(toQueue, title, kind);
+        if (outcome.deduped) {
+          // An id here is an existing record, not new work: counting it as queued
+          // is what made "Queued 1" appear while nothing started.
+          alreadyKnown += 1;
+        } else if (outcome.id) {
           queued += 1;
+        } else {
+          rejected += 1;
         }
       }
+      const plural = (count) => `${count} item${count === 1 ? '' : 's'}`;
+      const notes = lastScrapeNote ? ` (${lastScrapeNote})` : '';
       showStatus(queued > 0
-        ? (kind === 'auto' ? `Queued ${queued} item${queued === 1 ? '' : 's'}` : `Queued ${queued} ${kind}${queued === 1 ? '' : 's'}`) +
-          (lastScrapeNote ? ` (${lastScrapeNote}; the rest land on the next pass)` : '')
-        : 'Nothing new to queue - already have them');
+        ? (kind === 'auto'
+          ? `Queued ${plural(queued)}`
+          : `Queued ${queued} ${kind}${queued === 1 ? '' : 's'}`) +
+          (alreadyKnown > 0 ? ` - ${plural(alreadyKnown)} already in library` : '') +
+          (rejected > 0 ? ` - ${plural(rejected)} rejected` : '') +
+          notes
+        : (alreadyKnown > 0
+          ? `Nothing new to queue - ${plural(alreadyKnown)} already in library`
+          : `Nothing new to queue - ${picked.length} candidate${picked.length === 1 ? '' : 's'} rejected`) +
+          (rejected > 0 && alreadyKnown > 0 ? ` - ${plural(rejected)} rejected` : '') +
+          notes);
       await refreshDownloads();
     } catch (error) {
       showStatus(`${kind} download failed: ${error.message}`);
@@ -746,12 +805,19 @@ document.addEventListener('DOMContentLoaded', async () => {
               : ` · Tor SOCKS ${response.torSocks || ''}`.trimEnd())
           : '';
         hostStatusLine.textContent = `yt-dlp ${response.ytdlp} · ${response.ffmpeg ? 'ffmpeg ok' : 'ffmpeg missing'}${tor}`;
+      } else if (noNativeTools()) {
+        // This build has no host on purpose: yt-dlp and ffmpeg would leave the
+        // Tor circuit. Say that rather than reporting a broken install.
+        nativeHostDown = true;
+        hostStatusLine.textContent = 'Tor build: yt-dlp and ffmpeg are disabled by design';
       } else {
         hostStatusLine.textContent = `Native host unavailable: ${(response && response.error) || 'no response'}`;
       }
     }).catch((error) => {
       nativeHostDown = true;
-      hostStatusLine.textContent = `Native host unavailable: ${error.message}`;
+      hostStatusLine.textContent = noNativeTools()
+        ? 'Tor build: yt-dlp and ffmpeg are disabled by design'
+        : `Native host unavailable: ${error.message}`;
     });
   }
 
@@ -906,6 +972,10 @@ async function toggleSetting(action, storageKey, enabled) {
 let lastDownloads = [];
 // Finished records in the whole library, not just the capped rows on screen.
 let finishedTotal = 0;
+// Per-status totals for every record the worker holds, sent alongside the capped
+// display list. Null means an older worker that does not send them, in which case
+// the tiles fall back to counting the rows on screen.
+let lastStatusCounts = null;
 
 function countByStatus(statuses) {
   return lastDownloads.filter(download => statuses.includes(download.status)).length;
@@ -957,6 +1027,9 @@ async function refreshDownloads() {
         ? response.finishedCount
         : lastDownloads.filter(download =>
           ['complete', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
+      lastStatusCounts = response.statusCounts && typeof response.statusCounts === 'object'
+        ? response.statusCounts
+        : null;
       renderDownloads(response.downloads);
     }
   } catch (error) {
@@ -1131,14 +1204,19 @@ function queueItem(item, title, kind) {
     } else {
       downloadOptions.url = item.url;
     }
+    // `deduped` separates "the worker already has this asset" from "the request
+    // failed", which used to collapse into the same null and made the popup guess.
     return chrome.runtime.sendMessage({
       action: 'download',
       downloadOptions
     });
-  }).then((response) => (response && response.downloadId) || null)
+  }).then((response) => ({
+    id: (response && response.downloadId) || null,
+    deduped: (response && response.deduped) || null
+  }))
     .catch((error) => {
       console.error('Failed to queue media:', error);
-      return null;
+      return { id: null, deduped: null };
     });
 }
 
@@ -1411,9 +1489,18 @@ function renderDownloads(downloads) {
   };
 
   const all = lastDownloads;
-  const active = all.filter(d => d.status === 'downloading' || d.status === 'pending').length;
-  const failed = all.filter(d => d.status === 'failed').length;
-  const done = all.filter(d => d.status === 'complete').length;
+  // The tiles answer "what is the queue doing", so they come from the worker's totals
+  // when it sends them. The display list is capped at 8 finished rows, so counting rows
+  // understated finished work and left `skipped` - content already in the library by
+  // hash - out of every tile, which is how 21 waved-off items showed as "0 failed".
+  const counts = lastStatusCounts || all.reduce((tally, download) => {
+    tally[download.status] = (tally[download.status] || 0) + 1;
+    return tally;
+  }, {});
+  const active = (counts.downloading || 0) + (counts.pending || 0);
+  const failed = (counts.failed || 0) + (counts.cancelled || 0);
+  const done = counts.complete || 0;
+  const dupes = counts.skipped || 0;
 
   // The header is derived from the list, not from whichever event fired last, so
   // a single failure no longer pins it at "Error" for the rest of the session.
@@ -1422,10 +1509,12 @@ function renderDownloads(downloads) {
   } else if (failed > 0) {
     updateStatusIndicator('failed', `Idle - ${failed} failed`);
   } else {
-    updateStatusIndicator('running', 'Active');
+    // Nothing running and nothing failed used to read as "Active" with 0 active
+    // downloads. Say what is actually true and show where the rest went.
+    updateStatusIndicator('completed', `Idle - ${done} finished${dupes > 0 ? `, ${dupes} already in library` : ''}`);
   }
 
-  renderSummary({ active, done, failed });
+  renderSummary({ active, done, failed, dupes });
 
   if (list.length === 0) {
     downloadList.appendChild(renderEmptyState(downloadFilter));
@@ -1467,7 +1556,7 @@ function renderDownloads(downloads) {
 }
 
 // A one-line tally so the popup answers "what is going on" before you read any row.
-function renderSummary({ active, done, failed }) {
+function renderSummary({ active, done, failed, dupes = 0 }) {
   const bar = document.getElementById('downloadSummary');
   if (!bar) {
     return;
@@ -1478,6 +1567,12 @@ function renderSummary({ active, done, failed }) {
     { label: 'finished', value: done, tone: 'ok' },
     { label: 'failed', value: failed, tone: failed > 0 ? 'bad' : 'idle' }
   ];
+  // Duplicate-content rows were counted in no tile, so a run that waved off 21 items
+  // showed "0 failed" next to a detection count of 24. Only shown when non-zero so
+  // the common case stays three chips.
+  if (dupes > 0) {
+    parts.push({ label: 'dupes', value: dupes, tone: 'ok' });
+  }
   for (const part of parts) {
     const chip = el('span', `summary-chip ${part.tone}`);
     chip.appendChild(el('strong', null, String(part.value)));

@@ -5,6 +5,10 @@ let downloadList;
 // embedded YouTube/BoyFriendTV player) has no file in its HTML at all, so a
 // failed crawl means something specific when the local tools are missing.
 let nativeHostDown = false;
+// Where finished files actually land, read from the same host probe. A queued file
+// that relocates off the browser folder reads as a download that vanished, so the
+// destination is printed next to the counts instead of left to the user's memory.
+let libraryTarget = '';
 let detectedMediaList;
 let statusIndicator;
 let statusText;
@@ -375,6 +379,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     return false;
   }
 
+  // The Single button earns one forced re-run after an "already in library" answer,
+  // and only that one: a page whose download just started must not be fetched twice.
+  let singleRetryForced = false;
+
   async function startSingleVideo(tab) {
     if (pageCannotBeScanned(tab)) {
       showStatus(RESTRICTED_PAGE_MESSAGE, true);
@@ -383,8 +391,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!tab.url || !/^https?:/i.test(tab.url)) {
       throw new Error('cannot download this page with yt-dlp');
     }
-    const started = await startVideoWithYtDlp(tab);
-    showStatus(`Downloading via yt-dlp -> ${started.outputDir}`);
+    const started = await startVideoWithYtDlp(tab, singleRetryForced);
+    // A start that skipped everything is the library saying it already holds this page:
+    // this line used to promise "Downloading via yt-dlp -> <dir>" while nothing ran.
+    showStatus(started.skippedAll
+      ? `Already in library - ${tab.url}`
+      : `Downloading via yt-dlp -> ${started.outputDir}`);
+    singleRetryForced = started.skippedAll === true;
     return true;
   }
 
@@ -395,6 +408,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   const AUTO_IMAGE_FLOOR = 25 * 1024;
   // Trailers and hover previews are what fills a "mostly 5-15 second clips" list.
   const PREVIEW_HINT = /(preview|trailer|teaser|promo|sample|thumb|poster|sprite|heatmap|[._-]tr\d{2,4}(?![\d]))/i;
+  // One clip on a page is content; a handful of media hrefs is a card listing.
+  // Sites that need a click to render leave the static fetch with zero links,
+  // so a root or niche URL only becomes a crawl once anchors prove otherwise.
+  const LISTING_DOM_FLOOR = 6;
 
   async function runMatrix(button) {
     const kind = primaryKind;
@@ -407,12 +424,22 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
       }
       const listing = looksLikeListing(tab.url);
-      const crawlListing = scope !== 'single' && listing;
+      let domLinks = [];
+      if (scope !== 'single' && (kind === 'video' || kind === 'auto')) {
+        // Read the anchors the rendered page already committed to. A card page
+        // reports own=true so its related-video strip cannot become a crawl.
+        const probe = await askTab(tab.id, { action: 'collectMediaLinks' });
+        if (probe && !probe.own && Array.isArray(probe.links) && probe.links.length >= LISTING_DOM_FLOOR) {
+          domLinks = probe.links.slice(0, 20);
+        }
+      }
+      const crawlListing = scope !== 'single' && (listing || domLinks.length > 0);
       if (crawlListing && (kind === 'video' || kind === 'auto')) {
         const result = await chrome.runtime.sendMessage({
           action: 'crawlCardsInTabs',
           url: tab.url,
-          max: 20
+          max: 20,
+          links: domLinks
         });
         if (!result || !result.success) {
           throw new Error((result && result.error) || 'card crawl failed');
@@ -639,6 +666,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       let queued = 0;
       let alreadyKnown = 0;
       let rejected = 0;
+      let siteArt = 0;
       for (const item of picked) {
         // The queued request needs a page to send as Referer: erome's CDN (and
         // every other hotlink guard) answers 403 without one, and sniffer items
@@ -647,8 +675,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         const toQueue = (item.pageUrl || !tab.url)
           ? item
           : { ...item, pageUrl: tab.url };
-        const outcome = await queueItem(toQueue, title, kind);
-        if (outcome.deduped) {
+        const outcome = await queueItem(toQueue, title, kind, false, true);
+        if (outcome.junk) {
+          siteArt += 1;
+        } else if (outcome.deduped) {
           // An id here is an existing record, not new work: counting it as queued
           // is what made "Queued 1" appear while nothing started.
           alreadyKnown += 1;
@@ -665,9 +695,12 @@ document.addEventListener('DOMContentLoaded', async () => {
           ? `Queued ${plural(queued)}`
           : `Queued ${queued} ${kind}${queued === 1 ? '' : 's'}`) +
           (alreadyKnown > 0 ? ` - ${plural(alreadyKnown)} already in library` : '') +
+          (siteArt > 0 ? ` - ${plural(siteArt)} site art skipped` : '') +
           (rejected > 0 ? ` - ${plural(rejected)} rejected` : '') +
-          notes
-        : (alreadyKnown > 0
+          notes + (libraryTarget ? ` -> ${libraryTarget}` : '')
+        : (siteArt === picked.length && siteArt > 0
+          ? `Nothing new to queue - ${plural(siteArt)} site art`
+          : alreadyKnown > 0
           ? `Nothing new to queue - ${plural(alreadyKnown)} already in library`
           : `Nothing new to queue - ${picked.length} candidate${picked.length === 1 ? '' : 's'} rejected`) +
           (rejected > 0 && alreadyKnown > 0 ? ` - ${plural(rejected)} rejected` : '') +
@@ -798,13 +831,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (hostStatusLine) {
     chrome.runtime.sendMessage({ action: 'nativeStatus' }).then((response) => {
       nativeHostDown = !(response && response.success && response.ytdlp);
+      libraryTarget = (response && response.library) || '';
       if (!nativeHostDown) {
         const tor = torBuild
           ? (response.torSocksReachable === false
               ? ` · Tor SOCKS unreachable (${response.torSocksError || 'unknown'})`
               : ` · Tor SOCKS ${response.torSocks || ''}`.trimEnd())
           : '';
-        hostStatusLine.textContent = `yt-dlp ${response.ytdlp} · ${response.ffmpeg ? 'ffmpeg ok' : 'ffmpeg missing'}${tor}`;
+        hostStatusLine.textContent = `yt-dlp ${response.ytdlp} · ${response.ffmpeg ? 'ffmpeg ok' : 'ffmpeg missing'}${tor}${libraryTarget ? ` · library ${libraryTarget}` : ''}`;
       } else if (noNativeTools()) {
         // This build has no host on purpose: yt-dlp and ffmpeg would leave the
         // Tor circuit. Say that rather than reporting a broken install.
@@ -1162,9 +1196,21 @@ function isStaticAssetUrl(url) {
     rootFavicon.test(file) || (uploadDir.test(path) && !mediaClaim.test(path));
 }
 
-function queueMedia(url, title, meta) {
+// A dedupe stop is not a download, and a request that was refused is not one either.
+// Both used to land on the same "Queued" label, which is how an asset that was already
+// in the library read as a job that had gone missing.
+function queueOutcomeLabel(outcome, detail) {
+  const state = outcome && outcome.junk
+    ? `Site art skipped (${outcome.junk})`
+    : outcome && outcome.deduped
+    ? 'Already in library'
+    : (outcome && outcome.id ? 'Queued' : 'Not queued');
+  return detail ? `${state}: ${detail}` : state;
+}
+
+function queueMedia(url, title, meta, force) {
   if (isStaticAssetUrl(url)) {
-    return Promise.resolve(null);
+    return Promise.resolve({ id: null, deduped: null });
   }
   const titlePromise = title ? Promise.resolve(title) : getActiveTabTitle();
   return titlePromise.then((resolvedTitle) =>
@@ -1177,27 +1223,40 @@ function queueMedia(url, title, meta) {
         site: (meta && meta.site) || null,
         tags: (meta && meta.tags) || null,
         pageUrl: (meta && meta.pageUrl) || null,
-        thumbnail: (meta && meta.thumbnail) || null
+        thumbnail: (meta && meta.thumbnail) || null,
+        // force is the row's second click: the persistent index claims the asset, and
+        // the person looking at the row wants the file fetched whatever that claim says.
+        force: force === true
       }
     })
-  ).then((response) => (response && response.downloadId) || null)
+  ).then((response) => ({
+    id: (response && response.downloadId) || null,
+    deduped: (response && response.deduped) || null,
+    junk: (response && response.junk) || null
+  }))
     .catch((error) => {
       console.error('Failed to queue media:', error);
-      return null;
+      return { id: null, deduped: null };
     });
 }
 
-function queueItem(item, title, kind) {
+function queueItem(item, title, kind, force, scan) {
   const titlePromise = title ? Promise.resolve(title) : getActiveTabTitle();
   return titlePromise.then((resolvedTitle) => {
     const downloadOptions = {
       filename: null,
       kind: kind || item.kind || null,
+      // The worker's junk filters — site-art names and the image byte floor — only
+      // apply to saves that came from reading a page. Omitting the argument keeps
+      // whatever the row itself was scanned from; an explicit false is the human
+      // clicking a specific row, which outranks that.
+      scan: scan === undefined ? item.scan === true : scan === true,
       title: item.title || resolvedTitle,
       site: item.site || null,
       tags: item.tags || null,
       pageUrl: item.pageUrl || null,
-      thumbnail: item.thumbnail || null
+      thumbnail: item.thumbnail || null,
+      force: force === true
     };
     if (item.synthetic && item.urls && item.urls.length > 0) {
       downloadOptions.urls = item.urls;
@@ -1212,7 +1271,8 @@ function queueItem(item, title, kind) {
     });
   }).then((response) => ({
     id: (response && response.downloadId) || null,
-    deduped: (response && response.deduped) || null
+    deduped: (response && response.deduped) || null,
+    junk: (response && response.junk) || null
   }))
     .catch((error) => {
       console.error('Failed to queue media:', error);
@@ -1220,11 +1280,12 @@ function queueItem(item, title, kind) {
     });
 }
 
-async function startVideoWithYtDlp(tab) {
+async function startVideoWithYtDlp(tab, force) {
   let started = await chrome.runtime.sendMessage({
     action: 'downloadWithYtDlp',
     url: tab.url,
-    playlist: false
+    playlist: false,
+    force: force === true
   });
   const error = (started && started.error) || '';
   if ((!started || !started.success) && /unsupported url/i.test(error)) {
@@ -1233,7 +1294,8 @@ async function startVideoWithYtDlp(tab) {
     started = await chrome.runtime.sendMessage({
       action: 'downloadRelatedWithYtDlp',
       url: tab.url,
-      limit: 1
+      limit: 1,
+      force: force === true
     });
   }
   if (!started || !started.success) {
@@ -1291,6 +1353,10 @@ function createMediaEntry(item) {
     actions.appendChild(queued);
   };
 
+  // A click the index waved off earns exactly one forced re-request; the click after
+  // a real queue must not start a second copy of the same asset.
+  let retryForced = false;
+
   const renderVariantButtons = (variants) => {
     actions.innerHTML = '';
     variants.forEach((variant) => {
@@ -1299,8 +1365,9 @@ function createMediaEntry(item) {
       btn.textContent = variant.label;
       btn.title = `${variant.label}${variant.bandwidth ? ` (${Math.round(variant.bandwidth / 1000)} kbps)` : ''}`;
       btn.addEventListener('click', async () => {
-        await queueMedia(variant.url);
-        markQueued(`Queued ${variant.label}`);
+        const outcome = await queueMedia(variant.url, null, null, retryForced);
+        markQueued(queueOutcomeLabel(outcome, variant.label));
+        retryForced = Boolean(outcome && outcome.deduped);
         await refreshDownloads();
       });
       actions.appendChild(btn);
@@ -1327,8 +1394,9 @@ function createMediaEntry(item) {
           console.warn('Variant lookup failed, downloading source playlist:', error);
         }
       }
-      await queueItem(item);
-      markQueued('Queued');
+      const outcome = await queueItem(item, null, null, retryForced, false);
+      markQueued(queueOutcomeLabel(outcome));
+      retryForced = Boolean(outcome && outcome.deduped);
       await refreshDownloads();
     });
     actions.appendChild(downloadBtn);
@@ -1462,9 +1530,150 @@ function activeStatusText(download, progress, isYtDlp) {
   return bits.join(' · ');
 }
 
+// Ticks arrive far faster than anyone can read them: a 50 MB body streamed in 8 KB
+// reads is thousands of messages per second. They merge per row and paint once per
+// 100 ms, so the bar animates without the popup thrashing the DOM.
+const tickStates = new Map();
+const dirtyTicks = new Set();
+const byteSamples = new Map();
+let tickFrame = 0;
+let tickMaxProgress = 0;
+let lastTickRefresh = 0;
+
+// A tick carries only what changed, so a worker label must not wipe the byte counts
+// an earlier tick reported, or the other way round.
+function mergeTick(prev, msg) {
+  const state = Object.assign({}, prev);
+  const prevPct = Math.max(0, Number(prev && prev.progress) || 0);
+  // A queued batch re-announces its rows at 0% right before the next video starts.
+  // Carrying the previous video's byte counts and speed onto that fresh row would
+  // read as "the new video is already half downloaded", so a reset drops them.
+  const reset = msg && msg.progress !== undefined && msg.progress <= 0 && prevPct > 0;
+  if (reset) {
+    state.bytesDone = undefined;
+    state.totalBytes = undefined;
+    state.speed = undefined;
+    state.eta = undefined;
+  }
+  for (const key of ['progress', 'bytesDone', 'totalBytes', 'speed', 'eta', 'label']) {
+    if (msg[key] !== undefined && msg[key] !== null) {
+      state[key] = msg[key];
+    }
+  }
+  return state;
+}
+
+// yt-dlp hands over its own speed and ETA strings; the built-in engine hands over
+// bytes, and the popup works the rate out of two samples itself.
+function formatTick(state) {
+  const pct = Math.max(0, Math.min(100, Number(state.progress) || 0));
+  const bits = [pct >= 100 ? 'saving' : 'downloading', `${pct.toFixed(1)}%`];
+  const done = formatBytes(state.bytesDone);
+  const total = formatBytes(state.totalBytes);
+  if (done && total) {
+    bits.push(`${done} / ${total}`);
+  } else if (done) {
+    bits.push(done);
+  }
+  const rate = typeof state.speed === 'number' && state.speed > 0
+    ? `${formatBytes(state.speed)}/s`
+    : (typeof state.speed === 'string' && state.speed ? state.speed : '');
+  if (rate) {
+    bits.push(rate);
+  }
+  if (state.eta) {
+    bits.push(`${state.eta} left`);
+  }
+  return bits.join(' · ');
+}
+
+// Two samples are enough for a rate the user can sanity-check, and a download
+// that stalled shows it quickly rather than keeping the last speed on screen.
+function ratePerSecond(prevBytes, prevAt, bytes, at) {
+  const dt = at - prevAt;
+  if (dt < 250) {
+    return 0;
+  }
+  return Math.max(0, (bytes - prevBytes) / (dt / 1000));
+}
+
+function applyTickRow(downloadId, state) {
+  if (!downloadList || !state) {
+    return false;
+  }
+  const item = downloadList.querySelector(`.download-item[data-id="${downloadId}"]`);
+  if (!item) {
+    return false;
+  }
+  const nameEl = item.querySelector('.download-filename');
+  if (nameEl && state.label) {
+    nameEl.textContent = state.label;
+  }
+  const pct = Math.max(0, Math.min(100, Number(state.progress) || 0));
+  const bar = item.querySelector('.download-progress-bar');
+  if (bar) {
+    bar.style.width = `${pct.toFixed(1)}%`;
+  }
+  const statusLabel = item.querySelector('.download-status');
+  if (statusLabel) {
+    statusLabel.textContent = formatTick(state);
+  }
+  if (/\b(downloading|pending)\b/.test(item.className || '')) {
+    tickMaxProgress = Math.max(tickMaxProgress, pct);
+  }
+  return true;
+}
+
+function flushTicks() {
+  tickFrame = 0;
+  if (!downloadList) {
+    dirtyTicks.clear();
+    return;
+  }
+  tickMaxProgress = 0;
+  let missing = false;
+  for (const downloadId of dirtyTicks) {
+    if (!applyTickRow(downloadId, tickStates.get(downloadId))) {
+      missing = true;
+    }
+  }
+  dirtyTicks.clear();
+  if (missing) {
+    // The row is not on screen at all — a queue start whose first paint has not
+    // arrived yet. Refresh, but at most once a second.
+    const now = Date.now();
+    if (now - lastTickRefresh > 1000) {
+      lastTickRefresh = now;
+      refreshDownloads();
+    }
+    return;
+  }
+  const active = lastStatusCounts
+    ? (lastStatusCounts.downloading || 0) + (lastStatusCounts.pending || 0)
+    : 0;
+  if (active > 0) {
+    updateStatusIndicator('running',
+      `Active - ${active} downloading${tickMaxProgress > 0 ? ` · ${tickMaxProgress.toFixed(1)}%` : ''}`);
+  }
+}
+
+function scheduleTicks() {
+  if (tickFrame) {
+    return;
+  }
+  tickFrame = setTimeout(flushTicks, 100);
+}
+
 function renderDownloads(downloads) {
   lastDownloads = downloads || [];
   const list = lastDownloads.filter(DOWNLOAD_FILTERS[downloadFilter] || DOWNLOAD_FILTERS.all);
+
+  // A refresh redraws rows from the worker's copy of the progress, which trails
+  // the byte stream, so the newest ticks are queued to paint over them.
+  for (const downloadId of tickStates.keys()) {
+    dirtyTicks.add(downloadId);
+  }
+  scheduleTicks();
 
   // Take over the existing rows by id so unchanged rows survive a refresh:
   // their hover, focus and scroll position are not reset by progress ticks.
@@ -1511,7 +1720,7 @@ function renderDownloads(downloads) {
   } else {
     // Nothing running and nothing failed used to read as "Active" with 0 active
     // downloads. Say what is actually true and show where the rest went.
-    updateStatusIndicator('completed', `Idle - ${done} finished${dupes > 0 ? `, ${dupes} already in library` : ''}`);
+    updateStatusIndicator('completed', `Idle - ${done} finished${dupes > 0 ? `, ${dupes} already in library` : ''}${libraryTarget ? ` -> ${libraryTarget}` : ''}`);
   }
 
   renderSummary({ active, done, failed, dupes });
@@ -1921,40 +2130,51 @@ chrome.runtime.onMessage.addListener((request) => {
       break;
 
     case 'downloadProgress': {
-      if (downloadList) {
-        const item = downloadList.querySelector(`.download-item[data-id="${request.downloadId}"]`);
-        if (item) {
-          // A batch job reports which video it is on, so the row follows along
-          // instead of showing a stale label until the next full refresh.
-          const nameEl = item.querySelector('.download-filename');
-          if (nameEl && request.label) {
-            nameEl.textContent = request.label;
-          }
-          const progressBar = item.querySelector('.download-progress-bar');
-          if (progressBar && request.progress !== undefined) {
-            progressBar.style.width = `${request.progress}%`;
-          }
-          const statusLabel = item.querySelector('.download-status');
-          if (statusLabel) {
-            statusLabel.textContent = `downloading - ${request.progress || 0}%`;
+      const state = mergeTick(tickStates.get(request.downloadId), request);
+      if (request.bytesDone !== undefined && request.bytesDone !== null) {
+        const now = Date.now();
+        const sample = byteSamples.get(request.downloadId);
+        if (sample) {
+          const rate = ratePerSecond(sample.bytes, sample.at, request.bytesDone, now);
+          if (rate > 0) {
+            state.speed = rate;
           }
         }
+        byteSamples.set(request.downloadId, { bytes: request.bytesDone, at: now });
       }
+      tickStates.set(request.downloadId, state);
+      dirtyTicks.add(request.downloadId);
+      scheduleTicks();
       break;
     }
 
     case 'downloadComplete':
+      // The row is finished, so its live tick state is history. Dropping it keeps
+      // a stale byte count from repainting over the completed row.
+      tickStates.delete(request.downloadId);
+      dirtyTicks.delete(request.downloadId);
+      byteSamples.delete(request.downloadId);
       updateStatusIndicator('completed', 'Completed');
       refreshDownloads();
       break;
 
     case 'downloadFailed':
+      tickStates.delete(request.downloadId);
+      dirtyTicks.delete(request.downloadId);
+      byteSamples.delete(request.downloadId);
       updateStatusIndicator('failed', 'Error');
       refreshDownloads();
       break;
 
     case 'downloadSkipped':
-      updateStatusIndicator('completed', request.reason === 'duplicate-content' ? 'Duplicate skipped' : 'Skipped');
+      tickStates.delete(request.downloadId);
+      dirtyTicks.delete(request.downloadId);
+      byteSamples.delete(request.downloadId);
+      updateStatusIndicator('completed', request.reason === 'duplicate-content'
+        ? 'Duplicate skipped'
+        : request.reason === 'image-under-byte-floor'
+        ? 'Small image skipped'
+        : 'Skipped');
       refreshDownloads();
       break;
   }

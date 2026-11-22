@@ -75,6 +75,7 @@ const EXPORT_NAMES = [
   'redGifsMediaUrl',
   'resolveSiteTitle',
   'isListingPageUrl',
+  'isVideoPageUrl',
   'suppressPageDialogs',
   'rankRenditions',
   'FORBIDDEN_DOWNLOAD_HEADERS',
@@ -92,7 +93,10 @@ const EXPORT_NAMES = [
   'indexEntryIsStale',
   'harvestTabHistory',
   'collectPageMediaHistory',
-  'maybeSelfReload'
+  'maybeSelfReload',
+  'siteArtKeyword',
+  'SITE_ART_PATTERN',
+  'MIN_SCANNED_IMAGE_BYTES'
 ];
 
 function deepStub(name) {
@@ -970,6 +974,66 @@ describe('RedGifs JSON endpoint resolution (v2.2.0 non-media-body fix)', () => {
 
     expect(resolved).toBe('https://media.redgifs.com/EvilSpecificKingsnake.mp4');
     expect(calls.some(u => String(u).endsWith('/v2/gifs/evilspecifickingsnake'))).toBe(true);
+  });
+
+  test('the queue entry stores the CDN file, not the API endpoint', async () => {
+    // 2.2.0 only swapped the endpoint inside case 'download'. A RedGifs task that
+    // reached the queue another way — the yt-dlp row, or its internal-engine fallback
+    // re-queuing the same URL — kept the JSON endpoint as the task URL, so the row
+    // was named "yt-dlp.mp4" and every attempt failed on the non-media body.
+    const gif = (slug) => ({ ok: true, json: async () => ({ gif: { urls: { hd: `https://media.redgifs.com/${slug}.mp4` } } }) });
+    const queueBg = loadBackground({
+      fetch: async (url) => (url.endsWith('/v2/auth/temporary')
+        ? { ok: true, json: async () => ({ token: 'temp-token' }) }
+        : gif(url.split('/').pop()))
+    });
+    const state = {};
+    queueBg.chrome.storage.local.get = async (keys) => {
+      if (typeof keys === 'string') {
+        return { [keys]: state[keys] };
+      }
+      return Object.fromEntries((keys || []).filter(key => key in state).map(key => [key, state[key]]));
+    };
+    queueBg.chrome.storage.local.set = async (values) => { Object.assign(state, values); };
+    queueBg.downloadEngine.storage.useMemoryStorage('test');
+    queueBg.downloadEngine.processQueue = () => {};
+
+    const downloadId = await queueBg.downloadEngine.addToQueue({
+      url: 'https://api.redgifs.com/v2/gifs/evilspecifickingsnake',
+      pageUrl: 'https://www.redgifs.com/watch/evilspecifickingsnake'
+    });
+    const [task] = queueBg.downloadEngine.downloadQueue.items;
+
+    expect(downloadId).toBeTruthy();
+    expect(task.url).toBe('https://media.redgifs.com/evilspecifickingsnake.mp4');
+  });
+
+  test('a multi-clip task unwraps every element of urls', async () => {
+    const gif = (slug) => ({ ok: true, json: async () => ({ gif: { urls: { hd: `https://media.redgifs.com/${slug}.mp4` } } }) });
+    const queueBg = loadBackground({
+      fetch: async (url) => (url.endsWith('/v2/auth/temporary')
+        ? { ok: true, json: async () => ({ token: 'temp-token' }) }
+        : gif(url.split('/').pop()))
+    });
+    const state = {};
+    queueBg.chrome.storage.local.get = async (keys) => {
+      if (typeof keys === 'string') {
+        return { [keys]: state[keys] };
+      }
+      return Object.fromEntries((keys || []).filter(key => key in state).map(key => [key, state[key]]));
+    };
+    queueBg.chrome.storage.local.set = async (values) => { Object.assign(state, values); };
+    queueBg.downloadEngine.storage.useMemoryStorage('test');
+    queueBg.downloadEngine.processQueue = () => {};
+
+    await queueBg.downloadEngine.addToQueue({
+      urls: ['https://api.redgifs.com/v2/gifs/alpha1111', 'https://api.redgifs.com/v2/gifs/beta2222'],
+      pageUrl: 'https://www.redgifs.com/niches/tiktok'
+    });
+    const [task] = queueBg.downloadEngine.downloadQueue.items;
+
+    expect(task.url).toBe('https://media.redgifs.com/alpha1111.mp4');
+    expect(task.urls).toEqual(['https://media.redgifs.com/alpha1111.mp4', 'https://media.redgifs.com/beta2222.mp4']);
   });
 
   test('a repeated lookup is served from cache, and auth is not re-fetched', async () => {
@@ -1958,6 +2022,25 @@ describe('listing page recognition and card crawl', () => {
     expect(bg.isListingPageUrl(url)).toBe(false);
   });
 
+  // RedGIFs card listings link their clips as /gifs/<slug>; until that shape was
+  // accepted, crawlCardsInTabs found zero cards on a RedGIFs listing (live run
+  // 2026-11-21: card-links via "dom" with links:8, total:0).
+  test.each([
+    'https://www.redgifs.com/gifs/animation',
+    'https://www.redgifs.com/gifs/animation/',
+    'https://site.test/gifs/a-real-card'
+  ])('treats a /gifs/<slug> card %s as a video page', (url) => {
+    expect(bg.isVideoPageUrl(new URL(url))).toBe(true);
+  });
+
+  test.each([
+    'https://www.redgifs.com/niches/huge-facials',
+    'https://www.redgifs.com/tag/loop',
+    'https://www.redgifs.com/users/someone'
+  ])('does not treat the category page %s as a video page', (url) => {
+    expect(bg.isVideoPageUrl(new URL(url))).toBe(false);
+  });
+
   test('a service-worker crawl follows at most 20 same-origin card links', async () => {
     const listingUrl = 'https://site.test/videos/vr';
     const cards = Array.from({ length: 22 }, (_, index) =>
@@ -2449,5 +2532,356 @@ describe('the version on disk becomes the version that runs', () => {
     // The marker key is what makes the restart idempotent; a rename would break the loop
     // guard silently, in a path that only fires once per version.
     expect(source).toContain("'selfReloadVersion'");
+  });
+});
+
+
+describe('a queue that queued nothing', () => {
+  test('both silent exits and the forced bypass reach the host log', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+    // The popup now reads "Already in library" on these paths, so the host log needs
+    // the matching line: without it a click that queued nothing still leaves no trace
+    // on a machine nobody is watching the console on.
+    expect(source.match(/logNativeEvent\('queue-dedup'/g)).toHaveLength(2);
+    expect(source).toContain("logNativeEvent('queue-force'");
+    // A storage index hint and a live record are different claims about the asset, so
+    // each line names which one fired rather than leaving the reader to guess.
+    expect(source).toMatch(/reason: 'index'/);
+    expect(source).toMatch(/reason: 'record'/);
+    // The yt-dlp path takes the same force flag down to its own recent-index gate,
+    // otherwise a second click on a page URL never reaches the local tools at all.
+    expect(source).toMatch(/const recent = force \? \{\} : await getRecentDownloadKeys\(\)/);
+  });
+});
+
+describe('the status probe names the library folder', () => {
+  test('the tools probe carries the host library target', async () => {
+    const statusBg = loadBackground();
+    const posted = [];
+    // The host answers libraryTarget with {success, path, writable}; the popup needs
+    // that path beside its counts, because a file relocated off the browser folder
+    // otherwise looks like a download that never ran.
+    statusBg.chrome.runtime.connectNative = () => hostPort(posted, {
+      success: true, ytdlp: '2026.01.01', ffmpeg: true, path: 'L:\\Downloads', writable: true
+    });
+
+    const response = await new Promise((resolve) => {
+      statusBg.handleMessage({ action: 'nativeStatus' }, null, resolve);
+    });
+
+    expect(response.success).toBe(true);
+    expect(response.library).toBe('L:\\Downloads');
+    expect(posted.slice(-2).map((message) => message.action)).toEqual(['ping', 'libraryTarget']);
+  });
+
+  test('a host that cannot answer leaves the destination unstated', async () => {
+    const deadBg = loadBackground();
+    deadBg.chrome.runtime.connectNative = () => {
+      throw new Error('Native host disconnected');
+    };
+
+    const response = await new Promise((resolve) => {
+      deadBg.handleMessage({ action: 'nativeStatus' }, null, resolve);
+    });
+
+    expect(response.success).toBe(false);
+    // No folder claim at all: the popup must not guess where the file went.
+    expect(response.library).toBeFalsy();
+  });
+});
+
+describe('a streaming body reports where it is while it arrives', () => {
+  test('chunk ticks carry bytes mid-read, not one message when the chunk lands', async () => {
+    const streamBg = loadBackground({
+      fetch: () => {
+        // A PNG signature is what the chunkIndex 0 magic-byte gate accepts, so the
+        // stream below is judged real media and the test measures progress only.
+        const piece = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, ...new Array(508).fill(0x20)]);
+        let reads = 0;
+        return Promise.resolve({
+          ok: true,
+          status: 206,
+          headers: {
+            get: (name) => {
+              const key = String(name).toLowerCase();
+              if (key === 'content-length') {
+                return '1024';
+              }
+              if (key === 'content-type') {
+                return 'video/mp4';
+              }
+              return null;
+            }
+          },
+          body: {
+            getReader: () => ({
+              read: async () => {
+                reads += 1;
+                if (reads <= 2) {
+                  // Wall-clock gap between reads is the whole point: the tick window
+                  // is 250ms, so a body that lands in one instant earns one tick.
+                  await new Promise(resolve => setTimeout(resolve, 300));
+                  return { value: piece, done: false };
+                }
+                return { done: true };
+              }
+            })
+          }
+        });
+      }
+    });
+
+    const posted = [];
+    streamBg.chrome.runtime.sendMessage = (message) => {
+      posted.push(message);
+      return Promise.resolve();
+    };
+    streamBg.downloadEngine.storage.saveChunk = async () => {};
+
+    const task = {
+      id: 'dl-1',
+      url: 'https://site.test/v.mp4',
+      pageUrl: 'https://site.test/v',
+      filename: 'v.mp4',
+      totalChunks: 4,
+      totalSize: 4096,
+      downloadedChunks: 0
+    };
+    await streamBg.downloadEngine.downloadChunk(task, 0);
+
+    const ticks = posted.filter((message) => message.action === 'downloadProgress');
+    // Two 300ms reads straddling the 250ms window is two ticks; the old code
+    // sent exactly one, after the whole chunk had already landed.
+    expect(ticks).toHaveLength(3);
+    expect(ticks.slice(0, 2).map((tick) => tick.bytesDone)).toEqual([512, 1024]);
+    expect(ticks.slice(0, 2).map((tick) => tick.totalBytes)).toEqual([4096, 4096]);
+    expect(ticks.slice(0, 2).map((tick) => Number(tick.progress.toFixed(1)))).toEqual([12.5, 25]);
+    // A mid-flight tick may never claim completion, however close the bytes get.
+    expect(Math.max(...ticks.map((tick) => tick.progress))).toBeLessThanOrEqual(99.9);
+    expect(task.downloadedChunks).toBe(1);
+  });
+
+  test('a body with no stream to observe still downloads', async () => {
+    const frozenBg = loadBackground({
+      fetch: () => Promise.resolve({
+        ok: true,
+        status: 206,
+        headers: {
+          get: (name) => {
+            const key = String(name).toLowerCase();
+            if (key === 'content-type') {
+              return 'video/mp4';
+            }
+            return null;
+          }
+        },
+        // Chrome hands a cached response without a readable body; the progress
+        // wrapper has to fall back to arrayBuffer() rather than crash on getReader.
+        arrayBuffer: () => Promise.resolve(
+          Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]).buffer
+        )
+      })
+    });
+
+    const posted = [];
+    frozenBg.chrome.runtime.sendMessage = (message) => {
+      posted.push(message);
+      return Promise.resolve();
+    };
+    frozenBg.downloadEngine.storage.saveChunk = async () => {};
+
+    const task = {
+      id: 'dl-2',
+      url: 'https://site.test/v.mp4',
+      pageUrl: 'https://site.test/v',
+      filename: 'v.mp4',
+      totalChunks: 1,
+      totalSize: 7,
+      downloadedChunks: 0
+    };
+    await frozenBg.downloadEngine.downloadChunk(task, 0);
+
+    expect(posted.filter((message) => message.action === 'downloadProgress')).toHaveLength(1);
+    expect(task.downloadedChunks).toBe(1);
+  });
+
+  test('the progress plumbing lives in the body reader, not in the callers', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+    // One reader loop covers every fetch path (chunk, HLS segment, DASH segment),
+    // which is why the bar now creeps on streaming sites rather than only on chunks.
+    expect(source).toContain('async function readBodyWithProgress(response, onBytes)');
+    expect(source.match(/await readBodyWithProgress\(response, /g)).toHaveLength(2);
+    // Streaming readers get a fresh timeout window before each read, or a slow
+    // 60 MB body dies on the window armed when its headers arrived.
+    expect(source).toContain('response.keepAlive = arm');
+    expect(source).toContain("typeof response.keepAlive === 'function'");
+    // A tick is throttled by wall clock, so thousands of reads cannot each post.
+    expect(source).toContain('const PROGRESS_TICK_MS = 250');
+  });
+});
+
+describe('scanned page art is waved off instead of saved', () => {
+  // A gallery crawl queues every image the sniffer saw, and a busy gallery is paved
+  // with the site's own chrome: logos, badges, icon sheets, avatars. The container
+  // cannot tell those from album photos, so the name and the weight do the separating
+  // — and only for work that arrived from a scan.
+  function queueSetup() {
+    const queueBg = loadBackground();
+    const state = {};
+    queueBg.chrome.storage.local.get = async (keys) => {
+      if (typeof keys === 'string') {
+        return { [keys]: state[keys] };
+      }
+      return Object.fromEntries((keys || []).filter(key => key in state).map(key => [key, state[key]]));
+    };
+    queueBg.chrome.storage.local.set = async (values) => { Object.assign(state, values); };
+    queueBg.downloadEngine.storage.useMemoryStorage('test');
+    queueBg.downloadEngine.processQueue = () => {};
+    return queueBg;
+  }
+
+  test('the keyword list names whole path segments, not substrings', () => {
+    expect(bg.siteArtKeyword('https://cdn.test/gallery/of-logo-b.jpg')).toBe('logo');
+    expect(bg.siteArtKeyword('https://cdn.test/icons/close.svg')).toBe('icons');
+    expect(bg.siteArtKeyword('https://cdn.test/skin/cky-placeholder.svg')).toBe('placeholder');
+    expect(bg.siteArtKeyword('https://cdn.test/user/profiles/123/profile.jpg?v=4')).toBe('profiles');
+    // Brand words filed around a real photo must not wave it off: the album happens
+    // to live under /photos/logo2/, and a dog called small is not brand chrome.
+    expect(bg.siteArtKeyword('https://cdn.test/photos/logo2/sunset.jpg')).toBeNull();
+    expect(bg.siteArtKeyword('https://cdn.test/images/small-dog.jpg')).toBeNull();
+    expect(bg.siteArtKeyword('https://cdn.test/ShockingTrustingSpringbok.jpg')).toBeNull();
+    // A GUID thumbnail has no word to trip on; that is the byte floor's job, which is
+    // why the two gates are separate and the floor is a constant, not a guess.
+    expect(bg.siteArtKeyword('https://cdn.test/gallery/90D8C4D7-1F2B-4C3D.jpg')).toBeNull();
+    expect(bg.MIN_SCANNED_IMAGE_BYTES).toBe(100 * 1024);
+  });
+
+  test('a scan-derived logo never reaches the queue and names the word it tripped', async () => {
+    const queueBg = queueSetup();
+    const report = {};
+    const dropped = await queueBg.downloadEngine.addToQueue({
+      url: 'https://cdn.gallery.test/gallery/of-logo-b.jpg',
+      pageUrl: 'https://gallery.test/album/12',
+      scan: true
+    }, report);
+
+    expect(dropped).toBeNull();
+    expect(report.junk).toBe('logo');
+    expect(queueBg.downloadEngine.downloadQueue.items).toHaveLength(0);
+  });
+
+  test('the same image queued by hand is the download a person asked for', async () => {
+    const queueBg = queueSetup();
+    const report = {};
+    const kept = await queueBg.downloadEngine.addToQueue({
+      url: 'https://cdn.gallery.test/gallery/of-logo-b.jpg',
+      pageUrl: 'https://gallery.test/album/12',
+      scan: false
+    }, report);
+
+    expect(kept).toBeTruthy();
+    expect(report.junk).toBeUndefined();
+    expect(queueBg.downloadEngine.downloadQueue.items.map((task) => task.scan)).toEqual([false]);
+  });
+
+  test('force outranks both gates', async () => {
+    const queueBg = queueSetup();
+    const forced = await queueBg.downloadEngine.addToQueue({
+      url: 'https://cdn.gallery.test/icons/close.svg',
+      pageUrl: 'https://gallery.test/album/12',
+      scan: true,
+      force: true
+    });
+
+    expect(forced).toBeTruthy();
+    expect(queueBg.downloadEngine.downloadQueue.items).toHaveLength(1);
+  });
+
+  // The byte floor has to answer where the size probe already knows the weight:
+  // a scraped DOM image carries no size at queue time, so the floor runs inside
+  // runHttpDownload once the header has arrived and before any byte is written.
+  function floorSetup(sizeBytes) {
+    const floorBg = loadBackground();
+    const engine = floorBg.downloadEngine;
+    engine.getFileMetadata = async () => ({
+      status: 200,
+      contentType: 'image/jpeg',
+      size: sizeBytes,
+      supportsRange: true
+    });
+    let bytesFetched = 0;
+    engine.downloadChunkWithRetry = async () => {
+      bytesFetched += 1;
+      throw new Error('stop the test at the first byte');
+    };
+    const skipped = [];
+    floorBg.chrome.runtime.sendMessage = (message) => {
+      if (message && message.action === 'downloadSkipped') {
+        skipped.push(message.reason);
+      }
+      return Promise.resolve();
+    };
+    engine.storage.useMemoryStorage('test');
+    engine.updateDownloadIgnoreMissing = async () => {};
+    return { engine, bytesFetched: () => bytesFetched, skipped: () => skipped };
+  }
+
+  test('a scan-derived image under the floor is waved off before the first byte', async () => {
+    const { engine, bytesFetched, skipped } = floorSetup(42 * 1024);
+    const task = {
+      id: 'dl-floor',
+      url: 'https://cdn.gallery.test/gallery/thumb-x.jpg',
+      pageUrl: 'https://gallery.test/album/12',
+      filename: 'thumb-x.jpg',
+      scan: true,
+      canonicalKey: 'https://cdn.gallery.test/gallery/thumb-x.jpg',
+      status: 'downloading'
+    };
+
+    expect(await engine.runHttpDownload(task).catch(() => 'thrown')).toBe(false);
+    expect(bytesFetched()).toBe(0);
+    expect(skipped()).toEqual(['image-under-byte-floor']);
+  });
+
+  test('the floor holds only scans, and a zero size does not wave anything off', async () => {
+    const targeted = {
+      id: 'dl-pick',
+      url: 'https://cdn.gallery.test/gallery/of-logo-b.jpg',
+      pageUrl: 'https://gallery.test/album/12',
+      filename: 'of-logo-b.jpg',
+      canonicalKey: 'https://cdn.gallery.test/gallery/of-logo-b.jpg',
+      // The engine flips the record to downloading before it opens the connection;
+      // any other status makes the chunk loop bail without fetching, which would
+      // make this test pass for the wrong reason.
+      status: 'downloading'
+    };
+
+    // No scan flag: a person targeted this image, so its weight is none of the engine's business.
+    const light = floorSetup(42 * 1024);
+    await light.engine.runHttpDownload(targeted).catch(() => null);
+    expect(light.bytesFetched()).toBe(1);
+    expect(light.skipped()).toEqual([]);
+
+    // A server hiding Content-Length answers size 0: save rather than guess.
+    const unknown = floorSetup(0);
+    await unknown.engine.runHttpDownload({ ...targeted, scan: true, id: 'dl-unknown' }).catch(() => null);
+    expect(unknown.bytesFetched()).toBe(1);
+    expect(unknown.skipped()).toEqual([]);
+
+    // The 570 KB and 866 KB GUID jpgs already on the share sit above the floor.
+    const heavy = floorSetup(570 * 1024);
+    await heavy.engine.runHttpDownload({ ...targeted, scan: true, id: 'dl-heavy' }).catch(() => null);
+    expect(heavy.bytesFetched()).toBe(1);
+    expect(heavy.skipped()).toEqual([]);
+  });
+
+  test('a card crawl drops site art from the merge even when the tab had media', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+    // The old drop only ran when a tab produced no media at all, so a logo sitting
+    // beside a real clip still reached the queue. This drop is unconditional.
+    expect(source).toContain('if (isImageMedia({ url: item.url }) && siteArtKeyword(item.url)) {');
+    expect(source).toContain('junkDropped,');
+    // Every scan-derived queue site has to opt in, or the gate silently protects nothing.
+    expect(source.match(/scan: true/g)).toHaveLength(5);
   });
 });

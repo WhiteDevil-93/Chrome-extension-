@@ -121,6 +121,74 @@ const FETCH_PAGE_TIMEOUT_MS = 60000; // full HTML pages and listings
 const FETCH_CHUNK_TIMEOUT_MS = 120000; // ranged media chunks and cloud blobs
 const FETCH_UPLOAD_TIMEOUT_MS = 300000; // whole-file uploads to OneDrive/Drive
 
+// A file with a single chunk used to have exactly one progress tick: the bar sat
+// at zero for the whole body, then jumped to 100. Chrome hands the body back as a
+// live stream, so reading it piecewise reports where the download actually is.
+// Ticks are wall-clock throttled because a 4 KB read loop over 60 MB is thousands
+// of reads, and every read would otherwise post its own message.
+const PROGRESS_TICK_MS = 250;
+
+async function readBodyWithProgress(response, onBytes) {
+  const reader = onBytes && response.body && typeof response.body.getReader === 'function'
+    ? response.body.getReader()
+    : null;
+  if (!reader) {
+    // No stream to observe (cached body, non-observable body): the old path,
+    // which still returns the same ArrayBuffer.
+    return response.arrayBuffer();
+  }
+  const total = Number(response.headers.get('Content-Length')) || 0;
+  const pieces = [];
+  let bytes = 0;
+  let lastAt = Date.now();
+  for (;;) {
+    if (typeof response.keepAlive === 'function') {
+      response.keepAlive();
+    }
+    const part = await reader.read();
+    if (part.done) {
+      break;
+    }
+    pieces.push(part.value);
+    bytes += part.value.byteLength;
+    const now = Date.now();
+    if (now - lastAt >= PROGRESS_TICK_MS) {
+      lastAt = now;
+      onBytes(bytes, total);
+    }
+  }
+  if (pieces.length === 0) {
+    return new ArrayBuffer(0);
+  }
+  if (pieces.length === 1) {
+    const only = pieces[0];
+    return only.byteOffset === 0 && only.byteLength === only.buffer.byteLength
+      ? only.buffer
+      : only.slice().buffer;
+  }
+  const merged = new Uint8Array(bytes);
+  let offset = 0;
+  for (const piece of pieces) {
+    merged.set(piece, offset);
+    offset += piece.byteLength;
+  }
+  return merged.buffer;
+}
+
+// A mid-download tick never claims completion: 99.9 caps at the byte count the
+// stream reported, and the byte counts ride along so the popup can draw "12.3 MB
+// of 23.2 MB" rather than a bare percentage.
+function tickProgress(downloadTask, progress, bytesDone, totalBytes) {
+  safeSendMessage({
+    action: 'downloadProgress',
+    downloadId: downloadTask.id,
+    progress: Math.max(0, Math.min(99.9, progress)),
+    bytesDone,
+    totalBytes
+  });
+}
+
+
 function fetchWindowScale() {
   // Tor Browser routes every request over a deliberately slow circuit, so the
   // 30s window that clears in Chrome kills a probe that Tor needs 45s for.
@@ -158,6 +226,14 @@ function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
     // armed after the read completes on purpose; aborting a finished response
     // is a no-op and the catch above swallows it.
     arm();
+    // Streaming readers call this before each read, so a slow-but-progressing
+    // body keeps getting fresh windows instead of being killed by the one armed
+    // when its headers arrived. Frozen responses just keep the single window.
+    try {
+      response.keepAlive = arm;
+    } catch (error) {
+      // Nothing left to do: the response cannot take the hook.
+    }
     return response;
   });
 }
@@ -293,6 +369,18 @@ async function hostLibraryTarget() {
 // this one after the fact, which no amount of console.warn in a service worker does.
 function logNativeEvent(event, detail) {
   nativeRequest({ action: 'logEvent', event, detail }, 5000).catch(() => null);
+}
+
+// A card page lists hundreds of links, and one inline data: URL once turned a single
+// diagnostic line into a 6.6 MB file. The host clips the line after the fact; this
+// keeps the part worth reading in front of the cut, so a crawl stage still names the
+// page and the URLs it chose rather than a count nobody can check.
+function boundedSample(values, max = 12, clip = 200) {
+  const list = Array.from(values || []).filter((value) => typeof value === 'string' && value);
+  const sample = list.slice(0, max).map((value) => value.length > clip
+    ? `${value.slice(0, clip)}...`
+    : value);
+  return { sample, total: list.length, omitted: Math.max(0, list.length - sample.length) };
 }
 
 // Resolves where downloads should be written. A browser download destination cannot be an
@@ -1165,6 +1253,11 @@ function isVideoPageUrl(url) {
     return true;
   }
   if (/^\/watch\b/i.test(path)) {
+    return true;
+  }
+  // RedGIFs gif pages are /gifs/<slug> (its categories live under /niches/ and
+  // /users/), so a card listing's anchors only crawl if this shape is a page.
+  if (/^\/gifs\/[^/]+\/?$/i.test(path)) {
     return true;
   }
   if (url.searchParams.has('v') || url.searchParams.has('viewkey')) {
@@ -2772,6 +2865,20 @@ class DownloadEngine {
   // both "already in the library" and a genuine failure, which is how the popup
   // ended up claiming "already have them" for a request that never reached Chrome.
   async addToQueue(downloadOptions, report) {
+    // Every path that reaches the queue funnels through here, so unwrapping the
+    // RedGifs JSON endpoint at this single entry point is what covers the yt-dlp
+    // row, the internal-engine fallback and cards the crawl queued. Resolving it
+    // here also means the filename, title and extension are derived from the real
+    // CDN file rather than from an API path that has no extension at all.
+    if (REDGIFS_JSON_URL.test(downloadOptions.url || '') ||
+        (Array.isArray(downloadOptions.urls) && downloadOptions.urls.some(link => REDGIFS_JSON_URL.test(link)))) {
+      const unwrapped = { ...downloadOptions };
+      unwrapped.url = await redGifsFileFor(downloadOptions.url || '');
+      if (Array.isArray(downloadOptions.urls)) {
+        unwrapped.urls = await Promise.all(downloadOptions.urls.map(link => redGifsFileFor(link)));
+      }
+      downloadOptions = unwrapped;
+    }
     const primaryUrl = downloadOptions.url ||
       (downloadOptions.urls && downloadOptions.urls.length > 0 ? downloadOptions.urls[0] : '');
 
@@ -2789,6 +2896,26 @@ class DownloadEngine {
       : videoId;
     const assetKey = assetRegistryKey(deriveSiteName(downloadOptions.pageUrl || primaryUrl), assetIdentity);
 
+    // A page scan drags a site's logos, badges and icons into the queue beside the
+    // real media, and the sniffer cannot tell those from album art by container.
+    // Only scan-derived callers set `scan`; a row a person clicked, a retry, and
+    // anything `force`d stay intact, and the byte floor below catches the rest.
+    if (downloadOptions.scan === true && !downloadOptions.force &&
+        isImageMedia({ url: primaryUrl })) {
+      const keyword = siteArtKeyword(primaryUrl);
+      if (keyword) {
+        console.log('Queue junk: scanned page art skipped:', keyword, primaryUrl.slice(0, 80));
+        logNativeEvent('queue-junk', {
+          reason: keyword,
+          key: canonicalKey.slice(0, 80)
+        });
+        if (report) {
+          report.junk = keyword;
+        }
+        return null;
+      }
+    }
+
     // The persistent index is authoritative: it outlives both the download records (which
     // are deleted on success) and in-memory storage (which dies with the event page).
     // v2: identity is checked per URL *and* per site+asset-id, so tokenised
@@ -2798,6 +2925,14 @@ class DownloadEngine {
     // `force` is for a caller that holds a genuinely different URL for an asset
     // that is already known — resolving a page to its stream, where both share
     // the page's video id and would otherwise dedupe into nothing.
+    if (downloadOptions.force && indexHit) {
+      // The caller holds a fresh intent for an asset the index already claims. The bypass
+      // is logged because it re-queues work the path below would have waved off silently.
+      logNativeEvent('queue-force', {
+        key: canonicalKey.slice(0, 80),
+        status: indexHit.status || null
+      });
+    }
     if (!downloadOptions.force && indexHit) {
       if (await indexEntryIsStale(indexHit)) {
         // The index claimed the asset; the file or the work disagreed. Drop the
@@ -2812,6 +2947,14 @@ class DownloadEngine {
         }
       } else {
         console.log('Queue dedup: already downloaded', canonicalKey.slice(0, 80));
+        // The popup now says "already in library" on this path, so the host log needs the
+        // matching line: without it a click that queued nothing leaves no trace at all.
+        logNativeEvent('queue-dedup', {
+          reason: 'index',
+          key: canonicalKey.slice(0, 80),
+          status: indexHit.status || null,
+          path: indexHit.path || null
+        });
         if (report) {
           report.deduped = 'index';
         }
@@ -2826,6 +2969,12 @@ class DownloadEngine {
         ['pending', 'downloading', 'complete'].includes(record.status));
       if (duplicate) {
         console.log('Queue dedup: already have', canonicalKey.slice(0, 80), '(', duplicate.status, ')');
+        logNativeEvent('queue-dedup', {
+          reason: 'record',
+          key: canonicalKey.slice(0, 80),
+          status: duplicate.status,
+          id: duplicate.id
+        });
         // The id is returned so callers can point at the live record, but it is not
         // new work: the popup must not count it as queued.
         if (report) { report.deduped = 'record'; }
@@ -2876,6 +3025,7 @@ class DownloadEngine {
       pageUrl: downloadOptions.pageUrl || null,
       thumbnail: downloadOptions.thumbnail || null,
       priority: downloadOptions.priority || 0,
+      scan: downloadOptions.scan === true,
       status: 'pending',
       startTime: Date.now(),
       retryCount: 0
@@ -3225,7 +3375,7 @@ class DownloadEngine {
     return /\.mpd([?#]|$)/i.test(url);
   }
 
-  async fetchArrayBufferWithRetry(url, attempts, range, pageUrl) {
+  async fetchArrayBufferWithRetry(url, attempts, range, pageUrl, onBytes) {
     let lastError = null;
     const headers = await mediaHeadersFor(
       url, pageUrl, range ? { Range: `bytes=${range.start}-${range.end}` } : null);
@@ -3246,7 +3396,7 @@ class DownloadEngine {
             '(the site blocked the request, so nothing was saved)'
           );
         }
-        return await response.arrayBuffer();
+        return await readBodyWithProgress(response, onBytes || null);
       } catch (error) {
         lastError = error;
         if (attempt < attempts) {
@@ -3360,6 +3510,26 @@ class DownloadEngine {
       }
       safeSendMessage({ action: 'downloadSkipped', downloadId: downloadTask.id, reason: 'image-under-video-name' });
       console.log('Preview sniff: image bytes under a video name, skipped:', downloadTask.url.slice(0, 80));
+      return false;
+    }
+
+    // Mirror case of the block above: the name says image, and the probe says light.
+    // Only the scan-derived queue is held to this floor, and a server that hides
+    // Content-Length answers size 0, which saves rather than guesses.
+    if (downloadTask.scan === true && IMAGE_MEDIA_EXTENSIONS.test(finalName) &&
+        fileInfo.size > 0 && fileInfo.size < MIN_SCANNED_IMAGE_BYTES) {
+      await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'skipped' });
+      await rememberDownloadKey(downloadTask.canonicalKey, 'skipped');
+      if (downloadTask.assetKey) {
+        await rememberDownloadKey(downloadTask.assetKey, 'skipped');
+      }
+      logNativeEvent('image-junk', {
+        reason: 'byte-floor',
+        sizeBytes: fileInfo.size,
+        key: downloadTask.canonicalKey.slice(0, 80)
+      });
+      safeSendMessage({ action: 'downloadSkipped', downloadId: downloadTask.id, reason: 'image-under-byte-floor' });
+      console.log('Byte floor: scanned image of', fileInfo.size, 'bytes skipped:', downloadTask.url.slice(0, 80));
       return false;
     }
 
@@ -3695,12 +3865,17 @@ class DownloadEngine {
       [...savedChunks].filter(i => i >= lo && i < hi).length;
     let completedWork = countSaved(0, segments.length) +
       countSaved(AUDIO_SEGMENT_BASE, AUDIO_SEGMENT_BASE + audioSegments.length);
-    const sendProgress = () => {
+    // `partial` is how far into the current segment body the stream has read, so
+    // a long segment moves the bar inside itself instead of leaving it frozen until
+    // the segment lands.
+    const sendProgress = (partial = 0) => {
       downloadTask.downloadedChunks = completedWork;
+      const worked = completedWork + (partial > 0 ? Math.min(0.999, partial) : 0);
+      const pct = totalWork > 0 ? Math.min(100, (worked / totalWork) * 100) : 0;
       safeSendMessage({
         action: 'downloadProgress',
         downloadId: downloadTask.id,
-        progress: totalWork > 0 ? Math.min(100, Math.round((completedWork / totalWork) * 100)) : 0,
+        progress: partial > 0 ? pct : Math.round(pct),
         downloadedChunks: completedWork,
         totalChunks: totalWork
       });
@@ -3714,7 +3889,9 @@ class DownloadEngine {
         return true;
       }
 
-      let data = await this.fetchArrayBufferWithRetry(spec.url, this.maxRetryAttempts, spec.range, downloadTask.pageUrl);
+      let data = await this.fetchArrayBufferWithRetry(spec.url, this.maxRetryAttempts, spec.range,
+        downloadTask.pageUrl, (bytes, streamTotal) => sendProgress(
+          streamTotal > 0 ? bytes / streamTotal : 0));
       if (spec.key) {
         data = await decryptSegment(data, spec.key, spec.sequence);
       }
@@ -3978,7 +4155,18 @@ class DownloadEngine {
         continue;
       }
 
-      let data = await this.fetchArrayBufferWithRetry(segmentUrls[i], this.maxRetryAttempts, null, downloadTask.pageUrl);
+      // Segment sizes are declared nowhere in a DASH playlist, so the byte totals
+      // here are running estimates: bytes staged so far plus what this segment
+      // says it weighs. The percentage uses the segment count, which is exact.
+      const dashTick = (bytes, streamTotal) => {
+        const whole = downloadTask.totalChunks > 0 ? downloadTask.totalChunks : 1;
+        const partial = streamTotal > 0 ? Math.min(0.999, bytes / streamTotal) : 0;
+        tickProgress(downloadTask,
+          ((downloadTask.downloadedChunks + partial) / whole) * 100,
+          downloadTask.totalSize + bytes, downloadTask.totalSize + streamTotal);
+      };
+      let data = await this.fetchArrayBufferWithRetry(segmentUrls[i], this.maxRetryAttempts, null,
+        downloadTask.pageUrl, dashTick);
 
       // The init segment (index 0) declares each track's KID; decrypt every
       // following segment with the matching content key.
@@ -4048,7 +4236,17 @@ class DownloadEngine {
         continue;
       }
 
-      const data = await this.fetchArrayBufferWithRetry(urls[i], this.maxRetryAttempts, null, downloadTask.pageUrl);
+      // Same reasoning as the DASH pass: the count is exact, the byte totals
+      // are what the arriving segment declares.
+      const segmentTick = (bytes, streamTotal) => {
+        const whole = downloadTask.totalChunks > 0 ? downloadTask.totalChunks : 1;
+        const partial = streamTotal > 0 ? Math.min(0.999, bytes / streamTotal) : 0;
+        tickProgress(downloadTask,
+          ((downloadTask.downloadedChunks + partial) / whole) * 100,
+          downloadTask.totalSize + bytes, downloadTask.totalSize + streamTotal);
+      };
+      const data = await this.fetchArrayBufferWithRetry(urls[i], this.maxRetryAttempts, null,
+        downloadTask.pageUrl, segmentTick);
       downloadTask.totalSize += data.byteLength;
       await this.storage.saveChunk(downloadTask.id, i, data);
 
@@ -4147,7 +4345,23 @@ class DownloadEngine {
       );
     }
 
-    const chunkData = await response.arrayBuffer();
+    // Byte-accurate for a ranged request, which already knows its own file offset:
+    // finished chunks plus the bytes of this one give the popup a bar that creeps
+    // while the body arrives, not only when a whole chunk lands.
+    const onBytes = (bytes, streamTotal) => {
+      const overall = downloadTask.totalSize > 0 ? downloadTask.totalSize : streamTotal;
+      if (overall > 0) {
+        const done = Math.min(startByte + bytes, overall);
+        tickProgress(downloadTask, (done / overall) * 100, done, overall);
+      } else {
+        // Nothing declares a total length, so bytes are all that can honestly be
+        // shown; the percentage stays at its floor instead of inventing progress.
+        tickProgress(downloadTask,
+          (chunkIndex / Math.max(1, downloadTask.totalChunks)) * 100, startByte + bytes, 0);
+      }
+    };
+
+    const chunkData = await readBodyWithProgress(response, onBytes);
 
     // A 200 with no body passes every header check and then merges into a
     // 0-byte file the reader only discovers in their downloads folder. Segments
@@ -4430,6 +4644,7 @@ class VideoScraper {
         videos.push({
           url: src,
           kind: 'media',
+          scan: true,
           // On a listing page the page title describes the list, so stamp it
           // only when this page holds exactly one media element.
           title: videoElements.size === 1 ? this.extractTitle(doc, src) : null,
@@ -4498,6 +4713,7 @@ class VideoScraper {
           videos.push({
             url: normalized,
             kind: 'media',
+            scan: true,
             title: null,
             pageTitle,
             thumbnail: null,
@@ -5327,6 +5543,28 @@ const IMAGE_ENDPOINT_PATTERN = /\.(gif|jpe?g|png|webp|avif)(\.[a-z0-9]{2,5})?$/i
 // content), but a GIF endpoint on a busy page is an inline animation preview.
 const GIF_ENDPOINT_PATTERN = /\.(gif(\.[a-z0-9]{2,5})?)$/i;
 
+// Site art reaches the queue from page scans because the sniffer cannot tell a
+// logo from an album photo by container alone. The name is the only tell, so it is
+// matched as a whole path segment: `/gallery/logo-b.jpg` and `/icons/x.png` are
+// brand chrome, while an album photo merely filed under `/photos/logo2/` is not.
+// `gallery` and `media` stay out of the list — on a photo-first site those
+// directories *are* the content.
+const SITE_ART_PATTERN = /(^|[/._-])(logos?|icons?|favicon|badges?|avatars?|banners?|placeholders?|sprites?|thumbs?|posters?|widgets?|emotes?|emojis?|stickers?|profilepics?|profiles?)([/_?.-]|$)/i;
+
+// A size-variant name (`_small.jpg`) is deliberately absent above: `small-dog.jpg`
+// is a real photo. Weight catches those instead, and also the GUID-named
+// thumbnails that carry no name tell at all (`90D8C4D7-...jpg`). The gate runs where
+// the existing size probe has already answered, so a light image is waved off
+// before a single byte is written. Scans only: an image a person targeted keeps its
+// bytes whatever they weigh.
+const MIN_SCANNED_IMAGE_BYTES = 100 * 1024;
+
+// Returns the offending word so the host log and the row label can name it, or null.
+function siteArtKeyword(url) {
+  const match = SITE_ART_PATTERN.exec(String(url || ''));
+  return match ? match[2] : null;
+}
+
 // Chooses the most complete stream captured for a tab. A sniffed manifest always
 // wins, because it reconstructs the whole video; otherwise a captured file that
 // is decisively larger than the DOM source wins, since a DOM <video src> is
@@ -5540,7 +5778,7 @@ async function mediaHeadersFor(url, pageUrl, extra) {
   };
 }
 
-async function startYtDlpDownload(urlOrUrls, playlist) {
+async function startYtDlpDownload(urlOrUrls, playlist, force) {
   const requested = (Array.isArray(urlOrUrls) ? urlOrUrls : [urlOrUrls]).filter(Boolean);
   if (requested.length === 0) {
     throw new Error('no URL to download');
@@ -5548,11 +5786,16 @@ async function startYtDlpDownload(urlOrUrls, playlist) {
 
   // Same index the chunked engine consults: a page scraped yesterday must not
   // be fetched again today just because the request went through yt-dlp.
-  const recent = await getRecentDownloadKeys();
+  // A forced request is the Single button saying "this exact page, whatever the index
+  // claims": without the bypass, a page whose first attempt deduped could never reach
+  // yt-dlp again for the life of the index, because every click was waved off upstream.
+  const recent = force ? {} : await getRecentDownloadKeys();
   const urls = [];
   let skipped = 0;
   for (const raw of requested) {
-    const url = epornerDirectUrl(raw) || raw;
+    // A RedGifs JSON endpoint would otherwise be handed to yt-dlp as the page URL,
+    // and its fallback would re-queue that same endpoint for the chunk engine.
+    const url = epornerDirectUrl(raw) || (await redGifsFileFor(raw));
     const key = normalizeMediaUrl(url);
     if (key && recent[key]) {
       skipped++;
@@ -6209,6 +6452,24 @@ async function redGifsMediaUrl(url) {
   return resolved;
 }
 
+// Only the JSON metadata endpoint is unwrapped: a /watch/ page URL is left alone
+// so yt-dlp keeps its own RedGifs extractor, which also carries the title.
+// 2.2.0 swapped this endpoint inside case 'download' only, which is why a RedGifs
+// row still labelled "yt-dlp" kept failing: the yt-dlp row and the internal-engine
+// fallback both reach the queue without passing that swap. Unwrapping in the queue
+// entry point covers both, and the queue is where the extension name, the title
+// and the extension are derived, so the row stops being called yt-dlp.mp4 too.
+const REDGIFS_JSON_URL = /api\.redgifs\.com\/v2\/gifs\//i;
+
+async function redGifsFileFor(url) {
+  if (!url || !REDGIFS_JSON_URL.test(url)) {
+    return url;
+  }
+  const direct = await redGifsMediaUrl(url).catch(() => null);
+  logNativeEvent('redgifs-resolve', direct ? { from: url, to: direct } : { from: url, error: 'resolve failed' });
+  return direct || url;
+}
+
 async function activeTabUrl() {
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -6311,7 +6572,8 @@ async function queueBestForTab(tabId, mediaInfo) {
     uniqueSuffix,
     site: mediaInfo && mediaInfo.site,
     tags: mediaInfo && mediaInfo.tags,
-    pageUrl: mediaInfo && mediaInfo.pageUrl
+    pageUrl: mediaInfo && mediaInfo.pageUrl,
+    scan: true
   });
 }
 
@@ -6381,30 +6643,68 @@ async function closeCardCrawlTabs(job) {
   await Promise.all(Array.from(job.openTabs.values(), tabState => closeCardCrawlTab(job, tabState)));
 }
 
-async function collectCardCrawlLinks(pageUrl, max) {
+// Anchors the popup already read from the rendered page beat a static fetch:
+// sites that need a click to draw their cards answer the fetch with a script
+// shell and no hrefs at all. Empty supplied links fall back to the fetch, so
+// the log keeps one event name and only the via field says which route ran.
+async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
   if (max === 0) {
     return [];
   }
-  const response = await fetchWithTimeout(pageUrl, {
-    timeoutMs: FETCH_PAGE_TIMEOUT_MS,
-    headers: await authHeadersFor(pageUrl),
-    credentials: 'include'
-  });
-  if (!response.ok) {
-    throw new Error(`Could not read listing (HTTP ${response.status})`);
+  let rawLinks;
+  const useDom = Array.isArray(suppliedLinks) && suppliedLinks.length > 0;
+  if (useDom) {
+    rawLinks = suppliedLinks;
+  } else {
+    const response = await fetchWithTimeout(pageUrl, {
+      timeoutMs: FETCH_PAGE_TIMEOUT_MS,
+      headers: await authHeadersFor(pageUrl),
+      credentials: 'include'
+    });
+    if (!response.ok) {
+      throw new Error(`Could not read listing (HTTP ${response.status})`);
+    }
+    rawLinks = extractVideoPageLinks(await response.text(), pageUrl).map(link => link.url);
   }
-  const links = extractVideoPageLinks(await response.text(), pageUrl);
+  let page = null;
+  try {
+    page = new URL(pageUrl);
+  } catch (error) {
+    page = null;
+  }
+  const pageKey = normalizeMediaUrl(pageUrl) || pageUrl;
   const unique = new Map();
-  for (const link of links) {
-    const key = normalizeMediaUrl(link.url) || link.url;
+  for (const raw of rawLinks) {
+    let url = raw;
+    if (useDom) {
+      let link;
+      try {
+        link = new URL(raw, pageUrl);
+      } catch (error) {
+        continue;
+      }
+      // The same rules the static listing pass applies, because a page is free
+      // to advertise anything its anchors point at.
+      if (!page || link.origin !== page.origin || SHARE_HOST_PATTERN.test(link.hostname) || !isVideoPageUrl(link)) {
+        continue;
+      }
+      link.hash = '';
+      url = link.href;
+    }
+    const key = normalizeMediaUrl(url) || url;
+    if (!key || key === pageKey) {
+      continue;
+    }
     if (!unique.has(key)) {
-      unique.set(key, link.url);
+      unique.set(key, url);
     }
     if (unique.size >= max) {
       break;
     }
   }
-  return Array.from(unique.values());
+  const selected = Array.from(unique.values());
+  logNativeEvent('card-links', { pageUrl, via: useDom ? 'dom' : 'fetch', links: rawLinks.length, ...boundedSample(selected) });
+  return selected;
 }
 
 async function waitForCardTabComplete(job, tabState) {
@@ -6451,6 +6751,7 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
     ? videos.filter(item => !PREVIEW_URL_PATTERN.test(item.url))
     : videos;
   let queued = 0;
+  const ids = [];
   for (const item of selected) {
     ensureCardCrawlActive(job, tabState);
     const id = await downloadEngine.addToQueue({
@@ -6460,12 +6761,23 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
       title: item.itemTitle || item.title || item.pageTitle || null,
       site: item.site || deriveSiteName(pageUrl),
       tags: item.tags || null,
-      pageUrl
+      pageUrl,
+      scan: true
     });
     if (id) {
+      ids.push(id);
       queued += 1;
     }
   }
+  logNativeEvent('card-queued', {
+    pageUrl,
+    tab: tabState.tabId,
+    candidates: selected.length,
+    queued,
+    rejected: selected.length - queued,
+    ids,
+    ...boundedSample(selected.map(item => item.url))
+  });
   return queued;
 }
 
@@ -6517,20 +6829,39 @@ async function crawlCardInTab(job, url) {
     const loaded = await waitForCardTabComplete(job, tabState);
     ensureCardCrawlActive(job, tabState);
     const pageUrl = (loaded && loaded.url) || url;
+    logNativeEvent('card-page', { pageUrl, requested: url, tab: tab.id });
     // Install the page-world alert stub before the wake message, not after: the
     // site's dialog is raised by the click inside wakeForSniff, so by the time
     // that round trip returns the tab is already parked on the dialog.
-    await suppressPageDialogs(tab.id);
+    const dialogs = await suppressPageDialogs(tab.id);
     ensureCardCrawlActive(job, tabState);
-    await chrome.tabs.sendMessage(tab.id, { action: 'wakeForSniff' }).catch(() => null);
+    // A content script that was never injected rejects sendMessage, which this
+    // round trip used to discard; without the answer there is no way to tell a
+    // page with no player from a page whose player nobody asked to start.
+    const wake = await chrome.tabs.sendMessage(tab.id, { action: 'wakeForSniff' }).catch(() => null);
+    logNativeEvent('card-wake', {
+      pageUrl,
+      tab: tab.id,
+      answered: wake !== null && wake !== undefined,
+      started: (wake && wake.started) || 0,
+      dialogs
+    });
     ensureCardCrawlActive(job, tabState);
 
     let media = await detectCardMedia(job, tabState);
     ensureCardCrawlActive(job, tabState);
-    if (media.length === 0) {
+    const sniffed = media.length;
+    if (sniffed === 0) {
       const scraped = await videoScraper.scrapeVideoPage(pageUrl);
       media = scraped.filter(item => item.kind === 'media');
     }
+    logNativeEvent('card-media', {
+      pageUrl,
+      tab: tab.id,
+      sniffed,
+      scraped: media.length - sniffed,
+      ...boundedSample(media.map(item => item.url))
+    });
     ensureCardCrawlActive(job, tabState);
     return queueCardMedia(job, tabState, media, pageUrl);
   })();
@@ -6574,6 +6905,7 @@ async function runCardCrawl(job, links) {
       } catch (error) {
         if (!job.cancelled) {
           console.warn('Card tab crawl failed:', links[index], error.message);
+          logNativeEvent('card-failed', { pageUrl: links[index], stage: 'card', error: error.message });
         }
       } finally {
         job.done += 1;
@@ -6739,10 +7071,6 @@ function handleMessage(request, sender, sendResponse) {
             request.downloadOptions = dlOpts;
           }
         }
-        // RedGifs' player fetches the JSON metadata endpoint first, so the sniffer
-        // offers that as the page's media. It is not a video: queueing it fetches
-        // JSON and fails with "Server sent a non-media body". Swap in the file the
-        // JSON points at before the engine ever sees the URL.
         // Eporner download links are /login/<base64> wrappers around the file.
         if (dlOpts.url && !dlOpts.urls) {
           const direct = epornerDirectUrl(dlOpts.url);
@@ -6751,19 +7079,14 @@ function handleMessage(request, sender, sendResponse) {
             request.downloadOptions = dlOpts;
           }
         }
-        if (dlOpts.url && !dlOpts.urls && /api\.redgifs\.com\/v2\/gifs\//i.test(dlOpts.url)) {
-          const direct = await redGifsMediaUrl(dlOpts.url).catch((error) => {
-            console.warn('RedGifs media resolve failed:', error.message);
-            return null;
-          });
-          if (direct) {
-            dlOpts.url = direct;
-            request.downloadOptions = dlOpts;
-          }
-        }
         const dedupeReport = {};
         const downloadId = await downloadEngine.addToQueue(request.downloadOptions, dedupeReport);
-        respond({ success: true, downloadId, deduped: dedupeReport.deduped || null });
+        respond({
+          success: true,
+          downloadId,
+          deduped: dedupeReport.deduped || null,
+          junk: dedupeReport.junk || null
+        });
         break;
       }
 
@@ -6893,7 +7216,12 @@ function handleMessage(request, sender, sendResponse) {
           const response = await nativeRequest({ action: 'ping' }, 15000);
           // Flat fields for new callers, plus the original nested `response`
           // shape so the existing "Test FFmpeg Host" button keeps working.
-          respond({ ...response, success: response.success !== false, response });
+          // The library folder rides along on the same probe so the popup can name
+          // the destination where the user reads status. hostLibraryTarget() is cached
+          // per worker and null when the host cannot answer, which means "stay in
+          // the browser folder" rather than an error.
+          const library = await hostLibraryTarget();
+          respond({ ...response, success: response.success !== false, response, library });
         } catch (error) {
           respond({ success: false, error: error.message });
         }
@@ -6926,7 +7254,7 @@ function handleMessage(request, sender, sendResponse) {
           break;
         }
         try {
-          const result = await startYtDlpDownload(request.url, request.playlist === true);
+          const result = await startYtDlpDownload(request.url, request.playlist === true, request.force === true);
           respond(result);
         } catch (error) {
           respond({ success: false, error: error.message });
@@ -6985,7 +7313,8 @@ function handleMessage(request, sender, sendResponse) {
               url: item.file,
               pageUrl: request.url,
               title: item.title || null,
-              site: deriveSiteName(item.file)
+              site: deriveSiteName(item.file),
+              force: request.force === true
             });
             if (id) {
               queuedDirectly += 1;
@@ -6993,7 +7322,7 @@ function handleMessage(request, sender, sendResponse) {
           }
 
           const result = pageLinks.length > 0
-            ? await startYtDlpDownload(pageLinks.map(link => link.url), false)
+            ? await startYtDlpDownload(pageLinks.map(link => link.url), false, request.force === true)
             : { success: true, downloadId: null, count: 0, skipped: 0 };
           console.log('Related download queued:', queuedDirectly, 'direct,', pageLinks.length, 'page(s)');
           respond({
@@ -7052,6 +7381,15 @@ function handleMessage(request, sender, sendResponse) {
         break;
       }
 
+      case 'logDiagnostic': {
+        // The page knows whether it actually clicked something; the worker only sees
+        // a number. content.js reports its own click through this edge and the worker
+        // forwards it to the host log unchanged.
+        logNativeEvent(request.event || 'diagnostic', request.detail || null);
+        respond({ success: true });
+        break;
+      }
+
       case 'crawlCardsInTabs': {
         if (!request.url || !/^https?:/i.test(request.url)) {
           respond({ success: false, error: 'crawlCardsInTabs requires an HTTP(S) url' });
@@ -7073,7 +7411,7 @@ function handleMessage(request, sender, sendResponse) {
         job.cancellation = new Promise(resolve => { job.resolveCancellation = resolve; });
         activeCardCrawls.set(job.id, job);
         const operation = (async () => {
-          const links = await collectCardCrawlLinks(request.url, max);
+          const links = await collectCardCrawlLinks(request.url, max, Array.isArray(request.links) ? request.links : null);
           ensureCardCrawlActive(job);
           job.total = links.length;
           reportCardCrawlProgress(job);
@@ -7097,6 +7435,7 @@ function handleMessage(request, sender, sendResponse) {
         try {
           respond(await job.finished);
         } catch (error) {
+          logNativeEvent('card-failed', { pageUrl: request.url, stage: 'listing', jobId: job.id, error: error.message });
           respond({ success: false, jobId: job.id, error: error.message });
         }
         break;
@@ -7580,6 +7919,7 @@ function handleMessage(request, sender, sendResponse) {
         // the other is a tab that genuinely holds no media.
         let injectedTabs = 0;
         let emptyTabs = 0;
+        let junkDropped = 0;
         // The harvest counter is the one that answers "why was this tab empty before":
         // media the page fetched before the extension had any listeners to hear about
         // it. If harvestedTabs is large and found is still small, the loss is downstream
@@ -7643,6 +7983,7 @@ function handleMessage(request, sender, sendResponse) {
             urls: media.urls || null,
             synthetic: media.synthetic,
             kind: 'media',
+            scan: true,
             title: null,
             site: deriveSiteName(tab.url),
             tags: [],
@@ -7707,6 +8048,12 @@ function handleMessage(request, sender, sendResponse) {
               (PREVIEW_URL_PATTERN.test(item.url) || GIF_ENDPOINT_PATTERN.test(item.url))) {
               continue;
             }
+            // The block above needs a crowded tab before it dares drop anything;
+            // brand chrome never needs that permission.
+            if (isImageMedia({ url: item.url }) && siteArtKeyword(item.url)) {
+              junkDropped++;
+              continue;
+            }
             seen.add(key);
             videos.push({ ...item, tabTitle: tab.title || null, pageUrl: tab.url });
           }
@@ -7720,6 +8067,7 @@ function handleMessage(request, sender, sendResponse) {
           harvestedItems,
           injectedTabs,
           emptyTabs,
+          junkDropped,
           ms: Date.now() - startedAt
         });
         respond({
@@ -8488,3 +8836,4 @@ if (typeof self !== 'undefined') {
     mediaHeadersFor
   };
 }
+

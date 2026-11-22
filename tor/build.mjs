@@ -168,7 +168,11 @@ async function main() {
   // One installable, a .zip: about:addons installs it directly, and the extension is
   // never signed, so a second .xpi copy of identical bytes was only ever redundancy.
   // Remove first: overwriting a file a browser or scanner still holds open fails on Windows.
+  // A .xpi left over from the pre-rename build breaks the consistency contract too, so
+  // drop it here rather than trusting every checkout to have cleaned it up by hand.
   const zipPath = path.join(root, 'dist', 'ablierated-media-downloader-tor.zip');
+  const xpiPath = path.join(root, 'dist', 'ablierated-media-downloader-tor.xpi');
+  await removeIfLocked(xpiPath);
   await removeIfLocked(zipPath);
 
   const { entryCount } = packXpi(outDir, zipPath);

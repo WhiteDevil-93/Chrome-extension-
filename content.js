@@ -4,6 +4,22 @@
 // observer and message listener on the same document.
 var MediaDetector;
 
+function logDiagnostic(event, detail) {
+  try {
+    if (chrome.runtime && chrome.runtime.sendMessage) {
+      chrome.runtime.sendMessage({ action: 'logDiagnostic', event, detail }).catch(() => {});
+    }
+  } catch (error) {
+    // Extension context invalidated mid-navigation; logging never costs the click.
+  }
+}
+
+function isMediaForPath(path) {
+  // /gifs/<slug> covers RedGIFs gif pages (and Giphy's gif pages share the shape);
+  // its category pages live under /niches/ and /users/ instead.
+  return /(?:^|\/)(?:watch|view|videos?|embed|shorts)\/[^/]/i.test(path) || /^\/gifs\/[^/]+\/?$/i.test(path) || /\.(?:mp4|webm|m3u8|mpd)(?:[?#]|$)/i.test(path);
+}
+
 if (!window.__ablieratedContentLoaded) {
 window.__ablieratedContentLoaded = true;
 
@@ -582,6 +598,10 @@ const bootstrapDetection = () => {
         // one only starts on a click, so click whenever there is something to
         // click, not only when nothing was found.
         const control = document.querySelector(controlSelector);
+        const controlTag = control ? (control.tagName || '').toLowerCase() : null;
+        const controlLabel = control
+          ? String(control.getAttribute?.('aria-label') || control.id || '').slice(0, 60)
+          : null;
         if (control) {
           // Deferred one tick: a site that raises a blocking native dialog from
           // its click handler (pmvhaven's Chromecast check) would otherwise hold
@@ -596,9 +616,47 @@ const bootstrapDetection = () => {
           }, 0);
           started += 1;
         }
+        logDiagnostic('card-click', {
+          pageUrl: location.href,
+          started,
+          clicked: control !== null,
+          control: controlTag,
+          controlLabel
+        });
         sendResponse({ success: true, started });
       })();
       return true;
+    } else if (request.action === 'collectMediaLinks') {
+      // The extension page is already rendered, so the real anchors are here even
+      // when a background fetch would only receive the site's script shell.
+      // Media-path shapes only: nav, categories and search hrefs stay out.
+      const seen = new Set();
+      const links = [];
+      for (const anchor of document.querySelectorAll('a[href]')) {
+        const raw = anchor.getAttribute('href') || '';
+        if (/^(?:javascript|mailto|data):|^#/.test(raw)) {
+          continue;
+        }
+        let resolved;
+        try {
+          resolved = new URL(raw, window.location.href);
+        } catch (error) {
+          continue;
+        }
+        if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+          continue;
+        }
+        if (!isMediaForPath(resolved.pathname)) {
+          continue;
+        }
+        const key = resolved.origin + resolved.pathname.replace(/\/+$/, '');
+        if (!seen.has(key) && links.length < 60) {
+          seen.add(key);
+          links.push(resolved.href);
+        }
+      }
+      // A card page's related-video strip is not a card listing.
+      sendResponse({ success: true, links, own: isMediaForPath(window.location.pathname) });
     } else if (request.action === 'collectGifSlugs') {
       // RedGifs keeps the clip behind an id: the cards link /watch/<id> and the
       // player carries data-gif-id. Read the ids, not the poster art.

@@ -2,7 +2,7 @@
 
 A powerful browser extension for downloading media content with intelligent stream detection, ad blocking, and advanced download management.
 
-**Build status (verified 2026-11-16):** every npm workflow passes at version `2.2.3` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`lint` + `test`; Jest, 16 suites / 377 tests that load the real `background.js` and page scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on; plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment.
+**Build status (verified 2026-11-19):** every npm workflow passes at version `2.3.1` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`lint` + `test`; Jest, 16 suites / 462 tests that load the real `background.js` and page scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: on this box `npm install fake-indexeddb` had to be run first, because that devDependency is declared in `package.json` but was missing from `node_modules`, and without it `tests/hash-index-idb.test.js` has no IndexedDB to load; `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on, so plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment, and note that the Chromium build this box actually runs is the unpacked source tree on the share, not the `dist/` artifact `npm run build` produces.
 
 ## Features
 
@@ -492,6 +492,250 @@ For issues, questions, or feature requests:
 - Consult the API documentation in the source code
 
 ## Changelog
+
+### Version 2.3.1
+- **A listing no longer has to look like a listing.** Version 2.3.0 opened the crawl only when
+  the tab's own address passed `looksLikeListing`, so a site root, a niche landing page or a
+  tag URL that redirects to the app shell all produced a `card-click` line and then nothing.
+  The address is now one of two proofs: `content.js:627-657` answers a new `collectMediaLinks`
+  message by reading the **rendered** page - every `a[href]`, resolved with `new URL(raw,
+  window.location.href)`, http/https only, hash stripped, keeping only links whose pathname matches
+  the media shapes (`isMediaForPath` at `content.js:17`: a `watch|view|videos?|embed|shorts/` segment
+  or an `.mp4|.webm|.m3u8|.mpd` suffix), deduped by `origin + pathname` and capped at 60.
+  `popup.js:401` sets `LISTING_DOM_FLOOR = 6`: one clip on a page is content, a handful of media
+  hrefs is a card listing. `popup.js:414-429` asks the tab, accepts the answer only when the page
+  is not itself a media page, and hands the links to `crawlCardsInTabs` alongside the URL, so
+  `crawlListing` is now `listing || domLinks.length > 0`.
+- **Why the answer comes from the DOM and not the fetch.** `curl` of
+  `https://www.redgifs.com/tag/teens` returns HTTP 200, the listing's own
+  `<title>Teens Porn GIFs | RedGIFs</title>`, 11,410 bytes (2,977 over the wire compressed), and
+  **zero** occurrences of the substring `watch/`: the only anchors in that HTML are favicons, a
+  `site.webmanifest`, and `preconnect` hints to `api.redgifs.com`, `media.redgifs.com` and
+  `userpic.redgifs.com`. RedGIFs builds its cards in JavaScript, so the static fetch was never
+  blocked or interstitial-ed - it simply had nothing to extract. The DOM probe sees what the
+  browser drew.
+- **The DOM links are held to the same standard as the fetched ones.** `collectCardCrawlLinks`
+  (`background.js:6434`) takes `suppliedLinks`; when present it skips the fetch entirely, then applies
+  the guards the static pass already used - `link.origin !== page.origin`, `SHARE_HOST_PATTERN`,
+  `!isVideoPageUrl(link)` - so a related-strip link to another host, a share link, or a non-media
+  path is dropped before a tab opens. `pageKey` drops the page's own URL from its own crawl.
+  The `card-links` line gained a `via` field: `{"pageUrl":"...","via":"dom","links":5,"total":2,...}`
+  or `"via":"fetch"` when the page answered with nothing and the old path ran.
+- **A card page does not become a crawl of its related strip.** `collectMediaLinks` also returns
+  `own`, whether `window.location.pathname` is itself a media path; `popup.js:419` refuses the DOM
+  route when `own` is true. Without that, watching one clip on a page like `/videos/<slug>` would
+  queue every other clip the page links to.
+- **RedGIFs share links can be an API endpoint, and that endpoint was what got downloaded.**
+  `redGifsFileFor` (`background.js:6249`) maps any URL matching
+  `api.redgifs.com/v2/gifs/` to the CDN `.mp4` through the existing `redGifsMediaUrl`, logs
+  `redgifs-resolve` with `{from,to}` (or `{from,error:"resolve failed"}`), and returns the original
+  URL when the resolve throws, so a failed lookup degrades to the pre-2.3.1 behaviour instead of
+  losing the link. It runs in `addToQueue` (`background.js:2794-2799`, which copies `downloadOptions`
+  rather than mutating the caller's object) and in `startYtDlpDownload`'s link loop
+  (`background.js:5583`), which covers the internal-engine and multi-clip paths too. Because
+  unwrapping happens **before** the queue entry is built, `canonicalKey`, `videoId`, the filename and
+  the extension all derive from the real media file - previously a RedGIFs task stored the JSON URL
+  and only swapped to a file inside the `case 'download'` handler, which the download-manager path
+  reached and the fallback queue path did not. That redundant swap is gone.
+- **What is proven, and what is not.** Six new Jest cases pin the behaviour: DOM links are crawled
+  without a listing fetch and a throwing fetch is never reached, an empty DOM answer falls back to
+  `via: 'fetch'`, a site root becomes a crawl at 8 rendered cards, a card page's strip is refused, and
+  two queue cases assert the stored URL is `https://media.redgifs.com/<slug>.mp4` for both a single
+  task and every element of a `urls` array. `npm run build` is green end to end - lint silent,
+  16 suites / 440 tests. Not yet observed on the share: a live `card-links` line with `via: 'dom'`,
+  and a RedGIFs clip actually landing in `\\10.254.46.1\A\Downloads` after this bump. The reading that
+  the failed RedGIFs row reached the download via the internal-engine fallback - and therefore missed
+  the `case 'download'` swap - is inferred from the `yt-dlp.mp4` label and the message text, not read
+  from the queue row.
+- **Why the version bump matters here:** `maybeSelfReload` (`background.js`) restarts the service worker
+  when the manifest version changes, which is what makes a share sync plus tile reload take effect
+  without restarting Chrome.
+- **A row that queued nothing used to say "Queued", and that was a lie.** Clicking a detected
+  clip whose asset the persistent index already claims reached `addToQueue`'s dedupe stop, which
+  `return null`s without starting a fetch, without a download record, and without a line in the host
+  log; the popup replaced the button with the same `Queued` label it uses for real work, so a click
+  that queued zero bytes read as a job that had gone missing. `popup.js:1191` `queueOutcomeLabel`
+  now names the outcome the worker actually returned - `Queued`, `Already in library`, or `Not
+  queued`, with the variant detail joined as `Already in library: 720p` - because `queueMedia`
+  (`popup.js:1198`) and `queueItem` (`popup.js:1229`) return `{id, deduped}` and `case 'download'`
+  (`background.js:6892`) answers with `deduped`. The Single button's status line was the same lie
+  when every link was skipped: `startSingleVideo` (`popup.js:390-396`) now shows
+  `Already in library - <url>` instead of `Downloading via yt-dlp -> <dir>` when
+  `startYtDlpDownload` (`background.js:5616`) returns `skippedAll`.
+- **Both silent stops now leave a line in the host log, and a second click gets one forced
+  re-request.** `addToQueue` logs `queue-dedup` with `reason: 'index'` or `reason: 'record'`
+  (`background.js:2851`, `:2871`) and `queue-force` when the bypass fires (`:2830`), so the path that
+  queues nothing is now as visible as the path that queues something. Each row and each Single session
+  grants itself exactly one `force` after a dedupe answer (`retryForced` at `popup.js:1338`,
+  `singleRetryForced` at `popup.js:380`), which `startYtDlpDownload` honours by skipping the index
+  (`background.js:5602`) while still deduping against live records - a pending record is real work
+  already running, so it stays deduped. Bulk and crawl-driven paths never send `force`.
+- **Proven, not yet observed:** two new Jest cases (now 16 suites / 443 tests) pin that a forced
+  re-run reaches `downloadWithYtDlp` with `force: true` and that `queueOutcomeLabel` returns the five
+  outcome strings; `tests/background-functions.test.js` asserts the two `queue-dedup` sites, the
+  `queue-force` site, and the index bypass exist in the shipped source. Not yet observed on the share:
+  a live row labelled `Already in library` and the matching `queue-dedup` line after a real click. The
+  specific claim that a RedGIFs clip was already on disk is read from the file itself (23,228,578 bytes,
+  sidecar `sourceUrl` matching the clicked CDN URL) and a `200` HEAD against that URL, not from the UI.
+- **The status lines now name the folder the files land in.** A queued clip that the worker relocates
+  off the browser download folder left `chrome://downloads` and `C:\Users\USERPC\Downloads` both empty
+  while the popup still said `Queued 1`, which reads as a download that vanished. The finished row has
+  carried the path for a while (`download-path` at `popup.js:1772`, built from `savedPath`), but nothing
+  named the destination while work was running or after it stopped. `nativeStatus` now answers with a
+  `library` field beside the tool versions (`background.js:7026-7027`), taken from the existing
+  5-minute-cached `hostLibraryTarget()` (`background.js:277-289`), so no second probe joins the click
+  path and a host that cannot answer still costs nothing. `popup.js` keeps that value at module scope
+  (`:11`, set from the probe at `:828`) and prints it where status is read: the tools line under the
+  header (`· library \\10.254.46.1\A\Downloads`), the queue summary toast (`:696`, `Queued 2 items ->
+  \\10.254.46.1\A\Downloads`), and the completed header (`:1567`, `Idle - 3 finished -> ...`). When the
+  destination is unknown, nothing is added: a host that will not answer makes "it went to the browser
+  folder" a guess rather than a fact.
+- **Proven, not yet observed:** five new Jest cases (now 16 suites / 448 tests). The popup harness boots
+  with `nativeStatus.library` set and asserts both the tools line and the queue toast carry the share
+  path, and that a probe without a `library` key leaves the tools line exactly as it was;
+  `tests/background-functions.test.js` drives `nativeStatus` through the mocked host port and asserts the
+  last two host actions are `ping` then `libraryTarget`, that the reply carries `library`, and that a
+  dead host leaves the field unset. `npm run build` is green end to end - lint silent, Jest 16 suites
+  / 448 tests, `dist/firefox` regenerated, consistency test agreeing. Still not observed on the share:
+  the worker running in Chrome predates this change (no `worker-start` line after the 10:39:58Z restart),
+  so no real click has yet displayed the new suffix, and the completed-header wording is pinned by source
+  only, because the popup harness cannot deliver a worker status message.
+- **The progress bar now tracks bytes, not chunk boundaries.** A queued clip that needs 60 MB showed
+  `0%` for the whole body and then jumped, because progress was only ever computed when a chunk finished.
+  Chrome hands the response body back as a live stream, so one reader loop
+  (`readBodyWithProgress` at `background.js:131-163`) now assembles the same `ArrayBuffer` while reporting
+  where the download is. It is wall-clock throttled (`PROGRESS_TICK_MS` at `:129`) because a 4 KB read loop
+  over 60 MB is thousands of reads, and it re-arms the fetch timeout before every read (`response.keepAlive
+  = arm` at `:233`) so a slow-but-progressing body is not killed by the window armed when its headers
+  arrived. Responses with no observable body fall back to `arrayBuffer()`, which is the path every existing
+  test mock takes. `tickProgress` (`:181-189`) posts `progress` clamped to 99.9 plus `bytesDone` and
+  `totalBytes`, so a mid-flight tick can never claim completion. Every fetch path feeds it: the chunked
+  engine (`:4305-4320`, byte-accurate because a ranged request already knows its `startByte`, and holding to
+  the honest `chunkIndex / totalChunks` floor when no total is declared anywhere), and `fetchArrayBufferWithRetry`
+  (`:3373`), which is what HLS (`sendProgress` partial fold at `:3825`), DASH (`dashTick` at `:4115`) and
+  segment-list downloads (`segmentTick` at `:4195`) go through.
+- **The popup paints those ticks once per frame instead of once per message.** A 50 MB body streamed in
+  8 KB reads is thousands of messages per second, and the old handler answered each one with a full row
+  rewrite that printed a whole-number percentage. The bookkeeping sits at `popup.js:1521-1543`:
+  ticks merge per row (`mergeTick`, `:1530`), so a worker label cannot blank out the byte counts an earlier
+  tick reported or the other way round, and a queued batch re-announcing its rows at 0% drops the previous
+  video's byte counts rather than reading as already-half-downloaded. Repaint is coalesced through one
+  scheduled frame (`scheduleTicks` `:1645`, `flushTicks` `:1612`, `applyTickRow` `:1585`), so the bar animates
+  without the popup thrashing the DOM. `formatTick` (`:1542`) renders
+  `downloading · 12.5% · 512 KB / 22.2 MB · 2.1 MB/s · 00:31 left`, switching to `saving` at 100% so a
+  full bar is not mistaken for a running transfer; yt-dlp's own speed and ETA strings pass through
+  unformatted because reformatting them would contradict the tool's numbers, and the built-in engine's rate
+  is derived from two byte samples (`ratePerSecond` `:1566`), which returns 0 for a gap under the tick window
+  so a stalled stream reads as stalled quickly. `downloadComplete`, `downloadFailed` and `downloadSkipped`
+  each drop the id from that bookkeeping (`:2128-2146`), which matters because the page-resolution retry
+  sends a tick and then a skip, and without the cleanup a skipped row would keep saying `downloading`.
+- **Proven, not yet observed:** seven new Jest cases (now 16 suites / 455 tests). `tests/background-functions.test.js`
+  drives `downloadChunk` through a mocked 206 body whose two reads are 300 ms apart and asserts three
+  `downloadProgress` messages with `bytesDone` 512 then 1024 against `totalBytes` 4096, that no tick exceeds
+  99.9, and that a response with no readable body still downloads; the source-level case pins the throttle
+  and the `keepAlive` hook so neither can be optimised away unnoticed. `tests/popup-ytdlp-fallback.test.js`
+  exercises `formatTick`, `mergeTick` and `ratePerSecond` directly and asserts the old
+  `downloading - ${request.progress` wording is gone. `npm run build` is green end to end - lint silent,
+  Jest 16 suites / 455 tests, `dist/firefox` regenerated, consistency test agreeing. Still not observed:
+  the worker Chrome is running predates both this change and the library-path suffix (no `worker-start`
+  line after the 10:39:58Z restart), so no real click has yet shown a creeping bar, and the completed-row
+  and header wording is pinned by source assertions only.
+- **Scanned page art is waved off, not saved.** A gallery crawl queues every image the sniffer
+  saw, and a busy gallery is paved with the site's own chrome, which is how a bulk queue could report
+  items added while the library filled with 30 KB SVGs instead of content. Two gates decide, and both
+  hold only work that arrived from a scan. `SITE_ART_PATTERN` (`background.js:5547`) matches brand
+  words as a **whole path segment**: `/gallery/of-logo-b.jpg`, `/icons/close.svg`,
+  `/skin/cky-placeholder.svg` and `/user/profiles/123/profile.jpg` are chrome, while an album photo
+  merely filed under `/photos/logo2/` and a dog called `small-dog.jpg` are not. `gallery` and `media`
+  stay off the list because on a photo-first site those directories *are* the content.
+  `MIN_SCANNED_IMAGE_BYTES = 100 * 1024` (`:5555`) catches the GUID-named thumbnails that carry no
+  word at all, and it is enforced inside `runHttpDownload` at `:3514`, immediately after the existing
+  magic-byte gate - the one place the size probe has already answered, because a DOM-collected image
+  has no size at queue time. It runs before a single byte is written, and a server that hides
+  `Content-Length` answers 0, which saves rather than guesses.
+- **`scan` is the flag that carries intent.** `kind` in `downloadOptions` is only `media`/`page`, so
+  it could not distinguish a scan from a pick; `addToQueue` now reads a new `scan: true`, set at the
+  five scan-derived queue sites (DOM scraper, regex scraper, crawl sniff map, `queueCardMedia`,
+  the auto-download winner) and copied onto the task record (`:3023`). The keyword gate sits at
+  `:2898`, after the canonical key is derived and before the persistent index is consulted, so a
+  waved-off logo costs one line in the host log rather than a queue slot. Everything else - a popup
+  row's Download button, a variant retry, a fallback re-queue - keeps its bytes whatever they weigh,
+  and `force` outranks both gates. The crawl merge also drops site art unconditionally now
+  (`junkDropped`, logged with the `scrape-all-tabs` line), where previously it only stripped icons
+  from tabs that produced no media at all.
+- **The popup says which gate fired.** `junk` rides back on both queue responses, `queueOutcomeLabel`
+  (`popup.js:1204`) reads `Site art skipped (logo)`, a bulk status line appends
+  `- 3 items site art skipped` (`:698`), and a queue where nothing new landed names the reason
+  (`Nothing new to queue - 4 items site art`) instead of implying the library already had them.
+  A byte-floor skip paints its row `Small image skipped` rather than a bare `Skipped` (`:2175`), and
+  the worker posts `queue-junk` (keyword) and `image-junk` (size in bytes) host events, so the claim
+  is checkable from the other end of the share.
+- **Proven, not yet observed:** seven new Jest cases (now 16 suites / 462 tests) in
+  `tests/background-functions.test.js`: the keyword list is asserted segment-by-segment against real
+  shapes, `addToQueue` is driven with `scan: true` (returns `null`, sets `report.junk`), with `scan: false`
+  and with `force` (both queue, and the record carries `scan`), and `runHttpDownload` is driven past a
+  mocked header of 42 KB, 0 bytes and 570 KB to show the floor drops only the scanned 42 KB case and
+  stops before `downloadChunkWithRetry` is ever called. A source-level case pins the unconditional crawl
+  drop and the count of `scan: true` opt-ins, so a new scan site cannot silently skip the gate. What is
+  **not** observed: no live Chrome click has yet produced a `queue-junk` line, and the 570 KB and 866 KB
+  GUID jpgs already sitting on the share are above the floor and predate this change, so they are
+  deliberately left alone. A deliberate bulk `kind: 'image'` queue counts as a scan, so an album photo
+  under 100 KB in one is waved off - the row button is the way to keep it.
+
+### Version 2.3.0
+- **A card crawl now leaves one line per stage in the host log.** The crawl used to
+  swallow its own failures: the `runCardCrawl` catch was a `console.warn`, which is invisible
+  to anyone not sitting at that browser, so a listing that threw, a content script that never
+  answered the wake, and a card page that genuinely holds no media all looked the same from
+  the other end of the share. `background.js` posts a `logEvent` per stage over the existing
+  `logNativeEvent` channel - no new host action, the host switch stays at 13 actions:
+  `card-links` (how many links the listing held and which ones were chosen), `card-page` (the
+  tab id and URL it opened), `card-wake` (whether the content script answered, whether the
+  sniffer started, how many dialog controls it saw), `card-media` (sniffed count versus scraped
+  count, plus a sample of the URLs), `card-queued` (candidates, queued, rejected, queue ids),
+  and `card-failed` carrying a `stage` of `card` or `listing` when either throw happens.
+- **The line reads**
+  `2026-11-19T03:23:44.921Z [event] card-page {"pageUrl":"https://www.redgifs.com/users/someuser/likes","requested":"https://www.redgifs.com/watch/example-card","tab":199294}`
+  - label `event`, event name, then the JSON `detail`; the timestamp is UTC while this box runs
+  at UTC+2, which is worth knowing when correlating against a manual test.
+- **The page side logs only the click.** `content.js` grew a `logDiagnostic` helper that
+  fire-and-forgets `chrome.runtime.sendMessage({ action: 'logDiagnostic' })`, and the worker
+  turns that into a `card-click` line naming the control's tag and `aria-label`, whether the
+  wake started, and the page URL. Detection is deliberately not logged there: a content script
+  posts on every ordinary browse, and the 500-append rotation in `host-stderr.log` would bury
+  every card line under traffic that has nothing to do with the crawl.
+- **Every `detail` is bounded before it leaves the browser.** `boundedSample` in
+  `background.js:302` keeps 12 strings at 200 characters each, upstream of the host's own 4096
+  character clip and its rotation, because one inline `data: URL` once turned a single diagnostic
+  line into a 6.6 MB file (the Version 2.2.6 note).
+- **Verified, and what is not.** Host half verified end to end: `node native-host/host.js` fed
+  one length-prefixed `logEvent` frame appended the line above to `host-stderr.log` and replied
+  `{"requestId":"r-probe-log","success":true}`. Worker half verified by a Jest test that records
+  native-port posts and asserts the five stage names in order
+  (`tests/crawl-cards-tabs.test.js`), which must run on real timers: under fake ones the Tor SOCKS
+  probe in front of the first native post never notices its reply and no stage line is recorded.
+- **The browser half is now verified on the box that reads this log.** Chrome loads the unpacked
+  copy from the share (`P:` = `\\10.254.46.1\A\ablierated-media-downloader`), so `npm run build`
+  alone changes nothing the browser runs. The files were copied there - 92 compared,
+  `identical files=92 differing=0` - the tile was reloaded in `chrome://extensions`, and Chrome's
+  own host process appended `worker-start version 2.3.0 host reachable` twice to
+  `native-host\host-stderr.log`. That log is the share copy's, not this folder's: the peer `L:`
+  drive does not exist on this machine, and the earlier reading that "no UNC resolves" was a
+  shell-quoting collapse of the doubled leading backslashes, not a dead share. Clicking a card on
+  a live page then produced a `card-click` line in the same file, so the page → `logDiagnostic` →
+  worker → host-log round trip works with the artifact Chrome actually loads.
+- **What these lines still could not show you then.** `card-links` reported `links: 0` for
+  `https://www.redgifs.com/tag/teens`, and this entry first blamed Cloudflare. That was the wrong
+  cause: the same URL measured again returns HTTP 200 with RedGIFs' own listing title and 11,410
+  bytes of app-shell HTML that contains no `watch/` substring at all. The listing is built in
+  JavaScript, so a raw fetch has no card links to extract - nothing was blocked. The two `card-click`
+  lines for `https://www.youporn.com/` with no `card-links` had a different cause again: the crawl was
+  gated on the tab URL passing `looksLikeListing` (`popup.js:361-376`: `/search`, a `/c|best|tag|studios|
+  pornstars|channels/<slug>` segment, or `/watch/<≤6 alnum>`), and a root route is false by design even
+  after the age notice is dismissed. The **Include media from linked pages** checkbox is not the switch
+  for this: `popup.js:721-730` feeds it to `collectFromLinkedPages` → `action: 'scanLinks'`, a different
+  path that writes none of the `card-*` lines. Version 2.3.1 removes both stops: the rendered DOM now
+  vouches for a listing, and the `links>0` stages became reachable from a root URL.
 
 ### Version 2.2.9
 - **The version on disk is now the version that runs.** This extension is loaded UNPACKED

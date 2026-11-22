@@ -46,7 +46,7 @@ const allSent = new Set([...popupSent, ...optionsSent, ...contentSent, ...popupT
 
 describe('service worker handles every action a page can send', () => {
   for (const action of [...popupSent, ...optionsSent, ...popupToggles]) {
-    if (action === 'collectImages' || action === 'collectGifSlugs' || action === 'wakeForSniff') {
+    if (action === 'collectImages' || action === 'collectGifSlugs' || action === 'wakeForSniff' || action === 'collectMediaLinks') {
       continue; // popup -> content.js tab edge, handled by the content script
     }
     test(`background onMessage switch covers ${action}`, () => {

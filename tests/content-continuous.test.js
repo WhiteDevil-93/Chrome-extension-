@@ -45,7 +45,7 @@ function loadContent(autoScrollFeeds = true) {
     Date
   };
   const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
-  const script = new vm.Script(`${source}\n;({ MediaDetector });`);
+  const script = new vm.Script(`${source}\n;({ MediaDetector, isMediaForPath });`);
   return { ...script.runInContext(vm.createContext(sandbox)), messages };
 }
 
@@ -379,4 +379,12 @@ test('wakeForSniff clicks a known play control when no media element exists', as
 
   expect(clicks).toBe(1);
   expect(answer).toEqual({ success: true, started: 1 });
+});
+
+test('isMediaForPath accepts the RedGIFs /gifs/<slug> card shape', () => {
+  const { isMediaForPath } = loadContent();
+  expect(isMediaForPath('/gifs/animation')).toBe(true);
+  expect(isMediaForPath('/gifs/animation/')).toBe(true);
+  expect(isMediaForPath('/niches/huge-facials')).toBe(false);
+  expect(isMediaForPath('/tag/loop')).toBe(false);
 });

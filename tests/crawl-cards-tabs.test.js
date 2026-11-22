@@ -57,6 +57,7 @@ function setup(options = {}) {
   const wakes = [];
   const queued = [];
   const progress = [];
+  const logs = [];
   const live = new Map();
   let active = 0;
   let maxActive = 0;
@@ -65,6 +66,23 @@ function setup(options = {}) {
     progress.push(message);
     return { success: true };
   };
+  // The diagnostic events leave through the native port, so the port has to be a
+  // recorder here: without one getNativePort() throws on `[]` and every logNativeEvent
+  // call dies in its catch, which is what the sandbox used to do. The reply keeps the
+  // Tor SOCKS probe from parking on a ping nobody answers.
+  let portListener = null;
+  chrome.runtime.connectNative = () => ({
+    postMessage: (message) => {
+      if (message.action === 'logEvent') {
+        logs.push(message);
+      }
+      if (portListener && message.requestId) {
+        portListener({ ...message, success: true, socks: null });
+      }
+    },
+    onMessage: { addListener: (fn) => { portListener = fn; } },
+    onDisconnect: { addListener: () => {} }
+  });
   chrome.tabs.create = async ({ url, active: shouldActivate }) => {
     const id = created.length + 1;
     const tab = { id, url, status: options.autoComplete === false ? 'loading' : 'loading' };
@@ -155,7 +173,8 @@ function setup(options = {}) {
     progress,
     live,
     maxActive: () => maxActive,
-    seen: api.detectedMediaByTab
+    seen: api.detectedMediaByTab,
+    logs
   };
 }
 
@@ -190,6 +209,92 @@ describe('worker-driven card tabs', () => {
     expect(result).toMatchObject({ success: true, total: 2, done: 2, queued: 2 });
     expect(crawl.created.map(tab => tab.url)).toEqual([first, second]);
     expect(crawl.created.every(tab => tab.active === false)).toBe(true);
+  });
+
+  test('a card crawl leaves one diagnostic line per stage', async () => {
+    // Every logNativeEvent waits on the native port, whose first post is gated by the
+    // Tor SOCKS probe; that probe counts wall-clock timeouts, so under fake timers it
+    // never notices the reply and no stage line is ever recorded. This test keeps the real
+    // clock for that reason alone.
+    jest.useRealTimers();
+    const first = 'https://site.test/videos/card-one';
+    const crawl = setup({
+      cards: [first, 'https://site.test/videos/card-two'],
+      detected: { [first]: [media('https://cdn.test/one.mp4')] }
+    });
+
+    await crawl.send('crawlCardsInTabs', { url: LISTING, max: 1, jobId: 'diagnostics' });
+    for (let hop = 0; hop < 40; hop += 1) {
+      await Promise.resolve();
+    }
+
+    expect(crawl.logs.map(entry => entry.event)).toEqual([
+      'card-links', 'card-page', 'card-wake', 'card-media', 'card-queued'
+    ]);
+    expect(crawl.logs[0].detail).toMatchObject({
+      pageUrl: LISTING, links: 2, total: 1, omitted: 0, sample: [first]
+    });
+    expect(crawl.logs[1].detail).toMatchObject({ pageUrl: first, requested: first, tab: 1 });
+    expect(crawl.logs[4].detail).toMatchObject({
+      pageUrl: first, candidates: 1, queued: 1, rejected: 0, ids: ['queued-1']
+    });
+  });
+
+  test('links the page committed to are crawled without a listing fetch', async () => {
+    // The static fetch is a dead end for a site that draws its cards with a click,
+    // so the anchors the popup read from the rendered page have to be enough on
+    // their own: this fetch stub fails the test the moment it is consulted.
+    jest.useRealTimers();
+    const first = 'https://site.test/videos/card-one';
+    const second = 'https://site.test/videos/card-two';
+    const crawl = setup({
+      cards: ['never', 'reached'],
+      fetch: async (url) => {
+        throw new Error(`listing fetch ran for ${url}`);
+      },
+      detected: {
+        [first]: [media('https://cdn.test/one.mp4')],
+        [second]: [media('https://cdn.test/two.mp4')]
+      }
+    });
+
+    const result = await crawl.send('crawlCardsInTabs', {
+      url: 'https://site.test/videos/vr',
+      links: ['/videos/vr', '/videos/card-one', 'https://other.test/videos/not-ours', '/videos/card-two#t', '/videos/card-one?token=later'],
+      max: 2,
+      jobId: 'dom-links'
+    });
+    for (let hop = 0; hop < 40; hop += 1) {
+      await Promise.resolve();
+    }
+
+    expect(crawl.created.map(tab => tab.url)).toEqual([first, second]);
+    expect(result).toMatchObject({ success: true, total: 2, done: 2, queued: 2 });
+    expect(crawl.queued.map((item) => item.url)).toEqual(['https://cdn.test/one.mp4', 'https://cdn.test/two.mp4']);
+    expect(crawl.logs[0]).toMatchObject({
+      event: 'card-links',
+      detail: { pageUrl: 'https://site.test/videos/vr', via: 'dom', links: 5, total: 2 }
+    });
+  });
+
+  test('an empty DOM answer falls back to the static fetch', async () => {
+    jest.useRealTimers();
+    const first = 'https://site.test/videos/card-one';
+    const crawl = setup({
+      cards: [first],
+      detected: { [first]: [media('https://cdn.test/one.mp4')] }
+    });
+
+    await crawl.send('crawlCardsInTabs', { url: LISTING, links: [], max: 1, jobId: 'fetch-fallback' });
+    for (let hop = 0; hop < 40; hop += 1) {
+      await Promise.resolve();
+    }
+
+    expect(crawl.logs[0]).toMatchObject({
+      event: 'card-links',
+      detail: { pageUrl: LISTING, via: 'fetch', links: 1 }
+    });
+    expect(crawl.queued.map((item) => item.url)).toEqual(['https://cdn.test/one.mp4']);
   });
 
   test('the pool never exceeds two and every tab closes on success', async () => {

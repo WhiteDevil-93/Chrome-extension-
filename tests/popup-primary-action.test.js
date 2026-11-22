@@ -111,6 +111,9 @@ function boot(media, extras = {}) {
         if (message.action === 'wakeForSniff') {
           return { success: true, started: 1 };
         }
+        if (message.action === 'collectMediaLinks') {
+          return { links: extras.domLinks || [], own: extras.domOwn === true };
+        }
         if (message.action === 'collectGifSlugs') {
           return { slugs: extras.gifSlugs || [] };
         }
@@ -283,6 +286,51 @@ test('a listing crawls its cards even with the toggle off', async () => {
   expect(sent.find((m) => m.action === 'crawlCardsInTabs').max).toBe(20);
   expect(sent.some((m) => m.action === 'scanLinks')).toBe(false);
   expect(queued.map((q) => q.url)).toContain('https://thumb.test/x/preview/big-720-one.mp4');
+});
+
+test('a site root becomes a card crawl once the rendered page shows cards', async () => {
+  // Typing the domain in the omnibox lands on the root: no listing-shaped path for
+  // looksLikeListing, and a static fetch sees no anchors because the cards are
+  // drawn by script. The live DOM is the only place that proves it is a listing.
+  const dom = Array.from({ length: 8 }, (_, i) => `https://youporn.test/videos/card-${i}-slug`);
+  const { ready, elements, sent, toTab } = boot([], {
+    pageUrl: 'https://youporn.test/',
+    domLinks: dom,
+    linkedPages: [{ pageUrl: dom[0], video_sources: ['https://cdn.test/one.mp4'] }]
+  });
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(toTab).toContain('collectMediaLinks');
+  const crawlMessage = sent.find((m) => m.action === 'crawlCardsInTabs');
+  expect(crawlMessage).toBeTruthy();
+  expect(crawlMessage.url).toBe('https://youporn.test/');
+  expect(crawlMessage.links).toEqual(dom);
+});
+
+test('a card page does not turn its related strip into a card crawl', async () => {
+  // Every watch page advertises other clips, so DOM links alone cannot decide
+  // the scope: content.js marks the page itself as media-bearing and the floor
+  // is ignored, leaving the single-page behaviour unchanged.
+  const related = Array.from({ length: 8 }, (_, i) => `https://youporn.test/videos/related-${i}-slug`);
+  const { ready, elements, sent, toTab } = boot([{ url: 'https://cdn.test/full.mp4', mimeType: 'video/mp4', size: 20 * 1024 * 1024 }], {
+    pageUrl: 'https://youporn.test/videos/one-real-card-slug',
+    domLinks: related,
+    domOwn: true
+  });
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(toTab).toContain('collectMediaLinks');
+  expect(sent.some((m) => m.action === 'crawlCardsInTabs')).toBe(false);
 });
 
 test('a nested card detail page is not mistaken for its category listing', async () => {
@@ -577,4 +625,39 @@ test('a resolved RedGifs clip does not suppress another page\'s posters', async 
     'https://cdn.test/other-poster.jpg',
     'https://media.redgifs.com/One.mp4'
   ]);
+});
+
+test('a queued pass names the folder the files land in', async () => {
+  // The worker relocates a finished file off the browser download folder, so "Queued 2"
+  // over an empty chrome://downloads read as two downloads that went missing. The
+  // destination belongs in the line the user actually reads.
+  const library = '\\\\10.254.46.1\\A\\Downloads';
+  const { ready, elements, queued } = boot(ITEMS, {
+    nativeStatus: { success: true, ytdlp: '2026.01.01', ffmpeg: true, library }
+  });
+  await ready[0]();
+  await drain(async () => {});
+  expect(elements.get('hostStatusLine').textContent).toContain(`library ${library}`);
+
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(queued.map((item) => item.url)).toEqual([
+    'https://cdn.test/clip.mp4',
+    'https://cdn.test/vo.mp3'
+  ]);
+  expect(elements.get('toast').textContent).toContain('Queued 2 items');
+  expect(elements.get('toast').textContent).toContain(` -> ${library}`);
+});
+
+test('an unknown destination is left off instead of guessed', async () => {
+  const { ready, elements } = boot(ITEMS);
+  await ready[0]();
+  await drain(async () => {});
+  // The default stub answers with no library key, which is what a host without a
+  // writable target replies with: the popup then says nothing about the folder.
+  expect(elements.get('hostStatusLine').textContent).toBe('yt-dlp 2026.01.01 · ffmpeg ok');
 });

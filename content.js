@@ -167,19 +167,9 @@ MediaDetector = class MediaDetector {
       }
     }
 
-    const hasMedia = [root, ...descendants].some((element) => {
-      if (!element.getAttribute) {
-        return false;
-      }
-      return lazyAttr(element) || looksReal(element.getAttribute('src') || '') ||
-        looksReal(element.getAttribute('poster') || '');
-    });
-    // Bulk downloads drive the scroll themselves (see the driveScroll message);
-    // this passive version only runs when the reader opted into it, so a page that
-    // keeps loading clips does not scroll under them unasked.
-    if (hasMedia) {
-      this.driveScrollLazyIfEnabled();
-    }
+    // Autoscroll has exactly one trigger: a bulk download click (the driveScroll
+    // message). A page that keeps loading clips never scrolls under someone who
+    // is just reading, and a single-item pick leaves the view where it was.
   }
 
   async driveScrollLazyIfEnabled() {
@@ -187,10 +177,18 @@ MediaDetector = class MediaDetector {
       return;
     }
     try {
-      const settings = await chrome.storage.local.get('autoScrollFeeds');
-      if (settings.autoScrollFeeds === true) {
-        await this.driveScrollLazy();
+      const settings = await chrome.storage.local.get(['autoScrollFeeds', 'primaryScope']);
+      if (settings.autoScrollFeeds !== true) {
+        return;
       }
+      // Only the two bulk scopes scroll. 'item' means "the best thing on this
+      // view", so scrolling away from it is the wrong move; the scope is the
+      // reader's intent, and no scope picked yet reads as 'item'.
+      const scope = settings.primaryScope || 'single';
+      if (scope !== 'tab' && scope !== 'tabs') {
+        return;
+      }
+      await this.driveScrollLazy();
     } catch {
       // Storage failure leaves auto-scroll off.
     }
@@ -726,7 +724,10 @@ const bootstrapDetection = () => {
         mediaDetector = new MediaDetector();
         mediaDetector.init();
       }
-      mediaDetector.driveScrollLazy().then(() => sendResponse({ success: true }));
+      // The gate lives in one place: the setting must be on, and the popup only
+      // sends this for the two bulk scopes. Declining still answers, so the
+      // caller collects immediately instead of waiting on a scroll that will not run.
+      mediaDetector.driveScrollLazyIfEnabled().then(() => sendResponse({ success: true }));
       return true;
     } else if (request.action === 'wakeForSniff') {
       // The listener stays synchronous; this branch answers later.

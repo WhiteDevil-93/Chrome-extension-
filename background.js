@@ -16,7 +16,7 @@ const MAX_AUTO_DOWNLOADS_PER_TAB = 25;
 
 const DEFAULT_SETTINGS = {
   autoDownloadEnabled: true,
-  autoScrollFeeds: false,
+  autoScrollFeeds: true,
   autoMergeChunks: true,
   adBlockingEnabled: false,
   trackersEnabled: false,

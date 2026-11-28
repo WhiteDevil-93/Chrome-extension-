@@ -27,6 +27,8 @@ function element() {
 function boot(media, extras = {}) {
   const ready = [];
   const elements = new Map();
+  // Pre-created: the saved-scope restore reads it before any test can ask.
+  elements.set('scopeToggle', element());
   const queued = [];
   const toTab = [];
   const sent = [];
@@ -35,6 +37,8 @@ function boot(media, extras = {}) {
   const pageUrl = extras.pageUrl || 'https://a.test/p';
   let tabDead = extras.tabDead === true;
   const injections = [];
+  const written = [];
+  const savedScope = extras.savedScope;
   const extraTabs = extras.tabs || [];
   const document = {
     documentElement: { dataset: {} },
@@ -98,7 +102,13 @@ function boot(media, extras = {}) {
         return { success: true, media: [], downloads: [] };
       }
     },
-    storage: { local: { get: async () => ({}), set: async () => {} }, onChanged: { addListener: () => {} } },
+    storage: {
+      local: {
+        get: async (keys) => (savedScope && (keys === 'primaryScope' || (Array.isArray(keys) && keys.includes('primaryScope'))) ? { primaryScope: savedScope } : {}),
+        set: async (values) => { written.push(values); }
+      },
+      onChanged: { addListener: () => {} }
+    },
     tabs: {
       query: async (filter) => ((filter && Object.keys(filter).length === 0 && extraTabs.length > 0)
         ? extraTabs
@@ -136,7 +146,7 @@ function boot(media, extras = {}) {
   const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8')].join(String.fromCharCode(10));
   new vm.Script(source).runInContext(vm.createContext(sandbox));
-  return { ready, elements, queued, toTab, sent, injections, delays };
+  return { ready, elements, queued, toTab, sent, injections, delays, written };
 }
 
 const ITEMS = [
@@ -681,4 +691,24 @@ test('an unknown destination is left off instead of guessed', async () => {
   // The default stub answers with no library key, which is what a host without a
   // writable target replies with: the popup then says nothing about the folder.
   expect(elements.get('hostStatusLine').textContent).toBe('yt-dlp 2026.01.01 · ffmpeg ok');
+});
+
+test('the scope is persisted so the content script can gate auto-scroll', async () => {
+  const { elements, written, ready } = boot([]);
+  await drain(async () => { ready.forEach((fn) => fn()); });
+
+  const tabs = { dataset: { scope: 'tabs' }, classList: { toggle: () => {} } };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => tabs } });
+
+  expect(written).toEqual(expect.arrayContaining([{ primaryScope: 'tabs' }]));
+});
+
+test('a saved bulk scope lights its button again on open', async () => {
+  const { elements, ready } = boot([], { savedScope: 'tab' });
+  const tabButton = { dataset: { scope: 'tab' }, classList: { toggle: (name, on) => { if (name === 'active') tabButton.active = on; } } };
+  elements.get('scopeToggle').querySelectorAll = () => [tabButton];
+
+  await drain(async () => { ready.forEach((fn) => fn()); });
+
+  expect(tabButton.active).toBe(true);
 });

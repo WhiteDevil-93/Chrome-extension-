@@ -3,10 +3,10 @@
   --accent: #4CAF50;
   --text: #fff;
   --text-strong: rgba(255, 255, 255, 0.9);
-  --text-dim: rgba(255, 255, 255, 0.75);
-  --muted: rgba(255, 255, 255, 0.65);
-  --muted-dim: rgba(255, 255, 255, 0.55);
-  --muted-faint: rgba(255, 255, 255, 0.5);
+  --text-dim: rgba(255, 255, 255, 0.88);
+  --muted: rgba(255, 255, 255, 0.82);
+  --muted-dim: rgba(255, 255, 255, 0.74);
+  --muted-faint: rgba(255, 255, 255, 0.66);
   --surface: rgba(255, 255, 255, 0.08);
   --surface-raised: rgba(255, 255, 255, 0.15);
   --surface-border: rgba(255, 255, 255, 0.3);
@@ -14,7 +14,7 @@
   --warn: #ffb74d;
   --bad: #ef5350;
   --info: #64b5f6;
-  --bg: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  --bg: linear-gradient(135deg, #5a6ad4 0%, #6a4292 100%);
 }
 /* Light theme: swap the token values, every rule follows. */
 [data-theme="light"] {
@@ -134,7 +134,7 @@ header h1 {
 
 .setting-item select {
   width: 100%;
-  padding: 8px 12px;
+  padding: 10px 14px;
   border: 1px solid var(--surface-border);
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.1);
@@ -273,7 +273,7 @@ header h1 {
 }
 
 .clear-stats-button {
-  padding: 8px 12px;
+  padding: 10px 14px;
   background: rgba(255, 255, 255, 0.2);
   color: var(--text);
   border: none;
@@ -505,7 +505,7 @@ header h1 {
 }
 
 .library-card-path {
-  font-size: 11px;
+  font-size: 12px;
   color: rgba(255, 255, 255, 0.45);
   margin-top: 2px;
   overflow: hidden;

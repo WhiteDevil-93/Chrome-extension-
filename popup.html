@@ -10,18 +10,14 @@
   <header>
     <span class="brand-mark" aria-hidden="true"></span>
     <h1>Media Downloader <span class="version-badge" id="versionBadge"></span></h1>
-    <span class="ui-scale" id="uiScale" role="group" aria-label="Interface size">
-      <button type="button" id="uiSmaller" title="Smaller">A-</button>
-      <button type="button" id="uiLarger" title="Larger">A+</button>
-    </span>
-    <p class="status-line"><span class="status-indicator running"></span><span class="status-text">Active</span></p>
   </header>
 
-  <p class="host-status" id="hostStatusLine">Checking local tools…</p>
+  <div class="status-row">
+    <p class="status-line"><span class="status-indicator running"></span><span class="status-text">Active</span></p>
+    <div class="download-summary" id="downloadSummary"></div>
+  </div>
 
   <p class="toast" id="toast" hidden aria-live="polite"></p>
-
-  <div class="download-summary" id="downloadSummary"></div>
 
   <main>
 
@@ -36,13 +32,13 @@
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
         <path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19.5h16"></path>
       </svg>
-      <span>Download</span>
+      <span id="primaryLabel">Download item</span>
     </button>
     <p class="auto-hint" id="autoHint"></p>
     <div class="scope-toggle" id="scopeToggle" role="group" aria-label="How much to take">
-      <button type="button" data-scope="single" class="active" title="Only the best item on this page">Item</button>
-      <button type="button" data-scope="tab" title="Every piece of media on this page">This page</button>
-      <button type="button" data-scope="tabs" title="Every page the sniffer has seen in any tab">All pages</button>
+      <button type="button" data-scope="single" data-label="Download item" class="active" title="Only the best item on this page">Item</button>
+      <button type="button" data-scope="tab" data-label="Download this page" title="Every piece of media on this page">This page</button>
+      <button type="button" data-scope="tabs" data-label="Download all pages" title="Every page the sniffer has seen in any tab">All pages</button>
     </div>
     <div class="kind-chips" id="kindChips" role="group" aria-label="Media type">
       <button type="button" data-kind="auto" class="filter-chip active">Auto</button>
@@ -102,8 +98,16 @@
         </label>
         <label class="setting-item">
           <input type="checkbox" id="autoScrollFeedToggle">
-          <span class="setting-label">Auto-scroll feeds for new media</span>
+          <span class="setting-label" title="Only during a This page / All pages download">Auto-scroll during bulk downloads</span>
         </label>
+      </div>
+
+      <div class="setting-row">
+        <span class="setting-label">Interface size</span>
+        <span class="ui-scale" id="uiScale" role="group" aria-label="Interface size">
+          <button type="button" id="uiSmaller" title="Smaller">A-</button>
+          <button type="button" id="uiLarger" title="Larger">A+</button>
+        </span>
       </div>
 
       <div class="quick-actions">
@@ -134,9 +138,17 @@
   </section>
   </main>
 
+  <p class="host-status" id="hostStatusLine">Checking local tools…</p>
+
   <footer>
-    <button id="optionsButton" type="button" class="footer-button">📚 Library</button>
-    <button id="refreshButton" type="button" class="footer-button">🔄 Refresh</button>
+    <button id="optionsButton" type="button" class="footer-button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H10v16H5.5A1.5 1.5 0 0 1 4 18.5zM14 4h4.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H14z"/></svg>
+      Library
+    </button>
+    <button id="refreshButton" type="button" class="footer-button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
+      Refresh
+    </button>
   </footer>
 
   <script src="lib/drop-classes.js"></script>

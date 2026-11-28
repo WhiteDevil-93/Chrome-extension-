@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('node:vm');
 
-function loadContent(autoScrollFeeds = true) {
+function loadContent({ autoScrollFeeds = true, primaryScope } = {}) {
   const messages = [];
   const document = {
     readyState: 'loading',
@@ -36,7 +36,7 @@ function loadContent(autoScrollFeeds = true) {
         onMessage: { addListener: () => {} }
       },
       storage: {
-        local: { get: async () => ({ autoScrollFeeds }) }
+        local: { get: async () => ({ autoScrollFeeds, primaryScope }) }
       }
     },
     console: { log: () => {} },
@@ -119,8 +119,10 @@ test('Evolens inline images use the generic background download action once', ()
   );
 });
 
-test('new mutation batches resume lazy loading and scroll driving', async () => {
-  const { MediaDetector } = loadContent(true);
+test('new mutation batches resume lazy loading but not scroll driving', async () => {
+  // Autoscroll only activates from a download click, never on passive media
+  // detection — the scope matrix below pins the click gate.
+  const { MediaDetector } = loadContent({ primaryScope: 'tab' });
   const detector = new MediaDetector();
   let drives = 0;
   detector.driveScrollLazy = () => { drives++; };
@@ -136,11 +138,11 @@ test('new mutation batches resume lazy loading and scroll driving', async () => 
   detector.handleMutations([{ type: 'childList', addedNodes: [added] }]);
   await new Promise(resolve => setImmediate(resolve));
 
-  expect(drives).toBe(2);
+  expect(drives).toBe(0);
 });
 
 test('ordinary pages without media never invoke scroll driving', async () => {
-  const { MediaDetector } = loadContent(true);
+  const { MediaDetector } = loadContent({ primaryScope: 'tabs' });
   const detector = new MediaDetector();
   let drives = 0;
   detector.driveScrollLazy = () => { drives++; };
@@ -156,7 +158,7 @@ test('ordinary pages without media never invoke scroll driving', async () => {
 });
 
 test('media pages do not auto-scroll while the option is off', async () => {
-  const { MediaDetector } = loadContent(false);
+  const { MediaDetector } = loadContent({ autoScrollFeeds: false, primaryScope: 'tabs' });
   const detector = new MediaDetector();
   let drives = 0;
   detector.driveScrollLazy = () => { drives++; };
@@ -169,6 +171,26 @@ test('media pages do not auto-scroll while the option is off', async () => {
   await Promise.resolve();
 
   expect(drives).toBe(0);
+});
+
+test('auto-scroll does not activate on passive media detection', async () => {
+  // Nothing scrolls until a bulk button is pressed, whatever the scope says.
+  const media = {
+    getAttribute: (name) => name === 'src' ? 'https://media.test/feed.mp4' : null,
+    querySelectorAll: () => []
+  };
+
+  for (const scope of ['tab', 'tabs', 'single', undefined]) {
+    const { MediaDetector } = loadContent({ primaryScope: scope });
+    const detector = new MediaDetector();
+    let drives = 0;
+    detector.driveScrollLazy = () => { drives++; };
+    detector.autoRevealLazy(media);
+    // The gate is two awaits deep (storage, then the drive); let the macrotask
+    // queue drain rather than counting microtasks.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect({ scope, drives }).toEqual({ scope, drives: 0 });
+  }
 });
 
 test('a second injection does not stack a second listener', () => {
@@ -273,6 +295,51 @@ test('a driveScroll message initialises a detector it has to create', async () =
     await new Promise((resolve) => setImmediate(resolve));
   }
   expect(responded).toBe(true);
+});
+
+test('driveScroll actually scrolls only while the setting is on', async () => {
+  // Two gates, one action: the click must be a bulk one (only the popup sends
+  // this) and the reader must not have turned scrolling off. A declined scroll
+  // still answers, so the caller never waits on one that will not run.
+  async function scrollOnce(autoScrollFeeds) {
+    let listener = null;
+    let scrolls = 0;
+    const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+    const sandbox = {
+      MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
+      Node: { ELEMENT_NODE: 1 },
+      document: {
+        readyState: 'complete', title: 'page', body: { scrollHeight: 800 },
+        addEventListener: () => {}, querySelector: () => null, querySelectorAll: () => []
+      },
+      location: { href: 'https://a.test/', hostname: 'a.test', pathname: '/' },
+      localStorage: {},
+      window: { location: { href: 'https://a.test/' }, innerHeight: 800, scrollTo: () => { scrolls += 1; } },
+      chrome: {
+        runtime: {
+          id: 'test',
+          sendMessage: () => Promise.resolve({ success: true }),
+          onMessage: { addListener: (fn) => { listener = fn; } }
+        },
+        storage: { local: { get: async () => ({ autoScrollFeeds, primaryScope: 'tabs' }) } }
+      },
+      console: { log: () => {} },
+      setTimeout: (fn) => { fn(); return 1; },
+      URL,
+      Date
+    };
+    new vm.Script(source).runInContext(vm.createContext(sandbox));
+    let responded = false;
+    listener({ action: 'driveScroll' }, null, () => { responded = true; });
+    for (let i = 0; i < 20 && !responded; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(responded).toBe(true);
+    return scrolls;
+  }
+
+  expect(await scrollOnce(true)).toBeGreaterThan(0);
+  expect(await scrollOnce(false)).toBe(0);
 });
 
 test('wakeForSniff starts a player muted and reports it', async () => {

@@ -1014,6 +1014,34 @@ document.addEventListener('DOMContentLoaded', async () => {
   let primaryKind = 'auto';
   let primaryScope = 'single';
 
+  // The one button says what it will actually take. "Download" beside a scope
+  // switch left the reader guessing which scope won; the label answers it, and
+  // doubles as the "is there a Download All" answer a bulk user asks first.
+  function applyPrimaryLabel(scope) {
+    const label = document.getElementById('primaryLabel');
+    if (!label) {
+      return;
+    }
+    label.textContent = scope === 'tabs'
+      ? 'Download all pages'
+      : scope === 'tab' ? 'Download this page' : 'Download item';
+  }
+
+  // The scope is a preference: it gates auto-scroll, and the button the reader
+  // used last should be the one lit when they come back.
+  chrome.storage.local.get('primaryScope').then((stored) => {
+    const saved = stored && stored.primaryScope;
+    if (saved !== 'single' && saved !== 'tab' && saved !== 'tabs') {
+      return;
+    }
+    primaryScope = saved;
+    applyPrimaryLabel(saved);
+    const scopeGroup = document.getElementById('scopeToggle');
+    for (const button of (scopeGroup ? scopeGroup.querySelectorAll('button') : [])) {
+      button.classList.toggle('active', button.dataset.scope === saved);
+    }
+  }).catch(() => {});
+
   const includeLinkedInput = document.getElementById('includeLinked');
   if (includeLinkedInput) {
     chrome.storage.local.get('includeLinked').then((stored) => {
@@ -1093,6 +1121,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       if (choice.dataset.scope) {
         primaryScope = choice.dataset.scope;
+        applyPrimaryLabel(primaryScope);
+        // Persisted: the content script only auto-scrolls for the two bulk
+        // scopes, and the popup is closed by then.
+        chrome.storage.local.set({ primaryScope }).catch(() => {});
       }
       if (choice.dataset.kind) {
         primaryKind = choice.dataset.kind;

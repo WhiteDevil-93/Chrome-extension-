@@ -34,7 +34,7 @@ const SLIDER_SETTINGS = [
 
 const DEFAULTS = {
   autoDownloadEnabled: true,
-  autoScrollFeeds: false,
+  autoScrollFeeds: true,
   embedMetadata: true,
   autoMergeChunks: true,
   sendReferer: true,

@@ -4,9 +4,9 @@
   --text: #fff;
   --text-strong: rgba(255, 255, 255, 0.95);
   --text-dim: rgba(255, 255, 255, 0.92);
-  --muted: rgba(255, 255, 255, 0.92);
-  --muted-dim: rgba(255, 255, 255, 0.92);
-  --muted-faint: rgba(255, 255, 255, 0.85);
+  --muted: rgba(255, 255, 255, 0.96);
+  --muted-dim: rgba(255, 255, 255, 0.9);
+  --muted-faint: rgba(255, 255, 255, 0.86);
   --surface: rgba(255, 255, 255, 0.08);
   --surface-raised: rgba(255, 255, 255, 0.1);
   --surface-border: rgba(255, 255, 255, 0.3);
@@ -20,7 +20,7 @@
   --chip-busy: #dcedc8;
   --chip-ok: #90caf9;
   --chip-bad: #ffcdd2;
-  --bg: linear-gradient(135deg, #4758a4 0%, #64408a 100%);
+  --bg: linear-gradient(135deg, #3f4d96 0%, #563a79 100%);
 }
 /* Light theme: swap the token values, every rule follows. */
 [data-theme="light"] {
@@ -53,8 +53,7 @@ body {
   width: 320px;
   min-width: 0;
   max-width: 100%;
-  padding: 15px;
-  padding-bottom: 44px;
+  padding: 14px 14px 12px;
   background: var(--bg);
   color: var(--text);
 }
@@ -64,8 +63,8 @@ header {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-bottom: 14px;
-  padding-bottom: 10px;
+  margin-bottom: 10px;
+  padding-bottom: 9px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.2);
 }
 
@@ -81,7 +80,7 @@ header h1 {
   flex: 1;
   min-width: 0;
   color: var(--text);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -89,10 +88,9 @@ header h1 {
 }
 
 .status-line {
-  flex-basis: 100%;
   display: flex;
   align-items: center;
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--muted);
 }
 
@@ -134,8 +132,8 @@ header h1 {
 }
 
 .popup-section {
-  margin-bottom: 15px;
-  padding-bottom: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 9px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.2);
 }
 
@@ -177,8 +175,8 @@ header h1 {
 .detected-media-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: 9px;
+  padding: 7px 9px;
   border-radius: 6px;
   margin-bottom: 6px;
   background: var(--surface);
@@ -190,8 +188,8 @@ header h1 {
 
 .detected-media-thumb {
   flex-shrink: 0;
-  width: 64px;
-  height: 40px;
+  width: 44px;
+  height: 30px;
   object-fit: cover;
   border-radius: 4px;
   background: rgba(0, 0, 0, 0.4);
@@ -208,7 +206,7 @@ header h1 {
 
 .detected-media-label {
   flex: 1;
-  font-size: 11px;
+  font-size: 12.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -216,8 +214,9 @@ header h1 {
 
 .detected-media-item .action-btn {
   flex-shrink: 0;
-  padding: 4px 10px;
-  font-size: 11px;
+  min-height: 30px;
+  padding: 5px 11px;
+  font-size: 11.5px;
   background: var(--accent);
   color: var(--text);
   border: none;
@@ -266,17 +265,14 @@ header h1 {
 }
 
 .host-status {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  margin: 0;
-  padding: 8px 12px;
+  margin: 12px 0 0;
+  padding: 8px 10px;
   font-size: 11px;
-  color: var(--text);
-  background: rgba(0, 0, 0, 0.85);
-  word-break: break-all;
-  z-index: 10;
+  line-height: 1.35;
+  color: var(--muted);
+  background: rgba(0, 0, 0, 0.28);
+  border-radius: 6px;
+  word-break: break-word;
 }
 
 .detected-actions-row {
@@ -405,7 +401,7 @@ header h1 {
 
 .download-filename {
   font-weight: 500;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text);
   margin-bottom: 4px;
   word-break: break-word;
@@ -435,7 +431,7 @@ header h1 {
 }
 
 .detected-media-meta {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -443,7 +439,7 @@ header h1 {
 }
 
 .download-meta {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--muted);
   margin-bottom: 4px;
   overflow: hidden;
@@ -459,8 +455,9 @@ header h1 {
 }
 
 .filter-chip {
-  padding: 3px 10px;
-  font-size: 11px;
+  min-height: 28px;
+  padding: 5px 11px;
+  font-size: 11.5px;
   color: var(--text-dim);
   background: var(--surface);
   border: 1px solid var(--surface-raised);
@@ -663,7 +660,11 @@ header h1 {
 
 .footer-button {
   flex: 1;
-  padding: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 11px;
   margin-top: 10px;
   background: var(--surface-raised);
   color: var(--text);
@@ -676,6 +677,16 @@ header h1 {
 
 .footer-button:hover {
   background: var(--hover-shade);
+}
+
+.footer-button svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .download-item.complete .action-btn {
@@ -740,15 +751,35 @@ header h1 {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 0 0 14px;
+}
+
+.status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.setting-row .setting-label {
+  flex: 0 1 auto;
 }
 
 .summary-chip {
   display: inline-flex;
   align-items: baseline;
   gap: 4px;
-  font-size: 11px;
-  padding: 3px 8px;
+  font-size: 11.5px;
+  padding: 4px 9px;
   border-radius: 10px;
   background: var(--surface);
   color: var(--text-dim);
@@ -1018,8 +1049,8 @@ input:focus-visible,
   justify-content: center;
   gap: 7px;
   width: 100%;
-  padding: 11px 0;
-  font-size: 13.5px;
+  padding: 12px 0;
+  font-size: 14.5px;
   font-weight: 600;
   letter-spacing: 0.01em;
   color: #fff;
@@ -1069,8 +1100,9 @@ input:focus-visible,
 }
 
 .scope-toggle button {
-  padding: 5px 0;
-  font-size: 11px;
+  min-height: 30px;
+  padding: 7px 0;
+  font-size: 11.5px;
   color: var(--muted);
   background: transparent;
   border: 0;
@@ -1083,8 +1115,8 @@ input:focus-visible,
 }
 
 .scope-toggle button.active {
-  color: var(--chip-active-text);
-  background: var(--chip-active-bg);
+  color: #0f2410;
+  background: var(--accent);
   font-weight: 600;
 }
 
@@ -1149,8 +1181,7 @@ input:focus-visible,
 }
 
 .kind-chips .filter-chip {
-  padding: 3px 8px;
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .kind-chips .filter-chip.active {
@@ -1166,10 +1197,10 @@ input:focus-visible,
 }
 
 .ui-scale button {
-  width: 22px;
-  height: 20px;
+  width: 30px;
+  height: 28px;
   padding: 0;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
   background: var(--surface-raised);

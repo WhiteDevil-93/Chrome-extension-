@@ -19,6 +19,7 @@ class JobManager:
         self.db = db
         self.disk = disk
         self.telemetry = telemetry
+        self.reserved: set[str] = set()  # enqueue-time finalName uniqueness
 
     # ------------------------------------------------------------ enqueue
 
@@ -43,7 +44,8 @@ class JobManager:
 
         created_items = []
         for it in payload.items:
-            finalName = self.disk.resolve_final_name(it.namingHint, it.url, it.itemId)
+            finalName = self.disk.resolve_final_name(it.namingHint, it.url, it.itemId, self.reserved)
+            self.reserved.add(finalName)  # enqueue-time reservation
             created = self.db.create_item({
                 "itemId": it.itemId,
                 "jobId": payload.jobId,
@@ -153,13 +155,20 @@ class JobManager:
         if not item:
             return {}
         finalName = item["finalName"]
-        final_path = self.disk.rename_part(finalName)
+        bytes_total = item.get("bytesTotal") or 0
+        bytes_done = item.get("bytesDone") or 0
+        # Completion guard: acknowledged bytes must equal total (or full prefix
+        # plus short last chunk when total unknown). Refusal → 409/incomplete.
+        if bytes_total > 0 and bytes_done < bytes_total:
+            raise ValueError(f"incomplete: bytesDone {bytes_done} < bytesTotal {bytes_total}")
+        final_path = self.disk.rename_part(finalName, bytes_total)
         checksum = self.disk.sha256_file(final_path)
+        self.reserved.discard(finalName)  # release reservation on complete
         self.db.update_item(
             itemId,
             status="complete",
             checksum=checksum,
-            bytesDone=item.get("bytesDone", 0),
+            bytesDone=bytes_done,
         )
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState.COMPLETE)
@@ -173,6 +182,7 @@ class JobManager:
             return {}
         finalName = item["finalName"]
         self.disk.delete_part(finalName)
+        self.reserved.discard(finalName)  # release reservation on cancel
         self.db.update_item(itemId, status="cancelled")
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState.CANCELLED)

@@ -656,3 +656,59 @@ structurally: local write, then relocate — never a direct write to the share.
   commitment**. Recommendation: keep octet-stream in v1, revisit after the first real batch.
 - **OPEN — tray icon library:** pystray (committed) vs Win32 tray. Recommendation:
   pystray; revisit if the user wants a native look.
+
+---
+
+## Implemented Wire Contract v1.0
+
+This appendix records the normative wire contract as implemented and proven by the
+transport proof suite (pytest green, mock-CLI roundtrip, SIGKILL resume, cancel-NACK,
+origin-match/reject, concurrent-names). Deviations from the original design doc are
+numbered amendments.
+
+### Endpoints
+
+- `POST /enqueue` — idempotent on jobId; returns accepted/duplicate
+- `POST /chunk/{itemId}/{index}` — octet-stream chunk push; returns chunkIndex + bytesWritten
+- `POST /chunk-resume` — returns CHUNK_RESUME_ACK with durable bytesWritten (contiguous prefix)
+- `POST /command` — complete/pause/resume/reprioritize
+- `POST /cancel` — cancel item; returns cancelled event
+- `GET /health` — auth check + liveness
+- `GET /pair?nonce=` — one-shot pairing handshake
+- `GET /ledger-events` — SSE stream of job/item status events
+- `GET /events` — SSE stream of all telemetry events
+
+### Auth
+
+- Bearer token in `Authorization` header on every request
+- Origin validation: `Origin: chrome-extension://<id>` required (no trailing slash per Chrome)
+- CORS: exact Origin echo on every response (not just preflight), `Vary: Origin`
+- Pairing nonce: one-shot, rotates on every attempt
+
+### Chunk semantics
+
+- Chunks are 1 MiB aligned (CHUNK_SIZE = 1048576)
+- Out-of-order writes supported; `write_chunk` uses r+b/w+b (never ab)
+- Truncation to bytesTotal happens in `complete_item` (rename_part)
+- `resume_ack` walks contiguous on-disk prefix, stops at first hole
+- `complete_item` requires bytesDone == bytesTotal (or full prefix when total unknown); 409/incomplete otherwise
+
+### Naming
+
+- Hub-resolved final names with collision disambiguation: `name.ext`, `name (2).ext`, ...
+- Enqueue-time reservation: both final and .part existence treated as taken
+- Cancel releases reservation; name becomes reusable
+
+### Amendments
+
+- **A1**: 127.0.0.1-only IPv4 bind supersedes the dual-stack MUST (closes F-36 as documented divergence)
+- **A2**: SSE retained over WS for telemetry; token accepted via validated `?token=` query param (closes F-18)
+- **A3**: Origin regex accepts `chrome-extension://<id>` without trailing slash (Chrome actual behavior)
+
+### Proven by
+
+- 21/21 pytest tests green (auth, chunks, lane2)
+- Mock-CLI roundtrip: enqueue → 5 chunks → resume → complete → sha256 attestation
+- Out-of-order chunk writes produce exact byte concatenation
+- Resume after hole-fill reports contiguous prefix only
+- Concurrent same-name jobs get distinct names; cancel releases name

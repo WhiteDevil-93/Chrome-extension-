@@ -52,3 +52,34 @@ def test_pair_burns_nonce(tmp_hub):
     # the same nonce must not work twice
     r2 = tmp_hub.client.get("/pair?nonce=test-nonce-xyz789")
     assert r2.status_code == 403
+
+
+def test_every_route_echoes_paired_origin(tmp_hub, pair_token):
+    """After pairing, every route echoes the paired Origin (not just preflight)."""
+    # Non-streaming routes
+    routes = [
+        ("GET", "/health"),
+        ("POST", "/enqueue"),
+        ("POST", "/chunk/x/0"),
+    ]
+    for method, path in routes:
+        if method == "GET":
+            r = tmp_hub.client.get(path, headers={"origin": ORIGIN, "authorization": "Bearer test-token-abc123"})
+        else:
+            r = tmp_hub.client.post(path, headers={"origin": ORIGIN, "authorization": "Bearer test-token-abc123"}, json={})
+        # Paired origin is echoed on every response
+        assert r.headers.get("access-control-allow-origin") == ORIGIN, f"{method} {path} did not echo origin"
+        assert r.headers.get("vary") == "Origin", f"{method} {path} missing Vary: Origin"
+    # SSE routes: check headers on the initial response (streaming, so timeout is expected)
+    import httpx
+    try:
+        with httpx.stream("GET", f"http://127.0.0.1:{tmp_hub.port}/ledger-events",
+                          headers={"origin": ORIGIN, "authorization": "Bearer test-token-abc123"},
+                          timeout=5.0) as r:
+            assert r.headers.get("access-control-allow-origin") == ORIGIN
+            assert r.headers.get("vary") == "Origin"
+    except httpx.ReadTimeout:
+        pass  # streaming endpoint, headers already checked
+    # Foreign origin gets nothing
+    r = tmp_hub.client.get("/health", headers={"origin": WRONG, "authorization": "Bearer test-token-abc123"})
+    assert r.headers.get("access-control-allow-origin") != WRONG

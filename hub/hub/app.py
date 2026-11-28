@@ -243,7 +243,10 @@ def make_app(
         if payload.type == "complete":
             if not payload.itemId:
                 return _error_response(400, "bad-request", "complete-missing-item")
-            event = jobs.complete_item(payload.itemId)
+            try:
+                event = jobs.complete_item(payload.itemId)
+            except ValueError as e:
+                return _error_response(409, "incomplete", "incomplete")
             if not event:
                 return _error_response(404, "not-found", "item-unknown")
             return JSONResponse(status_code=200, content=event)

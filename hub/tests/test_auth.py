@@ -83,3 +83,39 @@ def test_every_route_echoes_paired_origin(tmp_hub, pair_token):
     # Foreign origin gets nothing
     r = tmp_hub.client.get("/health", headers={"origin": WRONG, "authorization": "Bearer test-token-abc123"})
     assert r.headers.get("access-control-allow-origin") != WRONG
+
+
+def test_origin_slash_is_optional_after_pairing_slash(tmp_hub, pair_token):
+    """Paired with a slash: an origin that omits it must still pass."""
+    r = tmp_hub.client.get("/health", headers={"origin": ORIGIN.rstrip("/")})
+    assert r.status_code == 200
+    # The echo is the request's exact bytes, never the canonical form.
+    assert r.headers.get("access-control-allow-origin") == ORIGIN.rstrip("/")
+
+
+def test_origin_slash_is_optional_after_pairing_without(tmp_hub):
+    """Paired without a slash: a later request that carries one must still pass."""
+    origin = ORIGIN.rstrip("/")
+    r = tmp_hub.client.get(f"/pair?nonce={tmp_hub.auth.current_nonce()}", headers={"origin": origin})
+    assert r.status_code == 200
+    token = r.json()["token"]
+    r = tmp_hub.client.get("/health", headers={"origin": ORIGIN, "authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+
+
+def test_foreign_origin_rejected_in_both_shapes(tmp_hub, pair_token):
+    for foreign in (WRONG, WRONG.rstrip("/")):
+        r = tmp_hub.client.get("/health", headers={"origin": foreign})
+        assert r.status_code == 403
+        assert r.json()["code"] == "bad-origin"
+
+
+def test_sse_style_query_token_is_accepted(tmp_hub):
+    """EventSource cannot set Authorization; ?token= is the stream's only route."""
+    # Blank the client-level Authorization so the query path is the only one left.
+    r = tmp_hub.client.get(f"/health?token={tmp_hub.config['token']}",
+                           headers={"origin": ORIGIN, "authorization": ""})
+    assert r.status_code == 200
+    r = tmp_hub.client.get("/health?token=wrong", headers={"origin": ORIGIN, "authorization": ""})
+    assert r.status_code == 403
+    assert r.json()["code"] == "bad-token"

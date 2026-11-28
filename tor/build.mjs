@@ -70,7 +70,8 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   m.declarative_net_request = {
     rule_resources: [
       { id: 'ads', enabled: false, path: 'rules/ads.json' },
-      { id: 'tracking', enabled: false, path: 'rules/tracking.json' }
+      { id: 'tracking', enabled: false, path: 'rules/tracking.json' },
+      { id: 'pmvhaven', enabled: true, path: 'rules/pmvhaven.json' }
     ]
   };
 
@@ -92,6 +93,7 @@ const DIGEST_INPUTS_STATIC = [
   ...COPY,
   'rules/ads.json',
   'rules/tracking.json',
+  'rules/pmvhaven.json',
   ...COPY_DIRS.flatMap((dir) => ['icon16.png', 'icon48.png', 'icon128.png'].map((name) => `${dir}/${name}`))
 ];
 
@@ -156,7 +158,7 @@ async function main() {
     await cp(src, path.join(outDir, dir), { recursive: true });
   }
 
-  for (const ruleset of ['ads.json', 'tracking.json']) {
+  for (const ruleset of ['ads.json', 'tracking.json', 'pmvhaven.json']) {
     await cp(
       path.join(root, 'rules', ruleset),
       path.join(outDir, 'rules', ruleset)

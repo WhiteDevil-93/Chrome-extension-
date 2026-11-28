@@ -77,6 +77,12 @@ def make_app(
         if not auth.check_origin(origin):
             return JSONResponse(status_code=403, content=error_body("unauthorized", "bad-origin"))
         auth_header = request.headers.get("authorization")
+        # EventSource cannot set headers, so the SSE stream authenticates with
+        # ?token= instead. The header always wins when both are present.
+        if not auth_header:
+            query_token = request.query_params.get("token")
+            if query_token:
+                auth_header = f"Bearer {query_token}"
         if not auth.check_token(auth_header):
             return JSONResponse(status_code=403, content=error_body("unauthorized", "bad-token"))
         return None

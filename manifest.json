@@ -39,7 +39,7 @@
       "all_frames": true
     },
     {
-      "matches": ["*://pmvhaven.com/*"],
+      "matches": ["*://pmvhaven.com/*", "*://*.pmvhaven.com/*"],
       "js": ["dialog-stub.js"],
       "run_at": "document_start",
       "all_frames": true,

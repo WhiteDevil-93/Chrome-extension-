@@ -3801,6 +3801,37 @@ describe('R2: page-context primary for media bytes', () => {
     expect(saved[0].bytes).toBe(8);
   });
 
+  test('a page lane that never answers times out into the SW lane', async () => {
+    const fetches = [];
+    const bg = loadBackground({
+      fetch: async (url) => {
+        fetches.push(String(url));
+        return { ok: true, status: 200, headers: new Headers({ 'Content-Type': 'video/mp4' }), body: null, arrayBuffer: async () => new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]).buffer };
+      },
+      // The tab never comes back: the fetch inside it hung.
+      scriptingExecute: () => new Promise(() => {})
+    });
+    const engine = bg.downloadEngine;
+    engine.storage.saveChunk = async () => {};
+    engine.updateDownloadIgnoreMissing = async () => {};
+    const task = {
+      id: 'd-1',
+      url: 'https://cdn.test/x.mp4',
+      filename: 'x.mp4',
+      pageUrl: 'https://site.test/p',
+      canonicalKey: 'https://cdn.test/x.mp4',
+      assetKey: null,
+      kind: 'media',
+      status: 'downloading',
+      tabId: 7,
+      totalChunks: 1,
+      totalSize: 4,
+      chunkSize: 4
+    };
+    await engine.downloadChunk(task, 0);
+    expect(fetches.filter(u => u.includes('cdn.test'))).toHaveLength(1);
+  });
+
   test('the SW lane is used when the page lane is unavailable', async () => {
     const fetches = [];
     const bg = loadBackground({

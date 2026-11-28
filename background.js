@@ -3302,12 +3302,20 @@ const MPD_TO_M3U8_HOSTS = new Set(['justfor.fans']);
 // True for the responses that mean "this URL is stale or refused us", as opposed to
 // "this URL is bad". Only the former is worth re-resolving from the page: a 404 or a
 // dead host will still be dead, and re-fetching the page for one costs a request.
+function isRateLimited(error) {
+  const message = String((error && error.message) || error);
+  return /\b(?:status:|HTTP)\s*429\b/i.test(message) ||
+    /\btoo many requests\b/i.test(message);
+}
+
 function isExpiredOrBlocked(error) {
   const message = String((error && error.message) || error);
-  // 429 joins the re-resolve list: a rate-limited signed URL is exactly the one
-  // that a fresh page visit will hand out again with a new token.
-  return /\b(?:status:|HTTP)\s*(401|403|410|429)\b/i.test(message) ||
-    /\b(unauthorized|forbidden|gone|too many requests)\b/i.test(message);
+  // 429 is handled separately (rate-limit backoff, not re-resolve).
+  // A rate-limited signed URL is exactly the one that a fresh page visit
+  // will hand out again with a new token — but we should wait for the
+  // rate-limit window to expire first.
+  return /\b(?:status:|HTTP)\s*(401|403|410)\b/i.test(message) ||
+    /\b(unauthorized|forbidden|gone)\b/i.test(message);
 }
 
 // The DASH parse: pick the best representation, then enumerate its segment
@@ -3427,6 +3435,7 @@ class DownloadEngine {
     this.maxRetryAttempts = DEFAULT_SETTINGS.retryAttempts;
     this.activeDownloads = new Map();
     this.hostActive = new Map();
+    this.rateLimitedUntil = {};  // host -> timestamp when rate-limit expires
     this.storage = new DownloadStorage();
   }
 
@@ -3824,6 +3833,13 @@ class DownloadEngine {
         this.downloadQueue.enqueue(downloadTask);
         continue;
       }
+      // Rate-limit backoff: if this host was recently 429'd, wait until the
+      // window expires before dispatching again.
+      if (this.rateLimitedUntil && this.rateLimitedUntil[host] &&
+          Date.now() < this.rateLimitedUntil[host]) {
+        this.downloadQueue.enqueue(downloadTask);
+        continue;
+      }
       // R4: a session-gated host is probed before dispatch. A dead session
       // queues the job with 'awaiting-session' instead of 403-spamming the
       // asset; the resume path (a capture that succeeds) picks it back up.
@@ -4107,6 +4123,19 @@ class DownloadEngine {
       // retrying the same string fails the same way. (13 of the logged failures on
       // this install were exactly this 403.)
       let terminalReason = error.message;
+      // 429 is rate-limit, not expiry: back off and retry later, don't re-resolve.
+      if (isRateLimited(error)) {
+        const host = hostFor(downloadTask.url);
+        if (host) {
+          const retryAfter = error.retryAfterMs || 5000;
+          this.rateLimitedUntil[host] = Date.now() + retryAfter;
+          console.log(`Rate-limited by ${host}, backing off ${retryAfter}ms`);
+        }
+        // Re-queue for later retry
+        downloadTask.status = 'queued';
+        this.downloadQueue.enqueue(downloadTask);
+        return;
+      }
       if (isExpiredOrBlocked(error) && downloadTask.pageUrl) {
         // The canonical URL that 403'd is remembered: the next selection of it is
         // waved off with the drop class, and the retry is either a fresh URL from
@@ -10339,18 +10368,44 @@ async function fetchHtmlInPageContext(tabId) {
 // same session, same posture as the player. The SW never touches a byte of
 // media when a tab is alive. Returns null when the tab is gone or the page
 // refuses the load; the caller falls back to the SW fetch.
-async function fetchBytesInPageContext(tabId, url, startByte, endByte) {
+async function fetchBytesInPageContext(tabId, url, startByte, endByte, budgetMs) {
   if (!Number.isFinite(tabId)) return null;
+  // The page fetch has no deadline of its own and executeScript waits on it:
+  // a hung CDN request would park a concurrency slot forever. Race the round
+  // trip against the chunk budget and treat a timeout as "lane unavailable" so
+  // the caller falls through to the SW lane, which re-fetches the same range.
+  const budget = Number.isFinite(budgetMs) && budgetMs > 0
+    ? budgetMs
+    : FETCH_CHUNK_TIMEOUT_MS * fetchWindowScale();
+  let timer = null;
+  const expiry = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), budget);
+  });
+  let settled = false;
   let injection = null;
-  try {
-    injection = await chrome.scripting.executeScript({
+  let failure = null;
+  const roundTrip = Promise.resolve()
+    .then(() => chrome.scripting.executeScript({
       target: { tabId },
       func: fetchMediaBytesInPage,
       args: [url, startByte, endByte]
-    });
-  } catch (error) {
-    return null;
+    }))
+    .then((value) => { settled = true; injection = value; return value; },
+      (error) => { settled = true; failure = error; return null; });
+  try {
+    await Promise.race([roundTrip, expiry]);
+  } finally {
+    clearTimeout(timer);
   }
+  // A timer can beat a promise that was a turn from resolving (a sandbox whose
+  // timers are microtasks does exactly that). Give the round trip a few turns
+  // before declaring the lane unavailable.
+  for (let turn = 0; turn < 8 && !settled; turn++) {
+    await Promise.resolve();
+  }
+  if (!settled) return null;
+  if (failure) return null;
+  if (!injection) return null;
   const result = injection && injection[0] && injection[0].result;
   if (!result) return null;
   if (!result.ok) {

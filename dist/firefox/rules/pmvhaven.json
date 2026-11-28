@@ -1,0 +1,29 @@
+[
+  {
+    "id": 2001,
+    "priority": 1,
+    "action": { "type": "allowAllRequests" },
+    "condition": {
+      "urlFilter": "||pmvhaven.com",
+      "resourceTypes": ["media", "script", "image", "xmlhttprequest", "sub_frame"]
+    }
+  },
+  {
+    "id": 2002,
+    "priority": 1,
+    "action": { "type": "allowAllRequests" },
+    "condition": {
+      "urlFilter": "||video.pmvhaven.com",
+      "resourceTypes": ["media", "script", "image", "xmlhttprequest", "sub_frame"]
+    }
+  },
+  {
+    "id": 2003,
+    "priority": 1,
+    "action": { "type": "allowAllRequests" },
+    "condition": {
+      "urlFilter": "||storage.pmvhaven.com",
+      "resourceTypes": ["media", "script", "image", "xmlhttprequest", "sub_frame"]
+    }
+  }
+]

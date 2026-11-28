@@ -273,3 +273,39 @@ def test_concurrent_jobs_same_name(tmp_hub, pair_token):
     item3 = tmp_hub.db.get_item("item-3")
     name3 = item3["finalName"]
     assert name3 == "Same Name.mp4"
+
+
+def test_complete_refuses_short_item_with_409(tmp_hub, pair_token):
+    """A declared total that is not on disk yet is a 409, not an attestation."""
+    from hub.disk import CHUNK_SIZE
+    r = tmp_hub.client.post("/enqueue", json={
+        "jobId": "job-short",
+        "items": [{
+            "itemId": "item-short",
+            "url": "https://cdn.example.com/v/short.mp4",
+            "namingHint": "short",
+            "laneTag": "page-tapped",
+            "priority": 50,
+            "totalBytes": 3 * CHUNK_SIZE,
+        }],
+        "downloadRoot": "Downloads",
+        "source": "extension",
+    })
+    assert r.status_code == 200
+    tmp_hub.client.post("/chunk/item-short/0", content=b"A" * CHUNK_SIZE)
+
+    r = tmp_hub.client.post("/command", json={"type": "complete", "itemId": "item-short"})
+    assert r.status_code == 409
+    assert r.json()["error"] == "incomplete"
+    item = tmp_hub.db.get_item("item-short")
+    assert item["status"] != "complete"
+    assert item["checksum"] is None
+    assert tmp_hub.disk.part_path(item["finalName"]).exists()
+
+    # Fill the rest: the same call now completes and attests.
+    tmp_hub.client.post("/chunk/item-short/1", content=b"B" * CHUNK_SIZE)
+    tmp_hub.client.post("/chunk/item-short/2", content=b"C" * CHUNK_SIZE)
+    r = tmp_hub.client.post("/command", json={"type": "complete", "itemId": "item-short"})
+    assert r.status_code == 200
+    assert r.json()["checksum"].startswith("sha256:")
+    assert not tmp_hub.disk.part_path(item["finalName"]).exists()

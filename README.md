@@ -2,7 +2,7 @@
 
 A powerful browser extension for downloading media content with intelligent stream detection, ad blocking, and advanced download management.
 
-**Build status (verified 2026-11-24):** every npm workflow passes at version `2.3.4` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`lint` + `test`; Jest, 17 suites / 482 tests that load the real `background.js` and page scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: on this box `npm install fake-indexeddb` had to be run first, because that devDependency is declared in `package.json` but was missing from `node_modules`, and without it `tests/hash-index-idb.test.js` has no IndexedDB to load; `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on, so plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment, and note that the Chromium build this box actually runs is the unpacked source tree on the share, not the `dist/` artifact `npm run build` produces.
+**Build status (verified 2026-11-29):** every npm workflow passes at version `2.3.5` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`lint` + `test`; Jest, 19 suites / 553 tests that load the real `background.js` and page scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: on this box `npm install fake-indexeddb` had to be run first, because that devDependency is declared in `package.json` but was missing from `node_modules`, and without it `tests/hash-index-idb.test.js` has no IndexedDB to load; `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on, so plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment, and note that the Chromium build this box actually runs is the unpacked source tree on the share, not the `dist/` artifact `npm run build` produces.
 
 ## Features
 
@@ -243,8 +243,10 @@ Gecko as a classic script. Modules are edited in place and compiled in by
 `background.js` is the orchestration layer — scheduler, dispatch, message routing,
 glue. It may not gain new subsystems. New lanes, engines, parsers and protocols
 go in a dedicated `lib/` module with its own test file; funnels and telemetry are
-glue and stay where the glue lives. `max-lines` in `.eslintrc.json` is now a
-backstop (8500 counted lines), not the contract.
+glue and stay where the glue lives. `max-lines` in `.eslintrc.json` is a backstop
+(8500 counted lines), not the contract — and it counts the inlined copies, so a
+file that shrinks hand-written code can still grow on disk. The number that says
+anything about orchestration debt is the hand-written region, not the total.
 
 ### Classes
 

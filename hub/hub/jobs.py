@@ -19,7 +19,11 @@ class JobManager:
         self.db = db
         self.disk = disk
         self.telemetry = telemetry
-        self.reserved: set[str] = set()  # enqueue-time finalName uniqueness
+        # Enqueue-time finalName uniqueness. Rebuilt from live rows so a hub
+        # restart cannot hand out a name a half-written transfer already holds.
+        self.reserved: set[str] = {
+            it["finalName"] for it in db.list_active_items() if it.get("finalName")
+        }
 
     # ------------------------------------------------------------ enqueue
 
@@ -141,11 +145,16 @@ class JobManager:
         if not item:
             return {"type": "CHUNK_RESUME_ACK", "itemId": itemId, "bytesWritten": 0}
         acked = item.get("ackedChunks") or []
-        bytes_written = self._contiguous_bytes(acked)
-        # cross-check against the .part file on disk
-        part = self.disk.part_path(item["finalName"])
-        disk_bytes = part.stat().st_size if part.exists() else 0
-        bytes_written = min(bytes_written, disk_bytes) if disk_bytes else bytes_written
+        # The acked prefix is the authority on which chunks landed; the on-disk
+        # walk guards against a row that claims more than the .part holds. The
+        # answer is the smaller of the two — never the file size alone, because a
+        # later chunk can extend the file past a hole.
+        acked_prefix = self._contiguous_bytes(acked)
+        highest = max((a["index"] for a in acked), default=-1) + 1
+        declared = item.get("bytesTotal") or 0
+        total_chunks = max(highest, -(-declared // CHUNK_SIZE))
+        disk_prefix = self.disk.resume_ack(item["finalName"], total_chunks)
+        bytes_written = min(acked_prefix, disk_prefix)
         return {"type": "CHUNK_RESUME_ACK", "itemId": itemId, "bytesWritten": bytes_written}
 
     # ------------------------------------------------------------ complete

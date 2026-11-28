@@ -40,7 +40,8 @@
     },
     {
       "matches": [
-        "*://pmvhaven.com/*"
+        "*://pmvhaven.com/*",
+        "*://*.pmvhaven.com/*"
       ],
       "js": [
         "dialog-stub.js"
@@ -79,6 +80,11 @@
         "id": "tracking",
         "enabled": false,
         "path": "rules/tracking.json"
+      },
+      {
+        "id": "pmvhaven",
+        "enabled": true,
+        "path": "rules/pmvhaven.json"
       }
     ]
   }

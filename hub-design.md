@@ -675,13 +675,13 @@ numbered amendments.
 - `POST /cancel` — cancel item; returns cancelled event
 - `GET /health` — auth check + liveness
 - `GET /pair?nonce=` — one-shot pairing handshake
-- `GET /ledger-events` — SSE stream of job/item status events
+- `POST /ledger-events` — batched ledger events (not a stream)
 - `GET /events` — SSE stream of all telemetry events
 
 ### Auth
 
 - Bearer token in `Authorization` header on every request
-- Origin validation: `Origin: chrome-extension://<id>` required (no trailing slash per Chrome)
+- Origin validation: `Origin: chrome-extension://<id>` required, with or without the trailing slash Chrome sometimes omits; both sides are canonicalised before comparison and the CORS echo uses the request's exact bytes
 - CORS: exact Origin echo on every response (not just preflight), `Vary: Origin`
 - Pairing nonce: one-shot, rotates on every attempt
 
@@ -696,14 +696,14 @@ numbered amendments.
 ### Naming
 
 - Hub-resolved final names with collision disambiguation: `name.ext`, `name (2).ext`, ...
-- Enqueue-time reservation: both final and .part existence treated as taken
+- Enqueue-time reservation: both final and .part existence treated as taken; the set is rebuilt from non-terminal rows at startup
 - Cancel releases reservation; name becomes reusable
 
 ### Amendments
 
 - **A1**: 127.0.0.1-only IPv4 bind supersedes the dual-stack MUST (closes F-36 as documented divergence)
 - **A2**: SSE retained over WS for telemetry; token accepted via validated `?token=` query param (closes F-18)
-- **A3**: Origin regex accepts `chrome-extension://<id>` without trailing slash (Chrome actual behavior)
+- **A3**: the origin is accepted in either slash shape after canonicalisation (Chrome serialises both depending on surface). A3 is proven by `test_origin_slash_is_optional_after_pairing_*`
 
 ### Proven by
 

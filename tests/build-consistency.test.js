@@ -45,7 +45,8 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   m.declarative_net_request = {
     rule_resources: [
       { id: 'ads', enabled: false, path: 'rules/ads.json' },
-      { id: 'tracking', enabled: false, path: 'rules/tracking.json' }
+      { id: 'tracking', enabled: false, path: 'rules/tracking.json' },
+      { id: 'pmvhaven', enabled: true, path: 'rules/pmvhaven.json' }
     ]
   };
 
@@ -145,7 +146,8 @@ describe('Chrome manifest stays the superset', () => {
     expect(stub.world).toBe('MAIN');
     expect(stub.run_at).toBe('document_start');
     expect(stub.all_frames).toBe(true);
-    expect(stub.matches).toEqual(['*://pmvhaven.com/*']);
+    // Apex-only would miss www, which is where the site actually serves.
+    expect(stub.matches).toEqual(expect.arrayContaining(['*://pmvhaven.com/*', '*://*.pmvhaven.com/*']));
   });
 
   test('the root tor-build marker reports the Chrome context', () => {
@@ -183,23 +185,37 @@ describe('dist/firefox reproduces toFirefoxManifest(manifest.json)', () => {
 });
 
 describe('Gecko DNR rulesets', () => {
-  test('both rule resources resolve inside the build', () => {
-    for (const rel of ['rules/ads.json', 'rules/tracking.json']) {
+  test('all rule resources resolve inside the build', () => {
+    for (const rel of ['rules/ads.json', 'rules/tracking.json', 'rules/pmvhaven.json']) {
       const file = path.join(firefoxDir, ...rel.split('/'));
       expect(fs.existsSync(file)).toBe(true);
       const rules = JSON.parse(fs.readFileSync(file, 'utf8'));
-      expect(rules.length).toBe(4);
       const ids = rules.map((rule) => rule.id);
-      expect(new Set(ids).size).toBe(4);
+      expect(new Set(ids).size).toBe(rules.length);
       for (const rule of rules) {
-        expect(rule.action.type).toBe('block');
         expect(rule.condition.urlFilter).toMatch(/^||[a-z.]+/);
       }
+    }
+    // ads and tracking are block rulesets
+    for (const rel of ['rules/ads.json', 'rules/tracking.json']) {
+      const file = path.join(firefoxDir, ...rel.split('/'));
+      const rules = JSON.parse(fs.readFileSync(file, 'utf8'));
+      expect(rules.length).toBe(4);
+      for (const rule of rules) {
+        expect(rule.action.type).toBe('block');
+      }
+    }
+    // pmvhaven is an allow ruleset
+    const pmvFile = path.join(firefoxDir, 'rules', 'pmvhaven.json');
+    const pmvRules = JSON.parse(fs.readFileSync(pmvFile, 'utf8'));
+    expect(pmvRules.length).toBe(3);
+    for (const rule of pmvRules) {
+      expect(rule.action.type).toBe('allowAllRequests');
     }
   });
 
   test('dist rules match the source rules byte-for-byte', () => {
-    for (const rel of ['rules/ads.json', 'rules/tracking.json']) {
+    for (const rel of ['rules/ads.json', 'rules/tracking.json', 'rules/pmvhaven.json']) {
       const src = fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8');
       const built = fs.readFileSync(path.join(firefoxDir, ...rel.split('/')), 'utf8');
       expect(built).toBe(src);
@@ -241,8 +257,13 @@ describe('build freshness', () => {
       'package.json',
       ...COPY,
       ...moduleFiles,
-      'rules/ads.json',
-      'rules/tracking.json',
+      // Every ruleset on disk, not a hand-list: a new file is covered the day
+      // it lands instead of silently expanding the build's inputs only.
+      ...fs.readdirSync(path.join(ROOT, 'rules'))
+        .filter((name) => name.endsWith('.json'))
+        .sort()
+        .map((name) => `rules/${name}`),
+      'rules/pmvhaven.json',
       'icons/icon16.png',
       'icons/icon48.png',
       'icons/icon128.png'

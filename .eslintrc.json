@@ -492,8 +492,43 @@
       "env": {
         "browser": true
       },
+      // These modules are inlined into the worker and reference its scope.
+      // Undeclared names still fail; the worker surface is listed, and a module
+      // gains nothing from redeclaring one of those names.
+      "globals": {
+        "DROP_CLASSES": "readonly",
+        "module": "readonly",
+        "safeSendMessage": "readonly",
+        "resolvePageToMedia": "readonly",
+        "recordRunOutcome": "readonly",
+        "pickBestCandidate": "readonly",
+        "noteRunSettled": "readonly",
+        "forgetDownloadKey": "readonly",
+        "filenameFromUrl": "readonly",
+        "FETCH_CHUNK_TIMEOUT_MS": "readonly",
+        "FETCH_PAGE_TIMEOUT_MS": "readonly",
+        "FORBIDDEN_DOWNLOAD_HEADERS": "readonly",
+        "SITE_AUTH_COOKIE_TTL_MS": "readonly",
+        "applyDownloadHeaders": "readonly",
+        "authHeadersFor": "readonly",
+        "chrome": "readonly",
+        "clearDownloadHeaders": "readonly",
+        "decodeEntities": "readonly",
+        "downloadEngine": "readonly",
+        "downloadHeaderPairs": "readonly",
+        "fetchWindowScale": "readonly",
+        "fetchWithTimeout": "readonly",
+        "getSiteAuthMap": "readonly",
+        "hotlinkHeadersFor": "readonly",
+        "isManifestMedia": "readonly",
+        "mediaHeadersFor": "readonly",
+        "normalizeMediaUrl": "readonly",
+        "resumeAwaitingSessionTasks": "readonly",
+        "runPageKey": "readonly",
+        "saveSiteAuth": "readonly"
+      },
       "rules": {
-        "no-undef": "off"
+        "no-redeclare": "off"
       }
     }
   ]

@@ -3455,6 +3455,12 @@ describe('funnel assertion: 20 no-title network items', () => {
     expect(entry).toBeTruthy();
     expect(entry.queued).toBe(20);
     expect(entry.funnel.rendered).toBe(20);
+    // Queued is an in-flight state: all 20 are unfinished and none is a
+    // render-side drop. This is the assertion the old count could not make —
+    // it called a rendered item finished and a queued one finished too.
+    const midFlight = queueBg.funnelSummary(entry);
+    expect(midFlight.unfinishedCount).toBe(20);
+    expect(midFlight.notPursuedCount).toBe(0);
     // Complete: every queued asset ends as a terminal outcome, not 1.
     for (let i = 0; i < 20; i++) {
       queueBg.recordRunOutcome(pageUrl, `https://cdn.test/v/${i}.mp4`, 'complete', null, `https://cdn.test/v/${i}.mp4`);
@@ -3463,25 +3469,31 @@ describe('funnel assertion: 20 no-title network items', () => {
     expect(flushed).toBeTruthy();
     expect(flushed.complete).toBe(20);
     expect(flushed.unfinishedCount).toBe(0);
+    expect(flushed.notPursuedCount).toBe(0);
   });
 });
 
 describe('F3: filtered-out ledger reasons', () => {
   // The funnel must say WHY each dropped item died, not just how many.
-  // Filtered items are terminal (they never reach the queue), so they are not
-  // unfinished either.
-  test('filtered items carry per-reason counts and are not unfinished', () => {
+  // Render-side outcomes (filtered, rendered, alreadyKnown, siteArt, rejected)
+  // never reach the queue: they are notPursued, never unfinished. Only a
+  // queued/dispatched item is still in flight.
+  test('mixed outcomes split into notPursued and unfinished by stage', () => {
     const bg = loadBackground();
     const pageUrl = 'https://site.test/onlyfans-funnel';
     bg.funnelReport(pageUrl, {
-      stages: { scanned: 5, candidates: 5, postFilter: 2, dedupe: 2 },
-      rendered: 2,
+      stages: { scanned: 9, candidates: 9, postFilter: 4, dedupe: 2 },
+      rendered: 4,
       items: [
         { url: 'https://cdn.test/profile.jpg', stage: 'filtered', reason: 'static-asset' },
         { url: 'https://cdn.test/clip-thumb.jpg', stage: 'filtered', reason: 'video-present' },
         { url: 'https://cdn.test/og-image.jpg', stage: 'filtered', reason: 'static-asset' },
         { url: 'https://cdn.test/icon.png', stage: 'rendered' },
-        { url: 'https://cdn.test/video.mp4', stage: 'rendered' }
+        { url: 'https://cdn.test/video.mp4', stage: 'rendered' },
+        { url: 'https://cdn.test/known.jpg', stage: 'alreadyKnown', reason: 'record' },
+        { url: 'https://cdn.test/logo.svg', stage: 'siteArt', reason: 'logo' },
+        { url: 'https://cdn.test/queued.mp4', stage: 'queued' },
+        { url: 'https://cdn.test/flying.mp4', stage: 'dispatched' }
       ]
     });
     const entry = bg.pageRuns.get(pageUrl);
@@ -3490,13 +3502,25 @@ describe('F3: filtered-out ledger reasons', () => {
     expect(flushed).toBeTruthy();
     expect(flushed.filteredReasons).toEqual({ 'static-asset': 2, 'video-present': 1 });
     expect(flushed.itemStages.filtered).toBe(3);
-    // The two rendered items are not terminal yet — they are unfinished; the
-    // filtered items are not.
+    // Render-side: 3 filtered + 2 rendered + 1 alreadyKnown + 1 siteArt. None of
+    // them has a worker task, so none is still running.
+    expect(flushed.notPursuedCount).toBe(7);
+    const notPursuedUrls = flushed.notPursuedSample.map(i => i.url);
+    expect(notPursuedUrls).toContain('https://cdn.test/profile.jpg');
+    expect(notPursuedUrls).toContain('https://cdn.test/known.jpg');
+    // In flight: exactly the queued and dispatched items.
     expect(flushed.unfinishedCount).toBe(2);
     const unfinishedUrls = flushed.unfinishedSample.map(i => i.url);
-    expect(unfinishedUrls).not.toContain('https://cdn.test/profile.jpg');
-    expect(unfinishedUrls).not.toContain('https://cdn.test/clip-thumb.jpg');
-    expect(unfinishedUrls).not.toContain('https://cdn.test/og-image.jpg');
+    expect(unfinishedUrls).toEqual(['https://cdn.test/queued.mp4', 'https://cdn.test/flying.mp4']);
+  });
+
+  test('an unrecognised stage stays unfinished rather than being called finished', () => {
+    const bg = loadBackground();
+    const pageUrl = 'https://site.test/unknown-stage';
+    bg.funnelReport(pageUrl, { items: [{ url: 'https://cdn.test/x.mp4', stage: 'something-new' }] });
+    const flushed = bg.funnelSummary(bg.pageRuns.get(pageUrl));
+    expect(flushed.unfinishedCount).toBe(1);
+    expect(flushed.notPursuedCount).toBe(0);
   });
 });
 
@@ -3797,6 +3821,53 @@ describe('R4: partition-aware capture + session probe', () => {
     expect(verdict).toBe('awaiting-session');
   });
 
+  // Fail-open is the contract, not an accident: a probe outage must not park a
+  // good asset. The probe returns null, dispatch proceeds, and the 403 the
+  // download then gets is the hard path (failure memory + the R1 ladder).
+  test('a probe that throws fails open and the download takes the hard path', async () => {
+    const methods = [];
+    const bg = setupSiteAuth({
+      siteAuth: { 'https://cdn.test': { cookieHeader: 'session=abc', capturedAt: Date.now() } }
+    }, async (url, init) => {
+      methods.push((init && init.method) || 'GET');
+      throw new TypeError('network down');
+    });
+    const engine = bg.downloadEngine;
+    engine.processQueue = () => {};
+    engine.storage.useMemoryStorage('test');
+    engine.updateDownloadIgnoreMissing = async () => {};
+    engine.retryViaPageResolution = async () => false;
+    // Keep the run ledger alive past the awaits.
+    bg.context.setTimeout = () => 1;
+    const task = {
+      id: 'd-1',
+      url: 'https://cdn.test/x.mp4',
+      filename: 'x.mp4',
+      pageUrl: 'https://site.test/p',
+      canonicalKey: 'https://cdn.test/x.mp4',
+      kind: 'media',
+      status: 'pending'
+    };
+
+    const verdict = await bg.probeSessionGatedHost(task);
+    expect(verdict).toBeNull();
+    // The probe asks the asset URL itself — the exact headers as they will fly.
+    expect(methods).toContain('HEAD');
+
+    engine.runHttpDownload = async () => {
+      throw new Error('HTTP 403 for https://cdn.test/x.mp4 — the link is expired');
+    };
+    await engine.startDownload(task);
+    // Keep the run ledger alive past the failure tail's settle.
+    bg.noteRunQueued('https://site.test/p');
+
+    const entry = bg.failureMemoryEntry('https://cdn.test/x.mp4');
+    expect(entry).toBeTruthy();
+    // The status is the reason, and the item is terminal — not awaiting-session.
+    expect(entry.reason).toBe('blocked-403');
+    expect(task.status).toBe('failed');
+  });
+
   test('a capture that succeeds resumes awaiting-session tasks', async () => {
     const bg = setupSiteAuth({
       siteAuth: { 'https://cdn.test': { cookieHeader: 'session=abc', capturedAt: Date.now() } }
@@ -3821,6 +3892,36 @@ describe('R4: partition-aware capture + session probe', () => {
     // The resume path reset the task: the session is alive again.
     expect(task.status).toBe('pending');
     expect(task.reason).toBeNull();
+  });
+
+  // Captures fire from several places at once, so this drain is called
+  // re-entrantly. A nested drain that ran inline would walk the same queue a
+  // second time; the second caller defers to the next tick instead.
+  test('a second resume arriving mid-drain is deferred, not re-entered', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    engine.processQueue = () => {};
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    engine.updateDownloadIgnoreMissing = async () => { await gate; };
+    const first = { id: 'r-1', url: 'https://a.test/x.mp4', status: 'awaiting-session', reason: 'awaiting-session' };
+    const second = { id: 'r-2', url: 'https://b.test/y.mp4', status: 'awaiting-session', reason: 'awaiting-session' };
+    engine.downloadQueue.enqueue(first);
+    engine.downloadQueue.enqueue(second);
+
+    const drainA = bg.resumeAwaitingSessionTasks('https://a.test');
+    const drainB = bg.resumeAwaitingSessionTasks('https://b.test');
+    await drainB;
+    // The re-entrant caller returned without touching the other host's task.
+    expect(second.status).toBe('awaiting-session');
+
+    release();
+    await drainA;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The deferred pass ran once the first drain released, and resumed it.
+    expect(second.status).toBe('pending');
+    expect(second.reason).toBeNull();
   });
 });
 
@@ -3945,5 +4046,32 @@ describe('F1: a 403 marks the item expired and caps the re-scrape at 1 per page'
     const entry = bg.pageRuns.get(pageUrl);
     const outcome = entry && entry.outcomes.get(task.canonicalKey);
     expect(!(outcome && outcome.status === 'failed')).toBe(true);
+  });
+});
+
+describe('R1: reason-code granularity in the failure ledger', () => {
+  test('a 410 is recorded as blocked-410, not a bare blocked-403', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.runHttpDownload = async () => { throw new Error('HTTP 410 for https://cdn.test/x.mp4 — the link is gone'); };
+    engine.updateDownloadIgnoreMissing = async () => {};
+    engine.retryViaPageResolution = async () => false;
+    engine.domWitnessReload = async () => ({ ok: false });
+    bg.context.setTimeout = () => 1;
+    bg.noteRunQueued('https://site.test/p');
+    const task = {
+      id: 'd-1',
+      url: 'https://cdn.test/x.mp4',
+      filename: 'x.mp4',
+      pageUrl: 'https://site.test/p',
+      canonicalKey: 'https://cdn.test/x.mp4',
+      assetKey: null,
+      kind: 'media',
+      status: 'downloading'
+    };
+    await bg.downloadEngine.startDownload(task);
+    const memory = bg.failureMemoryEntry('https://cdn.test/x.mp4');
+    expect(memory).toBeTruthy();
+    expect(memory.reason).toBe('blocked-410');
   });
 });

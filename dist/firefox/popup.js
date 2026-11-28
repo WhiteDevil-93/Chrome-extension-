@@ -743,7 +743,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         // A positively-hidden item (display:none, zero rect) is dropped with the
         // reason 'visibility'; an unknown one (sniffer/scrape items) is kept.
         if (item.visible === false) {
-          pushFiltered(item, 'visibility');
+          pushFiltered(item, DROP_CLASSES.VISIBILITY);
           continue;
         }
         const itemKind = classifyMedia(item);
@@ -772,7 +772,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           unique.push(item);
           continue;
         }
-        pushFiltered(item, 'duplicate');
+        pushFiltered(item, DROP_CLASSES.DUPLICATE);
         if (item.title && (!prior.title || prior.title === title)) {
           prior.title = item.title;
         }
@@ -838,7 +838,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const pickedSet = new Set(picked);
       for (const item of unique) {
         if (pickedSet.has(item)) continue;
-        pushFiltered(item, scope === 'single' ? 'single-pick' : 'below-floor');
+        pushFiltered(item, scope === 'single' ? 'single-pick' : DROP_CLASSES.BELOW_FLOOR);
       }
 
       // The worker sees every outcome after the queue, but only the popup knows
@@ -873,12 +873,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         const itemKey = `${item.pageUrl || tab.url || ''}|${candidateKey(item.url)}`;
         if (outcome.junk) {
           siteArt += 1;
-          itemOutcomes.set(itemKey, { stage: 'siteArt', reason: outcome.junk });
+          itemOutcomes.set(itemKey, { stage: DROP_CLASSES.SITE_ART, reason: outcome.junk });
         } else if (outcome.signatureExpired) {
           // The worker waved the item off because its signature died: the ledger
           // must say so, not let the item look merely 'rejected'.
           rejected += 1;
-          itemOutcomes.set(itemKey, { stage: 'signature-expired-on-select', reason: 'signature-expired-on-select' });
+          itemOutcomes.set(itemKey, { stage: DROP_CLASSES.SIGNATURE_EXPIRED, reason: DROP_CLASSES.SIGNATURE_EXPIRED });
         } else if (outcome.deduped) {
           // An id here is an existing record, not new work: counting it as queued
           // is what made "Queued 1" appear while nothing started.
@@ -975,7 +975,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const plural = (count) => `${count} item${count === 1 ? '' : 's'}`;
       // Surface the floor so the rendered≠queued gap is not invisible: a page
       // whose stills all fall under it says so, instead of looking like a miss.
-      const belowFloor = (filteredOut || []).filter(entry => entry && entry.reason === 'below-floor').length;
+      const belowFloor = (filteredOut || []).filter(entry => entry && entry.reason === DROP_CLASSES.BELOW_FLOOR).length;
       const floorNote = belowFloor > 0 ? ` - ${plural(belowFloor)} below the 25KB floor` : '';
       const notes = lastScrapeNote ? ` (${lastScrapeNote})` : '';
       showStatus(queued > 0

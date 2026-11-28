@@ -89,7 +89,8 @@ test('Clear all finished clears the full history without a modal or file deletio
     URL,
     Date
   };
-  const source = fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8');
+  const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8')].join(String.fromCharCode(10));
   new vm.Script(source).runInContext(vm.createContext(sandbox));
 
   await ready[0]();
@@ -159,7 +160,8 @@ test('a partially failing clear still refreshes and reports the shortfall', asyn
     URL,
     Date
   };
-  const source = fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8');
+  const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8')].join(String.fromCharCode(10));
   new vm.Script(source).runInContext(vm.createContext(sandbox));
 
   await ready[0]();
@@ -233,7 +235,8 @@ test('GIFs this tab queues all 100 WebP items from a GIF listing', async () => {
     URL,
     Date
   };
-  const source = fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8');
+  const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8')].join(String.fromCharCode(10));
   new vm.Script(source).runInContext(vm.createContext(sandbox));
   await ready[0]();
   // The grid became one primary button with a type chip and a scope toggle; drive

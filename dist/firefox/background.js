@@ -10,48 +10,9 @@ const autoDownloadTitles = new Map();
 // unbounded downloads on its own.
 const MAX_AUTO_DOWNLOADS_PER_TAB = 25;
 
-// --- Failure memory (R1) ------------------------------------------------------
-// A canonical URL that 403'd/410'd this session is remembered with its reason, so a
-// re-select of the same dead link can be waved off instead of re-requested — that
-// is what generated the 4x pinwheel in the live run. Keyed by canonical URL, so a
-// signed URL that rotates its token collapses onto one entry (normalizeMediaUrl
-// strips the token), and the fresh URL from a re-harvest passes through the same
-// key. The entry clears when the asset completes: the marker is about the bytes,
-// not about the string.
-const failureMemory = new Map();
-
-function noteFailureMemory(canonicalKey, reason, pageUrl) {
-  if (!canonicalKey) return;
-  const existing = failureMemory.get(canonicalKey);
-  failureMemory.set(canonicalKey, {
-    reason: reason || 'blocked-403',
-    at: Date.now(),
-    pageUrl: pageUrl || null,
-    attempts: (existing ? existing.attempts : 0) + 1
-  });
-}
-
-function clearFailureMemory(canonicalKey) {
-  if (canonicalKey) failureMemory.delete(canonicalKey);
-}
-
-function failureMemoryEntry(canonicalKey) {
-  return failureMemory.get(canonicalKey) || null;
-}
-
-// One full re-scrape cycle per page per session: after that the item is terminal
-// with 'unrecoverable-403'. A re-scrape is a re-harvest through the owning tab,
-// not a re-request of the same string. reScrapeCycles is the per-page counter
-// that lives with the run ledger; these wrappers are the R1 contract.
-function notePageReScrape(pageUrl) {
-  const key = runPageKey(pageUrl);
-  reScrapeCycles.set(key, (reScrapeCycles.get(key) || 0) + 1);
-}
-
-function pageReScrapeExhausted(pageUrl) {
-  const key = runPageKey(pageUrl);
-  return (reScrapeCycles.get(key) || 0) >= 1;
-}
+// --- Failure memory (R1): lives in lib/failure-memory.js (inlined here by
+// scripts/build-background.mjs). The run-ledger wrappers reference runPageKey,
+// which stays in this file.
 
 const DEFAULT_SETTINGS = {
   autoDownloadEnabled: true,
@@ -478,11 +439,6 @@ function boundedSample(values, max = 12, clip = 200) {
 // and a worker death loses the tally, which the individual event lines still carry.
 const RUN_SUMMARY_QUIET_MS = 60000;
 const pageRuns = new Map();
-// Full re-scrape cycles per page per session. A 403 on a signed link hands the
-// page a fresh URL, but one cycle per page is enough: a second 403 on the
-// re-resolved item means the page is not handing out a live link either.
-const reScrapeCycles = new Map();
-
 function runPageKey(pageUrl) {
   return String(pageUrl || '').trim() || '(no page)';
 }
@@ -612,8 +568,16 @@ function funnelSummary(entry) {
   const items = Array.from(f.items.values());
   const stageCounts = {};
   for (const item of items) { const s = item.stage || 'unknown'; stageCounts[s] = (stageCounts[s] || 0) + 1; }
-  const unfinished = items.filter(i => !['complete', 'failed', 'skipped', 'cancelled', 'filtered'].includes(i.stage));
-  const unfinishedSample = unfinished.slice(0, 8).map(i => ({ url: i.url && i.url.length > 160 ? i.url.slice(0, 160) + '...' : i.url, kind: i.kind, stage: i.stage, reason: i.reason }));
+  // Unfinished is only what still has a worker task or is about to. Render-side
+  // outcomes (rendered, filtered, alreadyKnown, siteArt, rejected, dedupe) were
+  // finished before the queue existed and are reported separately as notPursued:
+  // counting them as unfinished made a page of filtered thumbnails read as a
+  // stalled run.
+  const unfinished = items.filter(i => funnelStageClass(i.stage) === 'in-flight');
+  const notPursued = items.filter(i => funnelStageClass(i.stage) === 'render');
+  const sample = (list) => list.slice(0, 8).map(i => ({ url: i.url && i.url.length > 160 ? i.url.slice(0, 160) + '...' : i.url, kind: i.kind, stage: i.stage, reason: i.reason }));
+  const unfinishedSample = sample(unfinished);
+  const notPursuedSample = sample(notPursued);
   // Why the dropped items died: one count per reason class, so the next run's
   // funnel says why each of the 5 died instead of only how many.
   const filteredReasons = {};
@@ -622,7 +586,7 @@ function funnelSummary(entry) {
     const reason = item.reason || 'unspecified';
     filteredReasons[reason] = (filteredReasons[reason] || 0) + 1;
   }
-  return { scanned: f.scanned, candidates: f.candidates, postFilter: f.postFilter, dedupe: f.dedupe, rendered: f.rendered, queued: entry.queued, dispatched: f.dispatched, complete: f.complete, failed: f.failed, skipped: f.skipped, cancelled: f.cancelled, unfinished: entry.pending, itemStages: stageCounts, unfinishedCount: unfinished.length, unfinishedSample, filteredReasons };
+  return { scanned: f.scanned, candidates: f.candidates, postFilter: f.postFilter, dedupe: f.dedupe, rendered: f.rendered, queued: entry.queued, dispatched: f.dispatched, complete: f.complete, failed: f.failed, skipped: f.skipped, cancelled: f.cancelled, unfinished: unfinished.length, pending: entry.pending, itemStages: stageCounts, unfinishedCount: unfinished.length, unfinishedSample, notPursued: notPursued.length, notPursuedCount: notPursued.length, notPursuedSample, filteredReasons };
 }
 
 // Resolves where downloads should be written. A browser download destination cannot be an
@@ -3650,7 +3614,7 @@ class DownloadEngine {
       if (recentFailure) {
         console.log("Queue skip: URL 403'd earlier this session, awaiting re-harvest", shortKey(canonicalKey), recentFailure.reason);
         logNativeEvent('queue-skip', {
-          reason: 'signature-expired-on-select',
+          reason: DROP_CLASSES.SIGNATURE_EXPIRED,
           key: shortKey(canonicalKey)
         });
         noteRunJunk(downloadOptions.pageUrl || null);
@@ -3823,6 +3787,10 @@ class DownloadEngine {
     }
     this.downloadQueue.enqueue(downloadTask);
     noteRunQueued(downloadTask.pageUrl);
+    // Per-item ledger: from here the item is in-flight, not render-side. Without
+    // this line a queued item still reads 'rendered' and a stalled queue would
+    // look like a page nobody pursued.
+    funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: canonicalKey || downloadTask.url, kind: downloadTask.kind }, 'queued', null);
     Promise.resolve(this.processQueue()).catch(() => {});
     return downloadId;
   }
@@ -3863,9 +3831,9 @@ class DownloadEngine {
       if (authBlock === 'awaiting-session') {
         downloadTask.status = 'awaiting-session';
         downloadTask.reason = 'awaiting-session';
-        funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: downloadTask.canonicalKey || downloadTask.url, kind: downloadTask.kind }, 'awaiting-session', 'awaiting-session');
+        funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: downloadTask.canonicalKey || downloadTask.url, kind: downloadTask.kind }, DROP_CLASSES.AWAITING_SESSION, DROP_CLASSES.AWAITING_SESSION);
         logNativeEvent('queue-skip', {
-          reason: 'awaiting-session',
+          reason: DROP_CLASSES.AWAITING_SESSION,
           key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
         });
         this.downloadQueue.enqueue(downloadTask);
@@ -3958,7 +3926,10 @@ class DownloadEngine {
             });
             return;
           }
-          const { chromeDownloadId, savedPath } = merged;
+          const { chromeDownloadId, savedPath, absoluteTarget, metadata } = merged;
+          downloadTask.chromeDownloadId = chromeDownloadId;
+          downloadTask.absoluteTarget = absoluteTarget;
+          downloadTask.metadata = metadata;
           let audioSavedPath = null;
           if (hasAudioTrack) {
             audioSavedPath = (await this.storage.mergeChunks(
@@ -4146,7 +4117,7 @@ class DownloadEngine {
         // request still 403'd — that is 'referer-defeated', not a bare 403.
         const host = hostFor(downloadTask.url);
         const engineArmed = Boolean(host && hostRefererRules.has(host));
-        noteFailureMemory(canonicalKey, engineArmed ? 'referer-defeated' : 'blocked-403', downloadTask.pageUrl);
+        noteFailureMemory(canonicalKey, engineArmed ? DROP_CLASSES.REFERER_DEFEATED : blockedReasonFor(error), downloadTask.pageUrl);
         // 1. Page-lane fetch: the R1 re-harvest (the strongest soldier).
         if (!pageReScrapeExhausted(downloadTask.pageUrl) && !downloadTask.resolvedFromPage) {
           if (await this.retryViaPageResolution(downloadTask, downloadTask.pageUrl)) {
@@ -4179,7 +4150,7 @@ class DownloadEngine {
           }
         }
         // 3. Only then terminal-fail.
-        terminalReason = pageReScrapeExhausted(downloadTask.pageUrl) ? 'unrecoverable-403' : 'expired';
+        terminalReason = pageReScrapeExhausted(downloadTask.pageUrl) ? DROP_CLASSES.UNRECOVERABLE_403 : 'expired';
       }
       await logFailure('startDownload', error, {
         downloadId: downloadTask.id,
@@ -7008,12 +6979,23 @@ async function captureSiteAuth(url) {
   }
 }
 
-// R4: a host that previously needed auth is probed before dispatch. The probe
-// is the asset URL itself (a HEAD is tiny) - a 401/403 is the session's death
-// certificate, not the link's, so the job is queued with 'awaiting-session'
-// instead of 403-spamming the asset. A stale jar is re-captured before the
-// probe: a jar older than the TTL is not trusted blindly - the session may
-// have rotated while the worker slept.
+// R4: a host that previously needed auth is probed before dispatch. A 401/403
+// is the session's death certificate, not the link's, so the job is queued with
+// 'awaiting-session' instead of 403-spamming the asset. A stale jar is
+// re-captured before the probe: a jar older than the TTL is not trusted
+// blindly - the session may have rotated while the worker slept.
+//
+// FAIL-OPEN CONTRACT, deliberate: a probe that throws (timeout, DNS, a HEAD the
+// host hates) is soft - it returns null and the upload is dispatched anyway,
+// because a probe outage must never park a good asset. The download that then
+// fails is hard: it lands in failure memory with its status reason and walks the
+// R1 ladder (page re-harvest, DOM witness, terminal). Do not 'fix' the probe
+// into fail-closed.
+//
+// Probing the asset URL itself is also deliberate: it is the only ground truth
+// for the exact headers and session as they will actually fly. A known-good
+// endpoint list would prove the session alive for a request shape the transfer
+// does not use.
 async function probeSessionGatedHost(downloadTask) {
   let origin = null;
   try { origin = new URL(downloadTask.url).origin; } catch (error) { return null; }
@@ -7046,7 +7028,20 @@ async function probeSessionGatedHost(downloadTask) {
 // this host on a dead session is no longer blocked and must not sit in the queue.
 // The resumed tasks are re-enqueued through the normal funnel so they pick up
 // the same ordering as a fresh queue entry.
+//
+// Re-entrancy: a capture can fire from several places at once (webRequest, a
+// scrape, the queue probe's own TTL refresh), and each one calls this. A drain
+// that a second caller re-enters inline would walk the same queue twice and
+// double-enqueue the same task. The second caller defers to the next tick
+// instead, then the deferred pass picks up whatever the running drain left.
+let sessionResumeDraining = false;
+let sessionResumeDeferred = new Set();
 async function resumeAwaitingSessionTasks(origin) {
+  if (sessionResumeDraining) {
+    sessionResumeDeferred.add(origin);
+    return;
+  }
+  sessionResumeDraining = true;
   try {
     const resumed = [];
     for (const task of [...downloadEngine.downloadQueue.items]) {
@@ -7065,6 +7060,20 @@ async function resumeAwaitingSessionTasks(origin) {
   } catch (error) {
     // Best effort: the queue is a best-effort resume; a failure here never
     // blocks the capture itself.
+  } finally {
+    sessionResumeDraining = false;
+    if (sessionResumeDeferred.size > 0) {
+      const deferred = sessionResumeDeferred;
+      sessionResumeDeferred = new Set();
+      // A macrotask, not a microtask: the deferred drain must start after the
+      // running one has released every await it holds, and setTimeout survives
+      // the worker's own bookkeeping in every runtime this ships to.
+      setTimeout(() => {
+        for (const deferredOrigin of deferred) {
+          Promise.resolve(resumeAwaitingSessionTasks(deferredOrigin)).catch(() => {});
+        }
+      }, 0);
+    }
   }
 }
 
@@ -10482,6 +10491,161 @@ if (typeof module !== 'undefined' && module.exports) {
   };
 }
 // <<< lib/adaptive-throttle.js <<<
+
+// >>> lib/failure-memory.js (generated by scripts/build-background.mjs -- edit lib/failure-memory.js) >>>
+// lib/failure-memory.js -- the R1 failure ledger: a canonical URL that 403'd/410'd
+// this session is remembered with its reason, so a re-select of the same dead link
+// can be waved off instead of re-requested — that is what generated the 4x pinwheel
+// in the live run.
+//
+// Extracted from background.js so this can be require()d directly instead of
+// reached through a whole-sandbox VM load. Both browser targets still get one
+// copy: scripts/build-background.mjs inlines this file into background.js
+// between its sentinels, exactly as it does for lib/adaptive-throttle.js and
+// lib/media-naming.js. Edit here, then run `node scripts/build-background.mjs`
+// (npm run build does it for you).
+//
+// The ledger is keyed by canonical URL (normalizeMediaUrl strips the signed
+// token), so a signed URL that rotates its token collapses onto one entry and
+// the fresh URL from a re-harvest passes through the same key. The entry clears
+// when the asset completes: the marker is about the bytes, not about the string.
+//
+// The per-page re-scrape counter lives here too: one full re-scrape cycle per
+// page per session is enough, and a second 403 on the re-resolved item means
+// the page is not handing out a live link either.
+const failureMemory = new Map();
+const reScrapeCycles = new Map();
+
+// Parses the status out of an error and returns the reason code for the ledger.
+// The roster's vocabulary is the status, not a bare 'blocked': a 410 and a 429
+// are different answers to "what happened", and the next run's funnel should be
+// able to tell them apart.
+function blockedReasonFor(error) {
+  const message = String((error && error.message) || error || '');
+  const match = message.match(/\b(401|403|410|429)\b/);
+  return match ? `blocked-${match[1]}` : 'blocked-403';
+}
+
+function noteFailureMemory(canonicalKey, reason, pageUrl) {
+  if (!canonicalKey) return;
+  const existing = failureMemory.get(canonicalKey);
+  failureMemory.set(canonicalKey, {
+    reason: reason || blockedReasonFor(null),
+    at: Date.now(),
+    pageUrl: pageUrl || null,
+    attempts: (existing ? existing.attempts : 0) + 1
+  });
+}
+
+function clearFailureMemory(canonicalKey) {
+  if (canonicalKey) failureMemory.delete(canonicalKey);
+}
+
+function failureMemoryEntry(canonicalKey) {
+  return failureMemory.get(canonicalKey) || null;
+}
+
+// One full re-scrape cycle per page per session: after that the item is
+// terminal-failed with 'unrecoverable-403'. A re-scrape is a re-harvest through
+// the owning tab, not a re-request of the same string. runPageKey is funnel
+// glue and stays in background.js; this module references it as a bare identifier
+// (the inlined scope resolves it).
+function notePageReScrape(pageUrl) {
+  const key = runPageKey(pageUrl);
+  reScrapeCycles.set(key, (reScrapeCycles.get(key) || 0) + 1);
+}
+
+function pageReScrapeExhausted(pageUrl) {
+  const key = runPageKey(pageUrl);
+  return (reScrapeCycles.get(key) || 0) >= 1;
+}
+
+// Only defined in Node. In the service worker this whole file is inlined and
+// `module` does not exist, so the block is skipped there.
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    failureMemory,
+    reScrapeCycles,
+    blockedReasonFor,
+    noteFailureMemory,
+    clearFailureMemory,
+    failureMemoryEntry,
+    notePageReScrape,
+    pageReScrapeExhausted
+  };
+}
+// <<< lib/failure-memory.js <<<
+
+// >>> lib/drop-classes.js (generated by scripts/build-background.mjs -- edit lib/drop-classes.js) >>>
+// lib/drop-classes.js -- the canonical vocabulary for why an asset stopped.
+//
+// These strings are a wire contract twice over: they are written into the host
+// log and the funnel ledger, and the popup renders them back as row labels. A
+// rename here is a rename in every log line already on disk, so the strings are
+// frozen. Add a new class by adding a key; never by editing a value.
+//
+// Loaded three ways, same as the other lib modules: inlined into background.js
+// by scripts/build-background.mjs, require()d by tests, and loaded as a plain
+// script by popup.html (popup.js runs as a classic script and reads the global).
+const DROP_CLASSES = Object.freeze({
+  // popup-side filters, applied before an item reaches the worker
+  BELOW_FLOOR: 'below-floor',
+  DUPLICATE: 'duplicate',
+  VISIBILITY: 'visibility',
+  // worker-side queue entry
+  SITE_ART: 'siteArt',
+  SIGNATURE_EXPIRED: 'signature-expired-on-select',
+  // dispatch-path
+  AWAITING_SESSION: 'awaiting-session',
+  REFERER_DEFEATED: 'referer-defeated',
+  UNRECOVERABLE_403: 'unrecoverable-403'
+});
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { DROP_CLASSES };
+}
+// <<< lib/drop-classes.js <<<
+
+// >>> lib/funnel-classes.js (generated by scripts/build-background.mjs -- edit lib/funnel-classes.js) >>>
+// lib/funnel-classes.js -- what a funnel stage *means*, so the summary never has
+// to guess by string comparison in the middle of a flush.
+//
+// Three classes, and only three:
+//   terminal  -- the item is done: complete/failed/skipped/cancelled
+//   render    -- the popup decided about it and no worker task exists: rendered
+//                (shown, not picked), filtered, alreadyKnown, siteArt, rejected,
+//                dedupe, signature-expired-on-select
+//   in-flight -- a worker task exists or is about to: queued, awaiting-session,
+//                dispatched, paused, downloading, and anything unrecognised
+//
+// Only in-flight counts as unfinished. Render-side outcomes are 'notPursued':
+// nothing is still running for them, and calling them unfinished was what let a
+// page of filtered thumbnails read as a stalled run.
+const FUNNEL_TERMINAL_STAGES = new Set(['complete', 'failed', 'skipped', 'cancelled']);
+const FUNNEL_RENDER_STAGES = new Set([
+  'rendered',
+  'filtered',
+  'alreadyKnown',
+  DROP_CLASSES.SITE_ART,
+  'rejected',
+  'dedupe',
+  DROP_CLASSES.SIGNATURE_EXPIRED
+]);
+
+function funnelStageClass(stage) {
+  const value = String(stage || '');
+  if (FUNNEL_TERMINAL_STAGES.has(value)) return 'terminal';
+  if (FUNNEL_RENDER_STAGES.has(value)) return 'render';
+  // queued / dispatched / awaiting-session / paused / downloading, and an
+  // unknown stage: an unknown one may still be running, so it is not reported
+  // as finished.
+  return 'in-flight';
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { FUNNEL_TERMINAL_STAGES, FUNNEL_RENDER_STAGES, funnelStageClass };
+}
+// <<< lib/funnel-classes.js <<<
 
 initialize();
 

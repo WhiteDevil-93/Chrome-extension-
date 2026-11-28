@@ -113,6 +113,23 @@
         <button id="pauseResumeButton" type="button" class="action-button" disabled>⏸ Pause downloads</button>
         <button id="testHostButton" type="button" class="action-button">🛠 Test local tools</button>
       </div>
+
+      <div class="failure-log">
+        <!-- The worker's persistent failure log: what failed, in which code path,
+             with the stack. Collapsed by default; a red count badge appears while
+             entries exist, so a silent break cannot hide under the toggles. -->
+        <button type="button" class="tools-toggle" id="failureToggle" aria-expanded="false" aria-controls="failureLogBody">
+          🪲 Failures <span class="failure-count" id="failureCount" hidden></span>
+        </button>
+        <div class="tools-body failure-body" id="failureLogBody" hidden>
+          <p class="failure-status" id="failureStatus">Checking…</p>
+          <ol class="failure-list" id="failureList"></ol>
+          <div class="quick-actions">
+            <button type="button" class="action-button" id="failureCopyButton">Copy log</button>
+            <button type="button" class="action-button" id="failureClearButton">Clear</button>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
   </main>
@@ -122,6 +139,7 @@
     <button id="refreshButton" type="button" class="footer-button">🔄 Refresh</button>
   </footer>
 
+  <script src="lib/drop-classes.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

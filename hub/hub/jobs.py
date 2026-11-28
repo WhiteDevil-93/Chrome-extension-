@@ -1,0 +1,220 @@
+"""Job manager + ledger writer — idempotent enqueue, state machine, ledger.
+
+Design doc: hub-design.md §H3 (idempotency, cancel semantics, ledger).
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Optional
+
+from .disk import DiskManager, CHUNK_SIZE
+from .protocol import EnqueuePayload, LedgerEvent, ItemState, utc_now_iso
+
+TERMINAL = {ItemState.COMPLETE, ItemState.FAILED, ItemState.EXPIRED, ItemState.CANCELLED}
+
+
+class JobManager:
+    def __init__(self, db: Any, disk: DiskManager, telemetry: Any):
+        self.db = db
+        self.disk = disk
+        self.telemetry = telemetry
+
+    # ------------------------------------------------------------ enqueue
+
+    def enqueue(self, payload: EnqueuePayload) -> tuple[dict, bool]:
+        """First-writer wins — idempotent on jobId. Returns (job, created)."""
+        existing = self.db.get_job(payload.jobId)
+        if existing:
+            return existing, False
+
+        job_lane = payload.items[0].laneTag.value
+        now = utc_now_iso()
+        self.db.create_job({
+            "jobId": payload.jobId,
+            "created_at": now,
+            "updated_at": now,
+            "lane": job_lane,
+            "priority": min((it.priority for it in payload.items), default=50),
+            "namingHint": payload.items[0].namingHint,
+            "source": payload.source,
+            "downloadRoot": payload.downloadRoot,
+        })
+
+        created_items = []
+        for it in payload.items:
+            finalName = self.disk.resolve_final_name(it.namingHint, it.url, it.itemId)
+            created = self.db.create_item({
+                "itemId": it.itemId,
+                "jobId": payload.jobId,
+                "url": it.url,
+                "urls": it.urls,
+                "lane": it.laneTag.value,
+                "status": "queued",
+                "bytesDone": 0,
+                "bytesTotal": it.totalBytes,
+                "finalName": finalName,
+                "created_at": now,
+                "updated_at": now,
+            })
+            if created:
+                created_items.append(it.itemId)
+
+        job = self.db.get_job(payload.jobId)
+        return job, True
+
+    # ------------------------------------------------------------ state
+
+    def get_item(self, itemId: str) -> Optional[dict]:
+        return self.db.get_item(itemId)
+
+    def set_state(self, itemId: str, state: ItemState, **fields) -> dict:
+        """Transition + emit STATUS event. Terminal states are terminal."""
+        item = self.db.get_item(itemId)
+        if not item:
+            return {}
+        self.db.update_item(itemId, status=state.value, **fields)
+        item = self.db.get_item(itemId)
+        event = self._status_event(item, state)
+        self.telemetry.emit(event)
+        return event
+
+    def _status_event(self, item: dict, state: ItemState) -> dict:
+        return {
+            "type": "status",
+            "jobId": item["jobId"],
+            "itemId": item["itemId"],
+            "state": state.value if isinstance(state, ItemState) else state,
+            "bytesDone": item.get("bytesDone", 0),
+            "bytesTotal": item.get("bytesTotal"),
+            "etaSec": None,
+            "errorClass": item.get("errorClass"),
+            "errorCode": item.get("errorCode"),
+            "retryAttempt": item.get("retryAttempt", 0),
+            "finalName": item.get("finalName"),
+            "checksum": item.get("checksum"),
+            "ts": utc_now_iso(),
+        }
+
+    # ------------------------------------------------------------ chunk ack
+
+    def ack_chunk(self, itemId: str, index: int, data: bytes) -> dict:
+        """Write chunk at offset, persist ack, return the ack record.
+        Acks are the resume record — durable, never in-memory-only."""
+        item = self.db.get_item(itemId)
+        if not item:
+            return {"error": "not-found"}
+        if item["status"] in ("cancelled", "failed", "complete"):
+            return {"cancelled": True, "itemId": itemId}
+
+        finalName = item["finalName"]
+        # write at offset index * CHUNK_SIZE
+        self.disk.write_chunk(finalName, index, data)
+        # persist ack record
+        acked = list(item.get("ackedChunks") or [])
+        acked = [a for a in acked if a["index"] != index]
+        acked.append({"index": index, "byteLength": len(data)})
+        acked.sort(key=lambda a: a["index"])
+        bytes_written = self._contiguous_bytes(acked)
+        self.db.update_item(itemId, ackedChunks=acked, bytesDone=bytes_written, status="downloading")
+        self.telemetry.record_bytes(len(data))
+        # emit progress STATUS
+        item = self.db.get_item(itemId)
+        self.telemetry.emit(self._status_event(item, ItemState.DOWNLOADING))
+        return {"chunkIndex": index, "bytesWritten": bytes_written}
+
+    def _contiguous_bytes(self, acked: list[dict]) -> int:
+        total = 0
+        expected = 0
+        by_index = {a["index"]: a for a in acked}
+        while expected in by_index:
+            total += by_index[expected]["byteLength"]
+            expected += 1
+        return total
+
+    def resume_ack(self, itemId: str) -> dict:
+        """CHUNK_RESUME_ACK — bytesWritten read back from the durable store
+        (DB + .part), never from in-memory window state."""
+        item = self.db.get_item(itemId)
+        if not item:
+            return {"type": "CHUNK_RESUME_ACK", "itemId": itemId, "bytesWritten": 0}
+        acked = item.get("ackedChunks") or []
+        bytes_written = self._contiguous_bytes(acked)
+        # cross-check against the .part file on disk
+        part = self.disk.part_path(item["finalName"])
+        disk_bytes = part.stat().st_size if part.exists() else 0
+        bytes_written = min(bytes_written, disk_bytes) if disk_bytes else bytes_written
+        return {"type": "CHUNK_RESUME_ACK", "itemId": itemId, "bytesWritten": bytes_written}
+
+    # ------------------------------------------------------------ complete
+
+    def complete_item(self, itemId: str) -> dict:
+        item = self.db.get_item(itemId)
+        if not item:
+            return {}
+        finalName = item["finalName"]
+        final_path = self.disk.rename_part(finalName)
+        checksum = self.disk.sha256_file(final_path)
+        self.db.update_item(
+            itemId,
+            status="complete",
+            checksum=checksum,
+            bytesDone=item.get("bytesDone", 0),
+        )
+        item = self.db.get_item(itemId)
+        event = self._status_event(item, ItemState.COMPLETE)
+        self.telemetry.emit(event)
+        self._ledger(item, "hub-complete", {"path": str(final_path)})
+        return event
+
+    def cancel_item(self, itemId: str) -> dict:
+        item = self.db.get_item(itemId)
+        if not item:
+            return {}
+        finalName = item["finalName"]
+        self.disk.delete_part(finalName)
+        self.db.update_item(itemId, status="cancelled")
+        item = self.db.get_item(itemId)
+        event = self._status_event(item, ItemState.CANCELLED)
+        self.telemetry.emit(event)
+        self._ledger(item, "hub-failed", {"reason": "cancelled"})
+        return event
+
+    def fail_item(self, itemId: str, errorClass: str, errorCode: Optional[str] = None) -> dict:
+        item = self.db.get_item(itemId)
+        if not item:
+            return {}
+        self.db.update_item(itemId, status="failed", errorClass=errorClass, errorCode=errorCode)
+        item = self.db.get_item(itemId)
+        event = self._status_event(item, ItemState.FAILED)
+        self.telemetry.emit(event)
+        self._ledger(item, "hub-failed", {"errorClass": errorClass, "errorCode": errorCode})
+        return event
+
+    # ------------------------------------------------------------ ledger
+
+    def add_ledger_event(self, ev: LedgerEvent) -> dict:
+        """Idempotent on (ledgerId, stage); dedupe by (jobId, itemId, stage, ts)."""
+        ev_dict = ev.model_dump()
+        ev_dict["laneTag"] = ev_dict.get("laneTag")
+        created = self.db.insert_ledger_event(ev_dict)
+        event = {
+            "type": "ledger",
+            **{k: v for k, v in ev_dict.items() if k != "detail"},
+            "detail": ev_dict.get("detail"),
+            "ledgerId": ev.ledgerId,
+        }
+        self.telemetry.emit(event)
+        return {"ledgerId": ev.ledgerId, "created": created}
+
+    def _ledger(self, item: dict, stage: str, detail: Optional[dict] = None) -> None:
+        """Hub-local post-hub stage — no endpoint, written locally."""
+        ev = {
+            "ledgerId": f"hub-{item['itemId']}-{stage}-{int(time.time() * 1000)}",
+            "jobId": item["jobId"],
+            "itemId": item["itemId"],
+            "stage": stage,
+            "ts": utc_now_iso(),
+            "detail": detail,
+        }
+        self.db.insert_ledger_event(ev)

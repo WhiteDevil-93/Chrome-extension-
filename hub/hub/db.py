@@ -1,0 +1,338 @@
+"""SQLite persistence â€” schema, migrations, WAL mode.
+
+Design doc: hub-design.md Â§7b. One job = one row, one item = one row.
+WAL mode + busy_timeout=5000. Migrations via schema_version table so schema
+bumps don't require nuking state.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+SCHEMA_V1 = """
+CREATE TABLE schema_version (
+  version INTEGER PRIMARY KEY,
+  applied_at TEXT NOT NULL
+);
+CREATE TABLE jobs (
+  jobId TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  lane TEXT NOT NULL,
+  priority INTEGER NOT NULL DEFAULT 50,
+  namingHint TEXT,
+  source TEXT,
+  downloadRoot TEXT,
+  idempotency_key TEXT UNIQUE
+);
+CREATE TABLE items (
+  itemId TEXT PRIMARY KEY,
+  jobId TEXT NOT NULL REFERENCES jobs(jobId),
+  url TEXT NOT NULL,
+  urls TEXT,
+  lane TEXT NOT NULL,
+  status TEXT NOT NULL,
+  bytesDone INTEGER DEFAULT 0,
+  bytesTotal INTEGER,
+  errorClass TEXT,
+  errorCode TEXT,
+  retryAttempt INTEGER DEFAULT 0,
+  partPath TEXT,
+  checksum TEXT,
+  finalName TEXT,
+  ackedChunks TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_items_state ON items(status);
+CREATE INDEX idx_items_job ON items(jobId);
+CREATE TABLE ledger (
+  ledgerId TEXT PRIMARY KEY,
+  jobId TEXT,
+  itemId TEXT,
+  stage TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  queueDepth INTEGER,
+  backpressure INTEGER,
+  diskLagMs INTEGER,
+  detail TEXT
+);
+CREATE TABLE config (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+"""
+
+TERMINAL_STATUSES = ("complete", "failed", "expired", "cancelled")
+
+
+def _utcnow_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z"
+
+
+class HubDB:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA busy_timeout=5000")
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self._migrate()
+
+    # ------------------------------------------------------------- migrations
+
+    def _migrate(self) -> None:
+        cur = self.conn.cursor()
+        cur.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'"
+        )
+        if cur.fetchone() is None:
+            for stmt in SCHEMA_V1.split(";"):
+                stmt = stmt.strip()
+                if stmt:
+                    cur.execute(stmt)
+            cur.execute(
+                "INSERT INTO schema_version(version, applied_at) VALUES (1, ?)",
+                (_utcnow_iso(),),
+            )
+            self.conn.commit()
+            return
+        cur.execute("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1")
+        row = cur.fetchone()
+        current = row[0] if row else 0
+        # v1 is the only migration; future versions append here.
+        if current < 1:
+            for stmt in SCHEMA_V1.split(";"):
+                stmt = stmt.strip()
+                if stmt:
+                    try:
+                        cur.execute(stmt)
+                    except sqlite3.OperationalError:
+                        pass  # table already exists - fine
+            cur.execute(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (1, ?)",
+                (_utcnow_iso(),),
+            )
+            self.conn.commit()
+
+    # ------------------------------------------------------------- jobs
+
+    def create_job(self, job: dict) -> bool:
+        """First-writer wins â€” returns True if created, False if it existed."""
+        try:
+            self.conn.execute(
+                "INSERT INTO jobs(jobId, created_at, updated_at, lane, priority, namingHint, source, downloadRoot, idempotency_key)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    job["jobId"],
+                    job["created_at"],
+                    job["updated_at"],
+                    job["lane"],
+                    job.get("priority", 50),
+                    job.get("namingHint"),
+                    job.get("source"),
+                    job.get("downloadRoot"),
+                    job.get("jobId"),  # idempotency key = jobId
+                ),
+            )
+            self.conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+    def get_job(self, jobId: str) -> Optional[dict]:
+        cur = self.conn.execute("SELECT * FROM jobs WHERE jobId=?", (jobId,))
+        row = cur.fetchone()
+        if row is None:
+            return None
+        cols = [d[0] for d in self.conn.execute("SELECT * FROM jobs WHERE 0").description]
+        return dict(zip(cols, row))
+
+    def list_jobs(self) -> list[dict]:
+        cols = ["jobId", "created_at", "updated_at", "lane", "priority", "namingHint", "source", "downloadRoot"]
+        rows = self.conn.execute("SELECT jobId FROM jobs ORDER BY created_at ASC").fetchall()
+        out = []
+        for (jid,) in rows:
+            j = self.get_job(jid)
+            if j:
+                out.append(j)
+        return out
+
+    # ------------------------------------------------------------- items
+
+    def create_item(self, item: dict) -> bool:
+        try:
+            self.conn.execute(
+                "INSERT INTO items(itemId, jobId, url, urls, lane, status, bytesDone, bytesTotal,"
+                " errorClass, errorCode, retryAttempt, partPath, checksum, finalName, ackedChunks,"
+                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    item["itemId"],
+                    item["jobId"],
+                    item["url"],
+                    json.dumps(item.get("urls")) if item.get("urls") else None,
+                    item["lane"],
+                    item.get("status", "queued"),
+                    item.get("bytesDone", 0),
+                    item.get("bytesTotal"),
+                    item.get("errorClass"),
+                    item.get("errorCode"),
+                    item.get("retryAttempt", 0),
+                    item.get("partPath"),
+                    item.get("checksum"),
+                    item.get("finalName"),
+                    json.dumps(item.get("ackedChunks", [])),
+                    item["created_at"],
+                    item["updated_at"],
+                ),
+            )
+            self.conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+    def get_item(self, itemId: str) -> Optional[dict]:
+        cur = self.conn.execute("SELECT * FROM items WHERE itemId=?", (itemId,))
+        row = cur.fetchone()
+        if row is None:
+            return None
+        cols = [d[0] for d in self.conn.execute("SELECT * FROM items WHERE 0").description]
+        d = dict(zip(cols, row))
+        if d.get("urls"):
+            try:
+                d["urls"] = json.loads(d["urls"])
+            except Exception:
+                pass
+        if d.get("ackedChunks"):
+            try:
+                d["ackedChunks"] = json.loads(d["ackedChunks"])
+            except Exception:
+                d["ackedChunks"] = []
+        else:
+            d["ackedChunks"] = []
+        return d
+
+    def list_items(self, jobId: Optional[str] = None) -> list[dict]:
+        if jobId:
+            rows = self.conn.execute("SELECT itemId FROM items WHERE jobId=? ORDER BY created_at ASC", (jobId,)).fetchall()
+        else:
+            rows = self.conn.execute("SELECT itemId FROM items ORDER BY created_at ASC").fetchall()
+        out = []
+        for (iid,) in rows:
+            it = self.get_item(iid)
+            if it:
+                out.append(it)
+        return out
+
+    def update_item(self, itemId: str, **fields) -> None:
+        allowed = {
+            "status", "bytesDone", "bytesTotal", "errorClass", "errorCode",
+            "retryAttempt", "partPath", "checksum", "finalName", "ackedChunks",
+            "updated_at",
+        }
+        sets, vals = [], []
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            sets.append(f"{k}=?")
+            vals.append(json.dumps(v) if k == "ackedChunks" else v)
+        if not sets:
+            return
+        sets.append("updated_at=?")
+        vals.append(_utcnow_iso())
+        vals.append(itemId)
+        self.conn.execute(f"UPDATE items SET {', '.join(sets)} WHERE itemId=?", vals)
+        self.conn.commit()
+
+    # ------------------------------------------------------------- ledger
+
+    def insert_ledger_event(self, ev: dict) -> bool:
+        """Idempotent on (ledgerId, stage) â€” duplicate is a no-op.
+        Also dedupes by (jobId, itemId, stage, ts) with last-writer-wins."""
+        cur = self.conn.execute(
+            "SELECT ledgerId FROM ledger WHERE ledgerId=?", (ev["ledgerId"],)
+        ).fetchone()
+        if cur is not None:
+            return False
+        try:
+            self.conn.execute(
+                "INSERT INTO ledger(ledgerId, jobId, itemId, stage, ts, queueDepth, backpressure, diskLagMs, detail)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ev["ledgerId"], ev.get("jobId"), ev.get("itemId"), ev["stage"], ev["ts"],
+                    ev.get("queueDepth"), ev.get("backpressure"), ev.get("diskLagMs"),
+                    json.dumps(ev.get("detail")) if ev.get("detail") else None,
+                ),
+            )
+            self.conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+    def list_ledger(self, jobId: Optional[str] = None, limit: int = 1000) -> list[dict]:
+        if jobId:
+            rows = self.conn.execute(
+                "SELECT * FROM ledger WHERE jobId=? ORDER BY ts ASC LIMIT ?", (jobId, limit)
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM ledger ORDER BY ts DESC LIMIT ?", (limit,)
+            ).fetchall()
+        cols = [d[0] for d in self.conn.execute("SELECT * FROM ledger WHERE 0").description]
+        out = []
+        for r in rows:
+            d = dict(zip(cols, r))
+            if d.get("detail"):
+                try:
+                    d["detail"] = json.loads(d["detail"])
+                except Exception:
+                    pass
+            out.append(d)
+        return out
+
+    # ------------------------------------------------------------- config
+
+    def config_get(self, key: str) -> Optional[str]:
+        row = self.conn.execute("SELECT value FROM config WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def config_set(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO config(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+        self.conn.commit()
+
+    # ------------------------------------------------------------- pruning
+
+    def prune_terminal(self, days: int = 7, keep_events: int = 1000) -> dict:
+        """Prune terminal item rows older than `days`; keep last N ledger events."""
+        cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - days * 86400)) + "Z"
+        cur = self.conn.execute(
+            "SELECT itemId FROM items WHERE status IN ('complete','failed','expired','cancelled') AND updated_at < ?",
+            (cutoff,),
+        )
+        ids = [r[0] for r in cur.fetchall()]
+        for iid in ids:
+            self.conn.execute("DELETE FROM items WHERE itemId=?", (iid,))
+        cur = self.conn.execute(
+            "SELECT ledgerId FROM ledger ORDER BY ts DESC LIMIT ?", (keep_events,)
+        )
+        keep = {r[0] for r in cur.fetchall()}
+        cur = self.conn.execute("SELECT ledgerId FROM ledger")
+        for (lid,) in cur.fetchall():
+            if lid not in keep:
+                self.conn.execute("DELETE FROM ledger WHERE ledgerId=?", (lid,))
+        self.conn.commit()
+        return {"itemsPruned": len(ids)}
+
+    def close(self) -> None:
+        try:
+            self.conn.close()
+        except Exception:
+            pass

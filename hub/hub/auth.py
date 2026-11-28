@@ -1,0 +1,103 @@
+"""Auth — token handshake, Origin validation, one-shot pairing nonce.
+
+Design doc: hub-design.md §H4 + §H6.
+- Shared-secret token (0600 perms in config.json), presented on every request.
+- Origin validation: browser-supplied `Origin: chrome-extension://<id>/` —
+  requests without it get 403 (front-runner guard).
+- CORS validated preflight — echoed never `*`, Allow-Headers Authorization, Content-Type.
+- Rate limit 10/min applies ONLY to /pair (unauthenticated path); paired
+  token traffic is exempt.
+- Pairing nonce: one-shot, rotates on every /pair attempt.
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+import time
+from collections import deque
+from typing import Optional
+
+_ORIGIN_RE = re.compile(r"^chrome-extension://[a-p]{32}/$")
+
+
+def new_nonce() -> str:
+    return secrets.token_urlsafe(12)
+
+
+def new_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+class AuthManager:
+    def __init__(self, token: str, paired_origin: Optional[str] = None, nonce: Optional[str] = None):
+        self.token = token
+        self.paired_origin = paired_origin
+        self.nonce = nonce or new_nonce()
+        self._rate_window: deque[float] = deque()
+        self._rate_limit = 10
+        self._rate_window_sec = 60.0
+
+    # ------------------------------------------------------------ token
+
+    def check_token(self, auth_header: Optional[str]) -> bool:
+        if not auth_header:
+            return False
+        m = re.match(r"^Bearer\s+(.+)$", auth_header.strip(), re.IGNORECASE)
+        if not m:
+            return False
+        provided = m.group(1).strip()
+        # constant-time comparison
+        import hmac
+
+        return hmac.compare_digest(provided, self.token)
+
+    # ------------------------------------------------------------ origin
+
+    def is_chrome_extension_origin(self, origin: Optional[str]) -> bool:
+        return bool(origin) and bool(_ORIGIN_RE.match(origin))
+
+    def check_origin(self, origin: Optional[str]) -> bool:
+        """Validated against the recorded paired origin. Before pairing, any
+        chrome-extension:// origin is accepted (the nonce is the gate)."""
+        if not origin:
+            return False
+        if not self.is_chrome_extension_origin(origin):
+            return False
+        if self.paired_origin is None:
+            return True
+        return origin == self.paired_origin
+
+    def record_paired_origin(self, origin: Optional[str]) -> None:
+        if self.is_chrome_extension_origin(origin):
+            self.paired_origin = origin
+
+    # ------------------------------------------------------------ nonce
+
+    def current_nonce(self) -> str:
+        return self.nonce
+
+    def check_nonce(self, value: Optional[str]) -> bool:
+        """One-shot: match + burn + rotate. Returns True only on match."""
+        if value and value == self.nonce:
+            self.nonce = new_nonce()
+            return True
+        # rotate on every attempt — a captured nonce is valid for one handshake
+        self.nonce = new_nonce()
+        return False
+
+    def rotate_nonce(self) -> str:
+        self.nonce = new_nonce()
+        return self.nonce
+
+    # ------------------------------------------------------------ rate limit
+
+    def allow_pair(self) -> bool:
+        """10 handshake attempts/min — only unauthenticated paths."""
+        now = time.time()
+        while self._rate_window and now - self._rate_window[0] > self._rate_window_sec:
+            self._rate_window.popleft()
+        if len(self._rate_window) >= self._rate_limit:
+            return False
+        self._rate_window.append(now)
+        return True

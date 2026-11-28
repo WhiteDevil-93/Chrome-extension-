@@ -1,0 +1,131 @@
+"""Telemetry — global monotonic seq, snapshot/deltas, throughput window.
+
+Design doc: hub-design.md §H3 §3b (seq is GLOBAL monotonic for the wire),
+§H5 (snapshot on reconnect + deltas seq > lastSeq), §7b (throughput 5s window).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections import deque
+from typing import Any, AsyncIterator, Optional
+
+
+class Telemetry:
+    def __init__(self, db: Any):
+        self.db = db
+        # global monotonic seq — persisted so it survives restarts
+        stored = db.config_get("lastSeq") if db else None
+        try:
+            self._last_seq = int(stored) if stored else 0
+        except (TypeError, ValueError):
+            self._last_seq = 0
+        self._subscribers: list[asyncio.Queue] = []
+        self._throughput: deque[tuple[float, int]] = deque()  # (ts, bytes)
+
+    # ------------------------------------------------------------ seq
+
+    def next_seq(self) -> int:
+        self._last_seq += 1
+        if self.db:
+            self.db.config_set("lastSeq", str(self._last_seq))
+        return self._last_seq
+
+    @property
+    def last_seq(self) -> int:
+        return self._last_seq
+
+    # ------------------------------------------------------------ throughput
+
+    def record_bytes(self, n: int) -> None:
+        self._throughput.append((time.time(), n))
+        self._prune_throughput()
+
+    def _prune_throughput(self) -> None:
+        cutoff = time.time() - 5.0
+        while self._throughput and self._throughput[0][0] < cutoff:
+            self._throughput.popleft()
+
+    def throughput_mbps(self) -> float:
+        self._prune_throughput()
+        total = sum(n for _, n in self._throughput)
+        return round(total / 1_000_000 / 5.0, 3)
+
+    # ------------------------------------------------------------ events
+
+    def snapshot(self, jobs: list[dict], items: list[dict]) -> dict:
+        seq = self.next_seq()
+        return {
+            "type": "snapshot",
+            "seq": seq,
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z",
+            "jobs": [
+                {
+                    "jobId": j["jobId"],
+                    "lane": j.get("lane"),
+                    "priority": j.get("priority"),
+                    "namingHint": j.get("namingHint"),
+                    "source": j.get("source"),
+                    "downloadRoot": j.get("downloadRoot"),
+                    "created_at": j.get("created_at"),
+                    "updated_at": j.get("updated_at"),
+                    "items": [self._item_view(it) for it in items if it["jobId"] == j["jobId"]],
+                }
+                for j in jobs
+            ],
+        }
+
+    def _item_view(self, it: dict) -> dict:
+        return {
+            "itemId": it["itemId"],
+            "jobId": it["jobId"],
+            "state": it["status"],
+            "bytesDone": it.get("bytesDone", 0),
+            "bytesTotal": it.get("bytesTotal"),
+            "finalName": it.get("finalName"),
+            "checksum": it.get("checksum"),
+            "errorClass": it.get("errorClass"),
+            "errorCode": it.get("errorCode"),
+            "retryAttempt": it.get("retryAttempt", 0),
+            "lane": it.get("lane"),
+            "created_at": it.get("created_at"),
+            "updated_at": it.get("updated_at"),
+        }
+
+    def emit(self, event: dict) -> dict:
+        """Attaches a global seq and publishes to SSE subscribers."""
+        seq = self.next_seq()
+        event = {**event, "seq": seq}
+        for q in list(self._subscribers):
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                pass
+        return event
+
+    # ------------------------------------------------------------ subscriptions
+
+    def subscribe(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=100)
+        self._subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        if q in self._subscribers:
+            self._subscribers.remove(q)
+
+    async def event_stream(self, snapshot: dict) -> AsyncIterator[str]:
+        """SSE generator — yields the snapshot then every emitted delta."""
+        q = self.subscribe()
+        try:
+            yield self._sse("snapshot", snapshot)
+            while True:
+                event = await q.get()
+                yield self._sse(event.get("type", "status"), event)
+        finally:
+            self.unsubscribe(q)
+
+    def _sse(self, event_type: str, data: dict) -> str:
+        return f"event: {event_type}\ndata: {json.dumps(data)}\n\n"

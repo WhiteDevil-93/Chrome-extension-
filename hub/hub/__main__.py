@@ -1,0 +1,208 @@
+"""Hub entry — tray + server + login item.
+
+Design doc: hub-design.md §H6 + §7b.
+Tray: pystray — tooltip carries the current nonce, icon shows hub state,
+menu has a quit button. Runs on the main thread (blocking); uvicorn runs in
+a daemon thread.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Optional
+
+import uvicorn
+
+from . import __version__
+from .auth import AuthManager, new_token, new_nonce
+from .db import HubDB
+from .disk import DiskManager
+from .telemetry import Telemetry
+from .jobs import JobManager
+from .app import make_app
+
+DEFAULT_PORT = 18789
+PORT_FALLBACK_RANGE = range(18789, 18796)
+
+
+def load_config(path: Path, root_dir: Optional[str] = None) -> dict:
+    """Load or create hub/config.json. Token + nonce are generated on first
+    run; port is the winner recorded at startup."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+    else:
+        cfg = {}
+
+    cfg.setdefault("token", new_token())
+    cfg.setdefault("nonce", new_nonce())
+    cfg.setdefault("paired_origin", None)
+    cfg.setdefault("root_dir", root_dir or _default_root())
+    cfg.setdefault("port", DEFAULT_PORT)
+    return cfg
+
+
+def save_config(path: Path, cfg: dict) -> None:
+    path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except Exception:
+        pass
+
+
+def _default_root() -> str:
+    return str(Path.home() / "Downloads" / "Ablierated")
+
+
+def _walk_ports(start: int = DEFAULT_PORT) -> int:
+    """Walk 18789..18795, return the first free port."""
+    import socket
+
+    for port in PORT_FALLBACK_RANGE:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    return start  # fallback — last resort
+
+
+def _make_icon_image():
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse([8, 8, 56, 56], fill=(40, 140, 90, 255))
+    d.rectangle([28, 14, 36, 44], fill=(255, 255, 255, 255))
+    d.polygon([(16, 40), (48, 40), (32, 20)], fill=(255, 255, 255, 255))
+    return img
+
+
+def _start_server(app, port: int, no_tray: bool, icon_state: list):
+    """uvicorn in a daemon thread; returns the server."""
+
+    def run():
+        config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+        server = uvicorn.Server(config)
+        server.run()
+
+    t = threading.Thread(target=run, daemon=True, name="uvicorn")
+    t.start()
+    return t
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Ablierated download hub")
+    parser.add_argument("--config", type=str, default=None,
+                        help="Path to hub config.json (default: hub/config.json)")
+    parser.add_argument("--root", type=str, default=None,
+                        help="Root download directory (default: ~/Downloads/Ablierated)")
+    parser.add_argument("--no-tray", action="store_true",
+                        help="Run headless (no tray icon)")
+    parser.add_argument("--port", type=int, default=None,
+                        help="Preferred port (default: 18789, walk 18790-18795)")
+    parser.add_argument("--version", action="store_true", help="Print version and exit")
+    args = parser.parse_args()
+
+    if args.version:
+        print(f"ablierated-hub {__version__}")
+        return
+
+    config_path = Path(args.config) if args.config else Path(__file__).parent.parent / "config.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # load/create config (never silently regenerate a token on every start)
+    cfg = load_config(config_path, root_dir=args.root)
+
+    # port: explicit flag wins; else recorded port; else walk
+    if args.port:
+        port = args.port
+    elif cfg.get("port") in PORT_FALLBACK_RANGE:
+        port = cfg["port"]
+    else:
+        port = _walk_ports()
+    cfg["port"] = port
+    cfg["root_dir"] = args.root or cfg.get("root_dir") or _default_root()
+
+    # persistence
+    db = HubDB(config_path.parent / "hub.db")
+    db.prune_terminal()
+    disk = DiskManager(Path(cfg["root_dir"]))
+    telemetry = Telemetry(db)
+    auth = AuthManager(cfg["token"], cfg.get("paired_origin"), cfg.get("nonce"))
+
+    # refresh the one-shot nonce in config (rotate on every /pair attempt is handled by AuthManager)
+    save_config(config_path, cfg)
+
+    def _persist(c):
+        save_config(config_path, c)
+
+    app = make_app(
+        config=cfg, db=db, disk=disk, telemetry=telemetry, auth=auth,
+        on_shutdown=None,
+        persist_config=_persist,
+    )
+
+    if args.no_tray:
+        print(f"[hub] starting on 127.0.0.1:{port} (headless) — root: {cfg['root_dir']}")
+        _start_server(app, port, True, [])
+        # keep the process alive
+        while True:
+            time.sleep(1)
+        return
+
+    # tray path — pystray on the main thread
+    try:
+        import pystray
+        from PIL import Image
+
+        image = _make_icon_image()
+
+        state = {"running": True}
+
+        def quit_action(icon, item):
+            state["running"] = False
+            icon.stop()
+            os._exit(0)
+
+        def show_nonce(icon, item):
+            icon.title = f"Ablierated Hub — nonce: {auth.current_nonce()}"
+
+        menu = pystray.Menu(
+            pystray.MenuItem("Show nonce", show_nonce, default=False),
+            pystray.MenuItem("Quit", quit_action),
+        )
+
+        icon = pystray.Icon(
+            "Ablierated Hub",
+            image,
+            title=f"Ablierated Hub — nonce: {auth.current_nonce()}",
+            menu=menu,
+        )
+
+        _start_server(app, port, False, [])
+
+        print(f"[hub] starting on 127.0.0.1:{port} — root: {cfg['root_dir']}")
+        print(f"[hub] nonce: {auth.current_nonce()}")
+        icon.run()
+
+    except ImportError:
+        print("[hub] pystray unavailable — falling back to headless", file=sys.stderr)
+        _start_server(app, port, True, [])
+        while True:
+            time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()

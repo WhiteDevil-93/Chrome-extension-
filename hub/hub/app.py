@@ -1,0 +1,313 @@
+"""FastAPI app factory — CORS validated-preflight, origin validation,
+rate-limit, routes.
+
+Design doc: hub-design.md §H4 + §H6 + §H7.
+Deviations flagged in the phase report.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from . import __version__
+from .auth import AuthManager, new_token, new_nonce
+from .jobs import JobManager
+from .telemetry import Telemetry
+from .disk import DiskManager, CHUNK_SIZE
+from .db import HubDB
+from .protocol import (
+    EnqueuePayload, LedgerEvent, LedgerStage, ChunkResumeRequest,
+    CommandPayload, ItemState, ErrorClass,
+)
+from .lanes import Lane1Page, Lane2Direct, Lane3Advanced
+
+START_TIME = time.time()
+
+
+def error_body(error: str, code: Optional[str] = None) -> dict:
+    return {"error": error, "code": code}
+
+
+def make_app(
+    *,
+    config: dict,
+    db: HubDB,
+    disk: DiskManager,
+    telemetry: Telemetry,
+    auth: AuthManager,
+    lane1: Optional[Lane1Page] = None,
+    lane2: Optional[Lane2Direct] = None,
+    lane3: Optional[Lane3Advanced] = None,
+    on_shutdown=None,
+    persist_config=None,
+) -> FastAPI:
+    """Builds the FastAPI app. config is the loaded config.json dict;
+    auth/db/disk/telemetry are constructed by the caller."""
+
+    app = FastAPI(title="Ablierated Download Hub", version=__version__)
+    jobs = JobManager(db, disk, telemetry)
+    port = config.get("port", 18789)
+
+    # CORS middleware: echo the request's exact Origin on every response.
+    # Preflight is handled by the OPTIONS route below; this covers actual requests.
+    @app.middleware("http")
+    async def cors_middleware(request: Request, call_next):
+        response = await call_next(request)
+        origin = request.headers.get("origin")
+        if origin and auth.check_origin(origin):
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Vary"] = "Origin"
+            if "Access-Control-Allow-Headers" not in response.headers:
+                response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+        return response
+
+    # ---------------------------------------------------------------- helpers
+
+    def _check_auth(request: Request) -> Optional[JSONResponse]:
+        """Returns an error response, or None if authorized."""
+        origin = request.headers.get("origin")
+        if not auth.check_origin(origin):
+            return JSONResponse(status_code=403, content=error_body("unauthorized", "bad-origin"))
+        auth_header = request.headers.get("authorization")
+        if not auth.check_token(auth_header):
+            return JSONResponse(status_code=403, content=error_body("unauthorized", "bad-token"))
+        return None
+
+    def _error_response(status: int, error: str, code: Optional[str] = None) -> JSONResponse:
+        return JSONResponse(status_code=status, content=error_body(error, code))
+
+    # ---------------------------------------------------------------- CORS preflight
+
+    @app.options("/{path:path}")
+    async def preflight(path: str, request: Request):
+        origin = request.headers.get("origin")
+        headers = {
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type",
+            "Access-Control-Max-Age": "600",
+        }
+        if auth.check_origin(origin):
+            headers["Access-Control-Allow-Origin"] = origin
+        return JSONResponse(status_code=200, content={}, headers=headers)
+
+    # ---------------------------------------------------------------- health
+
+    @app.get("/health")
+    async def health(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "ok",
+                "version": __version__,
+                "uptime": round(time.time() - START_TIME, 1),
+                "port": port,
+            },
+        )
+
+    # ---------------------------------------------------------------- pair
+
+    @app.get("/pair")
+    async def pair(request: Request):
+        origin = request.headers.get("origin")
+        if not auth.is_chrome_extension_origin(origin):
+            return _error_response(403, "unauthorized", "bad-origin")
+        if not auth.allow_pair():
+            return _error_response(429, "rate-limited", "pair-rate-limited")
+        nonce = request.query_params.get("nonce")
+        if not auth.check_nonce(nonce):
+            return _error_response(403, "unauthorized", "bad-nonce")
+        auth.record_paired_origin(origin)
+        config["paired_origin"] = auth.paired_origin
+        config["nonce"] = auth.current_nonce()
+        if persist_config:
+            persist_config(config)
+        return JSONResponse(
+            status_code=200,
+            content={"token": auth.token, "port": port},
+        )
+
+    # ---------------------------------------------------------------- enqueue
+
+    @app.post("/enqueue")
+    async def enqueue(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            raw = await request.body()
+            payload = EnqueuePayload.model_validate(json.loads(raw))
+        except Exception:
+            return _error_response(400, "bad-request", "enqueue-invalid")
+
+        job, created = jobs.enqueue(payload)
+        if not created:
+            return JSONResponse(
+                status_code=200,
+                content={"jobId": payload.jobId, "status": "accepted", "duplicate": True,
+                         "items": [{"itemId": it["itemId"], "finalName": it["finalName"],
+                                    "status": it["status"]} for it in jobs.db.list_items(payload.jobId)]},
+            )
+        return JSONResponse(
+            status_code=200,
+            content={"jobId": payload.jobId, "status": "accepted", "duplicate": False,
+                     "items": [{"itemId": it["itemId"], "finalName": it["finalName"],
+                                "status": it["status"]} for it in jobs.db.list_items(payload.jobId)]},
+        )
+
+    # ---------------------------------------------------------------- chunk push
+
+    @app.post("/chunk/{itemId}/{index}")
+    async def chunk(itemId: str, index: int, request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        data = await request.body()
+        if not data:
+            return _error_response(400, "bad-request", "empty-chunk")
+
+        item = jobs.get_item(itemId)
+        if not item:
+            return _error_response(404, "not-found", "item-unknown")
+        if item["status"] == "cancelled":
+            return JSONResponse(status_code=200, content={"cancelled": True, "itemId": itemId})
+        if item["status"] in ("complete", "failed", "expired"):
+            return JSONResponse(status_code=200, content={"cancelled": True, "itemId": itemId})
+
+        result = jobs.ack_chunk(itemId, index, data)
+        if result.get("cancelled"):
+            return JSONResponse(status_code=200, content=result)
+        return JSONResponse(status_code=200, content=result)
+
+    # ---------------------------------------------------------------- chunk-resume
+
+    @app.post("/chunk-resume")
+    async def chunk_resume(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            raw = await request.body()
+            body = json.loads(raw)
+            req = ChunkResumeRequest.model_validate(body)
+        except Exception:
+            return _error_response(400, "bad-request", "resume-invalid")
+        if req.type != "CHUNK_RESUME":
+            return _error_response(400, "bad-request", "resume-type-mismatch")
+        ack = jobs.resume_ack(req.itemId)
+        return JSONResponse(status_code=200, content=ack)
+
+    # ---------------------------------------------------------------- cancel
+
+    @app.post("/cancel")
+    async def cancel(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            raw = await request.body()
+            body = json.loads(raw)
+            itemId = body.get("itemId")
+            if not itemId:
+                return _error_response(400, "bad-request", "cancel-missing-item")
+        except Exception:
+            return _error_response(400, "bad-request", "cancel-invalid")
+        event = jobs.cancel_item(itemId)
+        if not event:
+            return _error_response(404, "not-found", "item-unknown")
+        return JSONResponse(status_code=200, content=event)
+
+    # ---------------------------------------------------------------- command
+
+    @app.post("/command")
+    async def command(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            raw = await request.body()
+            payload = CommandPayload.model_validate(json.loads(raw))
+        except Exception:
+            return _error_response(400, "bad-request", "command-invalid")
+
+        if payload.type == "complete":
+            if not payload.itemId:
+                return _error_response(400, "bad-request", "complete-missing-item")
+            event = jobs.complete_item(payload.itemId)
+            if not event:
+                return _error_response(404, "not-found", "item-unknown")
+            return JSONResponse(status_code=200, content=event)
+
+        if payload.type == "pause":
+            if not payload.itemId:
+                return _error_response(400, "bad-request", "pause-missing-item")
+            event = jobs.set_state(payload.itemId, ItemState.PAUSED)
+            return JSONResponse(status_code=200, content=event)
+
+        if payload.type == "resume":
+            if not payload.itemId:
+                return _error_response(400, "bad-request", "resume-missing-item")
+            event = jobs.set_state(payload.itemId, ItemState.DOWNLOADING)
+            return JSONResponse(status_code=200, content=event)
+
+        if payload.type == "reprioritize":
+            if not payload.itemId or payload.priority is None:
+                return _error_response(400, "bad-request", "reprioritize-invalid")
+            item = jobs.get_item(payload.itemId)
+            if not item:
+                return _error_response(404, "not-found", "item-unknown")
+            jobs.db.update_item(payload.itemId, retryAttempt=payload.priority)  # placeholder; priority lives on job
+            return JSONResponse(status_code=200, content={"itemId": payload.itemId, "priority": payload.priority})
+
+        return _error_response(400, "bad-request", "unknown-command")
+
+    # ---------------------------------------------------------------- ledger-events
+
+    @app.post("/ledger-events")
+    async def ledger_events(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            raw = await request.body()
+            data = json.loads(raw)
+            events = data if isinstance(data, list) else [data]
+            results = []
+            for e in events:
+                ev = LedgerEvent.model_validate(e)
+                results.append(jobs.add_ledger_event(ev))
+        except Exception:
+            return _error_response(400, "bad-request", "ledger-invalid")
+        return JSONResponse(status_code=200, content={"results": results})
+
+    # ---------------------------------------------------------------- events (SSE)
+
+    @app.get("/events")
+    async def events(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        jobs_list = jobs.db.list_jobs()
+        items = jobs.db.list_items()
+        snapshot = telemetry.snapshot(jobs_list, items)
+        return StreamingResponse(
+            telemetry.event_stream(snapshot),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                "Connection": "keep-alive",
+            },
+        )
+
+    return app

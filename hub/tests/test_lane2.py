@@ -1,0 +1,148 @@
+"""Lane-2 Range-reject failover — mock origin that rejects Range."""
+
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+
+class RangeRejectingOrigin(BaseHTTPRequestHandler):
+    """Always returns 200 with the FULL body, ignoring Range."""
+
+    body = b""
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Length", str(len(self.body)))
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, *args):
+        pass
+
+
+class RangeHonoringOrigin(BaseHTTPRequestHandler):
+    body = b""
+
+    def do_GET(self):
+        range_header = self.headers.get("Range")
+        if range_header and range_header.startswith("bytes="):
+            start = int(range_header.split("=", 1)[1].split("-", 1)[0])
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{len(self.body) - 1}/{len(self.body)}")
+            self.send_header("Content-Length", str(len(self.body) - start))
+            self.end_headers()
+            self.wfile.write(self.body[start:])
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.body)))
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def origin_server():
+    """Start an origin server on an ephemeral port; returns a start fn."""
+    holder = {}
+
+    def start(handler_cls, body):
+        class H(handler_cls):
+            pass
+
+        H.body = body
+        server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        holder["server"] = server
+        holder["thread"] = threading.Thread(target=server.serve_forever, daemon=True)
+        holder["thread"].start()
+        port = server.server_address[1]
+        return f"http://127.0.0.1:{port}/video.mp4"
+
+    yield start
+
+    if holder.get("server"):
+        holder["server"].shutdown()
+
+
+def _enqueue_lane2(tmp_hub, url):
+    r = tmp_hub.client.post("/enqueue", json={
+        "jobId": "job-lane2",
+        "items": [{
+            "itemId": "item-lane2",
+            "url": url,
+            "namingHint": "test-video",
+            "laneTag": "server-safe",
+            "priority": 50,
+        }],
+        "downloadRoot": "Downloads",
+        "source": "extension",
+    })
+    assert r.status_code == 200
+
+
+def _setup_partial(tmp_hub, acked_bytes, marker):
+    """Simulate a partial download — acked chunks + .part on disk."""
+    item = tmp_hub.db.get_item("item-lane2")
+    n = (acked_bytes + 1024 * 1024 - 1) // (1024 * 1024)
+    acked = []
+    for i in range(n):
+        start = i * 1024 * 1024
+        end = min(start + 1024 * 1024, acked_bytes)
+        acked.append({"index": i, "byteLength": end - start})
+    tmp_hub.db.update_item("item-lane2", ackedChunks=acked, bytesDone=acked_bytes)
+    for a in acked:
+        tmp_hub.disk.write_chunk(item["finalName"], a["index"], marker * a["byteLength"])
+    return tmp_hub.db.get_item("item-lane2")
+
+
+def test_range_reject_falls_back_to_part2(tmp_hub, pair_token, origin_server):
+    """Origin that rejects Range → full re-fetch to .part2 → atomic swap."""
+    from hub.lanes import Lane2Direct
+    from hub.jobs import JobManager
+
+    body = b"x" * (3 * 1024 * 1024 + 7)
+    url = origin_server(RangeRejectingOrigin, body)
+    _enqueue_lane2(tmp_hub, url)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    # partial: 1 MiB acked
+    item = _setup_partial(tmp_hub, 1024 * 1024, b"x")
+
+    result = lane2.fetch_item(item)
+
+    assert result["rangeRejected"] is True
+    assert result["bytesDone"] == len(body)
+
+    final_name = item["finalName"]
+    part = tmp_hub.disk.part_path(final_name)
+    assert part.exists()
+    assert part.stat().st_size == len(body)
+
+
+def test_range_honor_resumes_from_offset(tmp_hub, pair_token, origin_server):
+    """Origin that honors Range → resume from acked offset."""
+    from hub.lanes import Lane2Direct
+    from hub.jobs import JobManager
+
+    body = b"y" * (2 * 1024 * 1024)
+    url = origin_server(RangeHonoringOrigin, body)
+    _enqueue_lane2(tmp_hub, url)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    # partial: 1 MiB acked
+    item = _setup_partial(tmp_hub, 1024 * 1024, b"y")
+
+    result = lane2.fetch_item(item)
+
+    assert result["rangeRejected"] is False
+    assert result["bytesDone"] == len(body)
+
+    part = tmp_hub.disk.part_path(item["finalName"])
+    assert part.stat().st_size == len(body)

@@ -113,6 +113,17 @@ describe('extension handling', () => {
     expect(naming.deriveExtension('https://t.test/a/clip.webm?x=1')).toBe('webm');
     expect(naming.deriveExtension('https://t.test/a/page.html')).toBe('');
   });
+
+  // The pre-download placeholder must not fall back to the mp4 default for a
+  // photo: a webp URL that resolves to '' silently becomes ".mp4" in the template.
+  test('a photo extension is derived from the path, not a query tail', () => {
+    expect(naming.deriveExtension('/site.webp?v=x')).toBe('webp');
+    expect(naming.deriveExtension('/site.webp#f')).toBe('webp');
+    expect(naming.deriveExtension('/site.WEBP?q')).toBe('webp');
+    expect(naming.deriveExtension('/a.b.c.png')).toBe('png');
+    expect(naming.deriveExtension('/noext?q=.jpg')).toBe('');
+    expect(naming.deriveExtension('https://static2.onlyfans.com/static/prod/f/abc/icons/site.webp?v=x')).toBe('webp');
+  });
 });
 
 describe('page versus file', () => {

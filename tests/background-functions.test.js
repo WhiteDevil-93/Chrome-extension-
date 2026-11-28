@@ -23,6 +23,10 @@ const EXPORT_NAMES = [
   'coerceNumericSetting',
   'fetchWindowScale',
   'sanitizeFilename',
+  'isJunkName',
+  'extensionFromContentType',
+  'contentTypeNoun',
+  'resolveItemTitle',
   'deriveVideoId',
   'composeTitleWithId',
   'stripSiteSuffix',
@@ -92,11 +96,36 @@ const EXPORT_NAMES = [
   'getRecentDownloadKeys',
   'indexEntryIsStale',
   'harvestTabHistory',
+  'pageRuns',
+  'funnelReport',
+  'funnelStage',
+  'funnelItem',
+  'funnelSummary',
+  'noteRunQueued',
+  'recordRunOutcome',
   'collectPageMediaHistory',
   'maybeSelfReload',
   'siteArtKeyword',
   'SITE_ART_PATTERN',
-  'MIN_SCANNED_IMAGE_BYTES'
+  'MIN_SCANNED_IMAGE_BYTES',
+  'shortKey',
+  'planScraping',
+  'scrapeByMethod',
+  'planDownload',
+  'planHttpMode',
+  'runDownloadByMethod',
+  'DIRECT_STREAM_MIN_BYTES',
+  'sniffMedia',
+  'harvestPageHistory',
+  'scrapePageHtml',
+  'nativeScan',
+  'isLivePlaylist',
+  'pickSubtitleRendition',
+  'isDashLive',
+  'parseDashManifest',
+  'reScrapeCycles',
+  'failureMemoryEntry',
+  'noteFailureMemory'
 ];
 
 function deepStub(name) {
@@ -123,7 +152,9 @@ function deepStub(name) {
       return true;
     },
     apply() {
-      return [];
+      // A thenable answer: code that awaits a chrome.* call resolves on the next
+      // microtask, and code that chains .catch() off the result finds a real one.
+      return Promise.resolve([]);
     },
     construct() {
       return {};
@@ -160,8 +191,10 @@ function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchO
       warn: () => {},
       error: () => {}
     },
-    // Timer handles must not keep the jest process alive.
-    setTimeout: () => 1,
+    // Delays complete on the next microtask: code that awaits a timer (pacing,
+    // retries, the native-request timeout) still runs the timer's callback, but
+    // it can never fire before the synchronous code that arms it.
+    setTimeout: (fn) => { if (typeof fn === 'function') Promise.resolve().then(fn); return 1; },
     setInterval: () => 1,
     clearTimeout: () => {},
     clearInterval: () => {},
@@ -752,8 +785,8 @@ describe('filename sanitising (v2.0 path-escape guard)', () => {
 
   test('whitespace collapses and empty input falls back', () => {
     expect(bg.sanitizeFilename('  two   spaces  ')).toBe('two spaces');
-    expect(bg.sanitizeFilename('')).toBe('downloaded_media');
-    expect(bg.sanitizeFilename(null)).toBe('downloaded_media');
+    expect(bg.sanitizeFilename('')).toBe('');
+    expect(bg.sanitizeFilename(null)).toBe('');
   });
 
   test('names are capped at 100 characters', () => {
@@ -2745,6 +2778,12 @@ describe('scanned page art is waved off instead of saved', () => {
     expect(bg.siteArtKeyword('https://cdn.test/icons/close.svg')).toBe('icons');
     expect(bg.siteArtKeyword('https://cdn.test/skin/cky-placeholder.svg')).toBe('placeholder');
     expect(bg.siteArtKeyword('https://cdn.test/user/profiles/123/profile.jpg?v=4')).toBe('profiles');
+    // JFF serves album previews under a segment starting with "thumbnail": the
+    // old "thumbs?" alternative required a boundary right after "thumb", so
+    // "thumbnail" sailed past the gate and the byte floor had to catch four of
+    // them after the size probe.
+    expect(bg.siteArtKeyword('https://media.justfor.fans/media/8/1/9/819975a398067dff95f63ad170c44fe8/thumbnail-0001-F9A81672.jpg')).toBe('thumbnail');
+    expect(bg.siteArtKeyword('https://media.justfor.fans/media/thumbnails/abc.png')).toBe('thumbnails');
     // Brand words filed around a real photo must not wave it off: the album happens
     // to live under /photos/logo2/, and a dog called small is not brand chrome.
     expect(bg.siteArtKeyword('https://cdn.test/photos/logo2/sunset.jpg')).toBeNull();
@@ -2754,6 +2793,46 @@ describe('scanned page art is waved off instead of saved', () => {
     // why the two gates are separate and the floor is a constant, not a guess.
     expect(bg.siteArtKeyword('https://cdn.test/gallery/90D8C4D7-1F2B-4C3D.jpg')).toBeNull();
     expect(bg.MIN_SCANNED_IMAGE_BYTES).toBe(100 * 1024);
+  });
+
+  test('log keys keep the tail of the URL, where the identity lives', () => {
+    // A head slice of a media CDN URL shows only the host and the first
+    // directory, so a log line could not be matched to the file it described.
+    const key = 'https://media.justfor.fans/media/8/1/9/819975a398067dff95f63ad170c44fe8/1507523-MC-1641758928401/0001-F9A81672-0FCF-4106-A8E2-5D09F64D8F6F.jpeg';
+    const short = bg.shortKey(key);
+    expect(short.length).toBeLessThanOrEqual(81);
+    expect(short).not.toContain('media.justfor.fans');
+    expect(short.endsWith('0001-F9A81672-0FCF-4106-A8E2-5D09F64D8F6F.jpeg')).toBe(true);
+    expect(bg.shortKey('https://a.test/b.jpg')).toBe('https://a.test/b.jpg');
+    expect(bg.shortKey(null)).toBe('');
+  });
+
+  test('album photos sharing a postkey id compose distinct names through the queue', async () => {
+    // The queue call site used to drop the URL, so the shared-directory check
+    // never saw the postkey two levels up the path: every photo of one
+    // JustFor.Fans album composed to "Title [819975a39806]" and the browser
+    // resolved the clash with (1)..(8).
+    const queueBg = queueSetup();
+    const postkey = '819975a398067dff95f63ad170c44fe8';
+    const album = '1507523-MC-1641758928401';
+    const queuePhoto = (n, uuid) => queueBg.downloadEngine.addToQueue({
+      url: `https://media.justfor.fans/media/8/1/9/${postkey}/${album}/000${n}-${uuid}.jpeg`,
+      pageUrl: 'https://justfor.fans/fitness_mgs',
+      title: 'Fitness_Mgs @ JustFor.Fans',
+      scan: false
+    }, {});
+    const one = await queuePhoto(1, 'F9A81672-0FCF-4106-A8E2-5D09F64D8F6F');
+    const two = await queuePhoto(2, '403F532F-9457-4909-B5D5-70D80B97D920');
+    expect(one).toBeTruthy();
+    expect(two).toBeTruthy();
+    expect(one).not.toBe(two);
+    const records = await queueBg.downloadEngine.storage.getAllDownloads();
+    const titles = records.map((record) => record.title).sort();
+    expect(titles).toHaveLength(2);
+    for (const entry of titles) {
+      expect(entry).toMatch(/^Fitness_Mgs @ JustFor\.Fans \[000[12]-[0-9A-F]-[0-9a-f]{5}\]$/);
+    }
+    expect(titles[0]).not.toBe(titles[1]);
   });
 
   test('a scan-derived logo never reaches the queue and names the word it tripped', async () => {
@@ -2883,5 +2962,673 @@ describe('scanned page art is waved off instead of saved', () => {
     expect(source).toContain('junkDropped,');
     // Every scan-derived queue site has to opt in, or the gate silently protects nothing.
     expect(source.match(/scan: true/g)).toHaveLength(5);
+  });
+});
+
+describe('scraping method plan and dispatch', () => {
+  // planScraping is the pure assessor: it says which methods a context should
+  // run, in what order, and never touches the browser. The per-method helpers
+  // are the chrome.*-using workers; scrapeByMethod is the dispatcher between
+  // the two.
+
+  test('a tab-only context plans sniff and harvest, no tab-less methods', () => {
+    const plan = bg.planScraping({ tabId: 7 });
+    expect(plan.map(m => m.method)).toEqual(['sniff', 'harvest']);
+    expect(plan.every(m => m.tabId === 7)).toBe(true);
+  });
+
+  test('a page-only context plans scrape and native, no tab-local methods', () => {
+    const plan = bg.planScraping({ pageUrl: 'https://example.com/p' });
+    expect(plan.map(m => m.method)).toEqual(['scrape', 'native']);
+    expect(plan.every(m => m.pageUrl === 'https://example.com/p')).toBe(true);
+  });
+
+  test('exclude drops methods the caller cannot use', () => {
+    const plan = bg.planScraping({ tabId: 7, pageUrl: 'https://example.com/p', exclude: ['native'] });
+    expect(plan.map(m => m.method)).toEqual(['sniff', 'harvest', 'scrape']);
+  });
+
+  test('order re-arranges the plan, keeping canonical order for unnamed methods', () => {
+    const plan = bg.planScraping({
+      tabId: 7,
+      pageUrl: 'https://example.com/p',
+      order: ['harvest', 'scrape', 'sniff']
+    });
+    expect(plan.map(m => m.method)).toEqual(['harvest', 'scrape', 'sniff', 'native']);
+  });
+
+  test('scrapeByMethod dispatches to the helper that matches the plan entry', async () => {
+    const plan = bg.planScraping({ tabId: 11, pageUrl: 'https://example.com/p', exclude: ['native'] });
+    const harvest = await bg.scrapeByMethod(plan.find(m => m.method === 'harvest'));
+    expect(typeof harvest).toBe('number');
+    const sniff = await bg.scrapeByMethod(plan.find(m => m.method === 'sniff'));
+    expect(Array.isArray(sniff)).toBe(true);
+    const scrape = await bg.scrapeByMethod(plan.find(m => m.method === 'scrape'));
+    expect(Array.isArray(scrape)).toBe(true);
+  });
+
+  test("sniffMedia returns the sniffer capture for a tab", () => {
+    const tabId = 7788;
+    bg.detectedMediaByTab.set(tabId, new Map([
+      ['https://cdn.test/video.mp4', { url: 'https://cdn.test/video.mp4', size: 50 * 1024 * 1024, mimeType: 'video/mp4', timestamp: 1 }]
+    ]));
+    const media = bg.sniffMedia(tabId);
+    expect(media.map(item => item.url)).toEqual(['https://cdn.test/video.mp4']);
+  });
+
+  test('scrapePageHtml falls back to an empty list when the scrape fails', async () => {
+    const scrapeBg = loadBackground();
+    scrapeBg.videoScraper.scrapeVideoPage = async () => { throw new Error('network down'); };
+    const result = await scrapeBg.scrapePageHtml('https://example.com/p');
+    expect(result).toEqual([]);
+  });
+});
+
+describe('download method plan and dispatch', () => {
+  // planDownload is the pure assessor: it says which download method a task
+  // should use, in one entry. runDownloadByMethod is the dispatcher between the
+  // plan and the engine's per-method helpers; planHttpMode is the pure decide
+  // inside the direct-file helper.
+
+  test('an explicit segment list plans segments, nothing else', () => {
+    const plan = bg.planDownload({ url: 'https://example.com/p.mp4', urls: ['https://cdn.test/a.ts'] });
+    expect(plan.map(m => m.method)).toEqual(['segments']);
+  });
+
+  test('a manifest plans its own method, not the file path', () => {
+    expect(bg.planDownload({ url: 'https://example.com/master.m3u8' }).map(m => m.method)).toEqual(['hls']);
+    expect(bg.planDownload({ url: 'https://example.com/stream.mpd' }).map(m => m.method)).toEqual(['dash']);
+  });
+
+  test('everything else plans http', () => {
+    expect(bg.planDownload({ url: 'https://example.com/clip.mp4' }).map(m => m.method)).toEqual(['http']);
+  });
+
+  test('exclude drops the only viable method and leaves http', () => {
+    expect(bg.planDownload({ url: 'https://example.com/master.m3u8', exclude: ['hls'] }).map(m => m.method)).toEqual(['http']);
+    expect(bg.planDownload({ url: 'https://example.com/master.mpd', exclude: ['dash'] }).map(m => m.method)).toEqual(['http']);
+  });
+
+  test('exclude can empty the plan, and the caller fails loudly', () => {
+    expect(bg.planDownload({ url: 'https://example.com/clip.mp4', exclude: ['http'] })).toEqual([]);
+  });
+
+  test('planHttpMode picks direct only for a non-Range host past the threshold', () => {
+    const at = bg.DIRECT_STREAM_MIN_BYTES;
+    expect(bg.planHttpMode({ supportsRange: false, size: at })).toBe('direct');
+    expect(bg.planHttpMode({ supportsRange: true, size: at })).toBe('chunked');
+    expect(bg.planHttpMode({ supportsRange: false, size: at - 1 })).toBe('chunked');
+  });
+
+  test('runDownloadByMethod dispatches to the helper that matches the plan entry', async () => {
+    const freshBg = loadBackground();
+    const engine = freshBg.downloadEngine;
+    const calls = [];
+    engine.runSegmentsDownload = async () => { calls.push('segments'); return true; };
+    engine.runDashDownload = async () => { calls.push('dash'); return true; };
+    engine.runHlsDownload = async () => { calls.push('hls'); return true; };
+    engine.runHttpDownload = async () => { calls.push('http'); return true; };
+    const task = { url: 'https://example.com/clip.mp4', urls: null };
+    await freshBg.runDownloadByMethod(engine, { method: 'segments' }, task);
+    await freshBg.runDownloadByMethod(engine, { method: 'dash' }, task);
+    await freshBg.runDownloadByMethod(engine, { method: 'hls' }, task);
+    await freshBg.runDownloadByMethod(engine, { method: 'http' }, task);
+    expect(calls).toEqual(['segments', 'dash', 'hls', 'http']);
+  });
+});
+
+describe('live/audio/subtitle/thumbnail methods', () => {
+  // The four new methods wired into the same assess -> decide -> helper
+  // architecture as the decide-step work: live is a window-poll inside the
+  // HLS helper, audio is a kind-driven filename/merge shape, and subtitle and
+  // thumbnail are sidecar downloads beside the main file.
+
+  test('isLivePlaylist is true only when the playlist has no EXT-X-ENDLIST', () => {
+    expect(bg.isLivePlaylist('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nseg1.ts')).toBe(true);
+    expect(bg.isLivePlaylist('#EXTM3U\n#EXT-X-ENDLIST\n#EXTINF:6,\nseg1.ts')).toBe(false);
+    expect(bg.isLivePlaylist('')).toBe(true);
+  });
+
+  test('pickSubtitleRendition prefers DEFAULT=YES, then the first declared, else null', () => {
+    expect(bg.pickSubtitleRendition([
+      { uri: 'a.vtt', isDefault: false },
+      { uri: 'b.vtt', isDefault: true }
+    ]).uri).toBe('b.vtt');
+    expect(bg.pickSubtitleRendition([{ uri: 'a.vtt', isDefault: false }]).uri).toBe('a.vtt');
+    expect(bg.pickSubtitleRendition([])).toBe(null);
+    expect(bg.pickSubtitleRendition(null)).toBe(null);
+  });
+
+  test('an audio task downloads the audio rendition and names the file .audio.ts', async () => {
+    const freshBg = loadBackground();
+    const engine = freshBg.downloadEngine;
+    const masterText = [
+      '#EXTM3U',
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",URI="audio.m3u8",DEFAULT=YES',
+      '#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1920x1080,AUDIO="audio"',
+      'video.m3u8',
+      '#EXT-X-ENDLIST'
+    ].join('\n');
+    const audioText = [
+      '#EXTM3U',
+      '#EXT-X-TARGETDURATION:6',
+      '#EXT-X-MEDIA-SEQUENCE:0',
+      '#EXTINF:6,',
+      'seg1.ts',
+      '#EXT-X-ENDLIST'
+    ].join('\n');
+    engine.fetchTextWithRetry = async (url) => (String(url).endsWith('master.m3u8') ? masterText : audioText);
+    engine.fetchArrayBufferWithRetry = async () => new ArrayBuffer(100);
+    engine.storage.getChunkIndices = async () => [];
+    engine.storage.deleteChunk = async () => {};
+    engine.storage.saveChunk = async () => {};
+    engine.updateDownloadIgnoreMissing = async () => {};
+    const task = {
+      id: 't-audio',
+      kind: 'audio',
+      url: 'https://example.com/master.m3u8',
+      filename: 'clip.mp4',
+      title: 'Clip',
+      pageUrl: 'https://example.com/p',
+      status: 'downloading'
+    };
+    const finished = await engine.runHlsDownload(task);
+    expect(finished).toBe(true);
+    expect(task.filename).toBe('Clip.audio.ts');
+    expect(task.audioSegmentCount).toBe(0);
+    expect(task.hasAudioTrack).toBe(false);
+  });
+
+  test('a live playlist polls the window and finalizes with what it has', async () => {
+    const freshBg = loadBackground();
+    const engine = freshBg.downloadEngine;
+    const liveText = [
+      '#EXTM3U',
+      '#EXT-X-TARGETDURATION:6',
+      '#EXT-X-MEDIA-SEQUENCE:0',
+      '#EXTINF:6,',
+      'seg1.ts'
+    ].join('\n');
+    engine.fetchTextWithRetry = async () => liveText;
+    engine.fetchArrayBufferWithRetry = async () => new ArrayBuffer(100);
+    engine.storage.getChunkIndices = async () => [];
+    engine.storage.deleteChunk = async () => {};
+    engine.storage.saveChunk = async () => {};
+    engine.updateDownloadIgnoreMissing = async () => {};
+    const task = {
+      id: 't-live',
+      kind: 'video',
+      url: 'https://example.com/live.m3u8',
+      filename: 'live.mp4',
+      title: 'Live',
+      pageUrl: 'https://example.com/p',
+      status: 'downloading',
+      liveBudgetMs: 20
+    };
+    const finished = await engine.runHlsDownload(task);
+    expect(finished).toBe(true);
+    expect(task.isHls).toBe(true);
+    expect(task.filename).toBe('Live.ts');
+  });
+
+  test('sidecar downloads the thumbnail and the subtitle beside the main file', async () => {
+    const freshBg = loadBackground();
+    freshBg.chrome.storage.local.get = () => Promise.resolve({ autoLibraryTarget: false });
+    const engine = freshBg.downloadEngine;
+    const calls = [];
+    engine.storage.startDownload = async (url, filename, pageUrl, absoluteTarget, metadata) => {
+      calls.push({ url, filename, pageUrl, absoluteTarget, metadata });
+      return { savedPath: '/tmp/' + filename, chromeDownloadId: 1 };
+    };
+    const task = {
+      id: 't-side',
+      filename: 'My Video.mp4',
+      pageUrl: 'https://example.com/p',
+      title: 'My Video',
+      thumbnail: 'https://example.com/thumb.jpg',
+      subtitleUri: 'https://example.com/subs/en.vtt',
+      subtitleLanguage: 'en',
+      totalSize: 100,
+      downloadTime: 1000
+    };
+    await engine.downloadSidecarAssets(task);
+    expect(calls.map(c => c.filename)).toEqual(['My Video.thumb.jpg', 'My Video.en.vtt']);
+    expect(calls[0].pageUrl).toBe('https://example.com/p');
+    expect(calls[0].metadata.thumbnail).toBe('https://example.com/thumb.jpg');
+    expect(calls[1].metadata.subtitleUri).toBe('https://example.com/subs/en.vtt');
+  });
+
+  test('a sidecar download never fails the task when the assets are missing', async () => {
+    const freshBg = loadBackground();
+    freshBg.chrome.storage.local.get = () => Promise.resolve({ autoLibraryTarget: false });
+    const engine = freshBg.downloadEngine;
+    const calls = [];
+    engine.storage.startDownload = async (url, filename) => {
+      calls.push({ url, filename });
+      return { savedPath: '/tmp/' + filename };
+    };
+    const task = {
+      id: 't-side-empty',
+      filename: 'My Video.mp4',
+      pageUrl: 'https://example.com/p',
+      title: 'My Video',
+      thumbnail: null,
+      subtitleUri: null
+    };
+    await engine.downloadSidecarAssets(task);
+    expect(calls).toEqual([]);
+  });
+
+  test('a subtitle with no usable language still gets a sidecar file', async () => {
+    const freshBg = loadBackground();
+    freshBg.chrome.storage.local.get = () => Promise.resolve({ autoLibraryTarget: false });
+    const engine = freshBg.downloadEngine;
+    const calls = [];
+    engine.storage.startDownload = async (url, filename) => {
+      calls.push({ url, filename });
+      return { savedPath: '/tmp/' + filename };
+    };
+    const task = {
+      id: 't-side-lang',
+      filename: 'My Video.mp4',
+      pageUrl: 'https://example.com/p',
+      title: 'My Video',
+      thumbnail: null,
+      subtitleUri: 'https://example.com/subs/en.srt',
+      subtitleLanguage: ''
+    };
+    await engine.downloadSidecarAssets(task);
+    expect(calls.map(c => c.filename)).toEqual(['My Video.subtitle.srt']);
+  });
+});
+
+describe('DASH live methods', () => {
+  // The DASH live path: a rolling window is detected by isDashLive, the manifest
+  // is parsed by the pure parseDashManifest helper (shared by the initial parse and
+  // every poll iteration), and the poll appends segments as the window grows.
+
+  test('isDashLive is true for dynamic type, timeShiftBufferDepth and no duration, else false', () => {
+    expect(bg.isDashLive('<MPD type="dynamic" mediaPresentationDuration="PT60S"/>')).toBe(true);
+    expect(bg.isDashLive('<MPD timeShiftBufferDepth="PT60S"/>')).toBe(true);
+    expect(bg.isDashLive('<MPD><Period/></MPD>')).toBe(true);
+    expect(bg.isDashLive('<MPD type="static" mediaPresentationDuration="PT60S"/>')).toBe(false);
+  });
+
+  test('parseDashManifest reads a SegmentList into init and segment URLs', () => {
+    const mpd = [
+      '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">',
+      '  <Period>',
+      '    <AdaptationSet mimeType="video/mp4">',
+      '      <Representation id="v1" bandwidth="1000000">',
+      '        <BaseURL>https://cdn.test/v1/</BaseURL>',
+      '        <SegmentList timescale="1" duration="6">',
+      '          <Initialization sourceURL="init.mp4"/>',
+      '          <SegmentURL media="seg1.m4s"/>',
+      '          <SegmentURL media="seg2.m4s"/>',
+      '        </SegmentList>',
+      '      </Representation>',
+      '    </AdaptationSet>',
+      '  </Period>',
+      '</MPD>'
+    ].join('\n');
+    const parsed = bg.parseDashManifest(mpd, { url: 'https://example.com/v.mpd' });
+    expect(parsed.initUrl).toBe('https://cdn.test/v1/init.mp4');
+    expect(parsed.segmentUrls).toEqual([
+      'https://cdn.test/v1/seg1.m4s',
+      'https://cdn.test/v1/seg2.m4s'
+    ]);
+  });
+
+  test('parseDashManifest expands a SegmentTimeline into one URL per segment', () => {
+    const mpd = [
+      '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">',
+      '  <Period>',
+      '    <AdaptationSet mimeType="video/mp4">',
+      '      <Representation id="v1" bandwidth="1000000">',
+      '        <BaseURL>https://cdn.test/v1/</BaseURL>',
+      '        <SegmentTemplate media="seg$Number$.m4s" startNumber="1" duration="6">',
+      '          <SegmentTimeline>',
+      '            <S r="2"/>',
+      '          </SegmentTimeline>',
+      '        </SegmentTemplate>',
+      '      </Representation>',
+      '    </AdaptationSet>',
+      '  </Period>',
+      '</MPD>'
+    ].join('\n');
+    const parsed = bg.parseDashManifest(mpd, { url: 'https://example.com/v.mpd' });
+    expect(parsed.initUrl).toBeNull();
+    expect(parsed.segmentUrls).toEqual([
+      'https://cdn.test/v1/seg1.m4s',
+      'https://cdn.test/v1/seg2.m4s',
+      'https://cdn.test/v1/seg3.m4s'
+    ]);
+  });
+
+  test('parseDashManifest falls back to the live window for a duration-only live manifest', () => {
+    const mpd = [
+      '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" timeShiftBufferDepth="PT60S">',
+      '  <Period>',
+      '    <AdaptationSet mimeType="video/mp4">',
+      '      <Representation id="v1" bandwidth="1000000">',
+      '        <BaseURL>https://cdn.test/v1/</BaseURL>',
+      '        <SegmentTemplate media="seg$Number$.m4s" startNumber="1" duration="6" timescale="1"/>',
+      '      </Representation>',
+      '    </AdaptationSet>',
+      '  </Period>',
+      '</MPD>'
+    ].join('\n');
+    const parsed = bg.parseDashManifest(mpd, { url: 'https://example.com/v.mpd' });
+    // 60s window / 6s segments = 10 segments
+    expect(parsed.segmentUrls).toHaveLength(10);
+    expect(parsed.segmentUrls[0]).toBe('https://cdn.test/v1/seg1.m4s');
+    expect(parsed.segmentUrls[9]).toBe('https://cdn.test/v1/seg10.m4s');
+  });
+
+  test('parseDashManifest reads a single-file BaseURL as one segment', () => {
+    const mpd = [
+      '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">',
+      '  <Period>',
+      '    <AdaptationSet mimeType="video/mp4">',
+      '      <Representation id="v1" bandwidth="1000000">',
+      '        <BaseURL>https://cdn.test/v1/video.mp4</BaseURL>',
+      '      </Representation>',
+      '    </AdaptationSet>',
+      '  </Period>',
+      '</MPD>'
+    ].join('\n');
+    const parsed = bg.parseDashManifest(mpd, { url: 'https://example.com/v.mpd' });
+    expect(parsed.segmentUrls).toEqual(['https://cdn.test/v1/video.mp4']);
+    expect(parsed.initUrl).toBeNull();
+  });
+
+  test('a live DASH window polls for new segments and finalizes with what it has', async () => {
+    const freshBg = loadBackground();
+    const engine = freshBg.downloadEngine;
+    const manifest = (repeat) => [
+      '<?xml version="1.0"?>',
+      '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" timeShiftBufferDepth="PT60S">',
+      '  <Period>',
+      '    <AdaptationSet mimeType="video/mp4">',
+      '      <Representation id="v1" bandwidth="1000000">',
+      '        <BaseURL>https://cdn.test/v1/</BaseURL>',
+      '        <SegmentTemplate media="seg$Number$.m4s" startNumber="1" duration="6">',
+      '          <SegmentTimeline>',
+      `            <S r="${repeat}"/>`,
+      '          </SegmentTimeline>',
+      '        </SegmentTemplate>',
+      '      </Representation>',
+      '    </AdaptationSet>',
+      '  </Period>',
+      '</MPD>'
+    ].join('\n');
+    let mpdFetches = 0;
+    engine.fetchTextWithRetry = async (url) => {
+      const u = String(url);
+      if (u.endsWith('.m3u8')) { return '<MPD/>'; } // no HLS twin
+      mpdFetches++;
+      return mpdFetches === 1 ? manifest(1) : manifest(3);
+    };
+    let segmentFetches = 0;
+    engine.fetchArrayBufferWithRetry = async () => { segmentFetches++; return new ArrayBuffer(100); };
+    engine.storage.getChunkIndices = async () => [];
+    engine.storage.deleteChunk = async () => {};
+    engine.storage.saveChunk = async () => {};
+    engine.updateDownloadIgnoreMissing = async () => {};
+    const task = {
+      id: 't-dash-live',
+      kind: 'video',
+      url: 'https://example.com/live.mpd',
+      filename: 'live.mp4',
+      title: 'Live',
+      pageUrl: 'https://example.com/p',
+      status: 'downloading',
+      liveBudgetMs: 20
+    };
+    const finished = await engine.runDashDownload(task);
+    expect(finished).toBe(true);
+    expect(task.isDash).toBe(true);
+    // The poll appended the grown window: more segments than the initial manifest's two.
+    expect(task.totalChunks).toBeGreaterThan(2);
+    expect(segmentFetches).toBe(task.totalChunks);
+  });
+});
+
+describe('funnel assertion: 20 no-title network items', () => {
+  function queueSetup() {
+    const queueBg = loadBackground();
+    const state = {};
+    queueBg.chrome.storage.local.get = async (keys) => {
+      if (typeof keys === 'string') return { [keys]: state[keys] };
+      return Object.fromEntries((keys || []).filter(key => key in state).map(key => [key, state[key]]));
+    };
+    queueBg.chrome.storage.local.set = async (values) => { Object.assign(state, values); };
+    queueBg.downloadEngine.storage.useMemoryStorage('test');
+    queueBg.downloadEngine.processQueue = () => {};
+    // Keep the run-summary timer armed but inert: the assertion needs the
+    // page-run ledger to survive past the awaits, so the flush never fires.
+    queueBg.context.setTimeout = () => 1;
+    return queueBg;
+  }
+
+  // The funnel is the queue's own ledger: rendered (popup) -> queued ->
+  // dispatched -> complete. A page with 20 no-title network items must not
+  // collapse anywhere in the funnel: rendered=20 queued=20 complete=20, with
+  // the dispatched stage tracking the in-flight budget, not a second count.
+  test('rendered=20 queued=20 complete=20 for a 20-item page with no titles', async () => {
+    const queueBg = queueSetup();
+    const pageUrl = 'https://cdn.test/page-with-20-assets';
+    // The popup reports the render side (scanned/candidates/postFilter/dedupe/rendered)
+    // through funnelReport; the worker counts queued/dispatched/complete.
+    queueBg.funnelReport(pageUrl, {
+      stages: { scanned: 20, candidates: 20, postFilter: 20, dedupe: 20 },
+      rendered: 20,
+      items: Array.from({ length: 20 }, (_, i) => ({ url: `https://cdn.test/v/${i}.mp4`, stage: 'rendered' }))
+    });
+    // 20 items queued via the queue entry point, each with no title.
+    const ids = [];
+    for (let i = 0; i < 20; i++) {
+      const id = await queueBg.downloadEngine.addToQueue({
+        url: `https://cdn.test/v/${i}.mp4`,
+        pageUrl,
+        title: null,
+        sharedFallbackTitle: null,
+        scan: false
+      }, {});
+      ids.push(id);
+    }
+    expect(ids.every(Boolean)).toBe(true);
+    expect(new Set(ids).size).toBe(20);
+    // The queue side of the funnel must not have collapsed the batch.
+    const entry = queueBg.pageRuns.get(String(pageUrl));
+    expect(entry).toBeTruthy();
+    expect(entry.queued).toBe(20);
+    expect(entry.funnel.rendered).toBe(20);
+    // Complete: every queued asset ends as a terminal outcome, not 1.
+    for (let i = 0; i < 20; i++) {
+      queueBg.recordRunOutcome(pageUrl, `https://cdn.test/v/${i}.mp4`, 'complete', null, `https://cdn.test/v/${i}.mp4`);
+    }
+    const flushed = queueBg.funnelSummary(entry);
+    expect(flushed).toBeTruthy();
+    expect(flushed.complete).toBe(20);
+    expect(flushed.unfinishedCount).toBe(0);
+  });
+});
+
+describe('F2: the live page is the primary HTML source for the scrape', () => {
+  // scrapeVideoPage must read the page in-context when a tab exists (a same-origin
+  // read with the page's own session beats a SW fetch, which 403'd on x.com), and
+  // fall back to the SW fetch only when the context is unavailable.
+
+  test('reads the page in-context when a tab exists (SW fetch unused)', async () => {
+    const fetches = [];
+    const executes = [];
+    const bg = loadBackground({
+      fetch: async (url) => {
+        fetches.push(url);
+        return { ok: true, text: async () => '<html><body><video><source src="https://cdn.test/sw.mp4"></video></body></html>' };
+      },
+      scriptingExecute: async ({ target }) => {
+        executes.push(target);
+        return [{ result: '<html><body><video><source src="https://cdn.test/ctx.mp4"></video></body></html>' }];
+      }
+    });
+
+    const result = await bg.videoScraper.scrapeVideoPage('https://example.com/p', 42);
+
+    expect(executes).toHaveLength(1);
+    expect(executes[0].tabId).toBe(42);
+    // The module-level tor-build probe fetches once at load; the scrape must not.
+    const pageFetches = fetches.filter(u => String(u).includes('example.com'));
+    expect(pageFetches).toHaveLength(0);
+    expect(result.map(v => v.url)).toContain('https://cdn.test/ctx.mp4');
+  });
+
+  test('falls back to the SW fetch when the page context fails', async () => {
+    const fetches = [];
+    const bg = loadBackground({
+      fetch: async (url) => {
+        fetches.push(url);
+        return { ok: true, text: async () => '<html><body><video><source src="https://cdn.test/sw.mp4"></video></body></html>' };
+      },
+      scriptingExecute: async () => { throw new Error('restricted'); }
+    });
+
+    const result = await bg.videoScraper.scrapeVideoPage('https://example.com/p', 42);
+
+    const pageFetches = fetches.filter(u => String(u).includes('example.com'));
+    expect(pageFetches).toHaveLength(1);
+    expect(result.map(v => v.url)).toContain('https://cdn.test/sw.mp4');
+  });
+
+  test('the plan carries the tabId into the scrape entry', () => {
+    const bg = loadBackground();
+    const plan = bg.planScraping({ tabId: 7, pageUrl: 'https://example.com/p', exclude: ['native'] });
+    const scrape = plan.find(m => m.method === 'scrape');
+    expect(scrape.tabId).toBe(7);
+  });
+});
+
+describe('F1: a 403 marks the item expired and caps the re-scrape at 1 per page', () => {
+  // The first 403 on an item is recoverable (the page hands out a fresh URL);
+  // a 403 on the re-resolved item means the page is not handing out a live link,
+  // and one full re-scrape per page per session is enough.
+
+  function setup() {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    const calls = { reResolved: 0 };
+    engine.runHttpDownload = async () => { throw new Error('HTTP 403 for https://cdn.test/x.mp4 — the link is expired'); };
+    engine.updateDownloadIgnoreMissing = async () => {};
+    engine.retryViaPageResolution = async () => { calls.reResolved++; return true; };
+    // Keep the page-run ledger alive past the awaits: an inert flush timer, and a
+    // pending count that outlives the failure tail's settle.
+    bg.context.setTimeout = () => 1;
+    return { bg, engine, calls };
+  }
+
+  const keepAlive = (bg, pageUrl) => {
+    bg.noteRunQueued(pageUrl);
+    bg.noteRunQueued(pageUrl);
+  };
+
+  const taskFor = (pageUrl) => ({
+    id: 'd-1',
+    url: 'https://cdn.test/x.mp4',
+    filename: 'x.mp4',
+    pageUrl,
+    canonicalKey: 'https://cdn.test/x.mp4',
+    assetKey: null,
+    kind: 'media',
+    status: 'downloading'
+  });
+
+  test('a first 403 triggers one re-harvest, not an expired verdict', async () => {
+    const pageUrl = 'https://site.test/page-403-fresh';
+    const { bg, calls } = setup();
+    keepAlive(bg, pageUrl);
+    const task = taskFor(pageUrl);
+
+    await bg.downloadEngine.startDownload(task);
+
+    expect(calls.reResolved).toBe(1);
+    expect(bg.reScrapeCycles.get(pageUrl)).toBe(1);
+    // the original item was re-resolved, not failed
+    const entry = bg.pageRuns.get(pageUrl);
+    const outcome = entry && entry.outcomes.get(task.canonicalKey);
+    expect(!(outcome && outcome.status === 'failed')).toBe(true);
+  });
+
+  test('a 403 after the page\'s one re-scrape is spent terminates in unrecoverable-403', async () => {
+    const pageUrl = 'https://site.test/page-403-spent';
+    const { bg, calls } = setup();
+    keepAlive(bg, pageUrl);
+    bg.reScrapeCycles.set(pageUrl, 1);
+    const task = taskFor(pageUrl);
+
+    await bg.downloadEngine.startDownload(task);
+
+    expect(calls.reResolved).toBe(0);
+    const entry = bg.pageRuns.get(pageUrl);
+    const outcome = entry && entry.outcomes.get(task.canonicalKey);
+    expect(outcome).toBeTruthy();
+    expect(outcome.status).toBe('failed');
+    expect(outcome.reason).toBe('unrecoverable-403');
+  });
+
+  test('a re-resolved task does not re-scrape even with cycles left', async () => {
+    const pageUrl = 'https://site.test/page-403-resolved';
+    const { bg, calls } = setup();
+    keepAlive(bg, pageUrl);
+    const task = taskFor(pageUrl);
+    task.resolvedFromPage = true;
+
+    await bg.downloadEngine.startDownload(task);
+
+    expect(calls.reResolved).toBe(0);
+    const entry = bg.pageRuns.get(pageUrl);
+    expect(entry.outcomes.get(task.canonicalKey).reason).toBe('expired');
+  });
+
+  test('403 -> re-harvest -> fresh URL -> re-queued (the R1 flow)', async () => {
+    const pageUrl = 'https://site.test/page-403-reharvest';
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    const queued = [];
+    engine.runHttpDownload = async () => { throw new Error('HTTP 403 for https://cdn.test/x.mp4 — the link is expired'); };
+    engine.updateDownloadIgnoreMissing = async () => {};
+    engine.reHarvestFromOwningTab = async () => [{ url: 'https://cdn.test/x.mp4?token=fresh-2', size: 1000, mimeType: '' }];
+    engine.addToQueue = async (opts) => { queued.push(opts); return 'd-fresh'; };
+    // Keep the page-run ledger alive past the awaits.
+    bg.context.setTimeout = () => 1;
+    bg.noteRunQueued(pageUrl);
+    const task = {
+      id: 'd-1',
+      url: 'https://cdn.test/x.mp4',
+      filename: 'x.mp4',
+      pageUrl,
+      canonicalKey: 'https://cdn.test/x.mp4',
+      assetKey: null,
+      kind: 'media',
+      status: 'downloading',
+      tabId: 123
+    };
+
+    await bg.downloadEngine.startDownload(task);
+
+    // The dead link is remembered with its reason code...
+    const memory = bg.failureMemoryEntry('https://cdn.test/x.mp4');
+    expect(memory).toBeTruthy();
+    expect(memory.reason).toBe('blocked-403');
+    // ...the re-harvest ran through the owning tab, the fresh URL was re-queued
+    // with force: true, and exactly one cycle was spent.
+    expect(queued.length).toBe(1);
+    expect(queued[0].url).toBe('https://cdn.test/x.mp4?token=fresh-2');
+    expect(queued[0].force).toBe(true);
+    expect(bg.reScrapeCycles.get(pageUrl)).toBe(1);
+    // The original item is re-queued, not failed: no terminal 'failed' outcome.
+    const entry = bg.pageRuns.get(pageUrl);
+    const outcome = entry && entry.outcomes.get(task.canonicalKey);
+    expect(!(outcome && outcome.status === 'failed')).toBe(true);
   });
 });

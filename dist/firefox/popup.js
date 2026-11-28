@@ -76,6 +76,93 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  // The failure log names the code path that threw (initialize, startDownload,
+  // message:<action>…) with the stack. The worker persists the last 100 entries
+  // in storage.local, which survives the worker restarts that are exactly what
+  // make the service-worker console useless.
+  const failureToggle = document.getElementById('failureToggle');
+  const failureLogBody = document.getElementById('failureLogBody');
+  const failureCount = document.getElementById('failureCount');
+  const failureStatus = document.getElementById('failureStatus');
+  const failureList = document.getElementById('failureList');
+
+  const refreshFailureLog = async (expand) => {
+    let entries = [];
+    try {
+      const response = await chrome.runtime.sendMessage({ action: 'getFailureLog' });
+      entries = (response && Array.isArray(response.entries)) ? response.entries : [];
+    } catch (error) {
+      // A dead worker is itself the failure worth reading.
+      if (expand && failureStatus) {
+        failureStatus.textContent = `Worker unreachable: ${error.message}`;
+      }
+    }
+    if (failureCount) {
+      failureCount.hidden = entries.length === 0;
+      failureCount.textContent = String(entries.length);
+    }
+    if (!expand || !failureList || !failureStatus) {
+      return entries;
+    }
+    failureStatus.textContent = entries.length === 0
+      ? 'No recorded failures. The log keeps the last 100.'
+      : `${entries.length} recorded, newest last; the log keeps the last 100.`;
+    while (failureList.firstChild) {
+      failureList.removeChild(failureList.firstChild);
+    }
+    for (const entry of entries.slice(-15)) {
+      failureList.appendChild(renderFailureEntry(entry));
+    }
+    return entries;
+  };
+
+  if (failureToggle && failureLogBody && failureToggle.dataset.wired !== 'true') {
+    failureToggle.dataset.wired = 'true';
+    failureToggle.addEventListener('click', async () => {
+      const nextOpen = failureToggle.getAttribute('aria-expanded') !== 'true';
+      failureToggle.setAttribute('aria-expanded', String(nextOpen));
+      failureLogBody.hidden = !nextOpen;
+      if (nextOpen) {
+        await refreshFailureLog(true);
+      }
+    });
+  }
+
+  const failureCopyButton = document.getElementById('failureCopyButton');
+  if (failureCopyButton) {
+    failureCopyButton.addEventListener('click', async () => {
+      const entries = await refreshFailureLog(true);
+      const text = entries.length
+        ? entries.map((entry) =>
+          `${entry.at} [${entry.where}] ${entry.message}`
+          + (entry.stack ? `\n${entry.stack}` : '')
+          + (entry.extra ? ` ${JSON.stringify(entry.extra)}` : '')
+        ).join('\n\n')
+        : '(empty log)';
+      try {
+        await navigator.clipboard.writeText(text);
+        showStatus('Failure log copied to the clipboard');
+      } catch (error) {
+        showStatus(`Copy failed: ${error.message}`);
+      }
+    });
+  }
+  const failureClearButton = document.getElementById('failureClearButton');
+  if (failureClearButton) {
+    failureClearButton.addEventListener('click', async () => {
+      try {
+        await chrome.runtime.sendMessage({ action: 'clearFailureLog' });
+        await refreshFailureLog(true);
+        showStatus('Failure log cleared');
+      } catch (error) {
+        showStatus(`Could not clear the failure log: ${error.message}`);
+      }
+    });
+  }
+
+  // Badge only: the count on the collapsed row, without building the list at boot.
+  refreshFailureLog(false).catch(() => {});
+
   await loadSettings();
   await refreshDownloads();
   await refreshDetectedMedia();
@@ -184,6 +271,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   // script, so DOM work silently does nothing. Inject once and retry before
   // giving up, rather than asking the reader to reload every tab by hand.
   async function askTab(tabId, message) {
+    if (message && message.action === 'wakeForSniff') {
+      // Install the page-world alert stub before the player is woken: the
+      // pmvhaven cast dialog raised from the wake would otherwise park the
+      // page on a native dialog nobody is watching.
+      await chrome.runtime.sendMessage({ action: 'suppressDialogs', tabId }).catch(() => null);
+    }
     const first = await chrome.tabs.sendMessage(tabId, message).catch(() => null);
     if (first) {
       return first;
@@ -222,8 +315,40 @@ document.addEventListener('DOMContentLoaded', async () => {
   // can say how much of the browser was actually covered.
   let lastScrapeNote = null;
 
+  // The sniffer, the DOM and the HTML scan each name the same asset with their own
+  // query strings (Pinterest regenerates its parameters on every load), and the
+  // exact-string merge further down keeps all of them - so the worker probes one
+  // image once per variant. Key on the same canonical form the engine uses to tell
+  // one asset from its re-loads: the URL minus fragment and volatile parameters.
+  const VOLATILE_QUERY_PARAMS = /^(rnd|rand|random|token|ts|time|timestamp|_|license_code|expire|expires|expiry|signature|sig|auth|nonce|sign|exp|acl|auth_key|authmod|ipoverride|hmac|md5|policy|hdnts|keypairid|key_pair_id|key-pair-id|x-amz-credential|x-amz-date|x-amz-expires|x-amz-security-token|x-goog-credential|x-goog-date|x-goog-expires)$/i;
+
+  function candidateKey(url) {
+    try {
+      const parsed = new URL(url);
+      const keys = new Set([...parsed.searchParams.keys()].map((key) => key.toLowerCase()));
+      const signed = (keys.has('policy') && keys.has('signature') && keys.has('key-pair-id'))
+        || keys.has('x-amz-signature')
+        || keys.has('x-goog-signature');
+      if (!signed) {
+        for (const key of [...parsed.searchParams.keys()]) {
+          if (VOLATILE_QUERY_PARAMS.test(key)) {
+            parsed.searchParams.delete(key);
+          }
+        }
+      }
+      parsed.hash = '';
+      return parsed.toString();
+    } catch (error) {
+      return String(url || '').split('#')[0];
+    }
+  }
+
   async function collectCandidates(scope, kind, tab) {
     lastScrapeNote = null;
+    // Waking a tab is a direct tabs.sendMessage and does not start the service
+    // worker, so on a cold worker the player's first requests would pass the
+    // sniffer unrecorded. This barrier lands before the wake below.
+    await chrome.runtime.sendMessage({ action: 'ensureSniffer' }).catch(() => null);
     if (scope === 'tabs') {
       const open = await chrome.tabs.query({}).catch(() => []);
       const ids = (open || [])
@@ -269,7 +394,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const out = [];
       const seenUrls = new Set();
       const add = (item) => {
-        const key = String((item && item.url) || '').split('#')[0];
+        const key = candidateKey((item && item.url) || '');
         if (!key || seenUrls.has(key)) {
           return;
         }
@@ -316,7 +441,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const detected = await chrome.runtime.sendMessage({ action: 'getDetectedMedia', tabId });
     const out = ((detected && detected.media) || []).map(item => ({
       ...item,
-      pageUrl: item.pageUrl || tab.url || null
+      pageUrl: item.pageUrl || tab.url || null,
+      // The item's own label is the title; the page title is the shared fallback.
+      title: item.itemTitle || null
     }));
 
     if (kind === 'image' || kind === 'gif') {
@@ -324,7 +451,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         const dom = await askTab(tabId, { action: 'collectImages' });
         for (const entry of (dom && dom.items) || []) {
           // The alt text names this image; the page title is only the fallback.
-          out.push({ url: entry.url, pageUrl: tab.url || null, title: entry.alt || title });
+          // The full metadata set rides along so the naming cascade can read the
+          // figure caption, JSON-LD and __NEXT_DATA__ sources, not just the
+          // nearest attribute.
+          out.push({ url: entry.url, pageUrl: tab.url || null, title: entry.alt || null,
+            metadata: entry.metadata || null });
         }
       } catch (error) {
         // No content script (chrome:// or a page that blocked it): sniffed list stands.
@@ -355,7 +486,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         // The scan is best effort; the sniffed list above still counts.
       }
     }
-    return out;
+    // The single-page path has no merge of its own: the sniffer list, the DOM
+    // images and the HTML scan each restate the same assets, so canonicalise
+    // here and keep the first sighting of each asset.
+    const seenKeys = new Set();
+    return out.filter((item) => {
+      const key = candidateKey((item && item.url) || '');
+      if (!key || seenKeys.has(key)) {
+        return false;
+      }
+      seenKeys.add(key);
+      return true;
+    });
   }
 
   // A listing has no video of its own for yt-dlp to open, so the generic
@@ -663,11 +805,27 @@ document.addEventListener('DOMContentLoaded', async () => {
         picked = unique;
       }
 
+      // The worker sees every outcome after the queue, but only the popup knows
+      // what the page actually held. Report the detected count per page before
+      // queueing, so the run summary can say detected vs downloaded vs why not -
+      // the gap between the two is the items this flow filtered below.
+      const detectedByPage = new Map();
+      for (const item of unique) {
+        const pageKey = item.pageUrl || tab.url || null;
+        detectedByPage.set(pageKey, (detectedByPage.get(pageKey) || 0) + 1);
+      }
+      for (const [pageUrl, count] of detectedByPage) {
+        chrome.runtime.sendMessage({ action: 'runStart', pageUrl, detected: count })
+          .catch(() => null);
+      }
+
       let queued = 0;
       let alreadyKnown = 0;
       let rejected = 0;
       let siteArt = 0;
-      for (const item of picked) {
+      const itemOutcomes = new Map();
+      for (let itemIndex = 0; itemIndex < picked.length; itemIndex++) {
+        const item = picked[itemIndex];
         // The queued request needs a page to send as Referer: erome's CDN (and
         // every other hotlink guard) answers 403 without one, and sniffer items
         // do not always carry their page. The tab is the page being acted on —
@@ -675,18 +833,82 @@ document.addEventListener('DOMContentLoaded', async () => {
         const toQueue = (item.pageUrl || !tab.url)
           ? item
           : { ...item, pageUrl: tab.url };
-        const outcome = await queueItem(toQueue, title, kind, false, true);
+        const outcome = await queueItem(toQueue, title, kind, false, true, itemIndex);
+        const itemKey = `${item.pageUrl || tab.url || ''}|${candidateKey(item.url)}`;
         if (outcome.junk) {
           siteArt += 1;
+          itemOutcomes.set(itemKey, { stage: 'siteArt', reason: outcome.junk });
+        } else if (outcome.signatureExpired) {
+          // The worker waved the item off because its signature died: the ledger
+          // must say so, not let the item look merely 'rejected'.
+          rejected += 1;
+          itemOutcomes.set(itemKey, { stage: 'signature-expired-on-select', reason: 'signature-expired-on-select' });
         } else if (outcome.deduped) {
           // An id here is an existing record, not new work: counting it as queued
           // is what made "Queued 1" appear while nothing started.
           alreadyKnown += 1;
+          itemOutcomes.set(itemKey, { stage: 'alreadyKnown', reason: outcome.deduped });
         } else if (outcome.id) {
           queued += 1;
+          itemOutcomes.set(itemKey, { stage: 'queued', reason: null });
         } else {
           rejected += 1;
+          itemOutcomes.set(itemKey, { stage: 'rejected', reason: null });
         }
+      }
+
+      // Funnel instrumentation: report the render side so the worker's funnel can
+      // say where each item died instead of just how many were found.
+      const stageByPage = new Map();
+      for (const pageKey of new Set((unique || []).map(item => item.pageUrl || tab.url || null))) {
+        stageByPage.set(pageKey, { scanned: 0, candidates: 0, postFilter: 0, dedupe: 0, rendered: 0 });
+      }
+      for (const item of scanned || []) {
+        const pageKey = item.pageUrl || tab.url || null;
+        if (stageByPage.has(pageKey)) stageByPage.get(pageKey).scanned += 1;
+      }
+      for (const item of unsifted || []) {
+        const pageKey = item.pageUrl || tab.url || null;
+        if (stageByPage.has(pageKey)) stageByPage.get(pageKey).candidates += 1;
+      }
+      for (const item of candidates || []) {
+        const pageKey = item.pageUrl || tab.url || null;
+        if (stageByPage.has(pageKey)) stageByPage.get(pageKey).postFilter += 1;
+      }
+      for (const item of unique || []) {
+        const pageKey = item.pageUrl || tab.url || null;
+        if (stageByPage.has(pageKey)) stageByPage.get(pageKey).dedupe += 1;
+      }
+      for (const item of picked || []) {
+        const pageKey = item.pageUrl || tab.url || null;
+        if (stageByPage.has(pageKey)) stageByPage.get(pageKey).rendered += 1;
+      }
+      for (const [pageUrl, stages] of stageByPage) {
+        const items = [];
+        for (const item of unique || []) {
+          const pageKey = item.pageUrl || tab.url || null;
+          if (pageKey !== pageUrl) {
+            continue;
+          }
+          const itemKey = `${pageUrl}|${candidateKey(item.url)}`;
+          const outcome = itemOutcomes.get(itemKey);
+          items.push({
+            url: item.url,
+            kind: classifyMedia(item),
+            key: candidateKey(item.url),
+            stage: outcome ? outcome.stage : 'dedupe',
+            reason: outcome ? outcome.reason : null
+          });
+        }
+        chrome.runtime.sendMessage({
+          action: 'funnelReport',
+          pageUrl,
+          payload: {
+            stages,
+            rendered: stages.rendered,
+            items
+          }
+        }).catch(() => null);
       }
       const plural = (count) => `${count} item${count === 1 ? '' : 's'}`;
       const notes = lastScrapeNote ? ` (${lastScrapeNote})` : '';
@@ -920,6 +1142,31 @@ const RESTRICTED_PAGE_MESSAGE =
 function pageCannotBeScanned(tab) {
   return !tab || typeof tab.url !== 'string' || !tab.url ||
     RESTRICTED_PAGE_SCHEMES.test(tab.url);
+}
+
+// One log row: the time, the code path that threw, and the message with any
+// context the failure site attached. The full stack rides on the Copy log text,
+// not the row, so a 500-line stack does not turn the list into a wall.
+function renderFailureEntry(entry) {
+  const li = document.createElement('li');
+  li.className = 'failure-entry';
+  const when = new Date(entry.at);
+  const time = Number.isFinite(when.getTime()) ? when.toLocaleTimeString() : (entry.at || '');
+  const head = document.createElement('span');
+  head.className = 'failure-head';
+  head.textContent = `${time} · ${entry.where}`;
+  const detail = document.createElement('span');
+  detail.className = 'failure-detail';
+  let text = entry.message || String(entry);
+  if (entry.extra && typeof entry.extra === 'object') {
+    text += ` — ${Object.entries(entry.extra)
+      .map(([key, value]) => `${key}=${value === null ? 'null' : value}`)
+      .join(' ')}`;
+  }
+  detail.textContent = text;
+  li.appendChild(head);
+  li.appendChild(detail);
+  return li;
 }
 
 function showStatus(message, isInfo) {
@@ -1202,6 +1449,8 @@ function isStaticAssetUrl(url) {
 function queueOutcomeLabel(outcome, detail) {
   const state = outcome && outcome.junk
     ? `Site art skipped (${outcome.junk})`
+    : outcome && outcome.signatureExpired
+    ? 'Signature expired on select'
     : outcome && outcome.deduped
     ? 'Already in library'
     : (outcome && outcome.id ? 'Queued' : 'Not queued');
@@ -1212,14 +1461,18 @@ function queueMedia(url, title, meta, force) {
   if (isStaticAssetUrl(url)) {
     return Promise.resolve({ id: null, deduped: null });
   }
-  const titlePromise = title ? Promise.resolve(title) : getActiveTabTitle();
-  return titlePromise.then((resolvedTitle) =>
-    chrome.runtime.sendMessage({
+  return (async () => {
+    const response = await chrome.runtime.sendMessage({
       action: 'download',
       downloadOptions: {
         url,
         filename: null,
-        title: resolvedTitle,
+        title: (meta && meta.title) || null,
+        sharedFallbackTitle: title || null,
+        metadata: (meta && meta.metadata) || null,
+        mimeType: (meta && (meta.mimeType || meta.contentType)) || null,
+        contentDispositionName: (meta && meta.contentDispositionName) || null,
+        index: Number.isFinite((meta && meta.index)) ? meta.index : null,
         site: (meta && meta.site) || null,
         tags: (meta && meta.tags) || null,
         pageUrl: (meta && meta.pageUrl) || null,
@@ -1228,21 +1481,23 @@ function queueMedia(url, title, meta, force) {
         // the person looking at the row wants the file fetched whatever that claim says.
         force: force === true
       }
-    })
-  ).then((response) => ({
+    });
+    return {
     id: (response && response.downloadId) || null,
     deduped: (response && response.deduped) || null,
-    junk: (response && response.junk) || null
-  }))
-    .catch((error) => {
-      console.error('Failed to queue media:', error);
-      return { id: null, deduped: null };
-    });
+    junk: (response && response.junk) || null,
+    signatureExpired: (response && response.signatureExpired) === true
+    };
+  })().catch((error) => {
+    console.error('Failed to queue media:', error);
+    return { id: null, deduped: null, signatureExpired: false };
+  });
 }
 
-function queueItem(item, title, kind, force, scan) {
-  const titlePromise = title ? Promise.resolve(title) : getActiveTabTitle();
-  return titlePromise.then((resolvedTitle) => {
+function queueItem(item, title, kind, force, scan, index) {
+  // `title` is the active tab title: the shared fallback. The item's own title
+  // is a real source; the tab title only survives as the indexed last resort.
+  return (async () => {
     const downloadOptions = {
       filename: null,
       kind: kind || item.kind || null,
@@ -1251,7 +1506,12 @@ function queueItem(item, title, kind, force, scan) {
       // whatever the row itself was scanned from; an explicit false is the human
       // clicking a specific row, which outranks that.
       scan: scan === undefined ? item.scan === true : scan === true,
-      title: item.title || resolvedTitle,
+      title: item.title || null,
+      sharedFallbackTitle: title || null,
+      metadata: item.metadata || null,
+      mimeType: item.mimeType || item.contentType || null,
+      contentDispositionName: item.contentDispositionName || null,
+      index: Number.isFinite(index) ? index : null,
       site: item.site || null,
       tags: item.tags || null,
       pageUrl: item.pageUrl || null,
@@ -1265,19 +1525,20 @@ function queueItem(item, title, kind, force, scan) {
     }
     // `deduped` separates "the worker already has this asset" from "the request
     // failed", which used to collapse into the same null and made the popup guess.
-    return chrome.runtime.sendMessage({
+    const response = await chrome.runtime.sendMessage({
       action: 'download',
       downloadOptions
     });
-  }).then((response) => ({
-    id: (response && response.downloadId) || null,
-    deduped: (response && response.deduped) || null,
-    junk: (response && response.junk) || null
-  }))
-    .catch((error) => {
-      console.error('Failed to queue media:', error);
-      return { id: null, deduped: null };
-    });
+    return {
+      id: (response && response.downloadId) || null,
+      deduped: (response && response.deduped) || null,
+      junk: (response && response.junk) || null,
+      signatureExpired: (response && response.signatureExpired) === true
+    };
+  })().catch((error) => {
+    console.error('Failed to queue media:', error);
+    return { id: null, deduped: null, signatureExpired: false };
+  });
 }
 
 async function startVideoWithYtDlp(tab, force) {

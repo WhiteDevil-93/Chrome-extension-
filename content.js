@@ -31,9 +31,13 @@ MediaDetector = class MediaDetector {
     this.scrollDriveActive = false;
     this.inlineSeen = new Set();
     this.inlineCount = 0;
+    // Quiet-period settle: the last time the DOM grew media-bearing nodes. The
+    // settle heuristic waits for this to go quiet before re-running the tap.
+    this.lastMediaBearingMutationAt = Date.now();
+    this.settled = false;
   }
 
-  init(retryCount = 0) {
+  init() {
     if (this.destroyed) {
       return;
     }
@@ -53,9 +57,33 @@ MediaDetector = class MediaDetector {
       this.autoRevealLazy();
       this.inlineDataDownload();
 
-      if (retryCount < 5 && !this.destroyed) {
-        setTimeout(() => this.init(retryCount + 1), 1000 * (retryCount + 1));
-      }
+      // Quiet-period settle: stop once the page has been quiet for QUIET_MS
+      // (capped at SETTLE_CAP_MS), then re-run the tap. A fixed retry ladder
+      // is a fingerprint: a page that hydrates in 800ms gets the same 5 ticks
+      // as one that never settles.
+      const QUIET_MS = 900;
+      const SETTLE_CAP_MS = 12000;
+      const MAX_TICKS = Math.ceil(SETTLE_CAP_MS / 250);
+      const startedAt = Date.now();
+      let tickCount = 0;
+      const tick = () => {
+        if (this.destroyed) {
+          return;
+        }
+        tickCount += 1;
+        const quiet = Date.now() - this.lastMediaBearingMutationAt;
+        if (quiet >= QUIET_MS || Date.now() - startedAt >= SETTLE_CAP_MS || tickCount >= MAX_TICKS) {
+          // Re-run the tap after settle: a lazy-loaded player that mounted
+          // during the quiet window is now visible to the scan.
+          this.settled = true;
+          this.processExistingMedia();
+          this.autoRevealLazy();
+          this.inlineDataDownload();
+          return;
+        }
+        setTimeout(tick, 250);
+      };
+      setTimeout(tick, 250);
     }
   }
 
@@ -64,6 +92,10 @@ MediaDetector = class MediaDetector {
       if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
         for (const node of mutation.addedNodes) {
           if (node.nodeType === Node.ELEMENT_NODE) {
+            // Any added element is a media-bearing candidate until proven not:
+            // a gallery card is a wrapper around real media.
+            this.lastMediaBearingMutationAt = Date.now();
+            this.settled = false;
             this.processNodeTree(node);
             this.autoRevealLazy(node);
             this.inlineDataDownload(node);
@@ -224,11 +256,13 @@ MediaDetector = class MediaDetector {
       }
 
       const mediaInfo = {
+        visible: this.isVisible(node),
         streamType: this.detectStreamType(detectedUrl),
         detectedUrl,
         filename: this.suggestFilename(detectedUrl),
         title: this.pageTitle(),
         itemTitle: this.itemTitle(node),
+        metadata: this.itemMetadata(node),
         site: this.siteName(),
         tags: this.pageTags(),
         thumbnail: (node.poster && /^https?:/i.test(node.poster)) ? node.poster : null,
@@ -409,6 +443,145 @@ MediaDetector = class MediaDetector {
     }
     const text = String(container.textContent || '').replace(/\s+/g, ' ').trim();
     return text && text.length <= 160 ? text : null;
+  }
+
+  // The full metadata set the naming cascade reads. One enriched entry per item:
+  // the nearest source wins, and every value is a real string or absent — never
+  // an empty array, never the literal "null". Content-Disposition is not here;
+  // it is a response header and rides in the sniffer's entry, not the DOM.
+  itemMetadata(node) {
+    const out = {
+      alt: null,
+      ariaLabel: null,
+      datasetName: null,
+      figcaption: null,
+      figure: null,
+      jsonLdName: null,
+      nextDataAlt: null
+    };
+    if (!node || !node.getAttribute) {
+      return out;
+    }
+    const attr = (name) => {
+      try { return String(node.getAttribute(name) || '').trim(); } catch { return ''; }
+    };
+    out.alt = attr('alt') || null;
+    out.ariaLabel = attr('aria-label') || null;
+    out.datasetName = attr('data-name') || attr('data-title') || null;
+
+    // Parent traversal: the figure's own caption is the strongest context name
+    // the DOM can offer, and it is not the shared page title.
+    const container = node.closest &&
+      node.closest('article, figure, li, [data-title], [data-video-id], [data-id]');
+    if (container) {
+      const figcaption = container.querySelector && container.querySelector('figcaption');
+      if (figcaption) {
+        out.figcaption = String(figcaption.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 180) || null;
+      }
+      const figure = container.closest && container.closest('figure');
+      if (figure && !out.figure) {
+        const figcaptionText = figure.querySelector && figure.querySelector('figcaption');
+        if (figcaptionText) {
+          out.figure = String(figcaptionText.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 180) || null;
+        }
+      }
+      // The container's own label attribute is a real source, not the page title.
+      const containerLabel = ['data-title', 'title', 'aria-label', 'alt']
+        .map(name => container.getAttribute && container.getAttribute(name))
+        .find(Boolean);
+      if (containerLabel && !out.alt) {
+        out.alt = String(containerLabel).trim().slice(0, 180);
+      }
+    }
+
+    // JSON-LD: the page's structured data carries the real name of the asset.
+    try {
+      for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+        const data = JSON.parse(script.textContent || 'null');
+        const nodes = Array.isArray(data) ? data : [data];
+        for (const entry of nodes) {
+          const name = entry && (entry.name || entry.headline || entry.title);
+          if (name) {
+            out.jsonLdName = String(name).trim().slice(0, 180);
+            break;
+          }
+        }
+        if (out.jsonLdName) {
+          break;
+        }
+      }
+    } catch {
+      // Malformed JSON-LD is common; fall through.
+    }
+
+    // __NEXT_DATA__: the embedded JSON blob carries the same alt fields.
+    try {
+      const next = document.querySelector('script#__NEXT_DATA__');
+      if (next) {
+        const data = JSON.parse(next.textContent || 'null');
+        const alt = this.findNextDataAlt(data);
+        if (alt) {
+          out.nextDataAlt = alt.slice(0, 180);
+        }
+      }
+    } catch {
+      // Malformed __NEXT_DATA__ is common; fall through.
+    }
+    return out;
+  }
+
+  // A positive visibility signal: media inside a display:none container is
+  // recorded as hidden so the popup can drop it with the reason 'visibility'.
+  // Unknown (null) is kept — the sniffer and the scrape never see the DOM.
+  isVisible(node) {
+    try {
+      if (!node || !node.getBoundingClientRect) {
+        return null;
+      }
+      const rect = node.getBoundingClientRect();
+      if (rect && (rect.width > 0 || rect.height > 0)) {
+        return true;
+      }
+      if (node.offsetParent !== null) {
+        return true;
+      }
+      return false;
+    } catch {
+      return null;
+    }
+  }
+
+  findNextDataAlt(data) {
+    const seen = new Set();
+    const walk = (node, depth) => {
+      if (!node || typeof node !== 'object' || depth > 8 || seen.has(node)) {
+        return null;
+      }
+      seen.add(node);
+      for (const key of ['alt', 'altText', 'alt_text', 'alt_description']) {
+        const value = node[key];
+        if (typeof value === 'string' && value.trim()) {
+          return value.trim();
+        }
+      }
+      for (const value of Object.values(node)) {
+        if (Array.isArray(value)) {
+          for (const entry of value) {
+            const found = walk(entry, depth + 1);
+            if (found) {
+              return found;
+            }
+          }
+        } else if (value && typeof value === 'object') {
+          const found = walk(value, depth + 1);
+          if (found) {
+            return found;
+          }
+        }
+      }
+      return null;
+    };
+    return walk(data, 0);
   }
 
   siteName() {
@@ -597,7 +770,13 @@ const bootstrapDetection = () => {
         // A card preview playing is not the same as the player running: the real
         // one only starts on a click, so click whenever there is something to
         // click, not only when nothing was found.
-        const control = document.querySelector(controlSelector);
+        // A play control beats a cast button: "AirPlay" contains "play", so a
+        // naive querySelector picks the cast button and parks the page on the
+        // cast dialog. Prefer the one that is not a cast button, then fall back
+        // to whatever the selector matches.
+        const controls = Array.from(document.querySelectorAll(controlSelector));
+        const control = controls.find(c => !/cast|airplay/i.test(c.getAttribute?.('aria-label') || ''))
+          || document.querySelector(controlSelector);
         const controlTag = control ? (control.tagName || '').toLowerCase() : null;
         const controlLabel = control
           ? String(control.getAttribute?.('aria-label') || control.id || '').slice(0, 60)
@@ -691,11 +870,17 @@ const bootstrapDetection = () => {
         }
         // The image's own alt/title is the best name it will ever have.
         const label = (img.getAttribute('alt') || img.getAttribute('title') || '').trim().slice(0, 120);
+        // The full metadata set rides with the item so the naming cascade can
+        // read the figure caption, JSON-LD and __NEXT_DATA__ sources, not just
+        // the nearest attribute. Content-Disposition is not here; the sniffer
+        // carries that one.
+        const metadata = this.itemMetadata(img);
+        metadata.alt = label || metadata.alt || null;
         if (!urls.has(src) || (!urls.get(src) && label)) {
-          urls.set(src, label);
+          urls.set(src, { url: src, alt: label || null, metadata });
         }
       }
-      sendResponse({ items: Array.from(urls, ([url, alt]) => ({ url, alt })).slice(0, 300) });
+      sendResponse({ items: Array.from(urls.values()).slice(0, 300) });
     } else if (request.action === 'downloadMedia') {
       chrome.runtime.sendMessage({
         action: 'download',

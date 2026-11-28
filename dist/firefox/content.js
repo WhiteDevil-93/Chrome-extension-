@@ -31,9 +31,13 @@ MediaDetector = class MediaDetector {
     this.scrollDriveActive = false;
     this.inlineSeen = new Set();
     this.inlineCount = 0;
+    // Quiet-period settle: the last time the DOM grew media-bearing nodes. The
+    // settle heuristic waits for this to go quiet before re-running the tap.
+    this.lastMediaBearingMutationAt = Date.now();
+    this.settled = false;
   }
 
-  init(retryCount = 0) {
+  init() {
     if (this.destroyed) {
       return;
     }
@@ -53,9 +57,33 @@ MediaDetector = class MediaDetector {
       this.autoRevealLazy();
       this.inlineDataDownload();
 
-      if (retryCount < 5 && !this.destroyed) {
-        setTimeout(() => this.init(retryCount + 1), 1000 * (retryCount + 1));
-      }
+      // Quiet-period settle: stop once the page has been quiet for QUIET_MS
+      // (capped at SETTLE_CAP_MS), then re-run the tap. A fixed retry ladder
+      // is a fingerprint: a page that hydrates in 800ms gets the same 5 ticks
+      // as one that never settles.
+      const QUIET_MS = 900;
+      const SETTLE_CAP_MS = 12000;
+      const MAX_TICKS = Math.ceil(SETTLE_CAP_MS / 250);
+      const startedAt = Date.now();
+      let tickCount = 0;
+      const tick = () => {
+        if (this.destroyed) {
+          return;
+        }
+        tickCount += 1;
+        const quiet = Date.now() - this.lastMediaBearingMutationAt;
+        if (quiet >= QUIET_MS || Date.now() - startedAt >= SETTLE_CAP_MS || tickCount >= MAX_TICKS) {
+          // Re-run the tap after settle: a lazy-loaded player that mounted
+          // during the quiet window is now visible to the scan.
+          this.settled = true;
+          this.processExistingMedia();
+          this.autoRevealLazy();
+          this.inlineDataDownload();
+          return;
+        }
+        setTimeout(tick, 250);
+      };
+      setTimeout(tick, 250);
     }
   }
 
@@ -64,6 +92,10 @@ MediaDetector = class MediaDetector {
       if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
         for (const node of mutation.addedNodes) {
           if (node.nodeType === Node.ELEMENT_NODE) {
+            // Any added element is a media-bearing candidate until proven not:
+            // a gallery card is a wrapper around real media.
+            this.lastMediaBearingMutationAt = Date.now();
+            this.settled = false;
             this.processNodeTree(node);
             this.autoRevealLazy(node);
             this.inlineDataDownload(node);
@@ -224,6 +256,7 @@ MediaDetector = class MediaDetector {
       }
 
       const mediaInfo = {
+        visible: this.isVisible(node),
         streamType: this.detectStreamType(detectedUrl),
         detectedUrl,
         filename: this.suggestFilename(detectedUrl),
@@ -495,6 +528,27 @@ MediaDetector = class MediaDetector {
       // Malformed __NEXT_DATA__ is common; fall through.
     }
     return out;
+  }
+
+  // A positive visibility signal: media inside a display:none container is
+  // recorded as hidden so the popup can drop it with the reason 'visibility'.
+  // Unknown (null) is kept — the sniffer and the scrape never see the DOM.
+  isVisible(node) {
+    try {
+      if (!node || !node.getBoundingClientRect) {
+        return null;
+      }
+      const rect = node.getBoundingClientRect();
+      if (rect && (rect.width > 0 || rect.height > 0)) {
+        return true;
+      }
+      if (node.offsetParent !== null) {
+        return true;
+      }
+      return false;
+    } catch {
+      return null;
+    }
   }
 
   findNextDataAlt(data) {

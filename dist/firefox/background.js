@@ -163,11 +163,7 @@ const FETCH_PAGE_TIMEOUT_MS = 60000; // full HTML pages and listings
 const FETCH_CHUNK_TIMEOUT_MS = 120000; // ranged media chunks and cloud blobs
 const FETCH_UPLOAD_TIMEOUT_MS = 300000; // whole-file uploads to OneDrive/Drive
 
-// A per-host token bucket: 10 requests per second per hostname, refilled every 100ms.
-// A burst of parallel chunks against one CDN is the cheapest way to earn a 429, and
-// a 429 is the polite answer — the bucket exists so the polite answer is never needed.
-const MAX_REQUESTS_PER_SECOND_PER_HOST = 10;
-const TOKEN_BUCKET_REFILL_MS = 1000 / MAX_REQUESTS_PER_SECOND_PER_HOST;
+// The per-host token bucket and the retry backoff live in lib/adaptive-throttle.js (inlined below).
 
 // A file with a single chunk used to have exactly one progress tick: the bar sat
 // at zero for the whole body, then jumped to 100. Chrome hands the body back as a
@@ -244,45 +240,9 @@ function fetchWindowScale() {
   return geckoEngine() ? 2 : 1;
 }
 
-// Per-host pacing lives here, not in the download paths: every network request in
-// this file flows through fetchWithTimeout, so one check paces chunks, probes,
-// page fetches and scrapes alike. Non-http(s) URLs (blob:, data:, extension-internal)
-// are extension-internal and are left unpaced.
-const hostBuckets = new Map();
-
-async function paceForHost(url) {
-  let host;
-  try {
-    const parsed = new URL(String(url));
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return;
-    }
-    host = parsed.hostname.toLowerCase();
-  } catch (error) {
-    return;
-  }
-
-  const now = Date.now();
-  let bucket = hostBuckets.get(host);
-  if (!bucket) {
-    bucket = { tokens: MAX_REQUESTS_PER_SECOND_PER_HOST, lastRefill: now };
-    hostBuckets.set(host, bucket);
-  }
-  const elapsed = now - bucket.lastRefill;
-  bucket.tokens = Math.min(
-    MAX_REQUESTS_PER_SECOND_PER_HOST,
-    bucket.tokens + elapsed / TOKEN_BUCKET_REFILL_MS);
-  bucket.lastRefill = now;
-
-  if (bucket.tokens >= 1) {
-    bucket.tokens -= 1;
-    return;
-  }
-  // Not enough budget: wait for the next token, then consume it.
-  const waitMs = Math.ceil((1 - bucket.tokens) * TOKEN_BUCKET_REFILL_MS);
-  await new Promise(resolve => setTimeout(resolve, waitMs));
-  bucket.tokens = 0;
-}
+// The token bucket itself lives in lib/adaptive-throttle.js (inlined below):
+// paceForHost is called from fetchWithTimeout, so one check paces chunks, probes,
+// page fetches and scrapes alike. Non-http(s) URLs are left unpaced.
 
 async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
   await paceForHost(url);
@@ -3129,22 +3089,15 @@ class DownloadStorage {
     }
     try {
       // Wait for it to land so the caller can report the real path. A timeout here only
-      // costs the path, not the file.
+      // costs the path, not the file. The relocate is deferred to the completion block:
+      // the file is remuxed/muxed locally first, so the library receives the finished
+      // bytes, never a pre-remux copy (staging policy: write, remux, relocate).
       const savedPath = await this.resolveSavedPath(chromeDownloadId);
-      // The browser may only write inside its own download folder, so an absolute
-      // destination is reached by asking the native host to move the finished file. A
-      // missing host or a failed move keeps the copy where it is rather than losing
-      // the download.
-      const movedTo = absoluteTarget
-        ? await relocateDownload(savedPath, absoluteTarget, metadata)
-        : null;
       logNativeEvent('download-complete', {
         chromeDownloadId,
-        savedPath,
-        movedTo,
-        where: movedTo ? 'library' : 'browser folder'
+        savedPath
       });
-      return { chromeDownloadId, savedPath: movedTo || savedPath, movedTo };
+      return { chromeDownloadId, savedPath, absoluteTarget, metadata };
     } finally {
       await clearDownloadHeaders(ruleId);
     }
@@ -3607,7 +3560,7 @@ class DownloadEngine {
         });
       }      if (strandedYtDlp.length > 0) console.log(`Marked ${strandedYtDlp.length} stranded yt-dlp download(s) failed`);      if (recoverable.length > 0) {
         console.log(`Recovered ${recoverable.length} pending download(s)`);
-        this.processQueue();
+        Promise.resolve(this.processQueue()).catch(() => {});
       }
     } catch (error) {
       console.error('Failed to recover pending downloads:', error);
@@ -3870,7 +3823,7 @@ class DownloadEngine {
     }
     this.downloadQueue.enqueue(downloadTask);
     noteRunQueued(downloadTask.pageUrl);
-    this.processQueue();
+    Promise.resolve(this.processQueue()).catch(() => {});
     return downloadId;
   }
 
@@ -3882,7 +3835,7 @@ class DownloadEngine {
     }
   }
 
-  processQueue() {
+  async processQueue() {
     // Bounded by the queue length at entry: a paused task is put straight back, and
     // an all-paused queue must not spin in here forever.
     let passes = this.downloadQueue.size();
@@ -3901,6 +3854,23 @@ class DownloadEngine {
         // The browser's own per-origin cap is not the thing to rely on; a host at
         // capacity waits for a slot instead of queueing inside the browser.
         this.downloadQueue.enqueue(downloadTask);
+        continue;
+      }
+      // R4: a session-gated host is probed before dispatch. A dead session
+      // queues the job with 'awaiting-session' instead of 403-spamming the
+      // asset; the resume path (a capture that succeeds) picks it back up.
+      const authBlock = await probeSessionGatedHost(downloadTask).catch(() => null);
+      if (authBlock === 'awaiting-session') {
+        downloadTask.status = 'awaiting-session';
+        downloadTask.reason = 'awaiting-session';
+        funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: downloadTask.canonicalKey || downloadTask.url, kind: downloadTask.kind }, 'awaiting-session', 'awaiting-session');
+        logNativeEvent('queue-skip', {
+          reason: 'awaiting-session',
+          key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
+        });
+        this.downloadQueue.enqueue(downloadTask);
+        // Persist the state so the popup (which reads the records) shows it.
+        await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'awaiting-session', reason: 'awaiting-session' }).catch(() => {});
         continue;
       }
       this.hostActive.set(host, (this.hostActive.get(host) || 0) + 1);
@@ -3953,12 +3923,18 @@ class DownloadEngine {
       if (mergeSetting.autoMergeChunks !== false) {
         try {
           const hasAudioTrack = (downloadTask.audioSegmentCount || 0) > 0;
-          const merged = await this.storage.mergeChunks(
-            downloadTask.id,
-            downloadTask.filename,
-            hasAudioTrack ? index => index < AUDIO_SEGMENT_BASE : null,
-            sidecarRecord(downloadTask)
-          );
+          // A direct download already landed via chrome.downloads: there is no
+          // chunk store to merge, so the merge is a no-op and the path the
+          // direct path reported is the finished file.
+          const staged = await this.storage.getChunkIndices(downloadTask.id);
+          const merged = staged.length === 0 && downloadTask.savedPath
+            ? { chromeDownloadId: downloadTask.chromeDownloadId, savedPath: downloadTask.savedPath, absoluteTarget: downloadTask.absoluteTarget, metadata: downloadTask.metadata }
+            : await this.storage.mergeChunks(
+                downloadTask.id,
+                downloadTask.filename,
+                hasAudioTrack ? index => index < AUDIO_SEGMENT_BASE : null,
+                sidecarRecord(downloadTask)
+              );
           if (merged.duplicate) {
             await this.storage.deleteChunks(downloadTask.id);
             downloadTask.status = 'skipped';
@@ -4030,6 +4006,7 @@ class DownloadEngine {
             try {
               const remuxed = await this.remuxDownloadedFile(chromeDownloadId, savedPath);
               if (remuxed) {
+                downloadTask.savedPath = remuxed;
                 await this.updateDownloadIgnoreMissing(downloadTask.id, { savedPath: remuxed });
                 safeSendMessage({ action: 'downloadComplete', downloadId: downloadTask.id, savedPath: remuxed });
               }
@@ -4107,6 +4084,29 @@ class DownloadEngine {
       }
 
       await this.downloadSidecarAssets(downloadTask);
+
+      // The staging policy's third step: relocate the finished bytes to the
+      // library target. Deferred from startDownload so the share receives the
+      // remuxed/muxed file, never a pre-remux copy. No library target configured
+      // means this is a no-op and the file stays in the browser folder.
+      if (downloadTask.absoluteTarget && downloadTask.savedPath) {
+        try {
+          const movedTo = await relocateDownload(downloadTask.savedPath, downloadTask.absoluteTarget, downloadTask.metadata);
+          if (movedTo && movedTo !== downloadTask.savedPath) {
+            downloadTask.savedPath = movedTo;
+            await this.updateDownloadIgnoreMissing(downloadTask.id, { savedPath: movedTo });
+            console.log('Relocated to the library target:', movedTo);
+          }
+          logNativeEvent('download-complete', {
+            chromeDownloadId: downloadTask.chromeDownloadId || null,
+            savedPath: downloadTask.savedPath,
+            movedTo: movedTo || null,
+            where: movedTo ? 'library' : 'browser folder'
+          });
+        } catch (error) {
+          console.warn('Relocate skipped:', error.message);
+        }
+      }
 
       // The index stops being a promise and becomes a receipt: the path the bytes
       // actually landed at plus their size, so a later wave-off can be checked
@@ -4218,7 +4218,7 @@ class DownloadEngine {
       } else {
         this.hostActive.set(host, remaining);
       }
-      this.processQueue();
+      Promise.resolve(this.processQueue()).catch(() => {});
     }
   }
 
@@ -4610,6 +4610,11 @@ class DownloadEngine {
           'within 2 minutes; it may still be finishing in chrome://downloads');
       }
       downloadTask.savedPath = result.savedPath;
+      // Carry the relocate context so the completion block can relocate after the
+      // file is fully processed (remuxed/muxed), not before.
+      downloadTask.chromeDownloadId = result.chromeDownloadId;
+      downloadTask.absoluteTarget = result.absoluteTarget;
+      downloadTask.metadata = result.metadata;
       return true;
     }
 
@@ -4954,16 +4959,26 @@ class DownloadEngine {
     }
 
     // fMP4 streams need the init segment first (EXT-X-MAP). Init segments are
-    // conventionally left unencrypted.
-    const mapMatch = playlistText.match(/#EXT-X-MAP:URI="([^"]+)"(?:,BYTERANGE="([^"]+)")?/);
-    const isFmp4 = !!mapMatch;
-    if (mapMatch) {
+    // conventionally left unencrypted. Attributes may be single- or double-quoted
+    // and in any order, so the line is parsed attribute by attribute rather than
+    // by one anchored regex — a missed EXT-X-MAP drops the init segment and the
+    // merged file is bare media segments (ffmpeg: "no tfhd found").
+    const mapLine = playlistText.split(/\r?\n/).map(line => line.trim()).find(line => /^#EXT-X-MAP:/i.test(line));
+    const mapAttr = name => {
+      if (!mapLine) { return null; }
+      const match = mapLine.match(new RegExp(`${name}=["']([^"']+)["']`, 'i'));
+      return match ? match[1] : null;
+    };
+    const mapUri = mapAttr('URI');
+    const mapRange = mapAttr('BYTERANGE');
+    const isFmp4 = !!mapUri;
+    if (mapUri) {
       try {
         segments.unshift({
-          url: new URL(mapMatch[1], playlistUrl).href,
+          url: new URL(mapUri, playlistUrl).href,
           key: null,
           sequence: sequenceIndex,
-          range: mapMatch[2] ? parseByteRange(mapMatch[2], 0) : null
+          range: mapRange ? parseByteRange(mapRange, 0) : null
         });
       } catch {
         // skip broken init segment
@@ -5443,10 +5458,7 @@ class DownloadEngine {
           }
           // Exponential with jitter (non-zero variance: a fixed cadence is itself
           // a bot signal), and a server-stated Retry-After always wins.
-          const base = Math.min(30000, 1000 * Math.pow(2, attempt));
-          const jitter = Math.floor(Math.random() * (base / 2 + 250));
-          const retryAfter = Number(lastError && lastError.retryAfterMs) || 0;
-          await new Promise(resolve => setTimeout(resolve, Math.max(retryAfter, base + jitter)));
+          await new Promise(resolve => setTimeout(resolve, retryBackoffMs(attempt, lastError && lastError.retryAfterMs)));
         }
       }
     }
@@ -5719,7 +5731,7 @@ class DownloadEngine {
       downloadTask.status = 'pending';
       await this.storage.updateDownload(downloadId, { status: 'pending' });
       this.downloadQueue.enqueue(downloadTask);
-      this.processQueue();
+      Promise.resolve(this.processQueue()).catch(() => {});
     }
   }
 
@@ -6695,18 +6707,35 @@ async function fetchHtmlInPageContext(tabId) {
 const lastHarvestScanned = new Map();
 
 async function harvestTabHistory(tabId) {
-  let injection;
-  try {
-    injection = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: collectPageMediaHistory
-    });
-  } catch (error) {
-    // Restricted tab (chrome://, or navigated away between query and injection).
+  let injection = null;
+  // allFrames first: a player parked in an embedded iframe is the common case
+  // on photo-first and clip-first sites. One inaccessible frame rejects the
+  // whole call, so fall back to the top frame rather than losing the harvest.
+  for (const allFrames of [true, false]) {
+    try {
+      injection = await chrome.scripting.executeScript({
+        target: { tabId, allFrames },
+        func: collectPageMediaHistory
+      });
+      break;
+    } catch (error) {
+      injection = null;
+    }
+  }
+  if (!injection) {
     return 0;
   }
 
-  const collected = injection && injection[0] && injection[0].result;  if (!Array.isArray(collected) || collected.length === 0) return 0;
+  const collected = [];
+  for (const frame of injection) {
+    const frameItems = frame && frame.result;
+    if (Array.isArray(frameItems)) {
+      collected.push(...frameItems);
+    }
+  }
+  if (collected.length === 0) {
+    return 0;
+  }
   // The funnel reads this raw count before any size/class filter, so the
   // scanned stage names the blind eye rather than the filtered one.
   lastHarvestScanned.set(tabId, collected.length);
@@ -6935,15 +6964,107 @@ async function saveSiteAuth(origin, patch) {
 
 async function captureSiteAuth(url) {
   try {
-    const cookies = await chrome.cookies.getAll({ url });
+    const target = new URL(url);
+    const cookies = [];
+    const seen = new Set();
+    const addCookies = (list) => {
+      for (const cookie of list || []) {
+        if (!cookie || !cookie.name) continue;
+        // A CHIPS/Partitioned cookie is keyed by name, value and partition key:
+        // the same name can carry two values across partitions, so the dedupe
+        // must not collapse them. The flat list (no partition info) dedupes
+        // against the same cookie without a partition key.
+        const key = `${cookie.name}|${cookie.value}|${cookie.partitionKey ? JSON.stringify(cookie.partitionKey) : ''}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        cookies.push(cookie);
+      }
+    };
+    addCookies(await chrome.cookies.getAll({ url }));
+    // A flat getAll() can miss a partition that is only visible under its own
+    // store: iterate the stores and re-ask per store so a CHIPS partition is
+    // never dropped. Stores that do not exist answer an empty list.
+    try {
+      const stores = await chrome.cookies.getAllCookieStores();
+      for (const store of stores || []) {
+        if (!store || !store.id) continue;
+        addCookies(await chrome.cookies.getAll({ url, storeId: store.id }));
+      }
+    } catch (error) {
+      // The stores API is not available on every surface (older Chrome, the
+      // test sandbox): the flat getAll() is the fallback and is enough.
+    }
     if (!cookies || cookies.length === 0) {
       return;
     }
-    await saveSiteAuth(new URL(url).origin, {
+    await saveSiteAuth(target.origin, {
       cookieHeader: cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
     });
+    // The session is alive again: anything queued for this host on a dead
+    // session is no longer blocked and must not sit in the queue.
+    await resumeAwaitingSessionTasks(target.origin);
   } catch (error) {
     console.warn('Site auth capture failed:', error.message);
+  }
+}
+
+// R4: a host that previously needed auth is probed before dispatch. The probe
+// is the asset URL itself (a HEAD is tiny) - a 401/403 is the session's death
+// certificate, not the link's, so the job is queued with 'awaiting-session'
+// instead of 403-spamming the asset. A stale jar is re-captured before the
+// probe: a jar older than the TTL is not trusted blindly - the session may
+// have rotated while the worker slept.
+async function probeSessionGatedHost(downloadTask) {
+  let origin = null;
+  try { origin = new URL(downloadTask.url).origin; } catch (error) { return null; }
+  const siteAuth = await getSiteAuthMap();
+  const entry = origin && siteAuth[origin];
+  if (!entry) {
+    return null; // not a gated host - no probe needed
+  }
+  if (Date.now() - (entry.capturedAt || 0) >= SITE_AUTH_COOKIE_TTL_MS) {
+    await captureSiteAuth(downloadTask.url).catch(() => {});
+  }
+  try {
+    const response = await fetchWithTimeout(downloadTask.url, {
+      method: 'HEAD',
+      credentials: 'include',
+      headers: await authHeadersFor(downloadTask.url),
+      timeoutMs: 15000
+    });
+    if (response.status === 401 || response.status === 403) {
+      return 'awaiting-session';
+    }
+  } catch (error) {
+    // A probe failure is not proof of a dead session - let the download try.
+    return null;
+  }
+  return null;
+}
+
+// A capture that succeeds means the session is alive again: anything queued for
+// this host on a dead session is no longer blocked and must not sit in the queue.
+// The resumed tasks are re-enqueued through the normal funnel so they pick up
+// the same ordering as a fresh queue entry.
+async function resumeAwaitingSessionTasks(origin) {
+  try {
+    const resumed = [];
+    for (const task of [...downloadEngine.downloadQueue.items]) {
+      if (task.status !== 'awaiting-session') continue;
+      let taskOrigin = null;
+      try { taskOrigin = new URL(task.url).origin; } catch (error) { continue; }
+      if (taskOrigin !== origin) continue;
+      task.status = 'pending';
+      task.reason = null;
+      resumed.push(task);
+    }
+    for (const task of resumed) {
+      await downloadEngine.updateDownloadIgnoreMissing(task.id, { status: 'pending', reason: null }).catch(() => {});
+    }
+    Promise.resolve(downloadEngine.processQueue()).catch(() => {});
+  } catch (error) {
+    // Best effort: the queue is a best-effort resume; a failure here never
+    // blocks the capture itself.
   }
 }
 
@@ -10287,6 +10408,80 @@ function keysByKidFromLicense(keys) {
   return map;
 }
 // <<< cenc.js <<<
+
+// >>> lib/adaptive-throttle.js (generated by scripts/build-background.mjs -- edit lib/adaptive-throttle.js) >>>
+// lib/adaptive-throttle.js -- per-host pacing: a token bucket plus the retry
+// backoff with jitter.
+//
+// Extracted from background.js so this can be require()d directly instead of
+// reached through a whole-sandbox VM load. Both browser targets still get one
+// copy: scripts/build-background.mjs inlines this file into background.js
+// between its sentinels, exactly as it does for lib/media-naming.js and cenc.js.
+// Edit here, then run `node scripts/build-background.mjs` (npm run build does it).
+//
+// A burst of parallel chunks against one CDN is the cheapest way to earn a 429,
+// and a 429 is the polite answer — the bucket exists so the polite answer is
+// never needed. Non-http(s) URLs (blob:, data:, extension-internal) are
+// extension-internal and are left unpaced.
+const MAX_REQUESTS_PER_SECOND_PER_HOST = 10;
+const TOKEN_BUCKET_REFILL_MS = 1000 / MAX_REQUESTS_PER_SECOND_PER_HOST;
+const hostBuckets = new Map();
+
+async function paceForHost(url) {
+  let host;
+  try {
+    const parsed = new URL(String(url));
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return;
+    }
+    host = parsed.hostname.toLowerCase();
+  } catch (error) {
+    return;
+  }
+
+  const now = Date.now();
+  let bucket = hostBuckets.get(host);
+  if (!bucket) {
+    bucket = { tokens: MAX_REQUESTS_PER_SECOND_PER_HOST, lastRefill: now };
+    hostBuckets.set(host, bucket);
+  }
+  const elapsed = now - bucket.lastRefill;
+  bucket.tokens = Math.min(
+    MAX_REQUESTS_PER_SECOND_PER_HOST,
+    bucket.tokens + elapsed / TOKEN_BUCKET_REFILL_MS);
+  bucket.lastRefill = now;
+
+  if (bucket.tokens >= 1) {
+    bucket.tokens -= 1;
+    return;
+  }
+  // Not enough budget: wait for the next token, then consume it.
+  const waitMs = Math.ceil((1 - bucket.tokens) * TOKEN_BUCKET_REFILL_MS);
+  await new Promise(resolve => setTimeout(resolve, waitMs));
+  bucket.tokens = 0;
+}
+
+// Exponential with jitter (non-zero variance: a fixed cadence is itself a bot
+// signal), and a server-stated Retry-After always wins.
+function retryBackoffMs(attempt, retryAfterMs) {
+  const base = Math.min(30000, 1000 * Math.pow(2, attempt));
+  const jitter = Math.floor(Math.random() * (base / 2 + 250));
+  const retryAfter = Number(retryAfterMs) || 0;
+  return Math.max(retryAfter, base + jitter);
+}
+
+// Only defined in Node. In the service worker this whole file is inlined and
+// `module` does not exist, so the block is skipped there.
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    MAX_REQUESTS_PER_SECOND_PER_HOST,
+    TOKEN_BUCKET_REFILL_MS,
+    hostBuckets,
+    paceForHost,
+    retryBackoffMs
+  };
+}
+// <<< lib/adaptive-throttle.js <<<
 
 initialize();
 

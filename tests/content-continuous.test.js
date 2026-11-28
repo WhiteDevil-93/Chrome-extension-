@@ -208,6 +208,20 @@ test('a second injection does not stack a second listener', () => {
   expect(sandbox.window.__ablieratedContentLoaded).toBe(true);
 });
 
+test('init settles quietly and re-runs the tap instead of ticking on a fixed ladder', () => {
+  const { MediaDetector } = loadContent();
+  const detector = new MediaDetector();
+  const processed = [];
+  detector.processExistingMedia = () => processed.push(1);
+  detector.autoRevealLazy = () => {};
+  detector.inlineDataDownload = () => {};
+  detector.init();
+  // The sandbox setTimeout is synchronous, so the settle tick ran to completion
+  // before the assertion: the detector settled and re-ran the tap.
+  expect(detector.settled).toBe(true);
+  expect(processed.length).toBeGreaterThanOrEqual(2); // initial pass + post-settle pass
+});
+
 test('a driveScroll message initialises a detector it has to create', async () => {
   let listener = null;
   let observed = 0;

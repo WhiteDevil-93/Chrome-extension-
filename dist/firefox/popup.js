@@ -740,6 +740,12 @@ document.addEventListener('DOMContentLoaded', async () => {
           pushFiltered(item, 'no-url');
           continue;
         }
+        // A positively-hidden item (display:none, zero rect) is dropped with the
+        // reason 'visibility'; an unknown one (sniffer/scrape items) is kept.
+        if (item.visible === false) {
+          pushFiltered(item, 'visibility');
+          continue;
+        }
         const itemKind = classifyMedia(item);
         if (kind === 'auto' ? !itemKind : itemKind !== kind) {
           pushFiltered(item, 'kind-mismatch');
@@ -913,6 +919,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         const pageKey = item.pageUrl || tab.url || null;
         if (stageByPage.has(pageKey)) stageByPage.get(pageKey).rendered += 1;
       }
+      // Loud log when the scan is suspiciously thin: the stages say WHY, but the
+      // one-line summary has to say it too.
+      for (const [pageUrl, stages] of stageByPage) {
+        if (stages.scanned <= 5 && stages.scanned > 0) {
+          console.warn('[funnel] suspiciously thin scan:', pageUrl, JSON.stringify(stages));
+        }
+      }
       for (const [pageUrl, stages] of stageByPage) {
         const items = [];
         for (const item of unique || []) {
@@ -960,6 +973,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         }).catch(() => null);
       }
       const plural = (count) => `${count} item${count === 1 ? '' : 's'}`;
+      // Surface the floor so the rendered≠queued gap is not invisible: a page
+      // whose stills all fall under it says so, instead of looking like a miss.
+      const belowFloor = (filteredOut || []).filter(entry => entry && entry.reason === 'below-floor').length;
+      const floorNote = belowFloor > 0 ? ` - ${plural(belowFloor)} below the 25KB floor` : '';
       const notes = lastScrapeNote ? ` (${lastScrapeNote})` : '';
       showStatus(queued > 0
         ? (kind === 'auto'
@@ -968,6 +985,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           (alreadyKnown > 0 ? ` - ${plural(alreadyKnown)} already in library` : '') +
           (siteArt > 0 ? ` - ${plural(siteArt)} site art skipped` : '') +
           (rejected > 0 ? ` - ${plural(rejected)} rejected` : '') +
+          floorNote +
           notes + (libraryTarget ? ` -> ${libraryTarget}` : '')
         : (siteArt === picked.length && siteArt > 0
           ? `Nothing new to queue - ${plural(siteArt)} site art`
@@ -975,6 +993,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           ? `Nothing new to queue - ${plural(alreadyKnown)} already in library`
           : `Nothing new to queue - ${picked.length} candidate${picked.length === 1 ? '' : 's'} rejected`) +
           (rejected > 0 && alreadyKnown > 0 ? ` - ${plural(rejected)} rejected` : '') +
+          floorNote +
           notes);
       await refreshDownloads();
     } catch (error) {
@@ -1315,7 +1334,7 @@ function countByStatus(statuses) {
 // predicate: with something running *and* something paused, the label used to say
 // "Pause" while the click resumed.
 function pauseButtonOffersResume() {
-  return countByStatus(['downloading', 'pending']) === 0 && countByStatus(['paused']) > 0;
+  return countByStatus(['downloading', 'pending']) === 0 && countByStatus(['paused', 'awaiting-session']) > 0;
 }
 
 // A control that can do nothing should look like it, and the pause button's word has to
@@ -1323,7 +1342,7 @@ function pauseButtonOffersResume() {
 // "Pause" with nothing to pause.
 function syncToolAvailability() {
   const active = countByStatus(['downloading', 'pending']);
-  const paused = countByStatus(['paused']);
+  const paused = countByStatus(['paused', 'awaiting-session']);
 
   const pauseResumeButton = document.getElementById('pauseResumeButton');
   if (pauseResumeButton) {
@@ -1803,7 +1822,7 @@ let downloadFilter = 'all';
 
 const DOWNLOAD_FILTERS = {
   all: () => true,
-  active: d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused',
+  active: d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session',
   done: d => d.status === 'complete',
   failed: d => d.status === 'failed' || d.status === 'cancelled'
 };
@@ -2051,7 +2070,7 @@ function renderDownloads(downloads) {
   const groups = [
     {
       title: 'In progress',
-      rows: list.filter(d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused')
+      rows: list.filter(d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session')
     },
     {
       title: 'Recently finished',
@@ -2209,6 +2228,7 @@ function updateDownloadRow(item, download) {
       const statusLabel = {
         complete: 'Complete',
         paused: 'Paused',
+        'awaiting-session': 'Awaiting session',
         failed: 'Failed',
         cancelled: 'Cancelled'
       }[download.status] || download.status;
@@ -2216,7 +2236,9 @@ function updateDownloadRow(item, download) {
       // reason travels with the row that failed.
       const reason = download.status === 'failed' && download.errorMessage
         ? ` — ${download.errorMessage}`
-        : '';
+        : download.status === 'awaiting-session'
+          ? ' — session not live; retrying when the jar is captured'
+          : '';
 
       const info = el('div', 'download-item-info');
       const nameLine = el('div', 'download-filename', download.filename || 'Unknown file');
@@ -2243,7 +2265,7 @@ function updateDownloadRow(item, download) {
       item.appendChild(info);
 
       const actions = el('div', 'download-actions');
-      if (download.status === 'paused') {
+      if (download.status === 'paused' || download.status === 'awaiting-session') {
         const resume = el('button', 'action-btn resume-btn', 'Resume');
         resume.dataset.action = 'resume';
         resume.dataset.id = download.id;

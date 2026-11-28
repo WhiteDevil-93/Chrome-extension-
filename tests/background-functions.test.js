@@ -131,7 +131,12 @@ const EXPORT_NAMES = [
   'hostRefererRules',
   'clearHostRules',
   'hostFor',
-  'armHostRuleForTask'
+  'armHostRuleForTask',
+  'probeSessionGatedHost',
+  'captureSiteAuth',
+  'resumeAwaitingSessionTasks',
+  'getSiteAuthMap',
+  'SITE_AUTH_COOKIE_TTL_MS'
 ];
 
 function deepStub(name) {
@@ -3730,6 +3735,92 @@ describe('R2: page-context primary for media bytes', () => {
     await engine.downloadChunk(task, 0);
     const pageFetches = fetches.filter(u => u.includes('cdn.test'));
     expect(pageFetches).toHaveLength(1);
+  });
+});
+
+describe('R4: partition-aware capture + session probe', () => {
+  function setupSiteAuth(state, fetchOverride) {
+    const bg = loadBackground(fetchOverride ? { fetch: fetchOverride } : undefined);
+    const storage = { state: {} };
+    bg.chrome.storage.local.get = async (keys) => {
+      if (typeof keys === 'string') {
+        return { [keys]: storage.state[keys] };
+      }
+      return Object.fromEntries(keys.filter(key => key in storage.state).map(key => [key, storage.state[key]]));
+    };
+    bg.chrome.storage.local.set = async (values) => { Object.assign(storage.state, values); };
+    Object.assign(storage.state, state || {});
+    return bg;
+  }
+
+  test('a CHIPS cookie is captured from its store even when the flat list misses it', async () => {
+    const bg = setupSiteAuth({ siteAuth: {} });
+    const stores = [{ id: 'store-1' }, { id: 'store-2' }];
+    const storeCookies = {
+      'store-1': [{ name: 'chips-token', value: 'xyz', storeId: 'store-1', partitionKey: { topLevelSite: '.example.com' } }],
+      'store-2': [{ name: 'session', value: 'abc', storeId: 'store-2' }]
+    };
+    bg.chrome.cookies.getAll = async (details) => {
+      if (details && details.storeId) {
+        return storeCookies[details.storeId] || [];
+      }
+      return [{ name: 'session', value: 'abc' }];
+    };
+    bg.chrome.cookies.getAllCookieStores = async () => stores;
+    await bg.captureSiteAuth('https://site.example.com/p');
+    const entry = (await bg.getSiteAuthMap())['https://site.example.com'];
+    expect(entry).toBeTruthy();
+    expect(entry.cookieHeader).toContain('session=abc');
+    expect(entry.cookieHeader).toContain('chips-token=xyz');
+    // The flat and per-store copies of the same cookie are deduplicated.
+    expect(entry.cookieHeader.match(/session=abc/g)).toHaveLength(1);
+  });
+
+  test('a gated host with a dead session queues the job as awaiting-session', async () => {
+    const bg = setupSiteAuth({
+      siteAuth: { 'https://cdn.test': { cookieHeader: 'session=abc', capturedAt: Date.now() } }
+    }, async () => ({ ok: false, status: 403, headers: new Headers() }));
+    const engine = bg.downloadEngine;
+    engine.processQueue = () => {};
+    engine.storage.useMemoryStorage('test');
+    const task = {
+      id: 'd-1',
+      url: 'https://cdn.test/x.mp4',
+      pageUrl: 'https://site.test/p',
+      canonicalKey: 'https://cdn.test/x.mp4',
+      kind: 'media',
+      status: 'pending',
+      priority: 0
+    };
+    // The asset host previously needed auth: the host is gated.
+    const verdict = await bg.probeSessionGatedHost(task);
+    expect(verdict).toBe('awaiting-session');
+  });
+
+  test('a capture that succeeds resumes awaiting-session tasks', async () => {
+    const bg = setupSiteAuth({
+      siteAuth: { 'https://cdn.test': { cookieHeader: 'session=abc', capturedAt: Date.now() } }
+    });
+    const engine = bg.downloadEngine;
+    engine.processQueue = () => {};
+    engine.storage.useMemoryStorage('test');
+    const task = {
+      id: 'd-1',
+      url: 'https://cdn.test/x.mp4',
+      pageUrl: 'https://site.test/p',
+      canonicalKey: 'https://cdn.test/x.mp4',
+      kind: 'media',
+      status: 'awaiting-session',
+      reason: 'awaiting-session',
+      priority: 0
+    };
+    engine.downloadQueue.enqueue(task);
+    bg.chrome.cookies.getAll = async () => [{ name: 'session', value: 'fresh' }];
+    bg.chrome.cookies.getAllCookieStores = async () => [];
+    await bg.captureSiteAuth('https://cdn.test/p');
+    // The resume path reset the task: the session is alive again.
+    expect(task.status).toBe('pending');
+    expect(task.reason).toBeNull();
   });
 });
 

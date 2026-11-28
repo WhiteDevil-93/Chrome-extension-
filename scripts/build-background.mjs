@@ -19,6 +19,7 @@ const BASE = path.join(root, 'background.js');
 // renamed module cannot silently erase live code from the bundle.
 const MODULES = [
   { file: 'lib/media-naming.js', guard: 'function sanitizeFilename' },
+  { file: 'lib/adaptive-throttle.js', guard: 'async function paceForHost' },
   { file: 'cenc.js', guard: 'function decryptSegment' }
 ];
 
@@ -49,12 +50,14 @@ for (const { file, guard } of MODULES) {
   }
 
   // First run: place the block just before the trailing initialize() call so the
-  // service worker starts only once every function it references exists.
-  const marker = /\ninitialize\(\);\s*$/;
+  // service worker starts only once every function it references exists. The
+  // marker is not anchored to end-of-file: the file may carry a self.__abl
+  // inspection block after the call.
+  const marker = /\ninitialize\(\);/;
   if (!marker.test(base)) {
     throw new Error('could not find the trailing initialize() call in background.js');
   }
-  base = base.replace(marker, `\n${block}\n\ninitialize();\n`);
+  base = base.replace(marker, `\n${block}\n\ninitialize();`);
 }
 
 // Syntax-check before writing, so a broken module cannot brick the extension.

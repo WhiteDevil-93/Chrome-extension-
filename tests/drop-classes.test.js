@@ -19,10 +19,10 @@ const stripComments = (src) => src
   .replace(/(^|[^:])\/\/[^\n]*/g, '$1');
 
 const CANONICAL = {
-  BELOW_FLOOR: 'below-floor',
-  DUPLICATE: 'duplicate',
+  BELOW_FLOOR: 'below-size-floor',
+  DUPLICATE: 'dup',
   VISIBILITY: 'visibility',
-  SITE_ART: 'siteArt',
+  SITE_ART: 'decor/siteArt',
   SIGNATURE_EXPIRED: 'signature-expired-on-select',
   AWAITING_SESSION: 'awaiting-session',
   REFERER_DEFEATED: 'referer-defeated',

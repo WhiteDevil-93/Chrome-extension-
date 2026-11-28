@@ -4,8 +4,7 @@
     "name":  "com.ablierated.media_downloader",
     "type":  "stdio",
     "allowed_origins":  [
-                            "chrome-extension://gofecpmebnbiioellhdpnfggeedmobgg/",
-                            "chrome-extension://eomhglfhckjdbcihlknampcoenkoohjp/"
+                            "chrome-extension://gofecpmebnbiioellhdpnfggeedmobgg/"
                         ],
     "allowed_extensions":  [
                                "ablierated-media-downloader@ablierated"

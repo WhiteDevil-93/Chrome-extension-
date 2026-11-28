@@ -1,16 +1,17 @@
 {
   "name": "ablierated-media-downloader",
-  "version": "2.3.1",
+  "version": "2.3.5",
   "description": "Advanced media download extension with ad blocking and intelligent stream detection",
   "author": "Ablierated",
   "license": "MIT",
   "scripts": {
-    "lint": "eslint background.js content.js popup.js options.js cenc.js lib/*.js native-host/host.js tor/build.mjs tor/xpi.mjs tests/*.js",
+    "lint": "eslint background.js content.js dialog-stub.js popup.js options.js cenc.js lib/*.js native-host/host.js tor/build.mjs tor/xpi.mjs tests/*.js",
     "test": "cross-env NODE_ENV=test jest",
-    "check": "npm run lint && npm run test",
-    "build": "npm run inline-cenc && npm run build:firefox && npm run check",
+    "check": "npm run inline && npm run lint && npm run test",
+    "build": "npm run inline && npm run build:firefox && npm run check",
     "build:firefox": "node tor/build.mjs",
     "watch": "node scripts/watch-tests.mjs",
+    "inline": "node scripts/build-background.mjs",
     "inline-cenc": "node scripts/build-background.mjs"
   },
   "keywords": [

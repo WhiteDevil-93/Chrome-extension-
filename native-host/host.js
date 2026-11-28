@@ -426,6 +426,10 @@ function readMessages(onMessage) {
   process.stdin.on('error', () => { stdinClosed = true; maybeExit(); });
 }
 
+// A tool that never exits would hang the extension forever; kill it and
+// resolve so the caller can report the failure.
+const PROCESS_TIMEOUT_MS = 30 * 60 * 1000;
+
 // Runs a tool to completion. `onLine` receives each stdout line as it arrives so
 // long jobs can stream progress back to the extension.
 function runProcess(tool, args, onLine, env) {
@@ -446,14 +450,32 @@ function runProcess(tool, args, onLine, env) {
     let stderr = '';
     let pending = '';
     let settled = false;
+    let timer = null;
     const finish = (code) => {
       if (settled) return;
       settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
       if (pending && onLine) {
         onLine(pending);
       }
       resolve({ code, stdout, stderr });
     };
+
+    timer = setTimeout(() => {
+      stderr += `\nTimed out after ${Math.round(PROCESS_TIMEOUT_MS / 60000)} minutes`;
+      try {
+        child.kill();
+      } catch (error) {
+        // The child may have already exited; the close handler settles.
+      }
+      finish(-1);
+    }, PROCESS_TIMEOUT_MS);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
 
     child.stdout.on('data', (data) => {
       const text = data.toString();
@@ -1151,7 +1173,7 @@ async function handleDownload(message) {
   let lastPercent = -1;
   let lastTitle = null;
 
-  progress({ state: 'started', outputDir, targets: targets.length, args: args.slice(0, -1) });
+  progress({ state: 'started', outputDir, targets: targets.length, args: args.slice(0, -targets.length) });
 
   let stderr = '';
   let pending = '';

@@ -10,7 +10,6 @@ const CHECKBOX_SETTING_MAP = {
   trackersToggle: 'trackersEnabled',
   memoryOptimization: 'memoryOptimization',
   saveToGoogleDrive: 'saveToGoogleDrive',
-  saveToOneDrive: 'saveToOneDrive',
   useYtDlp: 'useYtDlp',
   autoLibraryToggle: 'autoLibraryTarget'
 };
@@ -43,7 +42,6 @@ const DEFAULTS = {
   trackersEnabled: false,
   memoryOptimization: true,
   saveToGoogleDrive: false,
-  saveToOneDrive: false,
   concurrentDownloads: 3,
   chunkSize: 1,
   retryAttempts: 3,

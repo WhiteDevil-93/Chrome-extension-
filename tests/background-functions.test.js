@@ -3485,13 +3485,13 @@ describe('F3: filtered-out ledger reasons', () => {
       stages: { scanned: 9, candidates: 9, postFilter: 4, dedupe: 2 },
       rendered: 4,
       items: [
-        { url: 'https://cdn.test/profile.jpg', stage: 'filtered', reason: 'static-asset' },
+        { url: 'https://cdn.test/profile.jpg', stage: 'filtered', reason: 'decor/siteArt' },
         { url: 'https://cdn.test/clip-thumb.jpg', stage: 'filtered', reason: 'video-present' },
-        { url: 'https://cdn.test/og-image.jpg', stage: 'filtered', reason: 'static-asset' },
+        { url: 'https://cdn.test/og-image.jpg', stage: 'filtered', reason: 'decor/siteArt' },
         { url: 'https://cdn.test/icon.png', stage: 'rendered' },
         { url: 'https://cdn.test/video.mp4', stage: 'rendered' },
         { url: 'https://cdn.test/known.jpg', stage: 'alreadyKnown', reason: 'record' },
-        { url: 'https://cdn.test/logo.svg', stage: 'siteArt', reason: 'logo' },
+        { url: 'https://cdn.test/logo.svg', stage: 'decor/siteArt', reason: 'logo' },
         { url: 'https://cdn.test/queued.mp4', stage: 'queued' },
         { url: 'https://cdn.test/flying.mp4', stage: 'dispatched' }
       ]
@@ -3500,7 +3500,7 @@ describe('F3: filtered-out ledger reasons', () => {
     expect(entry).toBeTruthy();
     const flushed = bg.funnelSummary(entry);
     expect(flushed).toBeTruthy();
-    expect(flushed.filteredReasons).toEqual({ 'static-asset': 2, 'video-present': 1 });
+    expect(flushed.filteredReasons).toEqual({ 'decor/siteArt': 2, 'video-present': 1 });
     expect(flushed.itemStages.filtered).toBe(3);
     // Render-side: 3 filtered + 2 rendered + 1 alreadyKnown + 1 siteArt. None of
     // them has a worker task, so none is still running.
@@ -3681,6 +3681,77 @@ describe('R3: per-host Referer rules', () => {
     };
     await bg.downloadEngine.startDownload(task);
     expect(bg.failureMemoryEntry('https://cdn.test/x.mp4').reason).toBe('referer-defeated');
+    await bg.clearHostRules();
+  });
+
+  test('a referer-defeated 403 escalates page-lane, then witness, then terminal', async () => {
+    const { recorder } = dnrRecorder();
+    const bg = loadBackground({ dnrSessionRules: recorder });
+    const engine = bg.downloadEngine;
+    await bg.armHostRuleForTask({ url: 'https://cdn.test/x.mp4', pageUrl: 'https://site.test/p', tabId: 7 });
+    const order = [];
+    const pageUrl = 'https://site.test/escalation';
+    engine.runHttpDownload = async () => {
+      order.push('http');
+      throw new Error('HTTP 403 for https://cdn.test/x.mp4 — still denied');
+    };
+    engine.updateDownloadIgnoreMissing = async () => {};
+    engine.retryViaPageResolution = async () => { order.push('page'); return false; };
+    engine.domWitnessReload = async () => { order.push('witness'); return { ok: false }; };
+    bg.context.setTimeout = () => 1;
+    // Two pending: one settle leaves the run ledger in place for the readback.
+    bg.noteRunQueued(pageUrl);
+    bg.noteRunQueued(pageUrl);
+    const task = {
+      id: 'd-1',
+      url: 'https://cdn.test/x.mp4',
+      filename: 'x.mp4',
+      pageUrl,
+      canonicalKey: 'https://cdn.test/x.mp4',
+      assetKey: null,
+      kind: 'media',
+      status: 'downloading',
+      tabId: 7
+    };
+    await engine.startDownload(task);
+    // Strongest lane first, the browser witness second, the verdict last.
+    expect(order).toEqual(['http', 'page', 'witness']);
+    const outcome = bg.pageRuns.get(pageUrl).outcomes.get('https://cdn.test/x.mp4');
+    expect(outcome.status).toBe('failed');
+    await bg.clearHostRules();
+  });
+
+  test('a successful page-lane re-harvest skips the witness', async () => {
+    const { recorder } = dnrRecorder();
+    const bg = loadBackground({ dnrSessionRules: recorder });
+    const engine = bg.downloadEngine;
+    await bg.armHostRuleForTask({ url: 'https://cdn.test/x.mp4', pageUrl: 'https://site.test/p', tabId: 7 });
+    const order = [];
+    engine.runHttpDownload = async () => {
+      order.push('http');
+      throw new Error('HTTP 403 for https://cdn.test/x.mp4 — still denied');
+    };
+    engine.updateDownloadIgnoreMissing = async () => {};
+    engine.retryViaPageResolution = async () => { order.push('page'); return true; };
+    engine.domWitnessReload = async () => { order.push('witness'); return { ok: true }; };
+    bg.context.setTimeout = () => 1;
+    bg.noteRunQueued('https://site.test/escalation-ok');
+    bg.noteRunQueued('https://site.test/escalation-ok');
+    const task = {
+      id: 'd-2',
+      url: 'https://cdn.test/x.mp4',
+      filename: 'x.mp4',
+      pageUrl: 'https://site.test/escalation-ok',
+      canonicalKey: 'https://cdn.test/x.mp4',
+      assetKey: null,
+      kind: 'media',
+      status: 'downloading',
+      tabId: 7
+    };
+    await engine.startDownload(task);
+    expect(order).toEqual(['http', 'page']);
+    const outcome = bg.pageRuns.get('https://site.test/escalation-ok').outcomes.get('https://cdn.test/x.mp4');
+    expect(!(outcome && outcome.status === 'failed')).toBe(true);
     await bg.clearHostRules();
   });
 });

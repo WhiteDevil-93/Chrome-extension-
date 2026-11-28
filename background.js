@@ -4629,203 +4629,26 @@ class DownloadEngine {
     return downloadTask.status === 'downloading';
   }
 
-  // Page-context fetch lane (R2): the asset is fetched inside the owning tab —
-  // same session, same posture as the player. The SW never touches a byte of
-  // media when a tab is alive. Returns null when the tab is gone or the page
-  // refuses the load; the caller falls back to the SW fetch.
   async fetchBytesInPageContext(tabId, url, startByte, endByte) {
-    if (!Number.isFinite(tabId)) return null;
-    let injection = null;
-    try {
-      injection = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: fetchMediaBytesInPage,
-        args: [url, startByte, endByte]
-      });
-    } catch (error) {
-      return null;
-    }
-    const result = injection && injection[0] && injection[0].result;
-    if (!result) return null;
-    if (!result.ok) {
-      return { ok: false, status: Number.isFinite(result.status) ? result.status : 0, retryAfter: result.retryAfter || null };
-    }
-    let bytes = null;
-    try {
-      const bin = atob(String(result.base64 || ''));
-      bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    } catch (error) {
-      bytes = null;
-    }
-    if (!bytes) return null;
-    return {
-      ok: true,
-      status: Number.isFinite(result.status) ? result.status : 200,
-      contentType: result.contentType || '',
-      contentRange: result.contentRange || '',
-      bytes
-    };
+    return fetchBytesInPageContext(tabId, url, startByte, endByte);
   }
 
-  // DOM-witness re-load (R3): the browser performs the load with its own
-  // headers and posture — the one lane nothing fingerprints. Returns the
-  // witness's verdict, or null when the tab is gone.
   async domWitnessReload(tabId, url) {
-    if (!Number.isFinite(tabId)) return null;
-    let injection = null;
-    try {
-      injection = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: witnessMediaLoad,
-        args: [url]
-      });
-    } catch (error) {
-      return null;
-    }
-    const result = injection && injection[0] && injection[0].result;
-    return result && typeof result === 'object' ? result : null;
+    return domWitnessReload(tabId, url);
   }
 
-  // Re-harvest through the page-context lane of the owning tab: the history tap
-  // reads the page's own resource history, which carries the current signed token.
-  // Returns the fresh URLs for the same asset (the signed URL rotates, the
-  // asset-identity does not). Empty when the tab is gone or the tap finds nothing.
   async reHarvestFromOwningTab(tabId, downloadTask) {
-    let injection = null;
-    try {
-      injection = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: collectPageMediaHistory
-      });
-    } catch (error) {
-      return [];
-    }
-    const collected = injection && injection[0] && injection[0].result;
-    if (!Array.isArray(collected)) return [];
-    const dead = String(downloadTask.url || '');
-    const fresh = [];
-    const seen = new Set();
-    for (const item of collected) {
-      const url = String(item && item.url || '');
-      if (!/^https?:/i.test(url)) continue;
-      // A fresh token IS a different URL, even when it normalizes to the same
-      // canonical key: the whole point of the re-harvest is the new credential.
-      if (url === dead || seen.has(url)) continue;
-      seen.add(url);
-      fresh.push({ url, size: item.size === undefined ? null : item.size, mimeType: '' });
-    }
-    // Progressive files first: a manifest is usually better, but sites that sign
-    // their HLS variants per request hand out an unsigned master that then 403s,
-    // while the plain mp4 beside it just works.
-    const progressive = fresh.filter(entry => !isManifestMedia(entry));
-    return progressive.length > 0 ? progressive : fresh;
+    return reHarvestFromOwningTab(tabId, downloadTask);
   }
 
-  // Absolute media links in a page body, whatever attribute syntax carries them
-  // (src=, data-src=, JSON blobs). Used by the page-resolution retry only.
   async mediaLinksInPage(pageUrl) {
-    const response = await fetchWithTimeout(pageUrl, {
-      timeoutMs: FETCH_PAGE_TIMEOUT_MS,
-      headers: await authHeadersFor(pageUrl),
-      credentials: 'include'
-    });
-    if (!response.ok) {
-      return [];
-    }
-    const html = decodeEntities(await response.text());
-    const out = [];
-    const seen = new Set();
-    const pattern = /(?:https?:)?\/\/[^"'\s<>\\]+?\.(?:mp4|webm|m4v|mkv|mov|m3u8|mpd|mp3|m4a|ogg|opus)(?:[?#][^"'\s<>\\]*)?/gi;
-    let match;
-    while ((match = pattern.exec(html)) !== null) {
-      let url = match[0];
-      if (url.startsWith('//')) {
-        url = 'https:' + url;
-      }
-      const clean = url.replace(/[),;]+$/, '');
-      if (seen.has(clean)) {
-        continue;
-      }
-      seen.add(clean);
-      out.push({ url: clean, size: 0, mimeType: '' });
-    }
-    return out;
+    return mediaLinksInPage(pageUrl);
   }
 
-  // Resolves a queued page to the media it embeds and re-queues that, once per
-  // task. Returns false when the page names nothing the engine can fetch, so the
-  // caller's original failure still stands.
+  // Escalation ladder (R2c): lives in lib/page-acquisition.js; the seam stays
+  // here so the callers and the tests keep naming an engine method.
   async retryViaPageResolution(downloadTask, pageOverride) {
-    if (downloadTask.resolvedFromPage) {
-      return false;
-    }
-    downloadTask.resolvedFromPage = true;
-
-    // A signed CDN link is not a page, so the caller can name the page to read
-    // instead of the failing URL. Without this the re-resolution re-fetches the dead
-    // CDN path, which is exactly what 403'd a moment ago.
-    const page = pageOverride || downloadTask.url;
-
-    // The re-harvest runs through the page-context lane of the owning tab first:
-    // the history tap reads the page's own resource history, which carries the
-    // current signed token. A tab that is gone (closed, crashed, or navigated)
-    // falls back to the SW-fetch HTML sweep.
-    const tabId = Number.isFinite(downloadTask.tabId) ? downloadTask.tabId : null;
-    let found = [];
-    if (tabId != null) {
-      found = await this.reHarvestFromOwningTab(tabId, downloadTask).catch(() => []);
-    }
-    if (found.length === 0) {
-      // The scraper skips URLs the sniffer already recorded for the tab, which is
-      // exactly the case here (the page's own preview is always sniffed). So read
-      // the page directly and sweep it for media links instead of asking the
-      // scraper, whose de-duplication would hide them.
-      found = await this.mediaLinksInPage(page).catch(() => []);
-    }
-    if (found.length === 0) {
-      const viaScraper = await resolvePageToMedia(page).catch(() => null);
-      if (!viaScraper || !viaScraper.url) {
-        return false;
-      }
-      found.push({ url: viaScraper.url, size: 0 });
-    }
-    // Progressive files first: a manifest is usually better, but sites that sign
-    // their HLS variants per request (sex.com) hand out an unsigned master that
-    // then 403s, while the plain mp4 beside it just works.
-    const progressive = found.filter(entry => !isManifestMedia(entry));
-    const target = (progressive.length > 0 ? progressive[0] : pickBestCandidate(found) || {}).url;
-    if (!target) {
-      return false;
-    }
-    if (String(target || '') === String(downloadTask.url || '')) {
-      return false;
-    }
-    const key = normalizeMediaUrl(target);
-    if (key) {
-      await forgetDownloadKey(key);
-    }
-    await this.addToQueue({
-      url: target,
-      filename: filenameFromUrl(target),
-      title: downloadTask.title || null,
-      pageUrl: downloadTask.pageUrl || downloadTask.url,
-      force: true
-    });
-    await this.updateDownloadIgnoreMissing(downloadTask.id, {
-      status: 'skipped',
-      skipReason: 'resolved-to-media',
-      savedPath: null
-    });
-    recordRunOutcome(downloadTask.pageUrl, downloadTask.canonicalKey, 'skipped', 'resolved-to-media', downloadTask.url);
-    noteRunSettled(downloadTask.pageUrl);
-    safeSendMessage({
-      action: 'downloadProgress',
-      downloadId: downloadTask.id,
-      progress: 0,
-      label: 'resolved to media, re-queued'
-    });
-    return true;
+    return retryViaPageResolution(this, downloadTask, pageOverride);
   }
 
   async runHlsDownload(downloadTask) {
@@ -4948,7 +4771,7 @@ class DownloadEngine {
         segments.unshift({
           url: new URL(mapUri, playlistUrl).href,
           key: null,
-          sequence: sequenceIndex,
+          sequence: (segments[0] && segments[0].sequence) || 0,
           range: mapRange ? parseByteRange(mapRange, 0) : null
         });
       } catch {
@@ -6537,144 +6360,6 @@ function segmentNumber(url) {
   return lastRun ? parseInt(lastRun[1], 10) : Number.MAX_SAFE_INTEGER;
 }
 
-// The page keeps its own network history. performance.getEntriesByType('resource')
-// lists every URL the document fetched, including the media it fetched *before this
-// extension existed* — and before the service worker last restarted, which is the
-// state the sniffer map cannot recover from. Reading it needs no content script, no
-// injection of content.js and no settle wait, so it covers the whole class of tab
-// that produced "found 3" out of 16 open tabs.
-// Stolen from Video Download Helper's per-tab media history (content/history.js),
-// with one difference: VDH builds that list from its own listeners, while Chrome
-// already keeps the list inside the page, so reading it is the cheaper answer.
-// Serialized into the page by chrome.scripting, so it cannot close over anything:
-// the pattern is repeated here on purpose, and the return value is plain JSON.
-function collectPageMediaHistory() {
-  const found = [];
-  const pattern = /\.(mp4|webm|m4v|mkv|mov|mp3|m4a|ogg|opus|m3u8|mpd|gif|jpe?g|png|webp|avif|ts|m2ts|ism)([?#]|$)/i;
-
-  try {
-    for (const entry of performance.getEntriesByType('resource')) {
-      const name = entry && entry.name;
-      if (name && pattern.test(name)) {
-        // transferSize is 0 for a cross-origin response without Timing-Allow-Origin,
-        // which is the common case; a null size stays "unknown" rather than becoming
-        // a 0-byte file that the size filter would then discard.
-        found.push({ url: name, size: entry.transferSize > 0 ? entry.transferSize : null });
-      }
-    }
-  } catch (error) {
-    // Timing entries are hidden in some sandboxed frames; the DOM pass still runs.
-  }
-
-  try {
-    const nodes = document.querySelectorAll(
-      'video, audio, source, meta[property="og:video"], meta[property="og:video:url"], link[rel="preload"][as="video"]'
-    );
-    for (const node of nodes) {
-      // currentSrc is what is actually playing; src is what the markup asked for.
-      // og:video and a video preload are how a player advertises its file without
-      // having fetched it yet.
-      const value = node.currentSrc || node.src || node.content || node.href;
-      if (value) found.push({ url: String(value), size: null });
-    }
-  } catch (error) {
-    // Malformed selector list on an odd document; the timing pass already ran.
-  }
-
-  return found;
-}
-
-// Serialized into the page by chrome.scripting, so it cannot close over
-// anything: the pattern is repeated here on purpose, and the return value is
-// the raw HTML string, same contract as the SW fetch path.
-function collectPageOuterHtml() {
-  return document.documentElement ? document.documentElement.outerHTML : '';
-}
-
-
-// Serialized into the page by chrome.scripting: fetches the asset in the page's
-// own context - same session, same referer posture as the player - and returns
-// the bytes as base64 plus the response headers. The SW never touches a byte of
-// media when a tab is alive; the page is the stronger soldier.
-function fetchMediaBytesInPage(url, startByte, endByte) {
-  return (async () => {
-    try {
-      const headers = {};
-      if (Number.isFinite(startByte) && Number.isFinite(endByte)) {
-        headers.Range = `bytes=${startByte}-${endByte}`;
-      }
-      const response = await fetch(url, { credentials: 'include', headers });
-      if (!response.ok) {
-        return {
-          ok: false,
-          status: response.status,
-          retryAfter: response.headers.get('Retry-After') || null
-        };
-      }
-      const blob = await response.blob();
-      const base64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(blob);
-      });
-      const prefix = base64.indexOf(',');
-      return {
-        ok: true,
-        status: response.status,
-        contentType: response.headers.get('Content-Type') || '',
-        contentRange: response.headers.get('Content-Range') || '',
-        base64: prefix >= 0 ? base64.slice(prefix + 1) : base64
-      };
-    } catch (error) {
-      return { ok: false, error: String((error && error.message) || error) };
-    }
-  })();
-}
-
-// Serialized into the page by chrome.scripting: asks the browser to load the
-// asset with its own headers and posture - the one lane nothing fingerprints.
-// The probe element is removed after the verdict. Returns { ok } only.
-function witnessMediaLoad(url) {
-  return (async () => {
-    const isVideo = /.(mp4|webm|m4v|mkv|mov|ts|m2ts|ism)([?#]|$)/i.test(String(url || ''));
-    const probe = document.createElement(isVideo ? 'video' : 'img');
-    if (isVideo) {
-      probe.preload = 'auto';
-      probe.muted = true;
-      probe.playsInline = true;
-    }
-    probe.style.display = 'none';
-    probe.alt = '';
-    document.body.appendChild(probe);
-    try {
-      return await new Promise((resolve) => {
-        const timer = setTimeout(() => resolve({ ok: false, timeout: true }), 10000);
-        const done = (ok) => { clearTimeout(timer); resolve({ ok }); };
-        if (isVideo) {
-          probe.addEventListener('loadeddata', () => done(true), { once: true });
-          probe.addEventListener('error', () => done(false), { once: true });
-        } else {
-          probe.addEventListener('load', () => done(true), { once: true });
-          probe.addEventListener('error', () => done(false), { once: true });
-        }
-        probe.src = String(url || '');
-      });
-    } finally {
-      probe.remove();
-    }
-  })();
-}
-
-async function fetchHtmlInPageContext(tabId) {
-  const injection = await chrome.scripting.executeScript({
-    target: { tabId },
-    func: collectPageOuterHtml
-  });
-  const result = injection && injection[0] && injection[0].result;
-  return typeof result === 'string' && result ? result : null;
-}
-
 const lastHarvestScanned = new Map();
 
 async function harvestTabHistory(tabId) {
@@ -6901,432 +6586,6 @@ function preferFullStream(tabId, candidateUrl) {
   }
 
   return candidateUrl;
-}
-
-// Site auth: the logins a page is already using. Cookies ride along on fetches
-// and yt-dlp jobs; Authorization headers and localStorage tokens cover SPAs that
-// keep their session outside cookies. Stored per-origin, newest wins, capped.
-const SITE_AUTH_MAX = 12;
-// A captured Cookie header replaces the live cookie jar on the request (fetch
-// does not merge the two). Once the site rotates the session, the snapshot is
-// what 403s a logged-in user, so past this TTL the live jar (credentials:
-// 'include') carries the session instead and only headers the jar cannot
-// supply (Authorization, x-api-key) keep riding from the capture.
-const SITE_AUTH_COOKIE_TTL_MS = 10 * 60 * 1000;
-const lastAuthHeader = new Map();
-
-async function getSiteAuthMap() {
-  const { siteAuth } = await chrome.storage.local.get('siteAuth');
-  return siteAuth && typeof siteAuth === 'object' ? siteAuth : {};
-}
-
-async function saveSiteAuth(origin, patch) {
-  const map = await getSiteAuthMap();
-  map[origin] = { ...(map[origin] || {}), ...patch, capturedAt: Date.now() };
-  const origins = Object.keys(map);
-  if (origins.length > SITE_AUTH_MAX) {
-    origins.sort((a, b) => (map[a].capturedAt || 0) - (map[b].capturedAt || 0));
-    for (const stale of origins.slice(0, origins.length - SITE_AUTH_MAX)) {
-      delete map[stale];
-    }
-  }
-  await chrome.storage.local.set({ siteAuth: map });
-}
-
-async function captureSiteAuth(url) {
-  try {
-    const target = new URL(url);
-    const cookies = [];
-    const seen = new Set();
-    const addCookies = (list) => {
-      for (const cookie of list || []) {
-        if (!cookie || !cookie.name) continue;
-        // A CHIPS/Partitioned cookie is keyed by name, value and partition key:
-        // the same name can carry two values across partitions, so the dedupe
-        // must not collapse them. The flat list (no partition info) dedupes
-        // against the same cookie without a partition key.
-        const key = `${cookie.name}|${cookie.value}|${cookie.partitionKey ? JSON.stringify(cookie.partitionKey) : ''}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        cookies.push(cookie);
-      }
-    };
-    addCookies(await chrome.cookies.getAll({ url }));
-    // A flat getAll() can miss a partition that is only visible under its own
-    // store: iterate the stores and re-ask per store so a CHIPS partition is
-    // never dropped. Stores that do not exist answer an empty list.
-    try {
-      const stores = await chrome.cookies.getAllCookieStores();
-      for (const store of stores || []) {
-        if (!store || !store.id) continue;
-        addCookies(await chrome.cookies.getAll({ url, storeId: store.id }));
-      }
-    } catch (error) {
-      // The stores API is not available on every surface (older Chrome, the
-      // test sandbox): the flat getAll() is the fallback and is enough.
-    }
-    if (!cookies || cookies.length === 0) {
-      return;
-    }
-    await saveSiteAuth(target.origin, {
-      cookieHeader: cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
-    });
-    // The session is alive again: anything queued for this host on a dead
-    // session is no longer blocked and must not sit in the queue.
-    await resumeAwaitingSessionTasks(target.origin);
-  } catch (error) {
-    console.warn('Site auth capture failed:', error.message);
-  }
-}
-
-// R4: a host that previously needed auth is probed before dispatch. A 401/403
-// is the session's death certificate, not the link's, so the job is queued with
-// 'awaiting-session' instead of 403-spamming the asset. A stale jar is
-// re-captured before the probe: a jar older than the TTL is not trusted
-// blindly - the session may have rotated while the worker slept.
-//
-// FAIL-OPEN CONTRACT, deliberate: a probe that throws (timeout, DNS, a HEAD the
-// host hates) is soft - it returns null and the upload is dispatched anyway,
-// because a probe outage must never park a good asset. The download that then
-// fails is hard: it lands in failure memory with its status reason and walks the
-// R1 ladder (page re-harvest, DOM witness, terminal). Do not 'fix' the probe
-// into fail-closed.
-//
-// Probing the asset URL itself is also deliberate: it is the only ground truth
-// for the exact headers and session as they will actually fly. A known-good
-// endpoint list would prove the session alive for a request shape the transfer
-// does not use.
-async function probeSessionGatedHost(downloadTask) {
-  let origin = null;
-  try { origin = new URL(downloadTask.url).origin; } catch (error) { return null; }
-  const siteAuth = await getSiteAuthMap();
-  const entry = origin && siteAuth[origin];
-  if (!entry) {
-    return null; // not a gated host - no probe needed
-  }
-  if (Date.now() - (entry.capturedAt || 0) >= SITE_AUTH_COOKIE_TTL_MS) {
-    await captureSiteAuth(downloadTask.url).catch(() => {});
-  }
-  try {
-    const response = await fetchWithTimeout(downloadTask.url, {
-      method: 'HEAD',
-      credentials: 'include',
-      headers: await authHeadersFor(downloadTask.url),
-      timeoutMs: 15000
-    });
-    if (response.status === 401 || response.status === 403) {
-      return 'awaiting-session';
-    }
-  } catch (error) {
-    // A probe failure is not proof of a dead session - let the download try.
-    return null;
-  }
-  return null;
-}
-
-// A capture that succeeds means the session is alive again: anything queued for
-// this host on a dead session is no longer blocked and must not sit in the queue.
-// The resumed tasks are re-enqueued through the normal funnel so they pick up
-// the same ordering as a fresh queue entry.
-//
-// Re-entrancy: a capture can fire from several places at once (webRequest, a
-// scrape, the queue probe's own TTL refresh), and each one calls this. A drain
-// that a second caller re-enters inline would walk the same queue twice and
-// double-enqueue the same task. The second caller defers to the next tick
-// instead, then the deferred pass picks up whatever the running drain left.
-let sessionResumeDraining = false;
-let sessionResumeDeferred = new Set();
-async function resumeAwaitingSessionTasks(origin) {
-  if (sessionResumeDraining) {
-    sessionResumeDeferred.add(origin);
-    return;
-  }
-  sessionResumeDraining = true;
-  try {
-    const resumed = [];
-    for (const task of [...downloadEngine.downloadQueue.items]) {
-      if (task.status !== 'awaiting-session') continue;
-      let taskOrigin = null;
-      try { taskOrigin = new URL(task.url).origin; } catch (error) { continue; }
-      if (taskOrigin !== origin) continue;
-      task.status = 'pending';
-      task.reason = null;
-      resumed.push(task);
-    }
-    for (const task of resumed) {
-      await downloadEngine.updateDownloadIgnoreMissing(task.id, { status: 'pending', reason: null }).catch(() => {});
-    }
-    Promise.resolve(downloadEngine.processQueue()).catch(() => {});
-  } catch (error) {
-    // Best effort: the queue is a best-effort resume; a failure here never
-    // blocks the capture itself.
-  } finally {
-    sessionResumeDraining = false;
-    if (sessionResumeDeferred.size > 0) {
-      const deferred = sessionResumeDeferred;
-      sessionResumeDeferred = new Set();
-      // A macrotask, not a microtask: the deferred drain must start after the
-      // running one has released every await it holds, and setTimeout survives
-      // the worker's own bookkeeping in every runtime this ships to.
-      setTimeout(() => {
-        for (const deferredOrigin of deferred) {
-          Promise.resolve(resumeAwaitingSessionTasks(deferredOrigin)).catch(() => {});
-        }
-      }, 0);
-    }
-  }
-}
-
-// Ported from Video Download Helper 10.7.1.2 (service/main.js): it attaches the
-// headers it sniffed to the request with a declarativeNetRequest *session* rule
-// rather than a dynamic one. Session rules live in their own store, so the ad/tracker
-// blocklist refresh - which rewrites every dynamic rule id in this file - cannot
-// wipe them, and they die with the browser session so a captured cookie cannot leak
-// into the next one.
-// chrome.downloads.download also accepts a headers member, but it wants an ARRAY of
-// {name, value} pairs, not the object shape fetch accepts.
-const FORBIDDEN_DOWNLOAD_HEADERS = /^(accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|dnt|expect|keep-alive|permissions-policy|te|trailer|transfer-encoding|upgrade|via|host)$/i;
-
-// --- Per-host Referer rules (R3) ---------------------------------------------
-// The blanket URL-scoped rule below injects a Referer for one exact URL. A host
-// rule is the coarser, cheaper instrument: one rule per asset host, injecting the
-// Referer of the page that referenced it (the owner-tab observation, never a
-// constant), scoped by the owning tab and the referencing page's host. Expired
-// when no asset from the host has flowed for a while, so the store does not
-// accrete.
-const HOST_RULE_IDLE_MS = 5 * 60 * 1000;
-const hostRefererRules = new Map();
-let hostRuleSeq = 0;
-
-function hostFor(url) {
-  try {
-    return new URL(String(url || '')).hostname.toLowerCase() || null;
-  } catch (error) {
-    return null;
-  }
-}
-
-async function gcHostRefererRules() {
-  const now = Date.now();
-  for (const [host, rule] of [...hostRefererRules.entries()]) {
-    if (now - rule.lastUsedAt > HOST_RULE_IDLE_MS) {
-      try {
-        await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.ruleId] });
-      } catch (error) {
-        // A leftover session rule expires with the session; nothing to unwind.
-      }
-      hostRefererRules.delete(host);
-    }
-  }
-}
-
-async function ensureHostRule(host, refererPageUrl, tabId) {
-  const key = String(host || '').trim().toLowerCase();
-  if (!key || !refererPageUrl) {
-    return null;
-  }
-  let pageHost = null;
-  try {
-    pageHost = new URL(refererPageUrl).hostname.toLowerCase();
-  } catch (error) {
-    return null;
-  }
-  if (!pageHost) {
-    return null;
-  }
-  await gcHostRefererRules().catch(() => {});
-  const existing = hostRefererRules.get(key);
-  if (existing && existing.referer === refererPageUrl && existing.tabId === tabId) {
-    existing.lastUsedAt = Date.now();
-    return existing.ruleId;
-  }
-  if (existing) {
-    try {
-      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [existing.ruleId] });
-    } catch (error) {
-      // A stale rule id is harmless; the fresh rule below replaces it.
-    }
-    hostRefererRules.delete(key);
-  }
-  const id = 9200 + (++hostRuleSeq % 900);
-  try {
-    await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [id],
-      addRules: [{
-        id,
-        priority: 1,
-        action: { type: 'modifyHeaders', requestHeaders: [{ name: 'Referer', value: refererPageUrl }] },
-        condition: {
-          requestDomains: [key],
-          initiatorDomains: [pageHost],
-          ...(Number.isFinite(tabId) ? { tabIds: [tabId] } : {})
-        }
-      }]
-    });
-    hostRefererRules.set(key, {
-      ruleId: id,
-      referer: refererPageUrl,
-      pageHost,
-      tabId: Number.isFinite(tabId) ? tabId : null,
-      lastUsedAt: Date.now()
-    });
-    return id;
-  } catch (error) {
-    return null;
-  }
-}
-
-async function clearHostRules() {
-  for (const [host, rule] of [...hostRefererRules.entries()]) {
-    try {
-      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.ruleId] });
-    } catch (error) {
-      // Best effort: a leftover session rule expires with the session.
-    }
-    hostRefererRules.delete(host);
-  }
-}
-
-// The page→asset relation is observed where the task is created (the queue
-// funnel): the owner tab and the referencing page are the only honest sources.
-// Arming a rule here means every downstream lane — downloads, chunked HTTP,
-// yt-dlp — runs with the host's Referer already in place.
-async function armHostRuleForTask(downloadOptions) {
-  const pageUrl = downloadOptions && downloadOptions.pageUrl;
-  const tabId = Number.isFinite(downloadOptions && downloadOptions.tabId) ? downloadOptions.tabId : null;
-  if (!pageUrl) {
-    return null;
-  }
-  const primaryUrl = downloadOptions.url ||
-    (Array.isArray(downloadOptions.urls) && downloadOptions.urls[0]) || '';
-  const host = hostFor(primaryUrl);
-  if (!host) {
-    return null;
-  }
-  return ensureHostRule(host, pageUrl, tabId).catch(() => null);
-}
-
-async function downloadHeaderPairs(url, pageUrl) {
-  if (!/^https?:/i.test(String(url))) {
-    // blob: and data: handoffs are extension-internal; there is nothing to authenticate.
-    return [];
-  }
-  const merged = await mediaHeadersFor(url, pageUrl);
-  const pairs = [];
-  for (const [name, value] of Object.entries(merged)) {
-    if (FORBIDDEN_DOWNLOAD_HEADERS.test(name)) {
-      // VDH keeps the same list: fetch forbids these and DNR rejects them outright.
-      continue;
-    }
-    if (typeof value === 'string' && value.length > 0) {
-      pairs.push({ name, value });
-    }
-  }
-  return pairs.slice(0, 12);
-}
-
-let downloadRuleSeq = 0;
-
-async function applyDownloadHeaders(url, pairs) {
-  if (!pairs || pairs.length === 0) {
-    return null;
-  }
-  const dnr = chrome.declarativeNetRequest;
-  if (!dnr || typeof dnr.updateSessionRules !== 'function') {
-    return null;
-  }
-  // Session-rule ids are a separate namespace from the 1000+ block rules, so
-  // reusing an id here cannot collide with the filter list.
-  const id = 9000 + (++downloadRuleSeq % 900);
-  try {
-    await dnr.updateSessionRules({
-      removeRuleIds: [id],
-      addRules: [{
-        id,
-        priority: 1,
-        action: { type: 'modifyHeaders', requestHeaders: pairs },
-        // No resourceTypes on purpose: a chrome.downloads request is not a page
-        // subresource, so restricting by type would miss the very request these
-        // headers are meant for.
-        condition: { urlFilter: String(url).slice(0, 1000).replace(/([*|^])/g, '\\$1') }
-      }]
-    });
-    return id;
-  } catch (error) {
-    return null;
-  }
-}
-
-async function clearDownloadHeaders(ruleId) {
-  if (ruleId === null || ruleId === undefined) {
-    return;
-  }
-  try {
-    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] });
-  } catch (error) {
-    // A leftover session rule expires with the session; nothing to unwind.
-  }
-}
-
-async function authHeadersFor(url) {
-  try {
-    const entry = (await getSiteAuthMap())[new URL(url).origin];
-    if (!entry) {
-      return {};
-    }
-    const headers = {};
-    if (entry.cookieHeader &&
-        Date.now() - (entry.capturedAt || 0) < SITE_AUTH_COOKIE_TTL_MS) {
-      headers.Cookie = entry.cookieHeader;
-    }
-    if (entry.authHeader) {
-      const name = entry.authHeader.slice(0, entry.authHeader.indexOf(':'));
-      headers[name] = entry.authHeader.slice(name.length + 1).trim();
-    }
-    return headers;
-  } catch (error) {
-    return {};
-  }
-}
-
-// CDNs hotlink-protect by rejecting any request whose Referer is absent or points
-// at another origin. Sending none at all is the commonest cause of a media URL
-// that works in the player returning 403 (or an HTML page) to a background fetch.
-// Origin is sent too because several hosts check it as well as Referer.
-// The setting can turn both off: they identify the page you came from.
-let sendRefererHeaders = true;
-
-function hotlinkHeadersFor(pageUrl, mediaUrl) {
-  const headers = {};
-  if (!pageUrl || !sendRefererHeaders) {
-    return headers;
-  }
-  try {
-    const page = new URL(pageUrl);
-    const media = new URL(mediaUrl);
-    headers.Referer = page.origin + '/';
-    if (page.origin !== media.origin) {
-      headers.Origin = page.origin;
-    }
-    // A page-scoped referer beats the bare origin when the guard compares the
-    // full path, which is the stricter of the two common checks.
-    if (page.pathname && page.pathname !== '/') {
-      headers.Referer = page.origin + page.pathname;
-    }
-  } catch (error) {
-    // Unparsable URL: send nothing rather than a malformed header.
-  }
-  return headers;
-}
-
-// Full header set for one media request: credentials, site auth and hotlink
-// protection, merged in the order that lets the specific win over the generic.
-async function mediaHeadersFor(url, pageUrl, extra) {
-  return {
-    ...hotlinkHeadersFor(pageUrl, url),
-    ...(await authHeadersFor(url)),
-    ...(extra || {})
-  };
 }
 
 async function startYtDlpDownload(urlOrUrls, playlist, force) {
@@ -10589,11 +9848,11 @@ if (typeof module !== 'undefined' && module.exports) {
 // script by popup.html (popup.js runs as a classic script and reads the global).
 const DROP_CLASSES = Object.freeze({
   // popup-side filters, applied before an item reaches the worker
-  BELOW_FLOOR: 'below-floor',
-  DUPLICATE: 'duplicate',
+  BELOW_FLOOR: 'below-size-floor',
+  DUPLICATE: 'dup',
   VISIBILITY: 'visibility',
   // worker-side queue entry
-  SITE_ART: 'siteArt',
+  SITE_ART: 'decor/siteArt',
   SIGNATURE_EXPIRED: 'signature-expired-on-select',
   // dispatch-path
   AWAITING_SESSION: 'awaiting-session',
@@ -10613,7 +9872,7 @@ if (typeof module !== 'undefined' && module.exports) {
 // Three classes, and only three:
 //   terminal  -- the item is done: complete/failed/skipped/cancelled
 //   render    -- the popup decided about it and no worker task exists: rendered
-//                (shown, not picked), filtered, alreadyKnown, siteArt, rejected,
+//                (shown, not picked), filtered, alreadyKnown, decor/siteArt, rejected,
 //                dedupe, signature-expired-on-select
 //   in-flight -- a worker task exists or is about to: queued, awaiting-session,
 //                dispatched, paused, downloading, and anything unrecognised
@@ -10646,6 +9905,878 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = { FUNNEL_TERMINAL_STAGES, FUNNEL_RENDER_STAGES, funnelStageClass };
 }
 // <<< lib/funnel-classes.js <<<
+
+// >>> lib/header-engine.js (generated by scripts/build-background.mjs -- edit lib/header-engine.js) >>>
+// lib/header-engine.js -- the per-host Referer engine (R3): rules generated
+// from observed page->asset relations, the download-header rule pair, and the
+// fetch header set.
+//
+// Extracted from background.js so the engine has one home and background.js
+// stays orchestration glue. Inlined by scripts/build-background.mjs like the
+// other lib modules; edit here and run `node scripts/build-background.mjs`.
+//
+// The DNR session-rule namespace is shared by two instruments: a HOST rule
+// (coarse: one per asset host, injecting the Referer of the observed referencing
+// page, scoped by tab + initiator host, expiring when idle) and a URL rule
+// (exact: one header set for one download). Session rules live in their own
+// store, so the ad/tracker blocklist refresh - which rewrites every dynamic rule
+// id - cannot wipe them, and they die with the browser session so a captured
+// cookie cannot leak into the next one.
+//
+// authHeadersFor is session-capture and stays in background.js (its own
+// extraction next); this module references it as a bare identifier, resolved by
+// the inlined scope.
+
+// Ported from Video Download Helper 10.7.1.2 (service/main.js): it attaches the
+// headers it sniffed to the request with a declarativeNetRequest *session* rule
+// rather than a dynamic one. Session rules live in their own store, so the ad/tracker
+// blocklist refresh - which rewrites every dynamic rule id in this file - cannot
+// wipe them, and they die with the browser session so a captured cookie cannot leak
+// into the next one.
+// chrome.downloads.download also accepts a headers member, but it wants an ARRAY of
+// {name, value} pairs, not the object shape fetch accepts.
+const FORBIDDEN_DOWNLOAD_HEADERS = /^(accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|dnt|expect|keep-alive|permissions-policy|te|trailer|transfer-encoding|upgrade|via|host)$/i;
+
+// --- Per-host Referer rules (R3) ---------------------------------------------
+// The blanket URL-scoped rule below injects a Referer for one exact URL. A host
+// rule is the coarser, cheaper instrument: one rule per asset host, injecting the
+// Referer of the page that referenced it (the owner-tab observation, never a
+// constant), scoped by the owning tab and the referencing page's host. Expired
+// when no asset from the host has flowed for a while, so the store does not
+// accrete.
+const HOST_RULE_IDLE_MS = 5 * 60 * 1000;
+const hostRefererRules = new Map();
+let hostRuleSeq = 0;
+
+function hostFor(url) {
+  try {
+    return new URL(String(url || '')).hostname.toLowerCase() || null;
+  } catch (error) {
+    return null;
+  }
+}
+
+async function gcHostRefererRules() {
+  const now = Date.now();
+  for (const [host, rule] of [...hostRefererRules.entries()]) {
+    if (now - rule.lastUsedAt > HOST_RULE_IDLE_MS) {
+      try {
+        await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.ruleId] });
+      } catch (error) {
+        // A leftover session rule expires with the session; nothing to unwind.
+      }
+      hostRefererRules.delete(host);
+    }
+  }
+}
+
+async function ensureHostRule(host, refererPageUrl, tabId) {
+  const key = String(host || '').trim().toLowerCase();
+  if (!key || !refererPageUrl) {
+    return null;
+  }
+  let pageHost = null;
+  try {
+    pageHost = new URL(refererPageUrl).hostname.toLowerCase();
+  } catch (error) {
+    return null;
+  }
+  if (!pageHost) {
+    return null;
+  }
+  await gcHostRefererRules().catch(() => {});
+  const existing = hostRefererRules.get(key);
+  if (existing && existing.referer === refererPageUrl && existing.tabId === tabId) {
+    existing.lastUsedAt = Date.now();
+    return existing.ruleId;
+  }
+  if (existing) {
+    try {
+      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [existing.ruleId] });
+    } catch (error) {
+      // A stale rule id is harmless; the fresh rule below replaces it.
+    }
+    hostRefererRules.delete(key);
+  }
+  const id = 9200 + (++hostRuleSeq % 900);
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [id],
+      addRules: [{
+        id,
+        priority: 1,
+        action: { type: 'modifyHeaders', requestHeaders: [{ name: 'Referer', value: refererPageUrl }] },
+        condition: {
+          requestDomains: [key],
+          initiatorDomains: [pageHost],
+          ...(Number.isFinite(tabId) ? { tabIds: [tabId] } : {})
+        }
+      }]
+    });
+    hostRefererRules.set(key, {
+      ruleId: id,
+      referer: refererPageUrl,
+      pageHost,
+      tabId: Number.isFinite(tabId) ? tabId : null,
+      lastUsedAt: Date.now()
+    });
+    return id;
+  } catch (error) {
+    return null;
+  }
+}
+
+async function clearHostRules() {
+  for (const [host, rule] of [...hostRefererRules.entries()]) {
+    try {
+      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.ruleId] });
+    } catch (error) {
+      // Best effort: a leftover session rule expires with the session.
+    }
+    hostRefererRules.delete(host);
+  }
+}
+
+// The page→asset relation is observed where the task is created (the queue
+// funnel): the owner tab and the referencing page are the only honest sources.
+// Arming a rule here means every downstream lane — downloads, chunked HTTP,
+// yt-dlp — runs with the host's Referer already in place.
+async function armHostRuleForTask(downloadOptions) {
+  const pageUrl = downloadOptions && downloadOptions.pageUrl;
+  const tabId = Number.isFinite(downloadOptions && downloadOptions.tabId) ? downloadOptions.tabId : null;
+  if (!pageUrl) {
+    return null;
+  }
+  const primaryUrl = downloadOptions.url ||
+    (Array.isArray(downloadOptions.urls) && downloadOptions.urls[0]) || '';
+  const host = hostFor(primaryUrl);
+  if (!host) {
+    return null;
+  }
+  return ensureHostRule(host, pageUrl, tabId).catch(() => null);
+}
+
+async function downloadHeaderPairs(url, pageUrl) {
+  if (!/^https?:/i.test(String(url))) {
+    // blob: and data: handoffs are extension-internal; there is nothing to authenticate.
+    return [];
+  }
+  const merged = await mediaHeadersFor(url, pageUrl);
+  const pairs = [];
+  for (const [name, value] of Object.entries(merged)) {
+    if (FORBIDDEN_DOWNLOAD_HEADERS.test(name)) {
+      // VDH keeps the same list: fetch forbids these and DNR rejects them outright.
+      continue;
+    }
+    if (typeof value === 'string' && value.length > 0) {
+      pairs.push({ name, value });
+    }
+  }
+  return pairs.slice(0, 12);
+}
+
+let downloadRuleSeq = 0;
+
+async function applyDownloadHeaders(url, pairs) {
+  if (!pairs || pairs.length === 0) {
+    return null;
+  }
+  const dnr = chrome.declarativeNetRequest;
+  if (!dnr || typeof dnr.updateSessionRules !== 'function') {
+    return null;
+  }
+  // Session-rule ids are a separate namespace from the 1000+ block rules, so
+  // reusing an id here cannot collide with the filter list.
+  const id = 9000 + (++downloadRuleSeq % 900);
+  try {
+    await dnr.updateSessionRules({
+      removeRuleIds: [id],
+      addRules: [{
+        id,
+        priority: 1,
+        action: { type: 'modifyHeaders', requestHeaders: pairs },
+        // No resourceTypes on purpose: a chrome.downloads request is not a page
+        // subresource, so restricting by type would miss the very request these
+        // headers are meant for.
+        condition: { urlFilter: String(url).slice(0, 1000).replace(/([*|^])/g, '\\$1') }
+      }]
+    });
+    return id;
+  } catch (error) {
+    return null;
+  }
+}
+
+async function clearDownloadHeaders(ruleId) {
+  if (ruleId === null || ruleId === undefined) {
+    return;
+  }
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] });
+  } catch (error) {
+    // A leftover session rule expires with the session; nothing to unwind.
+  }
+}
+
+// CDNs hotlink-protect by rejecting any request whose Referer is absent or points
+// at another origin. Sending none at all is the commonest cause of a media URL
+// that works in the player returning 403 (or an HTML page) to a background fetch.
+// Origin is sent too because several hosts check it as well as Referer.
+// The setting can turn both off: they identify the page you came from.
+let sendRefererHeaders = true;
+
+function hotlinkHeadersFor(pageUrl, mediaUrl) {
+  const headers = {};
+  if (!pageUrl || !sendRefererHeaders) {
+    return headers;
+  }
+  try {
+    const page = new URL(pageUrl);
+    const media = new URL(mediaUrl);
+    headers.Referer = page.origin + '/';
+    if (page.origin !== media.origin) {
+      headers.Origin = page.origin;
+    }
+    // A page-scoped referer beats the bare origin when the guard compares the
+    // full path, which is the stricter of the two common checks.
+    if (page.pathname && page.pathname !== '/') {
+      headers.Referer = page.origin + page.pathname;
+    }
+  } catch (error) {
+    // Unparsable URL: send nothing rather than a malformed header.
+  }
+  return headers;
+}
+
+// Full header set for one media request: credentials, site auth and hotlink
+// protection, merged in the order that lets the specific win over the generic.
+async function mediaHeadersFor(url, pageUrl, extra) {
+  return {
+    ...hotlinkHeadersFor(pageUrl, url),
+    ...(await authHeadersFor(url)),
+    ...(extra || {})
+  };
+}
+
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    HOST_RULE_IDLE_MS,
+    hostRefererRules,
+    hostFor,
+    gcHostRefererRules,
+    ensureHostRule,
+    clearHostRules,
+    armHostRuleForTask,
+    downloadHeaderPairs,
+    applyDownloadHeaders,
+    clearDownloadHeaders,
+    hotlinkHeadersFor,
+    mediaHeadersFor
+  };
+}
+// <<< lib/header-engine.js <<<
+
+// >>> lib/page-acquisition.js (generated by scripts/build-background.mjs -- edit lib/page-acquisition.js) >>>
+// lib/page-acquisition.js -- the page-context acquisition lane (R2): the
+// strongest soldier against hostile hosts. The service-worker fetch loses to
+// hosts that fingerprint it; the owning page shares the player's session,
+// posture and headers, and a page-history tap (performance resource entries)
+// carries the current signed token.
+//
+// Extracted from background.js: inlined by scripts/build-background.mjs like
+// the other lib modules, edit here and run `node scripts/build-background.mjs`.
+//
+// The `collectPage*` / `fetchMediaBytesInPage` / `witnessMediaLoad` bodies are
+// serialized into the page by chrome.scripting.executeScript, so they cannot
+// close over anything in this file — that is why the URL pattern is repeated
+// inside them on purpose. Everything else here runs in the worker.
+//
+// Escalation ladder (R2c), strongest first, each step only when the previous
+// returned nothing: page-lane fetch -> DOM-witness reload -> SW-fetch HTML
+// sweep -> scraper. retryViaPageResolution takes the engine because the
+// re-queue tail touches the queue and the ledger.
+
+// The page keeps its own network history. performance.getEntriesByType('resource')
+// lists every URL the document fetched, including the media it fetched *before this
+// extension existed* — and before the service worker last restarted, which is the
+// state the sniffer map cannot recover from. Reading it needs no content script, no
+// injection of content.js and no settle wait, so it covers the whole class of tab
+// that produced "found 3" out of 16 open tabs.
+// Stolen from Video Download Helper's per-tab media history (content/history.js),
+// with one difference: VDH builds that list from its own listeners, while Chrome
+// already keeps the list inside the page, so reading it is the cheaper answer.
+// Serialized into the page by chrome.scripting, so it cannot close over anything:
+// the pattern is repeated here on purpose, and the return value is plain JSON.
+function collectPageMediaHistory() {
+  const found = [];
+  const pattern = /\.(mp4|webm|m4v|mkv|mov|mp3|m4a|ogg|opus|m3u8|mpd|gif|jpe?g|png|webp|avif|ts|m2ts|ism)([?#]|$)/i;
+
+  try {
+    for (const entry of performance.getEntriesByType('resource')) {
+      const name = entry && entry.name;
+      if (name && pattern.test(name)) {
+        // transferSize is 0 for a cross-origin response without Timing-Allow-Origin,
+        // which is the common case; a null size stays "unknown" rather than becoming
+        // a 0-byte file that the size filter would then discard.
+        found.push({ url: name, size: entry.transferSize > 0 ? entry.transferSize : null });
+      }
+    }
+  } catch (error) {
+    // Timing entries are hidden in some sandboxed frames; the DOM pass still runs.
+  }
+
+  try {
+    const nodes = document.querySelectorAll(
+      'video, audio, source, meta[property="og:video"], meta[property="og:video:url"], link[rel="preload"][as="video"]'
+    );
+    for (const node of nodes) {
+      // currentSrc is what is actually playing; src is what the markup asked for.
+      // og:video and a video preload are how a player advertises its file without
+      // having fetched it yet.
+      const value = node.currentSrc || node.src || node.content || node.href;
+      if (value) found.push({ url: String(value), size: null });
+    }
+  } catch (error) {
+    // Malformed selector list on an odd document; the timing pass already ran.
+  }
+
+  return found;
+}
+
+// Serialized into the page by chrome.scripting, so it cannot close over
+// anything: the pattern is repeated here on purpose, and the return value is
+// the raw HTML string, same contract as the SW fetch path.
+function collectPageOuterHtml() {
+  return document.documentElement ? document.documentElement.outerHTML : '';
+}
+
+
+// Serialized into the page by chrome.scripting: fetches the asset in the page's
+// own context - same session, same referer posture as the player - and returns
+// the bytes as base64 plus the response headers. The SW never touches a byte of
+// media when a tab is alive; the page is the stronger soldier.
+function fetchMediaBytesInPage(url, startByte, endByte) {
+  return (async () => {
+    try {
+      const headers = {};
+      if (Number.isFinite(startByte) && Number.isFinite(endByte)) {
+        headers.Range = `bytes=${startByte}-${endByte}`;
+      }
+      const response = await fetch(url, { credentials: 'include', headers });
+      if (!response.ok) {
+        return {
+          ok: false,
+          status: response.status,
+          retryAfter: response.headers.get('Retry-After') || null
+        };
+      }
+      const blob = await response.blob();
+      const base64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+      const prefix = base64.indexOf(',');
+      return {
+        ok: true,
+        status: response.status,
+        contentType: response.headers.get('Content-Type') || '',
+        contentRange: response.headers.get('Content-Range') || '',
+        base64: prefix >= 0 ? base64.slice(prefix + 1) : base64
+      };
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) };
+    }
+  })();
+}
+
+// Serialized into the page by chrome.scripting: asks the browser to load the
+// asset with its own headers and posture - the one lane nothing fingerprints.
+// The probe element is removed after the verdict. Returns { ok } only.
+function witnessMediaLoad(url) {
+  return (async () => {
+    const isVideo = /.(mp4|webm|m4v|mkv|mov|ts|m2ts|ism)([?#]|$)/i.test(String(url || ''));
+    const probe = document.createElement(isVideo ? 'video' : 'img');
+    if (isVideo) {
+      probe.preload = 'auto';
+      probe.muted = true;
+      probe.playsInline = true;
+    }
+    probe.style.display = 'none';
+    probe.alt = '';
+    document.body.appendChild(probe);
+    try {
+      return await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve({ ok: false, timeout: true }), 10000);
+        const done = (ok) => { clearTimeout(timer); resolve({ ok }); };
+        if (isVideo) {
+          probe.addEventListener('loadeddata', () => done(true), { once: true });
+          probe.addEventListener('error', () => done(false), { once: true });
+        } else {
+          probe.addEventListener('load', () => done(true), { once: true });
+          probe.addEventListener('error', () => done(false), { once: true });
+        }
+        probe.src = String(url || '');
+      });
+    } finally {
+      probe.remove();
+    }
+  })();
+}
+
+async function fetchHtmlInPageContext(tabId) {
+  const injection = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: collectPageOuterHtml
+  });
+  const result = injection && injection[0] && injection[0].result;
+  return typeof result === 'string' && result ? result : null;
+}
+
+// Page-context fetch lane (R2): the asset is fetched inside the owning tab —
+// same session, same posture as the player. The SW never touches a byte of
+// media when a tab is alive. Returns null when the tab is gone or the page
+// refuses the load; the caller falls back to the SW fetch.
+async function fetchBytesInPageContext(tabId, url, startByte, endByte) {
+  if (!Number.isFinite(tabId)) return null;
+  let injection = null;
+  try {
+    injection = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: fetchMediaBytesInPage,
+      args: [url, startByte, endByte]
+    });
+  } catch (error) {
+    return null;
+  }
+  const result = injection && injection[0] && injection[0].result;
+  if (!result) return null;
+  if (!result.ok) {
+    return { ok: false, status: Number.isFinite(result.status) ? result.status : 0, retryAfter: result.retryAfter || null };
+  }
+  let bytes = null;
+  try {
+    const bin = atob(String(result.base64 || ''));
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  } catch (error) {
+    bytes = null;
+  }
+  if (!bytes) return null;
+  return {
+    ok: true,
+    status: Number.isFinite(result.status) ? result.status : 200,
+    contentType: result.contentType || '',
+    contentRange: result.contentRange || '',
+    bytes
+  };
+}
+
+// DOM-witness re-load (R3): the browser performs the load with its own
+// headers and posture — the one lane nothing fingerprints. Returns the
+// witness's verdict, or null when the tab is gone.
+async function domWitnessReload(tabId, url) {
+  if (!Number.isFinite(tabId)) return null;
+  let injection = null;
+  try {
+    injection = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: witnessMediaLoad,
+      args: [url]
+    });
+  } catch (error) {
+    return null;
+  }
+  const result = injection && injection[0] && injection[0].result;
+  return result && typeof result === 'object' ? result : null;
+}
+
+// Re-harvest through the page-context lane of the owning tab: the history tap
+// reads the page's own resource history, which carries the current signed token.
+// Returns the fresh URLs for the same asset (the signed URL rotates, the
+// asset-identity does not). Empty when the tab is gone or the tap finds nothing.
+async function reHarvestFromOwningTab(tabId, downloadTask) {
+  let injection = null;
+  try {
+    injection = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: collectPageMediaHistory
+    });
+  } catch (error) {
+    return [];
+  }
+  const collected = injection && injection[0] && injection[0].result;
+  if (!Array.isArray(collected)) return [];
+  const dead = String(downloadTask.url || '');
+  const fresh = [];
+  const seen = new Set();
+  for (const item of collected) {
+    const url = String(item && item.url || '');
+    if (!/^https?:/i.test(url)) continue;
+    // A fresh token IS a different URL, even when it normalizes to the same
+    // canonical key: the whole point of the re-harvest is the new credential.
+    if (url === dead || seen.has(url)) continue;
+    seen.add(url);
+    fresh.push({ url, size: item.size === undefined ? null : item.size, mimeType: '' });
+  }
+  // Progressive files first: a manifest is usually better, but sites that sign
+  // their HLS variants per request hand out an unsigned master that then 403s,
+  // while the plain mp4 beside it just works.
+  const progressive = fresh.filter(entry => !isManifestMedia(entry));
+  return progressive.length > 0 ? progressive : fresh;
+}
+
+// Absolute media links in a page body, whatever attribute syntax carries them
+// (src=, data-src=, JSON blobs). Used by the page-resolution retry only.
+async function mediaLinksInPage(pageUrl) {
+  const response = await fetchWithTimeout(pageUrl, {
+    timeoutMs: FETCH_PAGE_TIMEOUT_MS,
+    headers: await authHeadersFor(pageUrl),
+    credentials: 'include'
+  });
+  if (!response.ok) {
+    return [];
+  }
+  const html = decodeEntities(await response.text());
+  const out = [];
+  const seen = new Set();
+  const pattern = /(?:https?:)?\/\/[^"'\s<>\\]+?\.(?:mp4|webm|m4v|mkv|mov|m3u8|mpd|mp3|m4a|ogg|opus)(?:[?#][^"'\s<>\\]*)?/gi;
+  let match;
+  while ((match = pattern.exec(html)) !== null) {
+    let url = match[0];
+    if (url.startsWith('//')) {
+      url = 'https:' + url;
+    }
+    const clean = url.replace(/[),;]+$/, '');
+    if (seen.has(clean)) {
+      continue;
+    }
+    seen.add(clean);
+    out.push({ url: clean, size: 0, mimeType: '' });
+  }
+  return out;
+}
+
+// Resolves a queued page to the media it embeds and re-queues that, once per
+// task. Returns false when the page names nothing the engine can fetch, so the
+// caller's original failure still stands.
+async function retryViaPageResolution(engine, downloadTask, pageOverride) {
+  if (downloadTask.resolvedFromPage) {
+    return false;
+  }
+  downloadTask.resolvedFromPage = true;
+
+  // A signed CDN link is not a page, so the caller can name the page to read
+  // instead of the failing URL. Without this the re-resolution re-fetches the dead
+  // CDN path, which is exactly what 403'd a moment ago.
+  const page = pageOverride || downloadTask.url;
+
+  // The re-harvest runs through the page-context lane of the owning tab first:
+  // the history tap reads the page's own resource history, which carries the
+  // current signed token. A tab that is gone (closed, crashed, or navigated)
+  // falls back to the SW-fetch HTML sweep.
+  const tabId = Number.isFinite(downloadTask.tabId) ? downloadTask.tabId : null;
+  let found = [];
+  if (tabId != null) {
+    found = await engine.reHarvestFromOwningTab(tabId, downloadTask).catch(() => []);
+  }
+  if (found.length === 0) {
+    // The scraper skips URLs the sniffer already recorded for the tab, which is
+    // exactly the case here (the page's own preview is always sniffed). So read
+    // the page directly and sweep it for media links instead of asking the
+    // scraper, whose de-duplication would hide them.
+    found = await engine.mediaLinksInPage(page).catch(() => []);
+  }
+  if (found.length === 0) {
+    const viaScraper = await resolvePageToMedia(page).catch(() => null);
+    if (!viaScraper || !viaScraper.url) {
+      return false;
+    }
+    found.push({ url: viaScraper.url, size: 0 });
+  }
+  // Progressive files first: a manifest is usually better, but sites that sign
+  // their HLS variants per request (sex.com) hand out an unsigned master that
+  // then 403s, while the plain mp4 beside it just works.
+  const progressive = found.filter(entry => !isManifestMedia(entry));
+  const target = (progressive.length > 0 ? progressive[0] : pickBestCandidate(found) || {}).url;
+  if (!target) {
+    return false;
+  }
+  if (String(target || '') === String(downloadTask.url || '')) {
+    return false;
+  }
+  const key = normalizeMediaUrl(target);
+  if (key) {
+    await forgetDownloadKey(key);
+  }
+  await engine.addToQueue({
+    url: target,
+    filename: filenameFromUrl(target),
+    title: downloadTask.title || null,
+    pageUrl: downloadTask.pageUrl || downloadTask.url,
+    force: true
+  });
+  await engine.updateDownloadIgnoreMissing(downloadTask.id, {
+    status: 'skipped',
+    skipReason: 'resolved-to-media',
+    savedPath: null
+  });
+  recordRunOutcome(downloadTask.pageUrl, downloadTask.canonicalKey, 'skipped', 'resolved-to-media', downloadTask.url);
+  noteRunSettled(downloadTask.pageUrl);
+  safeSendMessage({
+    action: 'downloadProgress',
+    downloadId: downloadTask.id,
+    progress: 0,
+    label: 'resolved to media, re-queued'
+  });
+  return true;
+}
+
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    collectPageMediaHistory,
+    collectPageOuterHtml,
+    fetchMediaBytesInPage,
+    witnessMediaLoad,
+    fetchHtmlInPageContext,
+    fetchBytesInPageContext,
+    domWitnessReload,
+    reHarvestFromOwningTab,
+    mediaLinksInPage,
+    retryViaPageResolution
+  };
+}
+// <<< lib/page-acquisition.js <<<
+
+// >>> lib/session-capture.js (generated by scripts/build-background.mjs -- edit lib/session-capture.js) >>>
+// lib/session-capture.js -- the site-auth lane (R4): the logins a page is
+// already using, captured partition-aware, stored per-origin with a TTL, and
+// probed cheaply before dispatch so a dead session queues the job instead of
+// 403-spamming it.
+//
+// Extracted from background.js: inlined by scripts/build-background.mjs like
+// the other lib modules, edit here and run `node scripts/build-background.mjs`.
+//
+// Cookies ride along on fetches and yt-dlp jobs; Authorization headers and
+// localStorage tokens cover SPAs that keep their session outside cookies. A
+// captured Cookie header replaces the live jar on the request (fetch does not
+// merge the two), so past SITE_AUTH_COOKIE_TTL_MS the jar is re-captured before
+// dispatch and the live jar (credentials: 'include') carries the session in the
+// meantime; only headers the jar cannot supply keep riding from the capture.
+
+// Site auth: the logins a page is already using. Cookies ride along on fetches
+// and yt-dlp jobs; Authorization headers and localStorage tokens cover SPAs that
+// keep their session outside cookies. Stored per-origin, newest wins, capped.
+const SITE_AUTH_MAX = 12;
+// A captured Cookie header replaces the live cookie jar on the request (fetch
+// does not merge the two). Once the site rotates the session, the snapshot is
+// what 403s a logged-in user, so past this TTL the live jar (credentials:
+// 'include') carries the session instead and only headers the jar cannot
+// supply (Authorization, x-api-key) keep riding from the capture.
+const SITE_AUTH_COOKIE_TTL_MS = 10 * 60 * 1000;
+const lastAuthHeader = new Map();
+
+async function getSiteAuthMap() {
+  const { siteAuth } = await chrome.storage.local.get('siteAuth');
+  return siteAuth && typeof siteAuth === 'object' ? siteAuth : {};
+}
+
+async function saveSiteAuth(origin, patch) {
+  const map = await getSiteAuthMap();
+  map[origin] = { ...(map[origin] || {}), ...patch, capturedAt: Date.now() };
+  const origins = Object.keys(map);
+  if (origins.length > SITE_AUTH_MAX) {
+    origins.sort((a, b) => (map[a].capturedAt || 0) - (map[b].capturedAt || 0));
+    for (const stale of origins.slice(0, origins.length - SITE_AUTH_MAX)) {
+      delete map[stale];
+    }
+  }
+  await chrome.storage.local.set({ siteAuth: map });
+}
+
+async function captureSiteAuth(url) {
+  try {
+    const target = new URL(url);
+    const cookies = [];
+    const seen = new Set();
+    const addCookies = (list) => {
+      for (const cookie of list || []) {
+        if (!cookie || !cookie.name) continue;
+        // A CHIPS/Partitioned cookie is keyed by name, value and partition key:
+        // the same name can carry two values across partitions, so the dedupe
+        // must not collapse them. The flat list (no partition info) dedupes
+        // against the same cookie without a partition key.
+        const key = `${cookie.name}|${cookie.value}|${cookie.partitionKey ? JSON.stringify(cookie.partitionKey) : ''}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        cookies.push(cookie);
+      }
+    };
+    addCookies(await chrome.cookies.getAll({ url }));
+    // A flat getAll() can miss a partition that is only visible under its own
+    // store: iterate the stores and re-ask per store so a CHIPS partition is
+    // never dropped. Stores that do not exist answer an empty list.
+    try {
+      const stores = await chrome.cookies.getAllCookieStores();
+      for (const store of stores || []) {
+        if (!store || !store.id) continue;
+        addCookies(await chrome.cookies.getAll({ url, storeId: store.id }));
+      }
+    } catch (error) {
+      // The stores API is not available on every surface (older Chrome, the
+      // test sandbox): the flat getAll() is the fallback and is enough.
+    }
+    if (!cookies || cookies.length === 0) {
+      return;
+    }
+    await saveSiteAuth(target.origin, {
+      cookieHeader: cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
+    });
+    // The session is alive again: anything queued for this host on a dead
+    // session is no longer blocked and must not sit in the queue.
+    await resumeAwaitingSessionTasks(target.origin);
+  } catch (error) {
+    console.warn('Site auth capture failed:', error.message);
+  }
+}
+
+// R4: a host that previously needed auth is probed before dispatch. A 401/403
+// is the session's death certificate, not the link's, so the job is queued with
+// 'awaiting-session' instead of 403-spamming the asset. A stale jar is
+// re-captured before the probe: a jar older than the TTL is not trusted
+// blindly - the session may have rotated while the worker slept.
+//
+// FAIL-OPEN CONTRACT, deliberate: a probe that throws (timeout, DNS, a HEAD the
+// host hates) is soft - it returns null and the upload is dispatched anyway,
+// because a probe outage must never park a good asset. The download that then
+// fails is hard: it lands in failure memory with its status reason and walks the
+// R1 ladder (page re-harvest, DOM witness, terminal). Do not 'fix' the probe
+// into fail-closed.
+//
+// Probing the asset URL itself is also deliberate: it is the only ground truth
+// for the exact headers and session as they will actually fly. A known-good
+// endpoint list would prove the session alive for a request shape the transfer
+// does not use.
+async function probeSessionGatedHost(downloadTask) {
+  let origin = null;
+  try { origin = new URL(downloadTask.url).origin; } catch (error) { return null; }
+  const siteAuth = await getSiteAuthMap();
+  const entry = origin && siteAuth[origin];
+  if (!entry) {
+    return null; // not a gated host - no probe needed
+  }
+  if (Date.now() - (entry.capturedAt || 0) >= SITE_AUTH_COOKIE_TTL_MS) {
+    await captureSiteAuth(downloadTask.url).catch(() => {});
+  }
+  try {
+    const response = await fetchWithTimeout(downloadTask.url, {
+      method: 'HEAD',
+      credentials: 'include',
+      headers: await authHeadersFor(downloadTask.url),
+      timeoutMs: 15000
+    });
+    if (response.status === 401 || response.status === 403) {
+      return 'awaiting-session';
+    }
+  } catch (error) {
+    // A probe failure is not proof of a dead session - let the download try.
+    return null;
+  }
+  return null;
+}
+
+// A capture that succeeds means the session is alive again: anything queued for
+// this host on a dead session is no longer blocked and must not sit in the queue.
+// The resumed tasks are re-enqueued through the normal funnel so they pick up
+// the same ordering as a fresh queue entry.
+//
+// Re-entrancy: a capture can fire from several places at once (webRequest, a
+// scrape, the queue probe's own TTL refresh), and each one calls this. A drain
+// that a second caller re-enters inline would walk the same queue twice and
+// double-enqueue the same task. The second caller defers to the next tick
+// instead, then the deferred pass picks up whatever the running drain left.
+let sessionResumeDraining = false;
+let sessionResumeDeferred = new Set();
+async function resumeAwaitingSessionTasks(origin) {
+  if (sessionResumeDraining) {
+    sessionResumeDeferred.add(origin);
+    return;
+  }
+  sessionResumeDraining = true;
+  try {
+    const resumed = [];
+    for (const task of [...downloadEngine.downloadQueue.items]) {
+      if (task.status !== 'awaiting-session') continue;
+      let taskOrigin = null;
+      try { taskOrigin = new URL(task.url).origin; } catch (error) { continue; }
+      if (taskOrigin !== origin) continue;
+      task.status = 'pending';
+      task.reason = null;
+      resumed.push(task);
+    }
+    for (const task of resumed) {
+      await downloadEngine.updateDownloadIgnoreMissing(task.id, { status: 'pending', reason: null }).catch(() => {});
+    }
+    Promise.resolve(downloadEngine.processQueue()).catch(() => {});
+  } catch (error) {
+    // Best effort: the queue is a best-effort resume; a failure here never
+    // blocks the capture itself.
+  } finally {
+    sessionResumeDraining = false;
+    if (sessionResumeDeferred.size > 0) {
+      const deferred = sessionResumeDeferred;
+      sessionResumeDeferred = new Set();
+      // A macrotask, not a microtask: the deferred drain must start after the
+      // running one has released every await it holds, and setTimeout survives
+      // the worker's own bookkeeping in every runtime this ships to.
+      setTimeout(() => {
+        for (const deferredOrigin of deferred) {
+          Promise.resolve(resumeAwaitingSessionTasks(deferredOrigin)).catch(() => {});
+        }
+      }, 0);
+    }
+  }
+}
+
+async function authHeadersFor(url) {
+  try {
+    const entry = (await getSiteAuthMap())[new URL(url).origin];
+    if (!entry) {
+      return {};
+    }
+    const headers = {};
+    if (entry.cookieHeader &&
+        Date.now() - (entry.capturedAt || 0) < SITE_AUTH_COOKIE_TTL_MS) {
+      headers.Cookie = entry.cookieHeader;
+    }
+    if (entry.authHeader) {
+      const name = entry.authHeader.slice(0, entry.authHeader.indexOf(':'));
+      headers[name] = entry.authHeader.slice(name.length + 1).trim();
+    }
+    return headers;
+  } catch (error) {
+    return {};
+  }
+}
+
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    SITE_AUTH_MAX,
+    SITE_AUTH_COOKIE_TTL_MS,
+    lastAuthHeader,
+    getSiteAuthMap,
+    saveSiteAuth,
+    captureSiteAuth,
+    authHeadersFor,
+    probeSessionGatedHost,
+    resumeAwaitingSessionTasks
+  };
+}
+// <<< lib/session-capture.js <<<
 
 initialize();
 

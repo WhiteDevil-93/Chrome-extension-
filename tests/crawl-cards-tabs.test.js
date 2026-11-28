@@ -409,7 +409,7 @@ describe('worker-driven card tabs', () => {
     const crawl = setup({ cards: ['https://site.test/videos/card-one'], autoComplete: false });
 
     const pending = crawl.send('crawlCardsInTabs', { url: LISTING });
-    await jest.advanceTimersByTimeAsync(8100);
+    await jest.advanceTimersByTimeAsync(20100);
     expect(crawl.live.size).toBe(0);
     const result = await pending;
 
@@ -440,7 +440,7 @@ describe('worker-driven card tabs', () => {
     const crawl = setup({ fetch: async () => new Promise(() => {}) });
 
     const pending = crawl.send('crawlCardsInTabs', { url: LISTING });
-    await jest.advanceTimersByTimeAsync(120000);
+    await jest.advanceTimersByTimeAsync(241000);
     const result = await pending;
 
     expect(result.success).toBe(false);

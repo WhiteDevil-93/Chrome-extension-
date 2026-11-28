@@ -95,11 +95,22 @@ function parseTenc(bytes, box) {
     cursor += 2;
   } else {
     // v0 has one reserved byte per spec, but muxers that write two are common
-    // enough that the layout is detected instead of assumed.
-    const twoByteForm = body[cursor] === 0 && body[cursor + 1] === 0 &&
-      (body[cursor + 2] === 0 || body[cursor + 2] === 1) &&
-      [0, 8, 16].includes(body[cursor + 3]);
-    cursor += twoByteForm ? 2 : 1;
+    // enough that the layout is detected instead of assumed. The box length
+    // decides when there is no constant IV: one-byte + KID = 19 body bytes past
+    // the version/flags word, two-byte = 20. With a constant IV the fields
+    // decide, and the spec-conformant one-byte reading is preferred when the
+    // fields fit it.
+    if (body.length === 23) {
+      cursor += 1;
+    } else if (body.length === 24) {
+      cursor += 2;
+    } else {
+      const nextProtected = body[cursor + 1];
+      const nextIvSize = body[cursor + 2];
+      const oneBytePlausible = (nextProtected === 0 || nextProtected === 1) &&
+        [0, 8, 16].includes(nextIvSize);
+      cursor += oneBytePlausible ? 1 : 2;
+    }
   }
   const isProtected = body[cursor];
   let ivSize = body[cursor + 1];
@@ -206,7 +217,9 @@ function parseSenc(bytes, box, ivSize) {
 
 function hexToBytes(hex) {
   const clean = String(hex || '').replace(/[^0-9a-f]/gi, '');
-  const out = new Uint8Array(clean.length / 2);
+  // Odd-length hex drops its final nibble; floor instead of letting the
+  // constructor truncate so the intent is visible and the length is explicit.
+  const out = new Uint8Array(Math.floor(clean.length / 2));
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(clean.substr(i * 2, 2), 16);
   }
@@ -434,7 +447,9 @@ async function decryptSample(sample, entry, keyBytes, scheme, _ivSize, track) {
       d2 += plain.length;
       // The next run chains from this run's last CIPHERTEXT block. Reading it
       // out of `out` took the plaintext, which decrypts the next run wrongly.
-      if (protectedEnd >= 16) {
+      // Only take the last 16 bytes when the run actually carries them: a short
+      // run's last 16 bytes ending at protectedEnd would include clear-run bytes.
+      if (slice.length >= 16) {
         iv = sample.subarray(protectedEnd - 16, protectedEnd);
       }
     }

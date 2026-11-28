@@ -18,12 +18,16 @@ const outDir = path.join(root, 'dist', 'firefox');
 const COPY = [
   'background.js',
   'content.js',
+  'dialog-stub.js',
   'popup.html',
   'popup.js',
   'popup.css',
   'options.html',
   'options.js',
-  'options.css'
+  'options.css',
+  // popup.html loads this one as a plain script; the rest are inlined into
+  // background.js and have no runtime file of their own.
+  'lib/drop-classes.js'
 ];
 const COPY_DIRS = ['icons'];
 
@@ -75,19 +79,24 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
 }
 
 // Digest of every source file the build consumes. Written into the build so a
-// dist that no longer matches the tree is detectable instead of silent.
-const DIGEST_INPUTS = [
+// dist that no longer matches the tree is detectable instead of silent. The
+// module files come from the build script's own MODULES list, so the digest
+// cannot drift away from what the build actually inlines.
+async function moduleFiles() {
+  const script = await readFile(path.join(root, 'scripts', 'build-background.mjs'), 'utf8');
+  return [...script.matchAll(/file: '([^']+)'/g)].map((m) => m[1]);
+}
+const DIGEST_INPUTS_STATIC = [
   'manifest.json',
   'package.json',
   ...COPY,
-  'lib/media-naming.js',
-  'cenc.js',
   'rules/ads.json',
   'rules/tracking.json',
   ...COPY_DIRS.flatMap((dir) => ['icon16.png', 'icon48.png', 'icon128.png'].map((name) => `${dir}/${name}`))
 ];
 
 export async function sourceDigest(rootDir) {
+  const DIGEST_INPUTS = [...DIGEST_INPUTS_STATIC, ...(await moduleFiles())];
   const hash = createHash('sha256');
   for (const rel of [...new Set(DIGEST_INPUTS)].sort()) {
     hash.update(rel);

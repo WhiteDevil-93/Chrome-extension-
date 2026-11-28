@@ -2,7 +2,7 @@
 
 A powerful browser extension for downloading media content with intelligent stream detection, ad blocking, and advanced download management.
 
-**Build status (verified 2026-11-19):** every npm workflow passes at version `2.3.1` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`lint` + `test`; Jest, 16 suites / 462 tests that load the real `background.js` and page scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: on this box `npm install fake-indexeddb` had to be run first, because that devDependency is declared in `package.json` but was missing from `node_modules`, and without it `tests/hash-index-idb.test.js` has no IndexedDB to load; `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on, so plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment, and note that the Chromium build this box actually runs is the unpacked source tree on the share, not the `dist/` artifact `npm run build` produces.
+**Build status (verified 2026-11-24):** every npm workflow passes at version `2.3.4` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`lint` + `test`; Jest, 17 suites / 482 tests that load the real `background.js` and page scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: on this box `npm install fake-indexeddb` had to be run first, because that devDependency is declared in `package.json` but was missing from `node_modules`, and without it `tests/hash-index-idb.test.js` has no IndexedDB to load; `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on, so plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment, and note that the Chromium build this box actually runs is the unpacked source tree on the share, not the `dist/` artifact `npm run build` produces.
 
 ## Features
 
@@ -117,9 +117,10 @@ Browser open, that port is already listening.
 
 #### What the Tor build still refuses
 
-Cloud uploads to Google Drive and OneDrive. Sending a Drive or OneDrive token through Tor
-is a bad idea regardless of whether the request would succeed, so the `identity` permission
-is dropped and those handlers return "Cloud uploads are disabled in the Tor build".
+Cloud uploads to Google Drive. Sending a Drive token through Tor is a bad idea
+regardless of whether the request would succeed, so the `identity` permission
+is dropped and `initiateGoogleAuth` returns "Cloud uploads are disabled in the Tor
+build" (a Tor install can therefore never hold a token to upload with).
 
 #### Caveats
 
@@ -217,9 +218,17 @@ is dropped and those handlers return "Cloud uploads are disabled in the Tor buil
 ### Source layout
 
 ```
-background.js        service worker; the inlined modules sit in sentinel blocks
+background.js        service worker; orchestration only (scheduler, dispatch, message
+                     routing, glue); inlined modules sit in sentinel blocks
 cenc.js              CENC/CTR decryption, inlined at build time
 lib/media-naming.js  what a URL, filename and container are; inlined at build time
+lib/adaptive-throttle.js  per-host token bucket + jittered retry backoff; inlined
+lib/drop-classes.js  frozen drop-class vocabulary; inlined (and loaded by popup.html)
+lib/funnel-classes.js  funnel stage classes: terminal / render / in-flight; inlined
+lib/failure-memory.js  403/410/429 ledger + per-page re-scrape cap; inlined
+lib/header-engine.js   per-host Referer DNR rules + download header pairs; inlined
+lib/page-acquisition.js  page-context fetch lane + escalation ladder; inlined
+lib/session-capture.js   partition-aware cookie capture + gated-host probe; inlined
 content.js           in-page detection
 popup/options        UI
 native-host/         yt-dlp, ffmpeg, Python helpers (Node, runs outside the browser)
@@ -229,6 +238,13 @@ native-host/         yt-dlp, ffmpeg, Python helpers (Node, runs outside the brow
 code is inlined into it rather than imported: Chrome treats it as a module and
 Gecko as a classic script. Modules are edited in place and compiled in by
 `npm run inline-cenc`; `background.js` outside the sentinels is hand-written.
+
+**Division of labour (structural rule, replaces the old 7500-line ceiling):**
+`background.js` is the orchestration layer — scheduler, dispatch, message routing,
+glue. It may not gain new subsystems. New lanes, engines, parsers and protocols
+go in a dedicated `lib/` module with its own test file; funnels and telemetry are
+glue and stay where the glue lives. `max-lines` in `.eslintrc.json` is now a
+backstop (8500 counted lines), not the contract.
 
 ### Classes
 
@@ -276,7 +292,6 @@ background.js treats the presence of the `browser` namespace as the Gecko engine
 - `cancelDownload`: Cancel specific download
 - `getActiveDownloads`: Get current download status
 - `getLibraryDownloads`: Get the finished-download library
-- `getQueueStatus`: Read queue counters (the background does not push queue state)
 - `getDetectedMedia`: Get media detected for the current tabs
 
 #### Between Background and Content Scripts
@@ -303,7 +318,6 @@ background.js treats the presence of the `browser` namespace as the Gecko engine
   "trackersEnabled": false,
   "memoryOptimization": true,
   "saveToGoogleDrive": false,
-  "saveToOneDrive": false,
   "remuxToMp4": true,
   "concurrentDownloads": 3,
   "chunkSize": 1,
@@ -332,7 +346,7 @@ background.js treats the presence of the `browser` namespace as the Gecko engine
 - `scripting`: Re-injects `content.js` into a tab that was open before the extension reloaded
 - `nativeMessaging`: Talks to the local yt-dlp/ffmpeg host
 - `declarativeNetRequest`: Ad/tracker blocking rules
-- `identity`: Google Drive / OneDrive cloud saves (dropped in the Gecko build)
+- `identity`: Google Drive cloud saves (dropped in the Gecko build)
 - `<all_urls>`: Cross-site media detection
 
 `downloads.ui` is Chrome-only and is dropped from the Gecko manifest; Firefox
@@ -492,6 +506,145 @@ For issues, questions, or feature requests:
 - Consult the API documentation in the source code
 
 ## Changelog
+
+### Version 2.3.4
+- **Videos on a cold worker are no longer snuffed before the sniffer wakes.**
+  The 2026-11-25 00:29 BoyfriendTV attempt is the evidence: `card-click
+  {started:2, clicked:true, control:"div", controlLabel:"Play video"}` in the
+  host log and then nothing — no queue event, no download, no yt-dlp line. The
+  popup wakes a player with a direct `tabs.sendMessage`, which does not start
+  the service worker; the 2.5 s settle sends no runtime message either; and
+  `getDetectedMedia` — the first message that actually starts the worker —
+  lands after the manifest and the first segments have already flown past the
+  `webRequest` listener. The popup now sends `ensureSniffer` first
+  (`background.js` answers it only after `restoreDetectedMedia()`), so the
+  listener is registered and the session cache restored before any player is
+  woken, in both the single-page and all-tabs passes. The message-protocol
+  test cross-checks the new edge as with every other action.
+- **The queue call site passes the URL the naming code needs.** 2.3.3's
+  shared-directory fix lived in `buildDownloadFilename`, but the queue call
+  site never passed `url`, so the check could not see that a JustFor.Fans
+  postkey is a directory two levels up the path — the 02:42 2.3.3 run still
+  saved an album photo as plain `[819975a39806].jpg`. `primaryUrl` is now in
+  the fields, and a new test drives two album photos through the real
+  `addToQueue` and asserts both composed titles carry their per-photo
+  stem-hash suffix.
+- **Proven:** `npm run build` green end to end — lint silent, 17 suites / 482
+  tests, zip and `dist/firefox` regenerated at 2.3.4, consistency digest
+  agreeing. Live-observed before this build, and what motivated it: the
+  2.3.3 run's `queue-junk "thumbnails"` lines (six of them) plus `profilepic`
+  and `profile` junk confirm the 2.3.3 keyword fix works, and the same run's
+  `[819975a39806].jpg` confirms the call site still needed this one. The
+  BoyfriendTV retry is the open question — the sniffer-wake barrier is the
+  structural fix for the observed shape, not a site-specific guess, but it has
+  not been watched succeed on that page yet.
+- The 2.3.3 → 2.3.4 bump is what makes `maybeSelfReload` pick up this worker
+  on the next extension reload.
+
+### Version 2.3.3
+- **One album no longer lands as one filename.** A live 2026-11-24 run against a
+  JustFor.Fans profile is what exposed it: a nine-photo album saved as nine files
+  all named `Fitness_Mgs @ JustFor.Fans [819975a39806]` plus browser counters
+  (`(1)`…`(4)`, then library-move counters on top), so the batch read as *one*
+  download repeated nine times. The cause: JFF album photos live at
+  `…/media/8/1/9/<postkey>/<album>/0001-<uuid>.jpeg`, and `deriveVideoId` walks
+  the path from the tail — the dashed per-photo stem matches no id pattern, so
+  the scan fell through to the 32-char hex **postkey** two levels up, an id
+  shared by every photo in the album. `buildDownloadFilename`
+  (`lib/media-naming.js`, inlined into `background.js`) knew this failure mode
+  but only caught it when the id was the file's *parent* directory; it now
+  detects the id naming **any** directory in the path and takes the identity
+  from the file's own stem plus the URL hash, so the same album now saves as
+  `… [0001-F-xxxxx]`, `… [0002-4-xxxxx]`, … — distinct at the source instead of
+  at the browser's renaming stage.
+- **`thumbnail` counts as site art now.** The queue junk gate
+  (`SITE_ART_PATTERN`) matched `thumbs?`, which requires a boundary right after
+  "thumb" — so JFF's `thumbnail-…` previews sailed past it and were only caught
+  later by the byte floor, after the size probe had already fetched them. The
+  alternative is now `thumbs?(?:nails?)?`, covering `thumb`, `thumbs`,
+  `thumbnail` and `thumbnails`.
+- **Log keys show the tail of the URL.** Every queue/dedup/junk host-log line
+  carried `key: <url>.slice(0, 80)` — the *head* of a CDN URL, which shows only
+  the host and the first directory, so a log line could not be matched to the
+  file it described. `shortKey()` keeps the last 80 characters instead, where
+  the file stem and album token actually sit.
+- **Proven:** new tests pin all three — the JFF album shape producing nine
+  distinct names (`tests/media-naming.test.js`), `thumbnail`/`thumbnails`
+  tripping the gate and `shortKey`'s tail-slice behaviour
+  (`tests/background-functions.test.js`). `npm run build` green end to end:
+  lint silent, 17 suites / 480 tests, zip and `dist/firefox` regenerated at
+  2.3.3, consistency digest agreeing. Known trade, stated plainly: the 100 KB
+  scanned-image floor (`MIN_SCANNED_IMAGE_BYTES`) also junked one legitimate
+  66 KB album photo in that same run — the floor exists for exactly those
+  GUID-named previews it cannot tell apart by name, and the thumbnail keyword
+  fix above removes the ones it could.
+- The 2.3.2 → 2.3.3 bump is what makes `maybeSelfReload` pick up this worker on
+  the next extension reload.
+
+### Version 2.3.2
+- **Failures now have a persistent, readable log.** `console.error` dies with the
+  service worker, and the host log only carried what a code path chose to report —
+  so a broken download was findable only if a human happened to have the worker's
+  DevTools console open. `logFailure(where, error, extra)`
+  (`background.js`) writes each wired failure to `storage.local` (which survives
+  the worker restarts that make the console useless) with the code path that threw,
+  the message, the top stack frames and the site-attached context (download id,
+  url), and forwards the same line to the host log so the durable record on the
+  share matches. The log keeps the last 100 entries, so one bad session cannot
+  eat the quota; `logFailure` itself must not throw, so a broken storage store
+  still leaves the console and host lines behind.
+- **The sites wired:** worker startup (`initialize`), the queue processor
+  (`processQueue`, with download id and url), the download engine's catch
+  (`startDownload`, with download id and url), the yt-dlp start path
+  (`downloadWithYtDlp`, with url), and the dispatcher's last-line catch
+  (`message:<action>`), so a handler that throws without its own wiring still
+  lands in the log named by the action that entered it.
+- **The popup shows it.** Settings & tools gained a `🪲 Failures` row with a red
+  count badge while entries exist (a silent break cannot hide under the toggles).
+  Expanding it lists the 15 most recent entries — time, code path, message and
+  context; **Copy log** puts the full log (with stacks) on the clipboard, and
+  **Clear** empties it. Two new worker actions, `getFailureLog` and
+  `clearFailureLog`, carry it; the message-protocol test cross-checks them as
+  with every other action.
+- **The `/gifs/<slug>` fix moved to where the build reads it.** The 2.3.1 crawl
+  fix had edited `isVideoPageUrl` inside the inlined `lib/media-naming.js` block
+  of `background.js` without touching the module file, so the first
+  `npm run build` after that commit re-inlined from `lib/media-naming.js` and
+  silently reverted it (three `/gifs/<slug>` tests failed against the rebuilt
+  tree). The acceptance is now in `lib/media-naming.js`, the file
+  `scripts/build-background.mjs` inlines from; the rebuild was verified line-for-
+  line identical to the committed block apart from this fix.
+- **Dead weight removed.** Nine message handlers no UI ever sent came out of the
+  dispatcher: `checkStorageQuota`, `getQueueStatus`, `probeWithYtDlp`,
+  `saveToRemote`, `saveToOneDriveToken`, `saveToGoogleDriveToken`,
+  `scrapeAllVideos`, `toggleAutoMerge`, `toggleMemoryOptimization` (the storage
+  quota check itself stays alive on its 5-minute alarm; `cancelCrawlCardsInTabs`
+  also stays — untriggered from the popup, but fully exercised by test). Their
+  orphans went with them: `DownloadEngine.getQueueStatus()`,
+  `VideoScraper.scrapeMultiplePages()` and `VideoScraper.saveToOneDrive()`.
+  OneDrive was the last zombie — the options checkbox said "Coming Soon", the
+  inline upload path only ever read the Drive flag, and the only route into
+  `saveToOneDrive()` was the dead case above — so the checkbox, the setting and
+  the method are all gone, with the README's OneDrive mentions cleaned up
+  alongside. Out of the tree as well: `tor-src.zip` (a stale zip of the tracked
+  `tor/*.mjs`), `.lint-out.txt` (a v2.2.2 lint capture), `pub.der` (the public
+  key already embedded in `manifest.json`), `HERMES_DEBUG_REPORT.md` (a
+  one-off agent report whose "nothing left outstanding" the stray `.xpi`
+  falsified), `POINT-THIS-PC-HERE.cmd` (moved to `scripts/`, where the other
+  provisioning scripts live), the `media-out/` test downloads, the 564 KB
+  `native-host/host-stderr.log`, `native-host/__pycache__/`, and the legacy
+  second extension id in the native-host manifest (the committed key derives
+  `gofecpme…`; the other id predates the key and never matched this build).
+  `icons/README.md` no longer claims the shipped PNGs are missing.
+- **Proven:** 7 new Jest cases in `tests/failure-log.test.js` pin persistence
+  (path, message, stack, extra), the 100-entry cap keeping the newest, the
+  get/clear round-trip through both the direct functions and the dispatcher,
+  survival of a broken storage store, and the presence of every wired site.
+  `npm run build` is green end to end — lint silent, 17 suites / 478 tests,
+  `dist/firefox` regenerated at 2.3.2, consistency test agreeing, worker-load
+  probe `TOP LEVEL OK`. Not yet observed on the share: a real failure row in the
+  popup — the version bump (2.3.1 → 2.3.2) is what makes `maybeSelfReload` pick
+  up this worker on the next extension reload.
 
 ### Version 2.3.1
 - **A listing no longer has to look like a listing.** Version 2.3.0 opened the crawl only when

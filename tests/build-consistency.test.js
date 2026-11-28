@@ -56,6 +56,7 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
 const COPY = [
   'background.js',
   'content.js',
+  'dialog-stub.js',
   'popup.html',
   'popup.js',
   'popup.css',
@@ -131,6 +132,20 @@ describe('Chrome manifest stays the superset', () => {
 
   test('feed detection runs inside cross-origin frames', () => {
     expect(chromeManifest.content_scripts[0].all_frames).toBe(true);
+  });
+
+  // The page-world alert stub is the only thing that keeps the pmvhaven cast
+  // dialog from parking the page; an isolated-world stub cannot shadow the
+  // page's own alert, and document_end is too late for a player that inits on
+  // load.
+  test('the cast-dialog stub runs in the page world before the page does', () => {
+    const stub = chromeManifest.content_scripts.find((entry) =>
+      Array.isArray(entry.js) && entry.js.includes('dialog-stub.js'));
+    expect(stub).toBeDefined();
+    expect(stub.world).toBe('MAIN');
+    expect(stub.run_at).toBe('document_start');
+    expect(stub.all_frames).toBe(true);
+    expect(stub.matches).toEqual(['*://pmvhaven.com/*']);
   });
 
   test('the root tor-build marker reports the Chrome context', () => {
@@ -217,12 +232,15 @@ describe('build freshness', () => {
     // Re-derived here rather than imported: jest's CJS runner cannot import the
     // ESM build script without --experimental-vm-modules. Keep in step with
     // DIGEST_INPUTS in tor/build.mjs.
+    // Module files come from the build script's own MODULES list, so the
+    // digest cannot drift away from what the build actually inlines.
+    const buildScript = fs.readFileSync(path.join(ROOT, 'scripts', 'build-background.mjs'), 'utf8');
+    const moduleFiles = [...buildScript.matchAll(/file: '([^']+)'/g)].map((m) => m[1]);
     const inputs = [
       'manifest.json',
       'package.json',
       ...COPY,
-      'lib/media-naming.js',
-      'cenc.js',
+      ...moduleFiles,
       'rules/ads.json',
       'rules/tracking.json',
       'icons/icon16.png',

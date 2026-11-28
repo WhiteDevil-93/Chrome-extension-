@@ -1,3 +1,4 @@
+/* global DROP_CLASSES */
 'use strict';
 
 let downloadList;
@@ -753,7 +754,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         // Icons and theme art are images too; saving them is only ever noise.
         if ((itemKind === 'image' || itemKind === 'gif') && isStaticAssetUrl(item.url)) {
-          pushFiltered(item, 'static-asset');
+          pushFiltered(item, DROP_CLASSES.SITE_ART);
           continue;
         }
         candidates.push({ item, kind: itemKind });
@@ -813,7 +814,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (rank !== 0) {
           return rank;
         }
-        // Same class: a real asset outranks a preview of it, then size decides.
+        // Same class: page furniture (a bare favicon/brand art that slipped the
+        // static filter) loses to a content asset — the OnlyFans run surfaced a
+        // site icon as the *only* postFilter survivor, so it must never win a tie.
+        const art = Number(isStaticAssetUrl(a.url)) - Number(isStaticAssetUrl(b.url));
+        if (art !== 0) {
+          return art;
+        }
+        // Then a real asset outranks a preview of it, then size decides.
         const preview = Number(PREVIEW_HINT.test(a.url)) - Number(PREVIEW_HINT.test(b.url));
         return preview !== 0 ? preview : (b.size || 0) - (a.size || 0);
       });

@@ -215,6 +215,26 @@ test('a bulk pass ranks media above artwork and drops tiny stills', async () => 
   expect(urls).not.toContain('https://cdn.test/thumb.jpg');
 });
 
+test('brand art does not outrank content of the same class', async () => {
+  // A favicon/brand clip under an /icons/ tree is chrome even when it is a
+  // video; size alone would hand the bigger brand file a tie-break win. The
+  // OnlyFans run surfaced a site icon as the only survivor — it must lose.
+  const { ready, elements, queued } = boot([
+    { url: 'https://cdn.test/icons/brand-intro.mp4', mimeType: 'video/mp4', size: 90 * 1024 * 1024 },
+    { url: 'https://cdn.test/real-content.mp4', mimeType: 'video/mp4', size: 4 * 1024 * 1024 }
+  ]);
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(queued.map((q) => q.url)).toEqual([
+    'https://cdn.test/real-content.mp4',
+    'https://cdn.test/icons/brand-intro.mp4'
+  ]);
+});
+
 test('a bulk pass drops the card previews when the real file is there', async () => {
   const { ready, elements, queued } = boot([
     { url: 'https://cdn.test/preview_240p.mp4', mimeType: 'video/mp4', size: 2 * 1024 * 1024 },

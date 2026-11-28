@@ -851,6 +851,59 @@ header h1 {
   padding-bottom: 6px;
 }
 
+/* Failure log: a red count badge on the collapsed row is the only visible sign
+   while it is closed, so a silent break cannot hide under the toggles. */
+.failure-count {
+  display: inline-block;
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--bad);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+  margin-left: 4px;
+}
+
+.failure-status {
+  font-size: 11px;
+  color: var(--muted);
+  margin: 4px 0;
+}
+
+.failure-list {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.failure-entry {
+  display: flex;
+  flex-direction: column;
+  padding: 5px 8px;
+  border-left: 2px solid var(--bad);
+  background: var(--surface);
+  border-radius: 0 4px 4px 0;
+  margin-bottom: 4px;
+  font-size: 11px;
+}
+
+.failure-head {
+  font-weight: 600;
+  color: var(--bad);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.failure-detail {
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
 .section-count {
   font-size: 10px;
   font-weight: 400;

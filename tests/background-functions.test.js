@@ -3475,7 +3475,7 @@ describe('funnel assertion: 20 no-title network items', () => {
 
 describe('F3: filtered-out ledger reasons', () => {
   // The funnel must say WHY each dropped item died, not just how many.
-  // Render-side outcomes (filtered, rendered, alreadyKnown, siteArt, rejected)
+  // Render-side outcomes (filtered, rendered, alreadyKnown, decor/siteArt, rejected)
   // never reach the queue: they are notPursued, never unfinished. Only a
   // queued/dispatched item is still in flight.
   test('mixed outcomes split into notPursued and unfinished by stage', () => {
@@ -3502,7 +3502,7 @@ describe('F3: filtered-out ledger reasons', () => {
     expect(flushed).toBeTruthy();
     expect(flushed.filteredReasons).toEqual({ 'decor/siteArt': 2, 'video-present': 1 });
     expect(flushed.itemStages.filtered).toBe(3);
-    // Render-side: 3 filtered + 2 rendered + 1 alreadyKnown + 1 siteArt. None of
+    // Render-side: 3 filtered + 2 rendered + 1 alreadyKnown + 1 decor/siteArt. None of
     // them has a worker task, so none is still running.
     expect(flushed.notPursuedCount).toBe(7);
     const notPursuedUrls = flushed.notPursuedSample.map(i => i.url);

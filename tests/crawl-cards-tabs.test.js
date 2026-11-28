@@ -183,6 +183,9 @@ describe('worker-driven card tabs', () => {
     jest.useFakeTimers();
   });
   afterEach(() => {
+    // The run-summary flush arms a 60s timer; drop pending fake timers so they
+    // do not outlive the test (the process still exits via Jest's force-exit).
+    jest.clearAllTimers();
     jest.useRealTimers();
   });
 

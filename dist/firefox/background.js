@@ -569,7 +569,7 @@ function funnelSummary(entry) {
   const stageCounts = {};
   for (const item of items) { const s = item.stage || 'unknown'; stageCounts[s] = (stageCounts[s] || 0) + 1; }
   // Unfinished is only what still has a worker task or is about to. Render-side
-  // outcomes (rendered, filtered, alreadyKnown, siteArt, rejected, dedupe) were
+  // outcomes (rendered, filtered, alreadyKnown, decor/siteArt, rejected, dedupe) were
   // finished before the queue existed and are reported separately as notPursued:
   // counting them as unfinished made a page of filtered thumbnails read as a
   // stalled run.

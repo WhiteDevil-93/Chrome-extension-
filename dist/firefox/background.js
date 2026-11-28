@@ -652,9 +652,17 @@ function funnelSummary(entry) {
   const items = Array.from(f.items.values());
   const stageCounts = {};
   for (const item of items) { const s = item.stage || 'unknown'; stageCounts[s] = (stageCounts[s] || 0) + 1; }
-  const unfinished = items.filter(i => !['complete', 'failed', 'skipped', 'cancelled'].includes(i.stage));
+  const unfinished = items.filter(i => !['complete', 'failed', 'skipped', 'cancelled', 'filtered'].includes(i.stage));
   const unfinishedSample = unfinished.slice(0, 8).map(i => ({ url: i.url && i.url.length > 160 ? i.url.slice(0, 160) + '...' : i.url, kind: i.kind, stage: i.stage, reason: i.reason }));
-  return { scanned: f.scanned, candidates: f.candidates, postFilter: f.postFilter, dedupe: f.dedupe, rendered: f.rendered, queued: entry.queued, dispatched: f.dispatched, complete: f.complete, failed: f.failed, skipped: f.skipped, cancelled: f.cancelled, unfinished: entry.pending, itemStages: stageCounts, unfinishedCount: unfinished.length, unfinishedSample };
+  // Why the dropped items died: one count per reason class, so the next run's
+  // funnel says why each of the 5 died instead of only how many.
+  const filteredReasons = {};
+  for (const item of items) {
+    if (item.stage !== 'filtered') continue;
+    const reason = item.reason || 'unspecified';
+    filteredReasons[reason] = (filteredReasons[reason] || 0) + 1;
+  }
+  return { scanned: f.scanned, candidates: f.candidates, postFilter: f.postFilter, dedupe: f.dedupe, rendered: f.rendered, queued: entry.queued, dispatched: f.dispatched, complete: f.complete, failed: f.failed, skipped: f.skipped, cancelled: f.cancelled, unfinished: entry.pending, itemStages: stageCounts, unfinishedCount: unfinished.length, unfinishedSample, filteredReasons };
 }
 
 // Resolves where downloads should be written. A browser download destination cannot be an
@@ -3819,6 +3827,10 @@ class DownloadEngine {
       sources: enriched,
       index: Number.isFinite(downloadOptions.index) ? downloadOptions.index : 0
     });
+    // Arm the per-host Referer rule for the asset's host before any lane runs:
+    // the rule is scoped by the owning tab and the referencing page, so a later
+    // download (any method) runs with the host's Referer already in place.
+    await armHostRuleForTask(downloadOptions);
     const downloadTask = {
       id: downloadId,
       url: primaryUrl,
@@ -4130,10 +4142,12 @@ class DownloadEngine {
         // the re-harvest or an expiry marker that cleared — never an immediate
         // re-request of the same string (the 4x pinwheel).
         const canonicalKey = downloadTask.canonicalKey || normalizeMediaUrl(downloadTask.url) || downloadTask.url;
-        noteFailureMemory(canonicalKey, 'blocked-403', downloadTask.pageUrl);
-        // One full re-scrape cycle per page per session: the first 403 hands the
-        // page a fresh URL, but a 403 on the re-resolved item means the page is
-        // not handing out a live link either, and a blind re-queue spins forever.
+        // The engine is armed for the host: the Referer was injected and the
+        // request still 403'd — that is 'referer-defeated', not a bare 403.
+        const host = hostFor(downloadTask.url);
+        const engineArmed = Boolean(host && hostRefererRules.has(host));
+        noteFailureMemory(canonicalKey, engineArmed ? 'referer-defeated' : 'blocked-403', downloadTask.pageUrl);
+        // 1. Page-lane fetch: the R1 re-harvest (the strongest soldier).
         if (!pageReScrapeExhausted(downloadTask.pageUrl) && !downloadTask.resolvedFromPage) {
           if (await this.retryViaPageResolution(downloadTask, downloadTask.pageUrl)) {
             notePageReScrape(downloadTask.pageUrl);
@@ -4141,8 +4155,30 @@ class DownloadEngine {
             return;
           }
         }
-        // The link is dead, not transient: mark the item expired so the ledger
-        // and the funnel stop showing a retryable failure.
+        // 2. DOM-witness re-load: the browser performs the load with its own
+        // headers and posture — the one lane nothing fingerprints. A dead link
+        // fails the browser too; a live link loads. The witness is the gate that
+        // distinguishes the two before the terminal verdict.
+        const tabId = Number.isFinite(downloadTask.tabId) ? downloadTask.tabId : null;
+        if (tabId !== null && engineArmed && !pageReScrapeExhausted(downloadTask.pageUrl)) {
+          const witness = await this.domWitnessReload(tabId, downloadTask.url).catch(() => null);
+          if (witness && witness.ok) {
+            // The browser loaded the URL — the link is alive. Re-queue it,
+            // forcing past the failure-memory marker (the bytes are provably
+            // reachable).
+            await this.addToQueue({
+              url: downloadTask.url,
+              filename: downloadTask.filename,
+              title: downloadTask.title || null,
+              pageUrl: downloadTask.pageUrl || downloadTask.url,
+              force: true
+            });
+            notePageReScrape(downloadTask.pageUrl);
+            console.log('Expired or blocked link: the browser loaded it — re-queued', url);
+            return;
+          }
+        }
+        // 3. Only then terminal-fail.
         terminalReason = pageReScrapeExhausted(downloadTask.pageUrl) ? 'unrecoverable-403' : 'expired';
       }
       await logFailure('startDownload', error, {
@@ -4615,6 +4651,64 @@ class DownloadEngine {
     }
 
     return downloadTask.status === 'downloading';
+  }
+
+  // Page-context fetch lane (R2): the asset is fetched inside the owning tab —
+  // same session, same posture as the player. The SW never touches a byte of
+  // media when a tab is alive. Returns null when the tab is gone or the page
+  // refuses the load; the caller falls back to the SW fetch.
+  async fetchBytesInPageContext(tabId, url, startByte, endByte) {
+    if (!Number.isFinite(tabId)) return null;
+    let injection = null;
+    try {
+      injection = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: fetchMediaBytesInPage,
+        args: [url, startByte, endByte]
+      });
+    } catch (error) {
+      return null;
+    }
+    const result = injection && injection[0] && injection[0].result;
+    if (!result) return null;
+    if (!result.ok) {
+      return { ok: false, status: Number.isFinite(result.status) ? result.status : 0, retryAfter: result.retryAfter || null };
+    }
+    let bytes = null;
+    try {
+      const bin = atob(String(result.base64 || ''));
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    } catch (error) {
+      bytes = null;
+    }
+    if (!bytes) return null;
+    return {
+      ok: true,
+      status: Number.isFinite(result.status) ? result.status : 200,
+      contentType: result.contentType || '',
+      contentRange: result.contentRange || '',
+      bytes
+    };
+  }
+
+  // DOM-witness re-load (R3): the browser performs the load with its own
+  // headers and posture — the one lane nothing fingerprints. Returns the
+  // witness's verdict, or null when the tab is gone.
+  async domWitnessReload(tabId, url) {
+    if (!Number.isFinite(tabId)) return null;
+    let injection = null;
+    try {
+      injection = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: witnessMediaLoad,
+        args: [url]
+      });
+    } catch (error) {
+      return null;
+    }
+    const result = injection && injection[0] && injection[0].result;
+    return result && typeof result === 'object' ? result : null;
   }
 
   // Re-harvest through the page-context lane of the owning tab: the history tap
@@ -5341,6 +5435,12 @@ class DownloadEngine {
           throw error;
         }
         if (attempt < this.maxRetryAttempts) {
+          // Symmetry rule (R2): a 403 on the SW lane escalates to the page lane
+          // before the same lane is retried - the page's own session is the
+          // stronger soldier against a hostile host.
+          if (isExpiredOrBlocked(error) && Number.isFinite(downloadTask.tabId)) {
+            downloadTask.pageLaneEscalated = true;
+          }
           // Exponential with jitter (non-zero variance: a fixed cadence is itself
           // a bot signal), and a server-stated Retry-After always wins.
           const base = Math.min(30000, 1000 * Math.pow(2, attempt));
@@ -5359,6 +5459,21 @@ class DownloadEngine {
     const startByte = chunkIndex * this.chunkSize;
     const endByte = Math.min(startByte + this.chunkSize - 1, downloadTask.totalSize - 1);
 
+    // Page-context lane first (R2): the asset is fetched inside the owning tab —
+    // same session, same posture as the player. The SW fetch is the fallback.
+    const tabId = Number.isFinite(downloadTask.tabId) ? downloadTask.tabId : null;
+    if (tabId !== null) {
+      const page = await this.fetchBytesInPageContext(tabId, downloadTask.url, startByte, endByte).catch(() => null);
+      if (page) {
+        return this.savePageChunk(downloadTask, chunkIndex, page, isRanged, startByte);
+      }
+      // The SW lane already proved itself incapable in this attempt: do not
+      // fall back to it again — the page lane is the stronger soldier.
+      if (downloadTask.pageLaneEscalated) {
+        const error = new Error('HTTP error! status: 403 — page-lane fetch unavailable after escalation');
+        throw error;
+      }
+    }
     const headers = {
       ...(isRanged ? { Range: `bytes=${startByte}-${endByte}` } : {}),
       ...(await mediaHeadersFor(downloadTask.url, downloadTask.pageUrl))
@@ -5450,6 +5565,67 @@ class DownloadEngine {
       ? (downloadTask.downloadedChunks / downloadTask.totalChunks) * 100
       : 0;
 
+    safeSendMessage({
+      action: 'downloadProgress',
+      downloadId: downloadTask.id,
+      progress: Math.round(progress),
+      downloadedChunks: downloadTask.downloadedChunks,
+      totalChunks: downloadTask.totalChunks
+    });
+  }
+
+  // The page-context lane's chunk: the bytes already arrived base64-encoded, so
+  // the same gates run — media content type, range discipline, non-empty body,
+  // first-chunk payload sniff — then the chunk lands and progress ticks.
+  async savePageChunk(downloadTask, chunkIndex, page, isRanged, startByte) {
+    if (!page.ok) {
+      const error = new Error(`HTTP error! status: ${page.status}`);
+      if (page.retryAfter) {
+        const seconds = Number(page.retryAfter);
+        const retryAfterMs = Number.isFinite(seconds)
+          ? Math.min(seconds * 1000, 60000)
+          : Math.max(0, Date.parse(page.retryAfter) - Date.now());
+        if (retryAfterMs > 0) {
+          error.retryAfterMs = retryAfterMs;
+        }
+      }
+      throw error;
+    }
+    const chunkType = page.contentType || '';
+    if (!isMediaContentType(chunkType)) {
+      throw new Error(
+        `Server returned ${chunkType.split(';')[0].trim()} instead of media ` +
+        '(the site blocked the request, so nothing was saved)'
+      );
+    }
+    if (isRanged && page.status !== 206) {
+      throw new Error(
+        `Server ignored the byte range (answered ${page.status} instead of 206) — use yt-dlp for this URL`);
+    }
+    const chunkData = page.bytes;
+    if (!chunkData || chunkData.byteLength === 0) {
+      throw new Error('Server returned an empty body (0 bytes) for this chunk');
+    }
+    if (chunkIndex === 0 && !looksLikeMediaPayload(chunkData, {
+      allowGif: IMAGE_MEDIA_EXTENSIONS.test(downloadTask.filename)
+    })) {
+      throw new Error(
+        'Server sent a non-media body for a video URL (blocked, expired or hotlink-protected), ' +
+        'so nothing was saved — use Download with yt-dlp for this page'
+      );
+    }
+    await this.storage.saveChunk(downloadTask.id, chunkIndex, chunkData);
+    downloadTask.downloadedChunks = (downloadTask.downloadedChunks || 0) + 1;
+    const progress = downloadTask.totalChunks > 0
+      ? (downloadTask.downloadedChunks / downloadTask.totalChunks) * 100
+      : 0;
+    const overall = downloadTask.totalSize > 0 ? downloadTask.totalSize : 0;
+    const done = Math.min(startByte + chunkData.byteLength, overall || startByte + chunkData.byteLength);
+    if (overall > 0) {
+      tickProgress(downloadTask, (done / overall) * 100, done, overall);
+    } else {
+      tickProgress(downloadTask, (downloadTask.downloadedChunks / Math.max(1, downloadTask.totalChunks)) * 100, startByte + chunkData.byteLength, 0);
+    }
     safeSendMessage({
       action: 'downloadProgress',
       downloadId: downloadTask.id,
@@ -6432,6 +6608,81 @@ function collectPageOuterHtml() {
   return document.documentElement ? document.documentElement.outerHTML : '';
 }
 
+
+// Serialized into the page by chrome.scripting: fetches the asset in the page's
+// own context - same session, same referer posture as the player - and returns
+// the bytes as base64 plus the response headers. The SW never touches a byte of
+// media when a tab is alive; the page is the stronger soldier.
+function fetchMediaBytesInPage(url, startByte, endByte) {
+  return (async () => {
+    try {
+      const headers = {};
+      if (Number.isFinite(startByte) && Number.isFinite(endByte)) {
+        headers.Range = `bytes=${startByte}-${endByte}`;
+      }
+      const response = await fetch(url, { credentials: 'include', headers });
+      if (!response.ok) {
+        return {
+          ok: false,
+          status: response.status,
+          retryAfter: response.headers.get('Retry-After') || null
+        };
+      }
+      const blob = await response.blob();
+      const base64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+      const prefix = base64.indexOf(',');
+      return {
+        ok: true,
+        status: response.status,
+        contentType: response.headers.get('Content-Type') || '',
+        contentRange: response.headers.get('Content-Range') || '',
+        base64: prefix >= 0 ? base64.slice(prefix + 1) : base64
+      };
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) };
+    }
+  })();
+}
+
+// Serialized into the page by chrome.scripting: asks the browser to load the
+// asset with its own headers and posture - the one lane nothing fingerprints.
+// The probe element is removed after the verdict. Returns { ok } only.
+function witnessMediaLoad(url) {
+  return (async () => {
+    const isVideo = /.(mp4|webm|m4v|mkv|mov|ts|m2ts|ism)([?#]|$)/i.test(String(url || ''));
+    const probe = document.createElement(isVideo ? 'video' : 'img');
+    if (isVideo) {
+      probe.preload = 'auto';
+      probe.muted = true;
+      probe.playsInline = true;
+    }
+    probe.style.display = 'none';
+    probe.alt = '';
+    document.body.appendChild(probe);
+    try {
+      return await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve({ ok: false, timeout: true }), 10000);
+        const done = (ok) => { clearTimeout(timer); resolve({ ok }); };
+        if (isVideo) {
+          probe.addEventListener('loadeddata', () => done(true), { once: true });
+          probe.addEventListener('error', () => done(false), { once: true });
+        } else {
+          probe.addEventListener('load', () => done(true), { once: true });
+          probe.addEventListener('error', () => done(false), { once: true });
+        }
+        probe.src = String(url || '');
+      });
+    } finally {
+      probe.remove();
+    }
+  })();
+}
+
 async function fetchHtmlInPageContext(tabId) {
   const injection = await chrome.scripting.executeScript({
     target: { tabId },
@@ -6705,6 +6956,125 @@ async function captureSiteAuth(url) {
 // chrome.downloads.download also accepts a headers member, but it wants an ARRAY of
 // {name, value} pairs, not the object shape fetch accepts.
 const FORBIDDEN_DOWNLOAD_HEADERS = /^(accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|dnt|expect|keep-alive|permissions-policy|te|trailer|transfer-encoding|upgrade|via|host)$/i;
+
+// --- Per-host Referer rules (R3) ---------------------------------------------
+// The blanket URL-scoped rule below injects a Referer for one exact URL. A host
+// rule is the coarser, cheaper instrument: one rule per asset host, injecting the
+// Referer of the page that referenced it (the owner-tab observation, never a
+// constant), scoped by the owning tab and the referencing page's host. Expired
+// when no asset from the host has flowed for a while, so the store does not
+// accrete.
+const HOST_RULE_IDLE_MS = 5 * 60 * 1000;
+const hostRefererRules = new Map();
+let hostRuleSeq = 0;
+
+function hostFor(url) {
+  try {
+    return new URL(String(url || '')).hostname.toLowerCase() || null;
+  } catch (error) {
+    return null;
+  }
+}
+
+async function gcHostRefererRules() {
+  const now = Date.now();
+  for (const [host, rule] of [...hostRefererRules.entries()]) {
+    if (now - rule.lastUsedAt > HOST_RULE_IDLE_MS) {
+      try {
+        await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.ruleId] });
+      } catch (error) {
+        // A leftover session rule expires with the session; nothing to unwind.
+      }
+      hostRefererRules.delete(host);
+    }
+  }
+}
+
+async function ensureHostRule(host, refererPageUrl, tabId) {
+  const key = String(host || '').trim().toLowerCase();
+  if (!key || !refererPageUrl) {
+    return null;
+  }
+  let pageHost = null;
+  try {
+    pageHost = new URL(refererPageUrl).hostname.toLowerCase();
+  } catch (error) {
+    return null;
+  }
+  if (!pageHost) {
+    return null;
+  }
+  await gcHostRefererRules().catch(() => {});
+  const existing = hostRefererRules.get(key);
+  if (existing && existing.referer === refererPageUrl && existing.tabId === tabId) {
+    existing.lastUsedAt = Date.now();
+    return existing.ruleId;
+  }
+  if (existing) {
+    try {
+      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [existing.ruleId] });
+    } catch (error) {
+      // A stale rule id is harmless; the fresh rule below replaces it.
+    }
+    hostRefererRules.delete(key);
+  }
+  const id = 9200 + (++hostRuleSeq % 900);
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [id],
+      addRules: [{
+        id,
+        priority: 1,
+        action: { type: 'modifyHeaders', requestHeaders: [{ name: 'Referer', value: refererPageUrl }] },
+        condition: {
+          requestDomains: [key],
+          initiatorDomains: [pageHost],
+          ...(Number.isFinite(tabId) ? { tabIds: [tabId] } : {})
+        }
+      }]
+    });
+    hostRefererRules.set(key, {
+      ruleId: id,
+      referer: refererPageUrl,
+      pageHost,
+      tabId: Number.isFinite(tabId) ? tabId : null,
+      lastUsedAt: Date.now()
+    });
+    return id;
+  } catch (error) {
+    return null;
+  }
+}
+
+async function clearHostRules() {
+  for (const [host, rule] of [...hostRefererRules.entries()]) {
+    try {
+      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.ruleId] });
+    } catch (error) {
+      // Best effort: a leftover session rule expires with the session.
+    }
+    hostRefererRules.delete(host);
+  }
+}
+
+// The page→asset relation is observed where the task is created (the queue
+// funnel): the owner tab and the referencing page are the only honest sources.
+// Arming a rule here means every downstream lane — downloads, chunked HTTP,
+// yt-dlp — runs with the host's Referer already in place.
+async function armHostRuleForTask(downloadOptions) {
+  const pageUrl = downloadOptions && downloadOptions.pageUrl;
+  const tabId = Number.isFinite(downloadOptions && downloadOptions.tabId) ? downloadOptions.tabId : null;
+  if (!pageUrl) {
+    return null;
+  }
+  const primaryUrl = downloadOptions.url ||
+    (Array.isArray(downloadOptions.urls) && downloadOptions.urls[0]) || '';
+  const host = hostFor(primaryUrl);
+  if (!host) {
+    return null;
+  }
+  return ensureHostRule(host, pageUrl, tabId).catch(() => null);
+}
 
 async function downloadHeaderPairs(url, pageUrl) {
   if (!/^https?:/i.test(String(url))) {
@@ -8031,6 +8401,9 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     try {
       await downloadEngine.storage.checkStorageQuota();
       await memoryManager.checkMemoryUsage();
+      // Per-host Referer rules are idle-swept here too: a rule whose host has not
+      // flowed for N minutes is dropped even if no new arm happens in between.
+      await gcHostRefererRules().catch(() => {});
     } catch (error) {
       console.warn('Storage quota pass failed:', error.message);
     }
@@ -8077,6 +8450,10 @@ if (chrome.runtime.onInstalled && chrome.runtime.reload) {
 
 async function initialize() {
   try {
+    // A previous worker lifetime may have left per-host Referer session rules behind.
+    // They are wiped here so the store starts clean; fresh rules are re-armed per
+    // task by armHostRuleForTask.
+    await clearHostRules().catch(() => {});
     await downloadEngine.initialize();
     await restoreDetectedMedia();
 

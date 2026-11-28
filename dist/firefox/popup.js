@@ -688,6 +688,15 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       const unsifted = scanned.concat(linked, gifs);
+      // The ledger of everything this flow drops before queueing, with the class
+      // of the reason: the funnel reports WHY each item died, not just the count.
+      const filteredOut = [];
+      const pushFiltered = (item, reason) => {
+        if (!item || !item.url) {
+          return;
+        }
+        filteredOut.push({ item, reason });
+      };
       // A poster or a preview clip is furniture *of the page it sits on*, so the
       // rule is applied per page, not across the batch. Judging all tabs as one
       // set meant a single ordinary video anywhere deleted every other tab's
@@ -712,25 +721,37 @@ document.addEventListener('DOMContentLoaded', async () => {
           // Stills belong to their own page; a clip on another page must not
           // suppress them. Resolved RedGifs clips share the listing's group key.
           if (kind === 'auto' && realHere && (itemKind === 'image' || itemKind === 'gif')) {
+            pushFiltered(item, 'video-present');
             continue;
           }
           // The same for the clip itself: a preview next to a real file is a look
           // at that file, not a download.
           if (realHere && kind !== 'image' && kind !== 'gif' &&
             itemKind === 'video' && PREVIEW_HINT.test(item.url)) {
+            pushFiltered(item, 'preview-present');
             continue;
           }
           narrowed.push(item);
         }
       }
-      const candidates = narrowed
-        .map((item) => ({ item, kind: classifyMedia(item) }))
-        .filter((entry) => entry.item && entry.item.url)
-        .filter((entry) => (kind === 'auto' ? Boolean(entry.kind) : entry.kind === kind))
+      const candidates = [];
+      for (const item of narrowed) {
+        if (!item || !item.url) {
+          pushFiltered(item, 'no-url');
+          continue;
+        }
+        const itemKind = classifyMedia(item);
+        if (kind === 'auto' ? !itemKind : itemKind !== kind) {
+          pushFiltered(item, 'kind-mismatch');
+          continue;
+        }
         // Icons and theme art are images too; saving them is only ever noise.
-        .filter((entry) => (entry.kind === 'image' || entry.kind === 'gif')
-          ? !isStaticAssetUrl(entry.item.url)
-          : true);
+        if ((itemKind === 'image' || itemKind === 'gif') && isStaticAssetUrl(item.url)) {
+          pushFiltered(item, 'static-asset');
+          continue;
+        }
+        candidates.push({ item, kind: itemKind });
+      }
 
       // The sniffer and the DOM describe the same URL differently: the sniffer knows the
       // type, the DOM knows the image's alt text. Merge by URL and keep the better title
@@ -745,6 +766,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           unique.push(item);
           continue;
         }
+        pushFiltered(item, 'duplicate');
         if (item.title && (!prior.title || prior.title === title)) {
           prior.title = item.title;
         }
@@ -803,6 +825,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         picked = substantial.length > 0 ? substantial : ranked;
       } else {
         picked = unique;
+      }
+      // Record what this flow dropped to reach the picked set, with the class of
+      // the reason: the funnel's rendered count alone cannot say why a 5-item
+      // page rendered one.
+      const pickedSet = new Set(picked);
+      for (const item of unique) {
+        if (pickedSet.has(item)) continue;
+        pushFiltered(item, scope === 'single' ? 'single-pick' : 'below-floor');
       }
 
       // The worker sees every outcome after the queue, but only the popup knows
@@ -898,6 +928,25 @@ document.addEventListener('DOMContentLoaded', async () => {
             key: candidateKey(item.url),
             stage: outcome ? outcome.stage : 'dedupe',
             reason: outcome ? outcome.reason : null
+          });
+        }
+        // Every item this flow dropped before queueing, with the class of the
+        // reason — the funnel's stages alone cannot say why a page of 5 died at 2.
+        // The key carries a suffix so a dropped duplicate never clobbers the
+        // surviving item's terminal stage in the worker's ledger.
+        for (let droppedIndex = 0; droppedIndex < (filteredOut || []).length; droppedIndex++) {
+          const dropped = filteredOut[droppedIndex];
+          const item = dropped.item;
+          const pageKey = item.pageUrl || tab.url || null;
+          if (pageKey !== pageUrl) {
+            continue;
+          }
+          items.push({
+            url: item.url,
+            kind: classifyMedia(item),
+            key: `${candidateKey(item.url)}|filtered|${droppedIndex}`,
+            stage: 'filtered',
+            reason: dropped.reason
           });
         }
         chrome.runtime.sendMessage({

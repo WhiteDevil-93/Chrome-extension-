@@ -125,7 +125,13 @@ const EXPORT_NAMES = [
   'parseDashManifest',
   'reScrapeCycles',
   'failureMemoryEntry',
-  'noteFailureMemory'
+  'noteFailureMemory',
+  'ensureHostRule',
+  'gcHostRefererRules',
+  'hostRefererRules',
+  'clearHostRules',
+  'hostFor',
+  'armHostRuleForTask'
 ];
 
 function deepStub(name) {
@@ -3455,6 +3461,40 @@ describe('funnel assertion: 20 no-title network items', () => {
   });
 });
 
+describe('F3: filtered-out ledger reasons', () => {
+  // The funnel must say WHY each dropped item died, not just how many.
+  // Filtered items are terminal (they never reach the queue), so they are not
+  // unfinished either.
+  test('filtered items carry per-reason counts and are not unfinished', () => {
+    const bg = loadBackground();
+    const pageUrl = 'https://site.test/onlyfans-funnel';
+    bg.funnelReport(pageUrl, {
+      stages: { scanned: 5, candidates: 5, postFilter: 2, dedupe: 2 },
+      rendered: 2,
+      items: [
+        { url: 'https://cdn.test/profile.jpg', stage: 'filtered', reason: 'static-asset' },
+        { url: 'https://cdn.test/clip-thumb.jpg', stage: 'filtered', reason: 'video-present' },
+        { url: 'https://cdn.test/og-image.jpg', stage: 'filtered', reason: 'static-asset' },
+        { url: 'https://cdn.test/icon.png', stage: 'rendered' },
+        { url: 'https://cdn.test/video.mp4', stage: 'rendered' }
+      ]
+    });
+    const entry = bg.pageRuns.get(pageUrl);
+    expect(entry).toBeTruthy();
+    const flushed = bg.funnelSummary(entry);
+    expect(flushed).toBeTruthy();
+    expect(flushed.filteredReasons).toEqual({ 'static-asset': 2, 'video-present': 1 });
+    expect(flushed.itemStages.filtered).toBe(3);
+    // The two rendered items are not terminal yet — they are unfinished; the
+    // filtered items are not.
+    expect(flushed.unfinishedCount).toBe(2);
+    const unfinishedUrls = flushed.unfinishedSample.map(i => i.url);
+    expect(unfinishedUrls).not.toContain('https://cdn.test/profile.jpg');
+    expect(unfinishedUrls).not.toContain('https://cdn.test/clip-thumb.jpg');
+    expect(unfinishedUrls).not.toContain('https://cdn.test/og-image.jpg');
+  });
+});
+
 describe('F2: the live page is the primary HTML source for the scrape', () => {
   // scrapeVideoPage must read the page in-context when a tab exists (a same-origin
   // read with the page's own session beats a SW fetch, which 403'd on x.com), and
@@ -3506,6 +3546,190 @@ describe('F2: the live page is the primary HTML source for the scrape', () => {
     const plan = bg.planScraping({ tabId: 7, pageUrl: 'https://example.com/p', exclude: ['native'] });
     const scrape = plan.find(m => m.method === 'scrape');
     expect(scrape.tabId).toBe(7);
+  });
+});
+
+describe('R3: per-host Referer rules', () => {
+  // One rule per asset host, injecting the Referer of the page that referenced
+  // it (the owner-tab observation), scoped by tabId and the referencing page's
+  // host. Expired when no asset from the host has flowed for N minutes.
+
+  function dnrRecorder() {
+    const calls = [];
+    const recorder = (options) => {
+      calls.push(options);
+      return Promise.resolve();
+    };
+    return { calls, recorder };
+  }
+
+  test('a rule is generated from the observed page->asset relation, Referer = the page', async () => {
+    const { calls, recorder } = dnrRecorder();
+    const bg = loadBackground({ dnrSessionRules: recorder });
+    const ruleId = await bg.armHostRuleForTask({
+      url: 'https://cdn.example.com/v.mp4?token=abc',
+      pageUrl: 'https://site.example.com/videos/123',
+      tabId: 42
+    });
+    expect(ruleId).toBeGreaterThanOrEqual(9200);
+    const entry = bg.hostRefererRules.get('cdn.example.com');
+    expect(entry).toBeTruthy();
+    expect(entry.referer).toBe('https://site.example.com/videos/123');
+    expect(entry.pageHost).toBe('site.example.com');
+    expect(entry.tabId).toBe(42);
+    const add = calls.find(c => Array.isArray(c.addRules) && c.addRules.length > 0);
+    expect(add).toBeTruthy();
+    expect(add.addRules[0].action.requestHeaders).toEqual([{ name: 'Referer', value: 'https://site.example.com/videos/123' }]);
+    expect(add.addRules[0].condition.requestDomains).toEqual(['cdn.example.com']);
+    expect(add.addRules[0].condition.initiatorDomains).toEqual(['site.example.com']);
+    expect(add.addRules[0].condition.tabIds).toEqual([42]);
+    await bg.clearHostRules();
+  });
+
+  test('a repeat arm reuses the rule instead of accreting', async () => {
+    const { calls, recorder } = dnrRecorder();
+    const bg = loadBackground({ dnrSessionRules: recorder });
+    const first = await bg.armHostRuleForTask({
+      url: 'https://cdn.example.com/a.mp4',
+      pageUrl: 'https://site.example.com/p',
+      tabId: 7
+    });
+    const second = await bg.armHostRuleForTask({
+      url: 'https://cdn.example.com/b.mp4',
+      pageUrl: 'https://site.example.com/p',
+      tabId: 7
+    });
+    expect(second).toBe(first);
+    // Only one addRules call for the first arm; the repeat is a lastUsedAt bump.
+    const adds = calls.filter(c => Array.isArray(c.addRules) && c.addRules.length > 0);
+    expect(adds).toHaveLength(1);
+    await bg.clearHostRules();
+  });
+
+  test('idle rules are swept', async () => {
+    const { recorder } = dnrRecorder();
+    const bg = loadBackground({ dnrSessionRules: recorder });
+    const ruleId = await bg.armHostRuleForTask({
+      url: 'https://cdn.example.com/a.mp4',
+      pageUrl: 'https://site.example.com/p',
+      tabId: 7
+    });
+    expect(bg.hostRefererRules.get('cdn.example.com').ruleId).toBe(ruleId);
+    // Age the rule past the idle window: it must be swept, not left behind.
+    const entry = bg.hostRefererRules.get('cdn.example.com');
+    entry.lastUsedAt = Date.now() - (6 * 60 * 1000);
+    await bg.gcHostRefererRules();
+    expect(bg.hostRefererRules.get('cdn.example.com')).toBeUndefined();
+  });
+
+  test('a 403 with the engine armed marks the item referer-defeated', async () => {
+    const { recorder } = dnrRecorder();
+    const bg = loadBackground({ dnrSessionRules: recorder });
+    const engine = bg.downloadEngine;
+    // Arm the engine for the host, then let the 403 arrive.
+    await bg.armHostRuleForTask({
+      url: 'https://cdn.test/x.mp4',
+      pageUrl: 'https://site.test/p',
+      tabId: 7
+    });
+    engine.runHttpDownload = async () => { throw new Error('HTTP 403 for https://cdn.test/x.mp4 — the link is expired'); };
+    engine.updateDownloadIgnoreMissing = async () => {};
+    engine.retryViaPageResolution = async () => false;
+    engine.domWitnessReload = async () => ({ ok: false });
+    engine.addToQueue = async () => 'd-x';
+    bg.context.setTimeout = () => 1;
+    bg.noteRunQueued('https://site.test/p');
+    const task = {
+      id: 'd-1',
+      url: 'https://cdn.test/x.mp4',
+      filename: 'x.mp4',
+      pageUrl: 'https://site.test/p',
+      canonicalKey: 'https://cdn.test/x.mp4',
+      assetKey: null,
+      kind: 'media',
+      status: 'downloading',
+      tabId: 7
+    };
+    await bg.downloadEngine.startDownload(task);
+    expect(bg.failureMemoryEntry('https://cdn.test/x.mp4').reason).toBe('referer-defeated');
+    await bg.clearHostRules();
+  });
+});
+
+describe('R2: page-context primary for media bytes', () => {
+  test('the chunk lane prefers the page context over the SW fetch', async () => {
+    const executes = [];
+    const fetches = [];
+    const bg = loadBackground({
+      fetch: async (url) => {
+        fetches.push(String(url));
+        return { ok: true, status: 200, headers: new Headers({ 'Content-Type': 'video/mp4' }), body: null, arrayBuffer: async () => new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]).buffer };
+      },
+      scriptingExecute: async ({ target, args }) => {
+        executes.push({ target, args });
+        const bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]); // size + 'ftyp'
+        const base64 = btoa(String.fromCharCode(...bytes));
+        return [{ result: { ok: true, status: 206, contentType: 'video/mp4', contentRange: 'bytes 0-7/8', base64 } }];
+      }
+    });
+    const engine = bg.downloadEngine;
+    const saved = [];
+    engine.storage.saveChunk = async (id, index, data) => { saved.push({ index, bytes: data.byteLength }); };
+    engine.updateDownloadIgnoreMissing = async () => {};
+    const task = {
+      id: 'd-1',
+      url: 'https://cdn.test/x.mp4',
+      filename: 'x.mp4',
+      pageUrl: 'https://site.test/p',
+      canonicalKey: 'https://cdn.test/x.mp4',
+      assetKey: null,
+      kind: 'media',
+      status: 'downloading',
+      tabId: 7,
+      totalChunks: 1,
+      totalSize: 4,
+      chunkSize: 4
+    };
+    await engine.downloadChunk(task, 0);
+    // The page-context lane answered: the SW fetch was not used.
+    const pageFetches = fetches.filter(u => u.includes('cdn.test'));
+    expect(pageFetches).toHaveLength(0);
+    expect(executes).toHaveLength(1);
+    expect(executes[0].target).toEqual({ tabId: 7 });
+    expect(executes[0].args[0]).toBe('https://cdn.test/x.mp4');
+    expect(saved).toHaveLength(1);
+    expect(saved[0].bytes).toBe(8);
+  });
+
+  test('the SW lane is used when the page lane is unavailable', async () => {
+    const fetches = [];
+    const bg = loadBackground({
+      fetch: async (url) => {
+        fetches.push(String(url));
+        return { ok: true, status: 200, headers: new Headers({ 'Content-Type': 'video/mp4' }), body: null, arrayBuffer: async () => new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]).buffer };
+      },
+      scriptingExecute: async () => { throw new Error('restricted'); }
+    });
+    const engine = bg.downloadEngine;
+    engine.storage.saveChunk = async () => {};
+    engine.updateDownloadIgnoreMissing = async () => {};
+    const task = {
+      id: 'd-1',
+      url: 'https://cdn.test/x.mp4',
+      filename: 'x.mp4',
+      pageUrl: 'https://site.test/p',
+      canonicalKey: 'https://cdn.test/x.mp4',
+      assetKey: null,
+      kind: 'media',
+      status: 'downloading',
+      tabId: 7,
+      totalChunks: 1,
+      totalSize: 4,
+      chunkSize: 4
+    };
+    await engine.downloadChunk(task, 0);
+    const pageFetches = fetches.filter(u => u.includes('cdn.test'));
+    expect(pageFetches).toHaveLength(1);
   });
 });
 

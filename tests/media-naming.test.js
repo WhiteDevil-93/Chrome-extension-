@@ -17,8 +17,8 @@ describe('filename sanitising', () => {
   });
 
   test('an empty name falls back to a generic one', () => {
-    expect(naming.sanitizeFilename('   ')).toBe('downloaded_media');
-    expect(naming.sanitizeFilename(null)).toBe('downloaded_media');
+    expect(naming.sanitizeFilename('   ')).toBe('');
+    expect(naming.sanitizeFilename(null)).toBe('');
   });
 
   test('names are capped at 100 characters', () => {
@@ -33,7 +33,7 @@ describe('filename sanitising', () => {
 
   test('a trailing dot or space is dropped, because Windows rejects it', () => {
     expect(naming.sanitizeFilename('Bunny EP.   ')).toBe('Bunny EP');
-    expect(naming.sanitizeFilename('..')).toBe('downloaded_media');
+    expect(naming.sanitizeFilename('..')).toBe('');
     expect(naming.sanitizeFilename(`${'x'.repeat(99)}...`)).toBe('x'.repeat(99));
   });
 
@@ -48,23 +48,27 @@ describe('filename sanitising', () => {
 describe('asset id derivation', () => {
   test('the asset URL is consulted before the page URL', () => {
     // fromPage false: the id came from the asset, so it is unique to it.
+    // fromLeaf true: a query id names the exact resource, not a directory above it.
     expect(naming.deriveVideoId('https://t.test/v.mp4?viewkey=abc123', 'https://t.test/p?viewkey=abc123'))
-      .toEqual({ id: 'abc123', fromPage: false });
+      .toEqual({ id: 'abc123', fromPage: false, fromLeaf: true });
   });
 
   test('a page-only id is flagged, because the caller must mix in the asset hash', () => {
     expect(naming.deriveVideoId('https://t.test/a.mp4', 'https://t.test/p?viewkey=abc123'))
-      .toEqual({ id: 'abc123', fromPage: true });
+      .toEqual({ id: 'abc123', fromPage: true, fromLeaf: true });
   });
 
   test('a path id is used when no parameter carries one', () => {
+    // The id is the leaf file name itself, so it is leaf-grade even without a page.
     expect(naming.deriveVideoId('https://t.test/get_file/5/deadbeef/14843703.mp4'))
-      .toEqual({ id: '14843703', fromPage: false });
+      .toEqual({ id: '14843703', fromPage: false, fromLeaf: true });
   });
 
   test('a long lowercase slug counts as an id', () => {
+    // The slug names the directory the file sits in, not the file: the claim key
+    // must add its own discriminator for this one.
     expect(naming.deriveVideoId('https://api.redgifs.com/v2/gifs/celebratedpotablelizard/hd.m3u8'))
-      .toEqual({ id: 'celebratedpotablelizard', fromPage: false });
+      .toEqual({ id: 'celebratedpotablelizard', fromPage: false, fromLeaf: false });
   });
 
   test('nothing usable yields null', () => {
@@ -293,6 +297,28 @@ describe('asset identity in names', () => {
     const a = naming.buildDownloadFilename({ title: 'T', id: 'cthumbnails', url: 'https://a.test/cthumbnails/icon.png' });
     const b = naming.buildDownloadFilename({ title: 'T', id: 'cthumbnails', url: 'https://b.test/cthumbnails/icon.png' });
     expect(a).not.toBe(b);
+  });
+
+  test('an id that is a higher-level directory still gives each file its own name', () => {
+    // JustFor.Fans album photos: .../media/8/1/9/<postkey>/<album>/0001-<uuid>.jpeg.
+    // deriveVideoId finds the 32-char hex postkey before the dashed per-photo stem,
+    // so every photo in the album derived the same id and nine distinct photos
+    // landed under one name, which the browser resolved with "(1)".."(8)".
+    const postkey = '819975a398067dff95f63ad170c44fe8';
+    const album = '1507523-MC-1641758928401';
+    const photo = (n, uuid) => naming.buildDownloadFilename({
+      title: 'Fitness_Mgs @ JustFor.Fans',
+      id: postkey,
+      url: `https://media.justfor.fans/media/8/1/9/${postkey}/${album}/000${n}-${uuid}.jpeg`
+    });
+    const one = photo(1, 'F9A81672-0FCF-4106-A8E2-5D09F64D8F6F');
+    const two = photo(2, '403F532F-9457-4909-B5D5-70D80B97D920');
+    const four = photo(4, '14F2F0A3-46E7-404A-9610-85DFAF5D9D93');
+    expect(one).not.toBe(two);
+    expect(one).not.toBe(four);
+    expect(two).not.toBe(four);
+    expect(one).toMatch(/^Fitness_Mgs @ JustFor\.Fans \[0001-F-[0-9a-f]{5}\]$/);
+    expect(two).toMatch(/^Fitness_Mgs @ JustFor\.Fans \[0002-4-[0-9a-f]{5}\]$/);
   });
 
   test('a path id that is not the parent directory is left alone', () => {

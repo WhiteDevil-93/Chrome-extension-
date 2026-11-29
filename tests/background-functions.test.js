@@ -52,6 +52,7 @@ const EXPORT_NAMES = [
   'detectedMediaByTab',
   'geckoEngine',
   'handleMessage',
+  'tabIdForPageUrl',
   'downloadEngine',
   'AdFilterEngine',
   'PriorityQueue',
@@ -3798,7 +3799,87 @@ describe('R3: per-host Referer rules', () => {
   });
 });
 
+describe('the owning tab is recovered for a sender-less popup request', () => {
+  function withTabs(tabs) {
+    const bg = loadBackground();
+    bg.chrome.tabs.query = async () => tabs;
+    return bg;
+  }
+
+  test('an exact page match wins over an earlier tab on the same host', async () => {
+    const bg = withTabs([
+      { id: 4, url: 'https://site.test/other' },
+      { id: 9, url: 'https://site.test/watch/abc?x=1#t=2' },
+      { id: 3, url: 'https://elsewhere.test/' }
+    ]);
+    await expect(bg.tabIdForPageUrl('https://site.test/watch/abc?x=1')).resolves.toBe(9);
+  });
+
+  test('a different page on the same host is the fallback, for its session', async () => {
+    const bg = withTabs([
+      { id: 2, url: 'about:blank' },
+      { id: 6, url: 'http://abc.onion/anything' }
+    ]);
+    await expect(bg.tabIdForPageUrl('http://abc.onion/stream/abc/80p')).resolves.toBe(6);
+  });
+
+  test('no usable tab answers null, never a guess', async () => {
+    const bg = withTabs([{ id: 1, url: 'about:blank' }]);
+    await expect(bg.tabIdForPageUrl('https://site.test/x')).resolves.toBeNull();
+    await expect(bg.tabIdForPageUrl('not a url')).resolves.toBeNull();
+  });
+});
+
 describe('R2: page-context primary for media bytes', () => {
+  test('an onion probe runs inside the page, not the anonymous worker', async () => {
+    const executes = [];
+    const fetches = [];
+    const bg = loadBackground({
+      fetch: async (url) => {
+        fetches.push(String(url));
+        return { ok: false, status: 403, headers: new Headers({ 'Content-Type': 'text/html' }) };
+      },
+      scriptingExecute: async ({ target, args, func }) => {
+        executes.push({ target, args, source: String(func) });
+        return [{ result: { status: 200, size: 987654, supportsRange: true, contentType: 'video/mp4' } }];
+      }
+    });
+    const task = { id: 'd-onion', url: 'http://abc.onion/stream/x/80p', pageUrl: 'http://abc.onion/videos/x', tabId: 5 };
+    const info = await bg.downloadEngine.getFileMetadata(task.url, task);
+    expect(info).toEqual({ status: 200, size: 987654, supportsRange: true, contentType: 'video/mp4' });
+    expect(executes[0].target).toEqual({ tabId: 5 });
+    // The probe function must be self-contained when serialized.
+    expect(executes[0].source).toContain('Content-Range');
+    // (The module itself fetches tor-build.json at load, hence the filter.)
+    expect(fetches.filter(u => u.includes('abc.onion'))).toHaveLength(0);
+  });
+
+  test('a page probe refused by CORS (status 0) falls back to the worker probe', async () => {
+    const fetches = [];
+    const bg = loadBackground({
+      fetch: async (url) => {
+        fetches.push(String(url));
+        return { ok: false, status: 403, headers: new Headers({ 'Content-Type': 'text/html' }) };
+      },
+      scriptingExecute: async () => [{ result: { status: 0, size: 0, supportsRange: false, contentType: '' } }]
+    });
+    const task = { id: 'd-onion', url: 'http://abc.onion/stream/x/80p', pageUrl: 'http://abc.onion/videos/x', tabId: 5 };
+    const info = await bg.downloadEngine.getFileMetadata(task.url, task);
+    // HEAD is refused, so the ranged GET fallback is the second and last word.
+    expect(fetches.filter(u => u.includes('abc.onion'))).toHaveLength(2);
+    expect(info.status).toBe(403);
+  });
+
+  test('an onion chunk with no owning tab fails with the session reason, not a generic 200', async () => {
+    const bg = loadBackground();
+    const task = {
+      id: 'd-onion', url: 'http://abc.onion/stream/x/80p', filename: 'x.mp4',
+      pageUrl: 'http://abc.onion/videos/x', tabId: null, status: 'downloading',
+      totalChunks: 1, totalSize: 4, chunkSize: 4
+    };
+    await expect(bg.downloadEngine.downloadChunk(task, 0)).rejects.toThrow(/needs the page session/);
+  });
+
   test('the chunk lane prefers the page context over the SW fetch', async () => {
     const executes = [];
     const fetches = [];
@@ -3982,6 +4063,24 @@ describe('R4: partition-aware capture + session probe', () => {
     expect(entry.cookieHeader).toContain('chips-token=xyz');
     // The flat and per-store copies of the same cookie are deduplicated.
     expect(entry.cookieHeader.match(/session=abc/g)).toHaveLength(1);
+  });
+
+  test('First-Party Isolation is answered with firstPartyDomain, not a lost session', async () => {
+    const bg = setupSiteAuth({ siteAuth: {} });
+    const seen = [];
+    bg.chrome.cookies.getAll = async (details) => {
+      seen.push(details);
+      if (!details.firstPartyDomain) {
+        throw new Error("First-Party Isolation is enabled, but the required 'firstPartyDomain' attribute was not set.");
+      }
+      return [{ name: 'hork_session', value: 'abc' }];
+    };
+    bg.chrome.cookies.getAllCookieStores = async () => [{ id: 'default' }];
+    // The partition key is the top-level page, not the CDN that serves the bytes.
+    await bg.captureSiteAuth('http://cdn.onion/stream/x/80p', 'http://abc.onion/videos/x');
+    const entry = (await bg.getSiteAuthMap())['http://cdn.onion'];
+    expect(entry.cookieHeader).toBe('hork_session=abc');
+    expect(seen.some(d => d.firstPartyDomain === 'abc.onion')).toBe(true);
   });
 
   test('a gated host with a dead session queues the job as awaiting-session', async () => {

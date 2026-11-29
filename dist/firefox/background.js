@@ -4766,18 +4766,18 @@ class DownloadEngine {
         }
       }
     }
-    let fileInfo = await this.getFileMetadata(downloadTask.url);
+    let fileInfo = await this.getFileMetadata(downloadTask.url, downloadTask);
     // A 401/403/410 is the session's death certificate, not the link's: re-harvest
     // the live jar before declaring the URL dead, or an expired cookie turns a
     // perfectly good link into a hard failure.
     if (fileInfo.status === 401 || fileInfo.status === 403 || fileInfo.status === 410) {
       try {
-        await captureSiteAuth(downloadTask.url);
+        await captureSiteAuth(downloadTask.url, downloadTask.pageUrl);
       } catch (error) {
         // Best effort: the live jar may be empty, in which case the retry
         // simply answers the same status and the caller sees the real reason.
       }
-      fileInfo = await this.getFileMetadata(downloadTask.url);
+      fileInfo = await this.getFileMetadata(downloadTask.url, downloadTask);
     }
     // Say what actually went wrong: an expired or re-hosted signed link answers
     // 403 with an XML body, which otherwise reads as a content-type complaint.
@@ -5600,6 +5600,12 @@ class DownloadEngine {
   }
 
   async downloadChunk(downloadTask, chunkIndex) {
+    // An onion host has no anonymous lane: the worker's cross-site fetch sends no
+    // SameSite=Lax session cookie and is answered with the sign-in page. Without
+    // the owning tab there is nothing to fall back to, so say why.
+    if (isOnionUrl(downloadTask.url) && !Number.isFinite(downloadTask.tabId)) {
+      throw new Error('onion site needs the page session — reopen the page in a tab, then Retry');
+    }
     const isRanged = downloadTask.totalChunks > 1;
     const startByte = chunkIndex * this.chunkSize;
     const endByte = Math.min(startByte + this.chunkSize - 1, downloadTask.totalSize - 1);
@@ -5745,9 +5751,12 @@ class DownloadEngine {
     }
     const chunkType = page.contentType || '';
     if (!isMediaContentType(chunkType)) {
+      const noun = chunkType.split(';')[0].trim();
       throw new Error(
-        `Server returned ${chunkType.split(';')[0].trim()} instead of media ` +
-        '(the site blocked the request, so nothing was saved)'
+        `Server returned ${noun} instead of media ` +
+        (/html/i.test(chunkType)
+          ? '(the site answered a page, not the file — sign in to it in the tab, then Retry)'
+          : '(the site blocked the request, so nothing was saved)')
       );
     }
     if (isRanged && page.status !== 206) {
@@ -5787,7 +5796,16 @@ class DownloadEngine {
     });
   }
 
-  async getFileMetadata(url) {
+  async getFileMetadata(url, downloadTask) {
+    // An onion host answers the worker's anonymous HEAD with the sign-in page. The
+    // probe is what decides whether media is on the other side at all, so it has to
+    // wear the same session the transfer will: probe inside the page first.
+    if (isOnionUrl(url) && downloadTask && Number.isFinite(downloadTask.tabId)) {
+      const pageProbe = await probeMediaInPage(downloadTask.tabId, url).catch(() => null);
+      if (pageProbe && pageProbe.status !== 0) {
+        return pageProbe;
+      }
+    }
     // HEAD dies with 403/405 (or no Content-Length) on plenty of sites that happily
     // serve GET; a dead probe must not kill the download before a byte is sent.
     try {
@@ -7622,6 +7640,42 @@ async function redGifsFileFor(url) {
   return direct || url;
 }
 
+// The live tab showing a page, for a request that has no sender.tab. Exact page
+// match first, then any tab on the same host: the tab is needed for its session
+// and its resource history, not for its scroll position.
+async function tabIdForPageUrl(pageUrl) {
+  let target = null;
+  try {
+    target = new URL(pageUrl);
+  } catch (error) {
+    return null;
+  }
+  if (!/^https?:$/.test(target.protocol)) {
+    return null;
+  }
+  const key = (value) => {
+    try {
+      const parsed = new URL(value);
+      return `${parsed.host}${parsed.pathname}`;
+    } catch (error) {
+      return null;
+    }
+  };
+  const wanted = key(pageUrl);
+  const tabs = (await chrome.tabs.query({}).catch(() => [])) || [];
+  const usable = tabs.filter(tab => tab && Number.isFinite(tab.id) && /^https?:/i.test(tab.url || ''));
+  const exact = usable.find(tab => key(tab.url) === wanted);
+  if (exact) return exact.id;
+  const sameHost = usable.find((tab) => {
+    try {
+      return new URL(tab.url).host === target.host;
+    } catch (error) {
+      return false;
+    }
+  });
+  return sameHost ? sameHost.id : null;
+}
+
 async function activeTabUrl() {
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -8296,8 +8350,15 @@ function handleMessage(request, sender, sendResponse) {
       case 'download': {
         // `sender` is the listener's second argument; `request.sender` is always
         // undefined, which silently disabled the trailer->full-stream upgrade.
-        const tabId = sender && sender.tab && sender.tab.id;
+        let tabId = sender && sender.tab && sender.tab.id;
         const dlOpts = request.downloadOptions || {};
+        // A popup request has no sender.tab. Without one, the page lane is never
+        // tried and an onion host has no working lane at all (its session cookie
+        // is SameSite=Lax, so the worker's cross-site fetch is anonymous). Recover
+        // the owning tab from the row's page URL before giving up on it.
+        if (tabId == null && dlOpts.pageUrl) {
+          tabId = await tabIdForPageUrl(dlOpts.pageUrl).catch(() => null);
+        }
         // Carry the owning tab with the task: the re-harvest needs it to re-run
         // the history tap in that tab, and a page URL cannot be resolved to a tab.
         dlOpts.tabId = tabId != null ? tabId : null;
@@ -8432,7 +8493,7 @@ function handleMessage(request, sender, sendResponse) {
         const tabId = sender && sender.tab && sender.tab.id;
         const detectedTabUrl = sender && sender.tab && sender.tab.url;
         if (detectedTabUrl) {
-          captureSiteAuth(detectedTabUrl);
+          captureSiteAuth(detectedTabUrl, detectedTabUrl);
         }
 
         if (settings.autoDownloadEnabled === false) {
@@ -9181,7 +9242,7 @@ function handleMessage(request, sender, sendResponse) {
         };
 
         const scrapeOneTab = async (tab) => {
-          captureSiteAuth(tab.url);
+          captureSiteAuth(tab.url, tab.url);
           // A listing page that nobody scrolled has no items in the DOM yet, so its
           // scrape returns nothing. Drive the lazy loader first, on listing-ish pages
           // only, where scrolling is what reveals the items.
@@ -10765,6 +10826,65 @@ async function fetchBytesInPageContext(tabId, url, startByte, endByte, budgetMs)
   };
 }
 
+// The probe, taken inside the page for the same reason the bytes are: an onion
+// host answers the worker's anonymous HEAD with the sign-in page, so the probe
+// would call a live stream "text/html" and the chunk lane would never run.
+// Serialized by chrome.scripting, so it closes over nothing.
+function probeMediaHeaders(url) {
+  return (async () => {
+    try {
+      const head = await fetch(url, { method: 'HEAD', credentials: 'include' });
+      const length = head.headers.get('Content-Length');
+      const type = head.headers.get('Content-Type') || '';
+      if (head.ok && length && Number(length) > 0) {
+        return {
+          status: head.status,
+          size: Number(length),
+          supportsRange: head.headers.get('Accept-Ranges') === 'bytes',
+          contentType: type
+        };
+      }
+      const ranged = await fetch(url, { headers: { Range: 'bytes=0-0' }, credentials: 'include' });
+      const rangedType = ranged.headers.get('Content-Type') || type;
+      if (ranged.status >= 400) {
+        return { status: ranged.status, size: 0, supportsRange: false, contentType: rangedType };
+      }
+      if (ranged.status === 206) {
+        const total = (ranged.headers.get('Content-Range') || '').match(/\/(\d+)\s*$/);
+        return { status: 206, size: total ? Number(total[1]) : 0, supportsRange: true, contentType: rangedType };
+      }
+      return { status: ranged.status, size: 0, supportsRange: false, contentType: rangedType };
+    } catch (error) {
+      return { status: 0, size: 0, supportsRange: false, contentType: '' };
+    }
+  })();
+}
+
+/* exported probeMediaInPage */
+// The page-lane probe. Null when the tab is gone or the injection fails; a status
+// 0 answer means the page fetch itself was refused, never a verdict on the URL.
+async function probeMediaInPage(tabId, url) {
+  if (!Number.isFinite(tabId)) return null;
+  let injection = null;
+  try {
+    injection = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: probeMediaHeaders,
+      args: [url]
+    });
+  } catch (error) {
+    return null;
+  }
+  const result = injection && injection[0] && injection[0].result;
+  if (!result || typeof result !== 'object') return null;
+  return {
+    status: Number.isFinite(result.status) ? result.status : 0,
+    size: Number.isFinite(result.size) ? result.size : 0,
+    supportsRange: result.supportsRange === true,
+    contentType: result.contentType || ''
+  };
+}
+
 // DOM-witness re-load (R3): the browser performs the load with its own
 // headers and posture — the one lane nothing fingerprints. Returns the
 // witness's verdict, or null when the tab is gone.
@@ -11038,9 +11158,31 @@ async function saveSiteAuth(origin, patch) {
   await chrome.storage.local.set({ siteAuth: map });
 }
 
-async function captureSiteAuth(url) {
+// Gecko with First-Party Isolation refuses a getAll() that omits
+// firstPartyDomain ("First-Party Isolation is enabled..."), which silently
+// killed the whole capture lane in Tor Browser. Retry under the top-level
+// document's domain: that is the partition the page's own session lives in.
+// Chromium ignores the extra key, so the first call is the whole story there.
+async function getAllCookies(query, firstPartyDomain) {
+  try {
+    return (await chrome.cookies.getAll(query)) || [];
+  } catch (error) {
+    if (!firstPartyDomain || query.firstPartyDomain) throw error;
+    return (await chrome.cookies.getAll({ ...query, firstPartyDomain })) || [];
+  }
+}
+
+async function captureSiteAuth(url, pageUrl) {
   try {
     const target = new URL(url);
+    // The partition key is the top-level page, not the asset host.
+    let topLevelHost = target.hostname;
+    try {
+      const page = pageUrl ? new URL(pageUrl) : null;
+      if (page && page.hostname) topLevelHost = page.hostname;
+    } catch (error) {
+      // Keep the asset host.
+    }
     const cookies = [];
     const seen = new Set();
     const addCookies = (list) => {
@@ -11056,7 +11198,7 @@ async function captureSiteAuth(url) {
         cookies.push(cookie);
       }
     };
-    addCookies(await chrome.cookies.getAll({ url }));
+    addCookies(await getAllCookies({ url }, topLevelHost));
     // A flat getAll() can miss a partition that is only visible under its own
     // store: iterate the stores and re-ask per store so a CHIPS partition is
     // never dropped. Stores that do not exist answer an empty list.
@@ -11064,7 +11206,7 @@ async function captureSiteAuth(url) {
       const stores = await chrome.cookies.getAllCookieStores();
       for (const store of stores || []) {
         if (!store || !store.id) continue;
-        addCookies(await chrome.cookies.getAll({ url, storeId: store.id }));
+        addCookies(await getAllCookies({ url, storeId: store.id }, topLevelHost));
       }
     } catch (error) {
       // The stores API is not available on every surface (older Chrome, the

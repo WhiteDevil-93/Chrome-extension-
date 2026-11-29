@@ -1477,6 +1477,10 @@ function looksLikePageUrl(url) {
   if (KNOWN_MEDIA_EXTENSIONS.test(path)) {
     return false;
   }
+  // Stream endpoints are media URLs, not pages to scrape.
+  if (/^\/stream\//i.test(path)) {
+    return false;
+  }
   return !/\.[a-z0-9]{2,5}$/i.test(path);
 }
 const EXTENSION_BY_CONTENT_TYPE = {

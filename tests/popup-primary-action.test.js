@@ -68,7 +68,9 @@ function boot(media, extras = {}) {
           return { success: true, downloadId: `d${queued.length}` };
         }
         if (message.action === 'downloadWithYtDlp') return { success: false, error: 'unsupported' };
-        if (message.action === 'getDetectedMedia') return { success: true, media };
+        if (message.action === 'getDetectedMedia') {
+          return { success: true, media: extras.mediaByTab ? (extras.mediaByTab[message.tabId] || []) : media };
+        }
         if (message.action === 'ensureContentScript') {
           injections.push(message.tabId);
           tabDead = false;
@@ -111,9 +113,11 @@ function boot(media, extras = {}) {
       onChanged: { addListener: () => {} }
     },
     tabs: {
-      query: async (filter) => ((filter && Object.keys(filter).length === 0 && extraTabs.length > 0)
-        ? extraTabs
-        : [{ id: 1, url: pageUrl, title: 'page' }]),
+      query: async (filter) => (Array.isArray(extras.activeTabs)
+        ? extras.activeTabs
+        : (filter && Object.keys(filter).length === 0 && extraTabs.length > 0)
+          ? extraTabs
+          : [{ id: 1, url: pageUrl, title: 'page' }]),
       sendMessage: async (tabId, message) => {
         if (tabDead) {
           throw new Error('Could not establish connection. Receiving end does not exist.');
@@ -197,6 +201,21 @@ test('a Gecko build says the native tools are off by design', async () => {
 
   expect(elements.get('hostStatusLine').textContent)
     .toBe('Tor build: yt-dlp and ffmpeg are disabled by design');
+});
+
+test('a popup opened as a tab acts on the page, not on itself', async () => {
+  // The Suite launches popup.html in a tab, which makes the popup the active
+  // tab; 'active' alone then names the extension page and every per-tab call
+  // misses. The page in the strip is the one the rows are about.
+  const pageTab = { id: 7, url: 'https://page.test/watch', title: 'page', active: false };
+  const popupTab = { id: 8, url: 'moz-extension://uuid/popup.html', title: 'popup', active: true };
+  const { ready, elements, queued } = boot(
+    [{ url: 'https://cdn.test/clip.mp4', mimeType: 'video/mp4' }],
+    { pageUrl: pageTab.url, activeTabs: [popupTab, pageTab], mediaByTab: { 7: [{ url: 'https://cdn.test/clip.mp4', mimeType: 'video/mp4' }] } }
+  );
+  await ready[0]();
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+  expect(queued.map((q) => q.url)).toEqual(['https://cdn.test/clip.mp4']);
 });
 
 test('single takes the video over the stills', async () => {

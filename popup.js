@@ -570,7 +570,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
     button.disabled = true;
-    const tab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+    const tab = await activePageTab();
     const title = await getActiveTabTitle();
     let queued = 0;
     for (let i = 0; i < picked.length; i++) {
@@ -594,7 +594,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const scope = primaryScope;
     button.disabled = true;
     try {
-      const tab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+      const tab = await activePageTab();
       if (pageCannotBeScanned(tab)) {
         showStatus(RESTRICTED_PAGE_MESSAGE, true);
         return;
@@ -1240,7 +1240,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       fetchArticleButton.disabled = true;
       const originalLabel = fetchArticleButton.textContent;
       try {
-        const tab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+        const tab = await activePageTab();
         if (pageCannotBeScanned(tab)) {
           showStatus(RESTRICTED_PAGE_MESSAGE, true);
           return;
@@ -1484,9 +1484,26 @@ async function refreshDownloads() {
   }
 }
 
+// The page the action applies to. A toolbar popup is a panel, so the active tab
+// is the page; launchers that open popup.html as a tab (the Suite does) make the
+// popup itself active, and 'active' alone then names the extension page. Skip
+// those and take the nearest real page in the strip.
+async function activePageTab() {
+  const tabs = (await chrome.tabs.query({ currentWindow: true })) || [];
+  const real = tabs.filter((tab) => tab && /^https?:/i.test(tab.url || ''));
+  if (real.length === 0) {
+    return null;
+  }
+  const active = tabs.find((tab) => tab.active);
+  if (active && /^https?:/i.test(active.url || '')) {
+    return active;
+  }
+  return real[real.length - 1];
+}
+
 async function getActiveTabId() {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  return tabs.length > 0 ? tabs[0].id : null;
+  const tab = await activePageTab();
+  return tab ? tab.id : null;
 }
 
 function formatMediaLabel(media) {
@@ -1554,11 +1571,8 @@ function stripSiteSuffix(title, pageUrl) {
 }
 
 async function getActiveTabTitle() {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tabs.length === 0) {
-    return null;
-  }
-  return stripSiteSuffix(tabs[0].title, tabs[0].url);
+  const tab = await activePageTab();
+  return tab ? stripSiteSuffix(tab.title, tab.url) : null;
 }
 
 // Pages embed brand chrome — favicons, the web-app manifest, logo files — with
@@ -1906,7 +1920,7 @@ async function refreshDetectedMedia() {
   }
 
   try {
-    const tab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+    const tab = await activePageTab();
     // A restricted page has no URL to refresh with: the toast explains, the list
     // keeps its static "No media detected yet." state.
     if (pageCannotBeScanned(tab)) {

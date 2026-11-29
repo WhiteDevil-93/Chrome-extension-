@@ -423,30 +423,42 @@ MediaDetector = class MediaDetector {
   }
 
   itemTitle(node) {
-    const direct = ['data-title', 'title', 'aria-label', 'alt']
-      .map((name) => node.getAttribute && (node.getAttribute(name) || '').trim())
-      .find(Boolean);
-    if (direct) {
-      return direct.slice(0, 180);
+    // The media element's own data-title is the strongest signal.
+    const direct = node.getAttribute && node.getAttribute('data-title');
+    if (direct && direct.trim()) {
+      return direct.trim().slice(0, 180);
     }
 
     const container = node.closest('article, figure, li, [data-title], [data-video-id], [data-id]') || node.parentElement;
     if (!container) {
       return null;
     }
-    const candidates = [container, ...Array.from(container.querySelectorAll(
-      '[data-title], [title], [aria-label], img[alt], a[href]'
-    ))];
-    for (const candidate of candidates) {
-      const label = ['data-title', 'title', 'aria-label', 'alt']
-        .map((name) => candidate.getAttribute && (candidate.getAttribute(name) || '').trim())
-        .find(Boolean);
-      if (label) {
-        return label.slice(0, 180);
+
+    // Look for a heading or title element within the container.
+    const heading = container.querySelector && container.querySelector('h1, h2, h3, h4, h5, h6, .title, .video-title, [class*="title"]');
+    if (heading) {
+      const text = String(heading.textContent || '').replace(/\s+/g, ' ').trim();
+      if (text && text.length <= 180) {
+        return text;
       }
     }
+
+    // Fall back to the container's own data-title or aria-label.
+    const containerLabel = ['data-title', 'aria-label']
+      .map(name => container.getAttribute && container.getAttribute(name))
+      .find(Boolean);
+    if (containerLabel && containerLabel.trim()) {
+      return containerLabel.trim().slice(0, 180);
+    }
+
+    // The container's text content is a real title when it's short and distinct.
     const text = String(container.textContent || '').replace(/\s+/g, ' ').trim();
-    return text && text.length <= 160 ? text : null;
+    if (text && text.length <= 160) {
+      return text;
+    }
+
+    // Last resort: the page title.
+    return this.pageTitle();
   }
 
   // The full metadata set the naming cascade reads. One enriched entry per item:

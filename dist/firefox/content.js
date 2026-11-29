@@ -452,9 +452,13 @@ MediaDetector = class MediaDetector {
     }
 
     // The container's text content is a real title when it's short and distinct.
+    // Filter out common UI words that indicate buttons/links, not titles.
     const text = String(container.textContent || '').replace(/\s+/g, ' ').trim();
     if (text && text.length <= 160) {
-      return text;
+      const uiWords = /(add|remove|favourite|favorites|bookmark|share|download|play|pause|next|prev|close|menu|settings)/i;
+      if (!uiWords.test(text)) {
+        return text;
+      }
     }
 
     // Last resort: the page title.

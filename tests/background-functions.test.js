@@ -4091,6 +4091,15 @@ describe('R4: partition-aware capture + session probe', () => {
     expect(entry.cookieHeader.match(/session=abc/g)).toHaveLength(1);
   });
 
+  test('a read-only IndexedDB announces itself to the popup', async () => {
+    const bg = loadBackground();
+    const written = [];
+    bg.chrome.storage.local.set = async (values) => { written.push(values); };
+    bg.downloadEngine.storage.useMemoryStorage('read-only');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(written.some((values) => values.storageMemory === true)).toBe(true);
+  });
+
   test('First-Party Isolation is answered with firstPartyDomain, not a lost session', async () => {
     const bg = setupSiteAuth({ siteAuth: {} });
     const seen = [];

@@ -2800,6 +2800,11 @@ class DownloadStorage {
     this.memory = DownloadStorage.createMemoryStore();
     this.usingMemory = true;
     console.warn('IndexedDB unavailable, using in-memory storage:', reason);
+    // The popup says so: a session-only chunk store is the difference between a
+    // download that survives a worker cycle and one that vanishes with it.
+    Promise.resolve()
+      .then(() => chrome.storage.local.set({ storageMemory: true }))
+      .catch(() => {});
   }
 
   static createMemoryStore() {
@@ -2859,6 +2864,11 @@ class DownloadStorage {
       this.useMemoryStorage(error && (error.message || error.name));
       return;
     }
+
+    // A writable database is the normal case again: drop the session-only notice.
+    Promise.resolve()
+      .then(() => chrome.storage.local.remove('storageMemory'))
+      .catch(() => {});
 
     // An upgrade on a read-only database reports success and only fails when written to,
     // so probe with a harmless write rather than trusting the open.

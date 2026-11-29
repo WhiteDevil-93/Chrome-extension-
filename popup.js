@@ -1231,7 +1231,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       hostStatusLine.textContent = noNativeTools()
         ? 'Tor build: yt-dlp and ffmpeg are disabled by design'
         : `Native host unavailable: ${error.message}`;
-    });
+    }).finally(() => storageModeNotice(hostStatusLine));
   }
 
   const fetchArticleButton = document.getElementById('fetchArticleButton');
@@ -1499,6 +1499,20 @@ async function activePageTab() {
     return active;
   }
   return real[real.length - 1];
+}
+
+// Permanent private browsing makes IndexedDB read-only, so the worker stages chunks
+// in RAM for the session. A worker cycle then loses them, and nothing in the UI said
+// so; append the state to the status line instead of leaving it to a console warning.
+async function storageModeNotice(line) {
+  try {
+    const state = await chrome.storage.local.get('storageMemory');
+    if (line && state && state.storageMemory) {
+      line.textContent = `${line.textContent} · chunks held in RAM`;
+    }
+  } catch (error) {
+    // The line already says something useful.
+  }
 }
 
 async function getActiveTabId() {

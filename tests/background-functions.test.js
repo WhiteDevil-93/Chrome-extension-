@@ -3854,6 +3854,32 @@ describe('R2: page-context primary for media bytes', () => {
     expect(fetches.filter(u => u.includes('abc.onion'))).toHaveLength(0);
   });
 
+  test('the payload sniff of an onion asset reads bytes in the page lane', async () => {
+    // The worker answers the sign-in page for an onion URL; its leading '<'
+    // would retire the asset as markup. The page lane answers the real bytes.
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+    const ftyp = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+    let served = ftyp;
+    const fetches = [];
+    const bg = loadBackground({
+      fetch: async (url) => {
+        fetches.push(String(url));
+        return { ok: true, status: 200, headers: new Headers({ 'Content-Type': 'text/html' }), arrayBuffer: async () => new TextEncoder().encode('<html>').buffer };
+      },
+      scriptingExecute: async () => {
+        const base64 = btoa(String.fromCharCode(...served));
+        return [{ result: { ok: true, status: 206, contentType: 'video/mp4', base64 } }];
+      }
+    });
+    const engine = bg.downloadEngine;
+    const task = { id: 'd', url: 'http://abc.onion/stream/x/80p', pageUrl: 'http://abc.onion/videos/x', tabId: 3 };
+    await expect(engine.isImageByMagic(task.url, task.pageUrl, task)).resolves.toBe(false);
+    served = png;
+    await expect(engine.isImageByMagic(task.url, task.pageUrl, task)).resolves.toBe(true);
+    // The worker was never asked for the bytes.
+    expect(fetches.filter(u => u.includes('abc.onion'))).toHaveLength(0);
+  });
+
   test('a page probe refused by CORS (status 0) falls back to the worker probe', async () => {
     const fetches = [];
     const bg = loadBackground({

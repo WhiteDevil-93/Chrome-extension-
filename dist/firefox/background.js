@@ -1477,6 +1477,10 @@ function looksLikePageUrl(url) {
   if (KNOWN_MEDIA_EXTENSIONS.test(path)) {
     return false;
   }
+  // Stream endpoints are media URLs, not pages to scrape.
+  if (/^\/stream\//i.test(path)) {
+    return false;
+  }
   return !/\.[a-z0-9]{2,5}$/i.test(path);
 }
 const EXTENSION_BY_CONTENT_TYPE = {
@@ -3757,7 +3761,15 @@ class DownloadEngine {
         if (!known.has(record.id)) recoverable.push(record);
       }      for (const task of recoverable) {
         task.status = 'pending'; task.downloadedChunks = 0;
-        await this.storage.updateDownload(task.id, { status: 'pending', downloadedChunks: 0 });
+        // Onion URLs need a live tab for the page session. If the recovered
+        // task's tabId is stale (tab closed/navigated), resolve it from the pageUrl.
+        if (isOnionUrl(task.url) && (!Number.isFinite(task.tabId) || task.pageUrl)) {
+          const resolvedTabId = await tabIdForPageUrl(task.pageUrl || task.url).catch(() => null);
+          if (resolvedTabId !== null) {
+            task.tabId = resolvedTabId;
+          }
+        }
+        await this.storage.updateDownload(task.id, { status: 'pending', downloadedChunks: 0, tabId: task.tabId });
         this.downloadQueue.enqueue(task);
       }
 
@@ -4710,19 +4722,33 @@ class DownloadEngine {
   }
 
   // v2: magic-byte peek: range-read the first 4 KB and classify image vs not.
-  async isImageByMagic(url, pageUrl) {
-    try {
-      const headers = await mediaHeadersFor(url, pageUrl);
-      headers.Range = 'bytes=0-4095';
-      const response = await fetchWithTimeout(url, { headers, credentials: 'include' });
-      if (!response.ok) {
+  async isImageByMagic(url, pageUrl, downloadTask) {
+    // Same reason as the probe: an onion host answers the worker with the
+    // sign-in page, whose leading '<' reads as markup and retires the asset.
+    let b = null;
+    if (isOnionUrl(url) && downloadTask && Number.isFinite(downloadTask.tabId)) {
+      const page = await this.fetchBytesInPageContext(downloadTask.tabId, url, 0, 4095).catch(() => null);
+      if (page && page.ok && page.bytes && page.bytes.byteLength >= 12) {
+        b = page.bytes;
+      }
+    }
+    if (!b) {
+      try {
+        const headers = await mediaHeadersFor(url, pageUrl);
+        headers.Range = 'bytes=0-4095';
+        const response = await fetchWithTimeout(url, { headers, credentials: 'include' });
+        if (!response.ok) {
+          return false;
+        }
+        b = new Uint8Array(await response.arrayBuffer());
+      } catch (error) {
         return false;
       }
-      const bytes = await response.arrayBuffer();
-      const b = new Uint8Array(bytes);
-      if (b.length < 12) {
-        return false;
-      }
+    }
+    if (b.length < 12) {
+      return false;
+    }
+    {
       if (b[0] === 0xff && b[1] === 0xd8) {
         return true;
       }
@@ -4735,8 +4761,6 @@ class DownloadEngine {
       return b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
         b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50 ||
         this.isMarkupHead(b);
-    } catch (error) {
-      return false;
     }
   }
 
@@ -4849,7 +4873,7 @@ class DownloadEngine {
     // v2: the bytes themselves have the final say. Gallery preview spam arrives
     // as image bytes wearing a video filename — check the magic box before a
     // single byte is saved, and log the asset as handled so a revisit skips it.
-    if (!IMAGE_MEDIA_EXTENSIONS.test(finalName) && await this.isImageByMagic(downloadTask.url, downloadTask.pageUrl)) {
+    if (!IMAGE_MEDIA_EXTENSIONS.test(finalName) && await this.isImageByMagic(downloadTask.url, downloadTask.pageUrl, downloadTask)) {
       await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'skipped' });
       // Drop the queue-time claim instead of writing a 'skipped' one. This is a
       // verdict on the bytes of this response, not proof that the library holds the
@@ -7534,9 +7558,10 @@ function pickBestCandidate(candidates) {
 // Scrape results include page links (e.g. /shorts/…); fetching one returns
 // HTML, not a file. Fetch the page and return its best real media URL —
 // full streams (manifests) rank above small preview clips via pickBestCandidate.
-async function resolvePageToMedia(pageUrl) {
+async function resolvePageToMedia(pageUrl, tabId) {
   // The HTML scrape is the only method that works without a live tab.
-  const plan = planScraping({ pageUrl, exclude: ['sniff', 'harvest', 'native'] });
+  // For onion URLs, the tabId is required so the scrape runs in-page.
+  const plan = planScraping({ pageUrl, tabId, exclude: ["sniff", "harvest", "native"] });
   const found = await scrapeByMethod(plan[0]);
   const media = found.filter(v => v.kind === 'media' && v.url);
   if (media.length === 0) {
@@ -8376,7 +8401,7 @@ function handleMessage(request, sender, sendResponse) {
         // Resolve scraped page links to the page's real media file, so the
         // engine fetches video bytes instead of an HTML page.
         if (dlOpts.url && !dlOpts.urls && /^https?:/i.test(dlOpts.url) && looksLikePageUrl(dlOpts.url)) {
-          const resolved = await resolvePageToMedia(dlOpts.url);
+          const resolved = await resolvePageToMedia(dlOpts.url, dlOpts.tabId);
           if (resolved && resolved.url) {
             dlOpts.url = resolved.url;
             if (!dlOpts.title && resolved.title) { dlOpts.title = resolved.title; }

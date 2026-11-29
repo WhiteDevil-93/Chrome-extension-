@@ -2992,6 +2992,21 @@ describe('scanned page art is waved off instead of saved', () => {
     expect(queued[0].uniqueSuffix).toBe(true);
   });
 
+  test('a preview URL is resolved to its owner page before the bytes', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    const pages = [];
+    engine.retryViaPageResolution = async (task, page) => { pages.push(page); return true; };
+    const task = {
+      url: 'https://thumb-ah.flixcdn.com/xc/vI/vIcI7O/preview/big-720-pm35Nv.mp4',
+      pageUrl: 'https://faphouse.com/gay/videos/vr'
+    };
+    const saved = await engine.runHttpDownload(task);
+    // Re-queued from the film's page; the preview's bytes were never fetched.
+    expect(saved).toBe(false);
+    expect(pages).toEqual(['https://faphouse.com/videos/vIcI7O']);
+  });
+
   test('a card crawl drops site art from the merge even when the tab had media', () => {
     const source = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
     // The old drop only ran when a tab produced no media at all, so a logo sitting

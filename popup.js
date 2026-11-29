@@ -17,6 +17,7 @@ let statusIndicator;
 const selectedMedia = new Map();
 const rowTicks = new Map();
 let currentPrimaryScope = 'single';
+let pagePaywalled = false;
 let statusText;
 
 // The Gecko/Tor build ships tor-build.json with torBuild: true. Its native yt-dlp/ffmpeg
@@ -1666,6 +1667,7 @@ function queueItem(item, title, kind, force, scan, index) {
       mimeType: item.mimeType || item.contentType || null,
       contentDispositionName: item.contentDispositionName || null,
       index: Number.isFinite(index) ? index : null,
+      size: Number.isFinite(item.size) ? item.size : null,
       site: item.site || null,
       tags: item.tags || null,
       pageUrl: item.pageUrl || null,
@@ -1737,7 +1739,9 @@ function applyPrimaryLabel(scope) {
   }
   label.textContent = picked > 0
     ? `Download selected (${picked})`
-    : currentPrimaryScope === 'tabs'
+    : pagePaywalled
+      ? 'Log in, then Retry'
+      : currentPrimaryScope === 'tabs'
       ? 'Download all pages'
       : currentPrimaryScope === 'tab' ? 'Download this page' : 'Download item';
 }
@@ -1934,10 +1938,14 @@ async function refreshDetectedMedia() {
         ? `${media.length}${media.length > 15 ? ' (showing 15)' : ''}`
         : '';
     }
+    pagePaywalled = Boolean(response.paywall && response.paywall.paywalled);
     const hint = document.getElementById('autoHint');
     if (hint) {
-      hint.textContent = detectedSummary(media);
+      hint.textContent = pagePaywalled
+        ? 'Paywalled — log in on this page, then press Retry. What lands now is a preview.'
+        : detectedSummary(media);
     }
+    applyPrimaryLabel();
 
     const selectAll = document.getElementById('selectAll');
     if (selectAll) {

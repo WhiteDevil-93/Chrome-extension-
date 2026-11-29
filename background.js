@@ -1366,6 +1366,30 @@ function slugTitleFromUrl(url) {
   )).join(' ');
   return titled.slice(0, 80);
 }
+// A hover preview is a short mp4 cut from the film, served from the CDN as
+// ".../<two-char>/<id>/preview/big-720-x.mp4". A listing page never starts a
+// player, so the queue sees only these and saves eight-second files with the
+// listing's name. The path's id is the film's own page id, so the owner page
+// can be rebuilt from it: <origin>/videos/<id>.
+function previewOwnerUrl(mediaUrl, pageUrl) {
+  let origin = '';
+  try {
+    origin = new URL(String(pageUrl || '')).origin;
+  } catch (error) {
+    return '';
+  }
+  if (!origin || origin === 'null') {
+    return '';
+  }
+  let id = '';
+  try {
+    const match = new URL(String(mediaUrl || '')).pathname.match(/\/([A-Za-z0-9]{4,12})\/preview\//);
+    id = match ? match[1] : '';
+  } catch (error) {
+    return '';
+  }
+  return id ? `${origin}/videos/${id}` : '';
+}
 function pickBaseFilename(candidateFilename, title) {
   const base = String(candidateFilename || '').replace(/\.[a-z0-9]{1,5}$/i, '');
   const cleanTitle = sanitizeFilename(title || '').slice(0, 90);
@@ -1886,6 +1910,7 @@ if (typeof module !== 'undefined' && module.exports) {
     stripSiteSuffix,
     filenameFromUrl,
     slugTitleFromUrl,
+    previewOwnerUrl,
     pickBaseFilename,
     assetRegistryKey,
     galleryAssetNeedsSuffix,
@@ -1936,6 +1961,18 @@ async function harvestPageHistory(tabId) {
 // The in-extension HTML scrape: the only method that works without a live tab.
 // When a tab exists it is the primary HTML source (a same-origin read with the
 // page's own session), with the SW fetch as fallback.
+// Page-level paywall verdict, keyed by page URL for this session. The scrape is
+// the one place a page's HTML is already in hand.
+const pagePaywall = new Map();
+
+function notePaywall(pageUrl, html) {
+  const verdict = paywallSignals(html);
+  if (verdict.paywalled || verdict.preview) {
+    pagePaywall.set(String(pageUrl), verdict);
+  }
+  return verdict;
+}
+
 async function scrapePageHtml(pageUrl, tabId) {
   return videoScraper.scrapeVideoPage(pageUrl, tabId).catch(() => []);
 }
@@ -3801,6 +3838,7 @@ class DownloadEngine {
       urls: downloadOptions.urls || null,
       filename: downloadOptions.filename || filenameFromUrl(primaryUrl),
       kind: downloadOptions.kind || null,
+      claimedBytes: Number(downloadOptions.size) || null,
       title: composed,
       videoId,
       canonicalKey,
@@ -4083,7 +4121,19 @@ class DownloadEngine {
       if (downloadTask.assetKey) {
         await rememberDownloadKey(downloadTask.assetKey, 'complete');
       }
-      recordRunOutcome(downloadTask.pageUrl, downloadTask.canonicalKey, 'complete', null, downloadTask.url);
+      // A completed file from a flagged page is still a preview when it is far
+      // shorter than the page claimed. Record it, so "why is it 90 seconds?"
+      // is answered in the ledger instead of guessed at.
+      const pageWall = downloadTask.pageUrl ? pagePaywall.get(String(downloadTask.pageUrl)) : null;
+      if (pageWall && looksLikePreview({
+        paywalled: pageWall.paywalled,
+        bytes: downloadTask.totalSize,
+        claimedBytes: downloadTask.claimedBytes
+      })) {
+        downloadTask.previewSuspect = true;
+      }
+      recordRunOutcome(downloadTask.pageUrl, downloadTask.canonicalKey, 'complete',
+        downloadTask.previewSuspect ? 'preview-suspect' : null, downloadTask.url);
       noteRunSettled(downloadTask.pageUrl);
 
       try {
@@ -4516,6 +4566,18 @@ class DownloadEngine {
   }
 
   async runHttpDownload(downloadTask) {
+    // A preview-only queue (a listing hands out hover trailers, since it never
+    // starts a player) would save eight-second cuts. The preview URL names its
+    // owner page, so resolve to the film's own media once before the bytes.
+    if (PREVIEW_URL_PATTERN.test(downloadTask.url) && !downloadTask.ownerPageTried) {
+      downloadTask.ownerPageTried = true;
+      const owner = previewOwnerUrl(downloadTask.url, downloadTask.pageUrl);
+      if (owner && owner !== downloadTask.pageUrl) {
+        if (await this.retryViaPageResolution(downloadTask, owner)) {
+          return false;
+        }
+      }
+    }
     let fileInfo = await this.getFileMetadata(downloadTask.url);
     // A 401/403/410 is the session's death certificate, not the link's: re-harvest
     // the live jar before declaring the URL dead, or an expired cookie turns a
@@ -9128,7 +9190,9 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'getDetectedMedia': {        const media = getDetectedMediaForTab(request.tabId);
-        respond({ success: true, media });
+        const pageUrlForWall = request.pageUrl || (media[0] && media[0].pageUrl) || null;
+        const wall = pageUrlForWall ? pagePaywall.get(String(pageUrlForWall)) : null;
+        respond({ success: true, media, paywall: wall });
         break;
       }
 
@@ -10542,6 +10606,7 @@ async function mediaLinksInPage(pageUrl) {
     return [];
   }
   const html = decodeEntities(await response.text());
+  notePaywall(pageUrl, html);
   const out = [];
   const seen = new Set();
   const pattern = /(?:https?:)?\/\/[^"'\s<>\\]+?\.(?:mp4|webm|m4v|mkv|mov|m3u8|mpd|mp3|m4a|ogg|opus)(?:[?#][^"'\s<>\\]*)?/gi;
@@ -10613,11 +10678,16 @@ async function retryViaPageResolution(engine, downloadTask, pageOverride) {
   if (key) {
     await forgetDownloadKey(key);
   }
+  const fromOwnerPage = String(page) !== String(downloadTask.pageUrl || downloadTask.url);
   await engine.addToQueue({
     url: target,
     filename: filenameFromUrl(target),
-    title: downloadTask.title || null,
-    pageUrl: downloadTask.pageUrl || downloadTask.url,
+    // A different page means the old name was the listing's; the owner page's
+    // slug names this film instead.
+    title: fromOwnerPage
+      ? (slugTitleFromUrl(page) || downloadTask.title || null)
+      : (downloadTask.title || null),
+    pageUrl: page,
     force: true
   });
   await engine.updateDownloadIgnoreMissing(downloadTask.id, {
@@ -10895,6 +10965,78 @@ if (typeof globalThis.chrome === 'undefined' && typeof globalThis.browser !== 'u
   globalThis.chrome = globalThis.browser;
 }
 // <<< lib/browser-shim.js <<<
+
+// >>> lib/paywall-detect.js (generated by scripts/build-background.mjs -- edit lib/paywall-detect.js) >>>
+// lib/paywall-detect.js -- does this page sell access to what it is showing?
+//
+// The bypasses beat transport defences (referer, CORS, header gates, expiring
+// signatures, cookie checks) because they ride the tab's own session. None of
+// them can mint entitlement. What they *can* do is tell the difference between
+// "the page is showing me the file" and "the page is showing me a trailer and
+// wants money", so the popup can say which, and the ledger can record it when
+// a short file lands from a page that was flagged.
+//
+// Signal classes, strongest first:
+//   schema  -- JSON-LD or microdata that states the access model outright
+//   meta    -- og/paywall meta tags
+//   class   -- paywall / subscriber / member-marked containers
+// No signal means "not paywalled", never "free": absence proves nothing.
+const PAYWALL_SCHEMA_PATTERNS = [
+  /"isAccessibleForFree"\s*:\s*(?:false|"False")/i,
+  /"type"\s*:\s*"Paywall"/i,
+  /"hasPart"\s*:\s*\{[^}]*"isAccessibleForFree"\s*:\s*false/i
+];
+
+const PAYWALL_META_PATTERNS = [
+  /<meta[^>]+(?:property|name)=["'](?:article:)?isAccessibleForFree["'][^>]+content=["']\s*false/i,
+  /<meta[^>]+(?:property|name)=["'](?:og:)?paywall["'][^>]+content=["']\s*(?:true|1)["']/i,
+  /<meta[^>]+name=["'](?:subscriber|premium|paid)["']/i
+];
+
+const PAYWALL_CLASS_PATTERNS = [
+  /class=["'][^"']*\b(?:paywall|paywall-content|subscriber-only|premium-content|members-only)\b/i
+];
+
+// Player config that carries an explicit preview/teaser marker next to the source.
+const PREVIEW_CONFIG_PATTERNS = [
+  /"isPreview"\s*:\s*true/i,
+  /"preview"\s*:\s*true/i,
+  /"access"\s*:\s*"(?:preview|teaser|trailer)"/i
+];
+
+function paywallSignals(html) {
+  const text = String(html || '');
+  if (text.length < 10) {
+    return { paywalled: false, preview: false, reasons: [] };
+  }
+  const reasons = [];
+  if (PAYWALL_SCHEMA_PATTERNS.some((re) => re.test(text))) reasons.push('schema');
+  if (PAYWALL_META_PATTERNS.some((re) => re.test(text))) reasons.push('meta');
+  if (PAYWALL_CLASS_PATTERNS.some((re) => re.test(text))) reasons.push('markup');
+  const preview = PREVIEW_CONFIG_PATTERNS.some((re) => re.test(text));
+  if (preview) reasons.push('preview-config');
+  return { paywalled: reasons.length > 0, preview, reasons };
+}
+
+// A file that arrives from a paywalled page and is this much smaller than the
+// player claimed is a trailer, not the scene.
+const PREVIEW_SIZE_RATIO = 0.5;
+const PREVIEW_MIN_SECONDS = 90;
+
+function looksLikePreview({ paywalled, bytes, claimedBytes, seconds }) {
+  if (!paywalled) return false;
+  if (Number.isFinite(seconds) && seconds > 0 && seconds < PREVIEW_MIN_SECONDS) return true;
+  if (Number.isFinite(claimedBytes) && claimedBytes > 0 && Number.isFinite(bytes) &&
+      bytes < claimedBytes * PREVIEW_SIZE_RATIO) {
+    return true;
+  }
+  return false;
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { paywallSignals, looksLikePreview, PREVIEW_SIZE_RATIO, PREVIEW_MIN_SECONDS };
+}
+// <<< lib/paywall-detect.js <<<
 
 initialize();
 

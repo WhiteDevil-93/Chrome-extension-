@@ -122,6 +122,14 @@ describe('extension handling', () => {
     expect(naming.slugTitleFromUrl('https://site.test/watch')).toBe('');
   });
 
+  test('a preview URL names the film page that owns it', () => {
+    expect(naming.previewOwnerUrl(
+      'https://thumb-ah.flixcdn.com/xc/vI/vIcI7O/preview/big-720-pm35Nv.mp4',
+      'https://faphouse.com/gay/videos/vr')).toBe('https://faphouse.com/videos/vIcI7O');
+    // Not a preview: no owner to resolve.
+    expect(naming.previewOwnerUrl('https://cdn.test/full.mp4', 'https://site.test/p')).toBe('');
+  });
+
   test('deriveExtension only accepts real containers', () => {
     expect(naming.deriveExtension('https://t.test/a/clip.webm?x=1')).toBe('webm');
     expect(naming.deriveExtension('https://t.test/a/page.html')).toBe('');

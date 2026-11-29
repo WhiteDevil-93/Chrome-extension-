@@ -403,4 +403,31 @@ def make_app(
     worker_thread.start()
     print("Hub worker pool started")
 
+
+    # Hub web UI
+    @app.get("/")
+    async def ui_root():
+        from pathlib import Path
+        ui_path = Path(__file__).parent / "ui" / "index.html"
+        if ui_path.exists():
+            from fastapi.responses import FileResponse
+            return FileResponse(ui_path)
+        return {"message": "Hub API running. UI not found."}
+
+    # Jobs API for UI
+    @app.get("/api/jobs")
+    async def api_jobs():
+        items = jobs.db.list_items()
+        result = []
+        for item in items:
+            result.append({
+                "itemId": item.get("itemId"),
+                "jobId": item.get("jobId"),
+                "url": item.get("url"),
+                "status": item.get("status"),
+                "progress": 0,  # Would need bytesDone/bytesTotal
+                "finalName": item.get("finalName")
+            })
+        return result
+
     return app

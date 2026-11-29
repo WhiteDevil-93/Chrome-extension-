@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ablierated Hub</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #1a1a2e; color: #eee; padding: 20px; }
+        .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+        .header h1 { font-size: 24px; color: #4CAF50; }
+        .status { padding: 8px 16px; border-radius: 20px; font-size: 14px; }
+        .status.live { background: #4CAF50; color: #fff; }
+        .status.offline { background: #f44336; color: #fff; }
+        .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 20px; }
+        .stat-card { background: #16213e; padding: 16px; border-radius: 8px; text-align: center; }
+        .stat-card .value { font-size: 32px; font-weight: bold; color: #4CAF50; }
+        .stat-card .label { font-size: 14px; color: #aaa; margin-top: 4px; }
+        .jobs { background: #16213e; border-radius: 8px; padding: 16px; }
+        .jobs h2 { font-size: 18px; margin-bottom: 12px; color: #4CAF50; }
+        .job { display: flex; justify-content: space-between; align-items: center; padding: 12px; border-bottom: 1px solid #0f3460; }
+        .job:last-child { border-bottom: none; }
+        .job-info { flex: 1; }
+        .job-url { font-size: 14px; color: #eee; }
+        .job-status { font-size: 12px; color: #aaa; margin-top: 4px; }
+        .job-status.complete { color: #4CAF50; }
+        .job-status.failed { color: #f44336; }
+        .job-status.downloading { color: #2196F3; }
+        .job-status.queued { color: #ff9800; }
+        .progress-bar { width: 100px; height: 6px; background: #0f3460; border-radius: 3px; overflow: hidden; }
+        .progress-fill { height: 100%; background: #4CAF50; transition: width 0.3s; }
+        .empty { text-align: center; padding: 40px; color: #aaa; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Ablierated Hub</h1>
+        <div id="hubStatus" class="status offline">Connecting...</div>
+    </div>
+    
+    <div class="stats">
+        <div class="stat-card">
+            <div id="statQueued" class="value">0</div>
+            <div class="label">Queued</div>
+        </div>
+        <div class="stat-card">
+            <div id="statDownloading" class="value">0</div>
+            <div class="label">Downloading</div>
+        </div>
+        <div class="stat-card">
+            <div id="statComplete" class="value">0</div>
+            <div class="label">Complete</div>
+        </div>
+        <div class="stat-card">
+            <div id="statFailed" class="value">0</div>
+            <div class="label">Failed</div>
+        </div>
+    </div>
+    
+    <div class="jobs">
+        <h2>Downloads</h2>
+        <div id="jobList">
+            <div class="empty">Loading...</div>
+        </div>
+    </div>
+
+    <script>
+        const HUB_URL = window.location.origin;
+        let eventSource = null;
+
+        function updateStatus(online) {
+            const el = document.getElementById('hubStatus');
+            if (online) {
+                el.textContent = 'Live';
+                el.className = 'status live';
+            } else {
+                el.textContent = 'Offline';
+                el.className = 'status offline';
+            }
+        }
+
+        function updateStats(data) {
+            document.getElementById('statQueued').textContent = data.queued || 0;
+            document.getElementById('statDownloading').textContent = data.downloading || 0;
+            document.getElementById('statComplete').textContent = data.complete || 0;
+            document.getElementById('statFailed').textContent = data.failed || 0;
+        }
+
+        function renderJobs(jobs) {
+            const list = document.getElementById('jobList');
+            if (!jobs || jobs.length === 0) {
+                list.innerHTML = '<div class="empty">No downloads</div>';
+                return;
+            }
+
+            let html = '';
+            for (const job of jobs.slice(0, 20)) {
+                const statusClass = job.status || 'unknown';
+                const progress = job.progress || 0;
+                html += `
+                    <div class="job">
+                        <div class="job-info">
+                            <div class="job-url">${escapeHtml(job.url || 'Unknown')}</div>
+                            <div class="job-status ${statusClass}">${statusClass} ${progress > 0 ? `(${progress}%)` : ''}</div>
+                        </div>
+                        ${progress > 0 && progress < 100 ? `<div class="progress-bar"><div class="progress-fill" style="width: ${progress}%"></div></div>` : ''}
+                    </div>
+                `;
+            }
+            list.innerHTML = html;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function connectEvents() {
+            if (eventSource) {
+                eventSource.close();
+            }
+
+            eventSource = new EventSource(`${HUB_URL}/events`);
+            eventSource.onopen = () => updateStatus(true);
+            eventSource.onerror = () => updateStatus(false);
+            eventSource.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    if (data.type === 'status') {
+                        refreshJobs();
+                    }
+                } catch (e) {
+                    console.error('Event parse error:', e);
+                }
+            };
+        }
+
+        async function refreshJobs() {
+            try {
+                const response = await fetch(`${HUB_URL}/api/jobs`);
+                if (response.ok) {
+                    const jobs = await response.json();
+                    renderJobs(jobs);
+
+                    // Calculate stats
+                    let queued = 0, downloading = 0, complete = 0, failed = 0;
+                    for (const job of jobs) {
+                        switch (job.status) {
+                            case 'queued': queued++; break;
+                            case 'downloading': downloading++; break;
+                            case 'complete': complete++; break;
+                            case 'failed': failed++; break;
+                        }
+                    }
+                    updateStats({ queued, downloading, complete, failed });
+                }
+            } catch (e) {
+                console.error('Failed to refresh jobs:', e);
+            }
+        }
+
+        // Initial load
+        connectEvents();
+        refreshJobs();
+
+        // Periodic refresh
+        setInterval(refreshJobs, 5000);
+    </script>
+</body>
+</html>

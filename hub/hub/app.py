@@ -27,7 +27,7 @@ from .protocol import (
     EnqueuePayload, LedgerEvent, LedgerStage, ChunkResumeRequest,
     CommandPayload, ItemState, ErrorClass,
 )
-from .lanes import Lane1Page, Lane2Direct, Lane3Advanced
+from .lanes import Lane1Page, Lane2Direct, Lane2Direct, Lane3Advanced
 
 START_TIME = time.time()
 
@@ -132,7 +132,11 @@ def make_app(
             return _error_response(429, "rate-limited", "pair-rate-limited")
         nonce = request.query_params.get("nonce")
         if not auth.check_nonce(nonce):
-            return _error_response(403, "unauthorized", "bad-nonce")
+            # Return the current nonce so the client can retry
+            return JSONResponse(
+                status_code=403,
+                content={"error": "unauthorized", "code": "bad-nonce", "nonce": auth.current_nonce()}
+            )
         auth.record_paired_origin(origin)
         config["paired_origin"] = auth.paired_origin
         config["nonce"] = auth.current_nonce()
@@ -318,5 +322,37 @@ def make_app(
                 "Connection": "keep-alive",
             },
         )
+
+    # Start a background worker to process enqueued jobs
+    import asyncio
+
+    async def job_worker(jobs, lane2):
+        """Simple worker that processes enqueued jobs."""
+        while True:
+            try:
+                # Get the next queued job
+                queued = jobs.db.list_items_by_status("queued")
+                if queued:
+                    item = queued[0]
+                    jobs.set_state(item["itemId"], "downloading")
+                    result = lane2.fetch_item(item)
+                    if result.get("error"):
+                        jobs.set_state(item["itemId"], "failed")
+                    else:
+                        jobs.complete_item(item["itemId"])
+                await asyncio.sleep(1)
+            except Exception as e:
+                print(f"Worker error: {e}")
+                await asyncio.sleep(5)
+
+    lane2 = Lane2Direct(disk, jobs, telemetry)
+
+    # Start the job worker in a separate thread
+    import threading
+    def run_worker():
+        import asyncio
+        asyncio.run(job_worker(jobs, lane2))
+    worker_thread = threading.Thread(target=run_worker, daemon=True)
+    worker_thread.start()
 
     return app

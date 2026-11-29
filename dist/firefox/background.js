@@ -47,6 +47,10 @@ const DEFAULT_SETTINGS = {
   filenameTemplate: '%(title)s [%(id)s].%(ext)s',
   // Every yt-dlp call is routed here so the native host never fetches from the real IP.
   torSocks: 'socks5h://127.0.0.1:9150',
+  // Tor proxy for non-browser byte paths (native host, hub lane-2).
+  // When set, all external tool calls route through this SOCKS proxy.
+  // Default null = off (use system proxy or direct).
+  torProxy: null,
   // Download hub: when enabled and reachable, sends jobs to the hub for
   // downloading instead of using the browser's download API. The hub can
   // route through Tor's SOCKS proxy and use yt-dlp/ffmpeg.
@@ -777,6 +781,25 @@ const SCRAPE_ALL_TABS_CONCURRENCY = 6;
 // the rest and the download looks frozen. A per-host gate keeps three in flight so
 // the per-host limiter is ours to own, not the browser's.
 const MAX_PER_HOST_CONCURRENCY = 3;
+
+// Tor-aware timeout and concurrency settings. When the target host is .onion
+// or the torProxy setting is active, use more conservative values to match
+// Tor's latency and bandwidth characteristics.
+function isTorTarget(url, torProxy) {
+  try {
+    const host = new URL(url).hostname;
+    return host.endsWith('.onion') || !!torProxy;
+  } catch (e) {
+    return !!torProxy;
+  }
+}
+
+function torAwareConcurrency(base, url, torProxy) {
+  if (!isTorTarget(url, torProxy)) return base;
+  // Tor circuits are bandwidth-limited; reduce concurrency
+  return Math.max(1, Math.floor(base / 2));
+}
+
 
 // Injecting content.js into a tab that predates the extension reload makes that tab
 // re-scan its DOM and re-send mediaDetected; those messages are async round trips, so
@@ -3586,22 +3609,36 @@ function parseDashManifest(mpdText, downloadTask) {
 // the hub handle the actual downloading. The hub can route through Tor's SOCKS
 // proxy and use yt-dlp/ffmpeg for complex streams.
 async function downloadViaHub(downloadTask) {
-  const settings = await chrome.storage.local.get(['useHub', 'hubUrl']);
+  const settings = await chrome.storage.local.get(['useHub', 'hubUrl', 'torProxy']);
   if (!settings.useHub) return null;
 
   const hubUrl = settings.hubUrl || 'http://127.0.0.1:18789';
+  const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const itemId = `item-${downloadTask.id}`;
+
+  // Build the item payload
+  const item = {
+    itemId,
+    url: downloadTask.url,
+    urls: downloadTask.urls,
+    namingHint: downloadTask.filename,
+    referer: downloadTask.pageUrl,
+    pageUrl: downloadTask.pageUrl,
+    laneTag: 'server-safe'
+  };
+
+  // Pass Tor proxy config to the hub for lane-2 fetches
+  if (settings.torProxy) {
+    item.proxy = settings.torProxy;
+  }
+
   try {
     const response = await fetch(`${hubUrl}/enqueue`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        url: downloadTask.url,
-        urls: downloadTask.urls,
-        filename: downloadTask.filename,
-        title: downloadTask.title,
-        pageUrl: downloadTask.pageUrl,
-        kind: downloadTask.kind,
-        metadata: downloadTask.metadata
+        jobId,
+        items: [item]
       })
     });
 
@@ -3736,6 +3773,10 @@ class DownloadEngine {
     try {      const settings = await chrome.storage.local.get([
         'concurrentDownloads', 'chunkSize', 'retryAttempts', 'sendReferer'
       ]);      this.concurrentDownloads = coerceNumericSetting(settings.concurrentDownloads, 'concurrentDownloads');
+      // Apply Tor-aware concurrency if proxy is set
+      if (settings.torProxy) {
+        this.concurrentDownloads = torAwareConcurrency(this.concurrentDownloads, 'http://test', settings.torProxy);
+      }
       this.chunkSize = coerceNumericSetting(settings.chunkSize, 'chunkSize') * 1024 * 1024;
       this.maxRetryAttempts = coerceNumericSetting(settings.retryAttempts, 'retryAttempts');
       sendRefererHeaders = settings.sendReferer !== false;

@@ -2364,7 +2364,7 @@ function updateDownloadRow(item, download) {
       ? Math.round((download.downloadedChunks || 0) / download.totalChunks * 100)
       : 0);
 
-  if (download.status === 'downloading' || download.status === 'pending') {
+  if (download.status === 'downloading' || download.status === 'pending' || download.status === 'hub-queued') {
       const info = el('div', 'download-item-info');
       info.appendChild(el('div', 'download-filename', download.filename || 'Unknown file'));
       const metaLine = buildMetaLine(download);
@@ -2372,7 +2372,9 @@ function updateDownloadRow(item, download) {
         info.appendChild(metaLine);
       }
       info.appendChild(el('div', 'download-status status-downloading',
-        activeStatusText(download, progress, isYtDlp)));
+        download.status === 'hub-queued'
+          ? 'Queued on download hub...'
+          : activeStatusText(download, progress, isYtDlp)));
 
       const progressWrap = el('div', 'download-progress');
       const bar = el('div', 'download-progress-bar');

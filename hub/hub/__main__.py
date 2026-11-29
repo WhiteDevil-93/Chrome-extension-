@@ -108,12 +108,19 @@ def main() -> None:
                         help="Path to hub config.json (default: hub/config.json)")
     parser.add_argument("--root", type=str, default=None,
                         help="Root download directory (default: ~/Downloads/Ablierated)")
+    parser.add_argument("--socks-proxy", type=str, default=None,
+                        help="SOCKS5 proxy address (e.g., 127.0.0.1:9050) for Tor routing")
     parser.add_argument("--no-tray", action="store_true",
                         help="Run headless (no tray icon)")
     parser.add_argument("--port", type=int, default=None,
                         help="Preferred port (default: 18789, walk 18790-18795)")
     parser.add_argument("--version", action="store_true", help="Print version and exit")
     args = parser.parse_args()
+
+    if args.socks_proxy:
+        import os
+        os.environ["ABL_HUB_SOCKS_PROXY"] = args.socks_proxy
+        print(f"SOCKS proxy configured: {args.socks_proxy}")
 
     if args.version:
         print(f"ablierated-hub {__version__}")

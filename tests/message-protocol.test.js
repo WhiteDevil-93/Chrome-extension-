@@ -97,7 +97,7 @@ describe('native host protocol', () => {
     // Anything the worker forwards with `action: '<literal>'` that is not part
     // of its own switch must be a native-host message or a fire-and-forget
     // notification echoed to a page (e.g. downloadSkipped, background.js:2165).
-    const responseEvents = new Set(['downloadSkipped']);
+    const responseEvents = new Set(['downloadSkipped', 'downloadHubQueued']);
     const nativeEdge = [...sent(bgSource)].filter((a) =>
       !bgActions.has(a) && !responseEvents.has(a) && !contentReceived.has(a));
     for (const action of nativeEdge) {

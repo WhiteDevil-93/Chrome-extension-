@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 import requests
+import os
 
 from ..disk import DiskManager, CHUNK_SIZE
 
@@ -45,8 +46,10 @@ class Lane2Direct:
         resume_offset = _contiguous_bytes(acked)
 
         headers = {"Range": f"bytes={resume_offset}-"} if resume_offset > 0 else {}
+        socks_proxy = os.environ.get("ABL_HUB_SOCKS_PROXY")
+        proxies = {"http": f"socks5://{socks_proxy}", "https": f"socks5://{socks_proxy}"} if socks_proxy else None
         try:
-            resp = requests.get(url, headers=headers, stream=True, timeout=60)
+            resp = requests.get(url, headers=headers, stream=True, timeout=60, proxies=proxies)
         except Exception as e:
             return {"error": "hub-offline", "code": type(e).__name__}
 

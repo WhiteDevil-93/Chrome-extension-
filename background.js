@@ -47,6 +47,11 @@ const DEFAULT_SETTINGS = {
   filenameTemplate: '%(title)s [%(id)s].%(ext)s',
   // Every yt-dlp call is routed here so the native host never fetches from the real IP.
   torSocks: 'socks5h://127.0.0.1:9150',
+  // Download hub: when enabled and reachable, sends jobs to the hub for
+  // downloading instead of using the browser's download API. The hub can
+  // route through Tor's SOCKS proxy and use yt-dlp/ffmpeg.
+  useHub: true,
+  hubUrl: 'http://127.0.0.1:18789',
   // Widevine L3: path to the .wvd device blob and the licence-server URL to POST
   // challenges to. Both are site-specific, so they are operator settings rather
   // than constants.
@@ -3577,6 +3582,43 @@ function parseDashManifest(mpdText, downloadTask) {
   return { initUrl, segmentUrls };
 }
 
+// Download via the hub: send the task to the hub's /enqueue endpoint and let
+// the hub handle the actual downloading. The hub can route through Tor's SOCKS
+// proxy and use yt-dlp/ffmpeg for complex streams.
+async function downloadViaHub(downloadTask) {
+  const settings = await chrome.storage.local.get(['useHub', 'hubUrl']);
+  if (!settings.useHub) return null;
+
+  const hubUrl = settings.hubUrl || 'http://127.0.0.1:18789';
+  try {
+    const response = await fetch(`${hubUrl}/enqueue`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: downloadTask.url,
+        urls: downloadTask.urls,
+        filename: downloadTask.filename,
+        title: downloadTask.title,
+        pageUrl: downloadTask.pageUrl,
+        kind: downloadTask.kind,
+        metadata: downloadTask.metadata
+      })
+    });
+
+    if (!response.ok) {
+      console.warn(`Hub enqueue failed: ${response.status}`);
+      return null;
+    }
+
+    const result = await response.json();
+    console.log('Download enqueued on hub:', result.jobId);
+    return result;
+  } catch (error) {
+    console.warn('Hub download failed:', error.message);
+    return null;
+  }
+}
+
 class DownloadEngine {
   constructor() {
     this.downloadQueue = new PriorityQueue();
@@ -4021,6 +4063,25 @@ class DownloadEngine {
 
   async startDownload(downloadTask) {
     this.activeDownloads.set(downloadTask.id, downloadTask);
+
+    // Try the hub first: it can route through Tor and use yt-dlp/ffmpeg.
+    const hubResult = await downloadViaHub(downloadTask);
+    if (hubResult) {
+      // Hub accepted the job � update status and return. The hub will
+      // download the file and we'll get notified via events.
+      downloadTask.status = 'hub-queued';
+      downloadTask.hubJobId = hubResult.jobId;
+      await this.updateDownloadIgnoreMissing(downloadTask.id, {
+        status: 'hub-queued',
+        hubJobId: hubResult.jobId
+      });
+      safeSendMessage({
+        action: 'downloadHubQueued',
+        downloadId: downloadTask.id,
+        hubJobId: hubResult.jobId
+      });
+      return true;
+    }
     // Funnel: the dispatch stage. The per-item ledger lines up with the popup's render record.
     const dispatchUrl = downloadTask.url || downloadTask.canonicalKey;
     funnelStage(downloadTask.pageUrl, 'dispatched', 1); funnelItem(downloadTask.pageUrl, { url: dispatchUrl, key: normalizeMediaUrl(dispatchUrl) || dispatchUrl, kind: downloadTask.kind }, 'dispatched', null);

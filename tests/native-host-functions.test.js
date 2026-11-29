@@ -538,7 +538,7 @@ describe('a finished download can be handed to a folder outside the browser', ()
       }
     });
 
-    const sidecar = path.join(root, 'Library', 'Title [abc].json');
+    const sidecar = path.join(root, 'Library', '.metadata', 'Title [abc].json');
     expect(fs.existsSync(sidecar)).toBe(true);
     const record = JSON.parse(fs.readFileSync(sidecar, 'utf8'));
     expect(record.title).toBe('Title');

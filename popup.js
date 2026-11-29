@@ -592,6 +592,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function runMatrix(button) {
     const kind = primaryKind;
     const scope = primaryScope;
+    const includePreviewsInput = document.getElementById('includePreviews');
     button.disabled = true;
     try {
       const tab = await activePageTab();
@@ -749,6 +750,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         byPage.get(key).push(item);
       }
+      const includePreviews = (typeof includePreviewsInput !== 'undefined' && includePreviewsInput) ? includePreviewsInput.checked : false;
       const narrowed = [];
       for (const group of byPage.values()) {
         const realHere = group.some((item) =>
@@ -762,8 +764,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             continue;
           }
           // The same for the clip itself: a preview next to a real file is a look
-          // at that file, not a download.
-          if (realHere && kind !== 'image' && kind !== 'gif' &&
+          // at that file, not a download. Unless the user explicitly wants previews.
+          if (!includePreviews && realHere && kind !== 'image' && kind !== 'gif' &&
             itemKind === 'video' && PREVIEW_HINT.test(item.url)) {
             pushFiltered(item, 'preview-present');
             continue;

@@ -368,7 +368,9 @@ function writeSidecar(target, metadata) {
   const base = path.basename(target);
   const ext = path.extname(base);
   const stem = ext ? base.slice(0, -ext.length) : base;
-  const sidecar = path.join(path.dirname(target), `${stem}.json`);
+  const metaDir = path.join(path.dirname(target), '.metadata');
+  try { fs.mkdirSync(metaDir, { recursive: true }); } catch (e) { /* dir exists */ }
+  const sidecar = path.join(metaDir, `${stem}.json`);
   const record = Object.assign({}, metadata, {
     savedPath: target,
     savedAt: new Date().toISOString()

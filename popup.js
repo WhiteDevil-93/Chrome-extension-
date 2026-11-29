@@ -1632,6 +1632,7 @@ function queueMedia(url, title, meta, force) {
         thumbnail: (meta && meta.thumbnail) || null,
         // force is the row's second click: the persistent index claims the asset, and
         // the person looking at the row wants the file fetched whatever that claim says.
+        uniqueSuffix: !(meta && meta.title),
         force: force === true
       }
     });
@@ -1669,6 +1670,9 @@ function queueItem(item, title, kind, force, scan, index) {
       tags: item.tags || null,
       pageUrl: item.pageUrl || null,
       thumbnail: item.thumbnail || null,
+      // No per-item title means the name would be the page title for every
+      // row of the page; the id suffix keeps them apart at the source.
+      uniqueSuffix: !item.title,
       force: force === true
     };
     if (item.synthetic && item.urls && item.urls.length > 0) {

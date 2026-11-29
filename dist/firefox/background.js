@@ -1191,7 +1191,8 @@ function expandFilenameTemplate(template, fields) {
 // directory is not an asset identity, and the file's own stem is.
 function pathParts(url) {
   try {
-    const segments = new URL(String(url || '')).pathname.split('/').filter(Boolean);
+    // Relative paths occur (a URL stub from a card); parse against a base.
+    const segments = new URL(String(url || ''), 'https://local.invalid').pathname.split('/').filter(Boolean);
     return {
       file: segments.length > 0 ? decodeURIComponent(segments[segments.length - 1]) : '',
       parent: segments.length > 1 ? decodeURIComponent(segments[segments.length - 2]) : ''
@@ -1329,6 +1330,42 @@ function filenameFromUrl(url) {
 // Title-first: the page's title is the human-meaningful name, and a URL basename
 // is only trusted when it is not a generic or opaque token. The title already
 // carries its "[id]" suffix by the time it reaches here (see addToQueue).
+// A card page's URL slug is the per-asset identity when the page <title> is the
+// site's one generic headline. A 60-card Faphouse gallery is titled "Faphouse Gay
+// VR Porn Videos" on every card, so the queue handed 60 items one name and only
+// the browser's "(1)".."(60)" told them apart. The slug is what the site itself
+// uses per asset: "/videos/amazing-gay-vr-12345" is "Amazing gay vr". Numbers-only
+// and boilerplate slugs ("video", "watch") are rejected so a stub URL still falls
+// through to the page title and its identity suffix.
+const GENERIC_SLUG_WORDS = /^(videos?|watch|post|posts|item|items|index|home|page|p|media|download|gallery|galleries|embed|share|view)$/i;
+const SLUG_ACRONYM = /^(vr|ar|hd|fhd|uhd|4k|8k|pmv|xxx|ts|pov|bbw)$/i;
+function slugTitleFromUrl(url) {
+  let raw = '';
+  try {
+    // Relative paths occur (a URL stub from a card); parse against a base.
+    const segments = new URL(String(url || ''), 'https://local.invalid').pathname.split('/').filter(Boolean);
+    raw = decodeURIComponent(segments[segments.length - 1] || '');
+  } catch (error) {
+    return '';
+  }
+  // A file URL's own extension is container, not name.
+  raw = raw.replace(/\.[a-z0-9]{2,5}$/i, '');
+  // Sites suffix the human slug with a database id: strip it, the id still rides
+  // in the bracket suffix the caller adds.
+  raw = raw.replace(/[-_]+\d{3,}$/, '');
+  raw = raw
+    .replace(/[-_+]+/g, ' ')
+    .replace(/[^A-Za-z0-9 ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (raw.length < 3 || /^\d+$/.test(raw) || GENERIC_SLUG_WORDS.test(raw)) {
+    return '';
+  }
+  const titled = raw.split(' ').map((word) => (
+    SLUG_ACRONYM.test(word) ? word.toLowerCase() : word.charAt(0).toUpperCase() + word.slice(1)
+  )).join(' ');
+  return titled.slice(0, 80);
+}
 function pickBaseFilename(candidateFilename, title) {
   const base = String(candidateFilename || '').replace(/\.[a-z0-9]{1,5}$/i, '');
   const cleanTitle = sanitizeFilename(title || '').slice(0, 90);
@@ -1848,6 +1885,7 @@ if (typeof module !== 'undefined' && module.exports) {
     buildDownloadFilename,
     stripSiteSuffix,
     filenameFromUrl,
+    slugTitleFromUrl,
     pickBaseFilename,
     assetRegistryKey,
     galleryAssetNeedsSuffix,
@@ -7589,13 +7627,22 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
     : videos;
   let queued = 0;
   const ids = [];
+  // Every card on the site shares one <title>, so the page title alone names
+  // the whole batch the same and the files land as "(1)".."(60)". The card
+  // page's own slug is the per-asset identity; the page title stays only as
+  // the last resort and then always takes the id suffix.
+  const pageSlug = slugTitleFromUrl(pageUrl);
   for (const item of selected) {
     ensureCardCrawlActive(job, tabState);
+    const ownTitle = item.itemTitle || item.title || null;
     const id = await downloadEngine.addToQueue({
       url: item.url,
       urls: item.urls || null,
       filename: item.filename || filenameFromUrl(item.url),
-      title: item.itemTitle || item.title || item.pageTitle || null,
+      title: ownTitle || pageSlug || item.pageTitle || null,
+      // Only an explicit per-item title is trusted to stand alone: a slug can
+      // repeat across cards, so it still takes the identity suffix.
+      uniqueSuffix: !ownTitle,
       site: item.site || deriveSiteName(pageUrl),
       tags: item.tags || null,
       pageUrl,

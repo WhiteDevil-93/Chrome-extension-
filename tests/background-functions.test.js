@@ -106,6 +106,7 @@ const EXPORT_NAMES = [
   'collectPageMediaHistory',
   'maybeSelfReload',
   'siteArtKeyword',
+  'queueCardMedia',
   'SITE_ART_PATTERN',
   'MIN_SCANNED_IMAGE_BYTES',
   'shortKey',
@@ -2963,6 +2964,32 @@ describe('scanned page art is waved off instead of saved', () => {
     await heavy.engine.runHttpDownload({ ...targeted, scan: true, id: 'dl-heavy' }).catch(() => null);
     expect(heavy.bytesFetched()).toBe(1);
     expect(heavy.skipped()).toEqual([]);
+  });
+
+  test('card items are named from the card slug, not the site-wide page title', async () => {
+    const bg = loadBackground();
+    const queued = [];
+    bg.downloadEngine.addToQueue = async (options) => { queued.push(options); return `q-${queued.length}`; };
+    const job = { cancelled: false, openTabs: new Map() };
+    await bg.queueCardMedia(job, { tabId: 7, stopped: false }, [
+      { url: 'https://cdn.test/a.mp4' },
+      { url: 'https://cdn.test/b.mp4' }
+    ], 'https://faphouse.com/videos/amazing-gay-vr-12345');
+    // The slug names the asset; the shared title would name both files alike.
+    expect(queued.map(q => q.title)).toEqual(['Amazing Gay vr', 'Amazing Gay vr']);
+    expect(queued.every(q => q.uniqueSuffix === true)).toBe(true);
+  });
+
+  test('a title-less card page falls back to the page title plus the id suffix', async () => {
+    const bg = loadBackground();
+    const queued = [];
+    bg.downloadEngine.addToQueue = async (options) => { queued.push(options); return `q-${queued.length}`; };
+    const job = { cancelled: false, openTabs: new Map() };
+    await bg.queueCardMedia(job, { tabId: 7, stopped: false }, [
+      { url: 'https://cdn.test/a.mp4', pageTitle: 'Faphouse Gay VR Porn Videos' }
+    ], 'https://faphouse.com/v/12345');
+    expect(queued[0].title).toBe('Faphouse Gay VR Porn Videos');
+    expect(queued[0].uniqueSuffix).toBe(true);
   });
 
   test('a card crawl drops site art from the merge even when the tab had media', () => {

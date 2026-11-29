@@ -109,6 +109,19 @@ describe('extension handling', () => {
     expect(naming.ensureMediaExtension('Title [abc].m4a', 'application/octet-stream')).toBe('Title [abc].m4a');
   });
 
+  test('a card slug names the item when the page title is the site headline', () => {
+    expect(naming.slugTitleFromUrl('https://faphouse.com/videos/amazing-gay-vr-12345')).toBe('Amazing Gay vr');
+    expect(naming.slugTitleFromUrl('https://faphouse.com/videos/amazing-gay-vr-12345.mp4')).toBe('Amazing Gay vr');
+    // 'vr' survives lower-case; a real word is title-cased.
+    expect(naming.slugTitleFromUrl('/watch/big-tits-video_9912')).toBe('Big Tits Video');
+  });
+
+  test('a stub slug falls through instead of naming sixty files alike', () => {
+    expect(naming.slugTitleFromUrl('https://site.test/videos/')).toBe('');
+    expect(naming.slugTitleFromUrl('https://site.test/v/12345')).toBe('');
+    expect(naming.slugTitleFromUrl('https://site.test/watch')).toBe('');
+  });
+
   test('deriveExtension only accepts real containers', () => {
     expect(naming.deriveExtension('https://t.test/a/clip.webm?x=1')).toBe('webm');
     expect(naming.deriveExtension('https://t.test/a/page.html')).toBe('');

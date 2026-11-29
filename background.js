@@ -5607,14 +5607,21 @@ class DownloadEngine {
     // Page-context lane first (R2): the asset is fetched inside the owning tab —
     // same session, same posture as the player. The SW fetch is the fallback.
     const tabId = Number.isFinite(downloadTask.tabId) ? downloadTask.tabId : null;
-    if (tabId !== null) {
+    if (tabId !== null && !downloadTask.pageLaneBlocked) {
       const page = await this.fetchBytesInPageContext(tabId, downloadTask.url, startByte, endByte).catch(() => null);
-      if (page) {
+      // A page-lane status 0 is the in-page fetch being rejected (CORS/hotlink),
+      // not a verdict on the URL: change lane instead of failing the chunk.
+      if (page && !(page.ok === false && page.status === 0)) {
         return this.savePageChunk(downloadTask, chunkIndex, page, isRanged, startByte);
+      }
+      // CORS is a property of the URL, not of this attempt: stop paying the
+      // round trip on every retry and leave the SW lane as the only option.
+      if (page && page.ok === false && page.status === 0) {
+        downloadTask.pageLaneBlocked = true;
       }
       // The SW lane already proved itself incapable in this attempt: do not
       // fall back to it again — the page lane is the stronger soldier.
-      if (downloadTask.pageLaneEscalated) {
+      if (downloadTask.pageLaneEscalated && !downloadTask.pageLaneBlocked) {
         const error = new Error('HTTP error! status: 403 — page-lane fetch unavailable after escalation');
         throw error;
       }

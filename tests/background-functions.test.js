@@ -3904,6 +3904,46 @@ describe('R2: page-context primary for media bytes', () => {
     const pageFetches = fetches.filter(u => u.includes('cdn.test'));
     expect(pageFetches).toHaveLength(1);
   });
+
+  test('a page lane rejected by CORS (status 0) changes lane instead of failing the chunk', async () => {
+    const executes = [];
+    const fetches = [];
+    const bg = loadBackground({
+      fetch: async (url) => {
+        fetches.push(String(url));
+        const headers = new Headers({ 'Content-Type': 'video/mp4', 'Content-Range': `bytes ${url.includes('cdn.test') ? '0-3' : '0-7'}/8` });
+        return { ok: true, status: 206, headers, body: null, arrayBuffer: async () => new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]).buffer };
+      },
+      // In-page fetch threw: the shim reports the status-0 shape, not a verdict.
+      scriptingExecute: async ({ args }) => { executes.push(args); return [{ result: { ok: false, status: 0 } }]; }
+    });
+    const engine = bg.downloadEngine;
+    const saved = [];
+    engine.storage.saveChunk = async (id, index) => { saved.push(index); };
+    engine.updateDownloadIgnoreMissing = async () => {};
+    const task = {
+      id: 'd-1',
+      url: 'https://cdn.test/x.mp4',
+      filename: 'x.mp4',
+      pageUrl: 'https://site.test/p',
+      canonicalKey: 'https://cdn.test/x.mp4',
+      assetKey: null,
+      kind: 'media',
+      status: 'downloading',
+      tabId: 7,
+      totalChunks: 2,
+      totalSize: 8,
+      chunkSize: 4
+    };
+    await engine.downloadChunk(task, 0);
+    expect(saved).toEqual([0]);
+    expect(fetches.filter(u => u.includes('cdn.test'))).toHaveLength(1);
+    expect(task.pageLaneBlocked).toBe(true);
+    // CORS is a property of the URL: the next chunk does not retry the lane.
+    await engine.downloadChunk(task, 1);
+    expect(executes).toHaveLength(1);
+    expect(saved).toEqual([0, 1]);
+  });
 });
 
 describe('R4: partition-aware capture + session probe', () => {

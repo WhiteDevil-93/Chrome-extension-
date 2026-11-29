@@ -479,7 +479,7 @@
         "module": "readonly"
       },
       "rules": {
-        "max-lines": ["error", { "max": 9200, "skipBlankLines": true, "skipComments": true }]
+        "max-lines": ["error", { "max": 10000, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

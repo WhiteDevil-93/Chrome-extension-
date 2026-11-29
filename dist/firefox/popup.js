@@ -640,7 +640,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             const detected = await chrome.runtime.sendMessage({ action: 'getDetectedMedia', tabId });
             hasVideo = ((detected && detected.media) || []).some((item) => classifyMedia(item) === 'video');
           }
-          started = hasVideo ? await startSingleVideo(tab) : false;
+          // No host, no yt-dlp: on Gecko the native path is refused by design, so
+          // asking it only produces "native host not accepting jobs" before the
+          // picker runs anyway.
+          started = hasVideo && !noNativeTools() ? await startSingleVideo(tab) : false;
         } catch (error) {
           started = false;
         }
@@ -648,7 +651,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           await refreshDownloads();
           return;
         }
-        if (kind === 'video') {
+        if (kind === 'video' && !noNativeTools()) {
           // Nothing was attempted, so silence here reads as a dead button.
           showStatus(nativeHostDown
             ? 'Could not start yt-dlp - the local tools are not reachable (Settings & tools)'

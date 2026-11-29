@@ -248,6 +248,11 @@ async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
   });
 }
 
+// Detect Firefox event page environment: URL.createObjectURL may be
+// unavailable there, which breaks large-file downloads that rely on
+// object URLs. Fall back to data URLs for small files and warn for large.
+let hasObjectUrl = typeof URL.createObjectURL === 'function';
+
 // Read the build marker once at startup. Chrome ships it with torBuild: false.
 fetchWithTimeout(chrome.runtime.getURL('tor-build.json'))
   .then((response) => response.ok ? response.json() : null)
@@ -3105,11 +3110,18 @@ class DownloadStorage {
     let downloadUrl;
     let objectUrl = null;
     try {
-      if (typeof URL.createObjectURL === 'function') {
+      // Object URLs are the only way to download large files: data URLs
+      // hit the JavaScript string length limit (~1 GB) and fail with
+      // 'Invalid string length'. If object URLs are unavailable (some
+      // Firefox event page configurations), fall back to data URLs for
+      // small files and fail loudly for large ones.
+      if (hasObjectUrl) {
         objectUrl = URL.createObjectURL(blob);
         downloadUrl = objectUrl;
-      } else {
+      } else if (blob.size < 500 * 1024 * 1024) {
         downloadUrl = await blobToDataUrl(blob);
+      } else {
+        throw new Error('File is too large for data-URL download and object URLs are unavailable. This typically means the extension is running in a Firefox event page configuration that lacks URL.createObjectURL. Try downloading through Chrome or a newer Firefox version.');
       }
 
       // `filename` is always relative to the browser's download folder. A subdirectory is
@@ -3140,6 +3152,14 @@ class DownloadStorage {
 
       await this.rememberHash(hash, filename, result.savedPath);
       return result;
+    } catch (error) {
+      // Large-file merge failures are hard to diagnose from the message alone.
+      // Log the stack so the exact source of 'Invalid string length' or similar
+      // RangeErrors can be identified.
+      if (error && typeof error === 'object' && error.stack) {
+        console.error('mergeChunks failed:', error.message, error.stack);
+      }
+      throw error;
     } finally {
       contentHashesInFlight.delete(hash);
       if (objectUrl) {

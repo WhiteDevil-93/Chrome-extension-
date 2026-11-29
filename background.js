@@ -3140,6 +3140,14 @@ class DownloadStorage {
 
       await this.rememberHash(hash, filename, result.savedPath);
       return result;
+    } catch (error) {
+      // Large-file merge failures are hard to diagnose from the message alone.
+      // Log the stack so the exact source of 'Invalid string length' or similar
+      // RangeErrors can be identified.
+      if (error && typeof error === 'object' && error.stack) {
+        console.error('mergeChunks failed:', error.message, error.stack);
+      }
+      throw error;
     } finally {
       contentHashesInFlight.delete(hash);
       if (objectUrl) {
@@ -4658,6 +4666,27 @@ class DownloadEngine {
       // A page or manifest was queued as if it were the file. Read it and queue
       // what it points at instead of failing: this is how a scraped post URL, a
       // site.webmanifest or an .html permalink becomes a video.
+      //
+      // A stream *endpoint* (…/stream/mpy) answers HTML to anything that is not
+      // the player, so the owning page is what gets re-read — re-reading the
+      // endpoint just fetches this wrapper again. Only when the page names
+      // nothing does the wrapper's own markup get a look, because some carry the
+      // file in a meta refresh or a hidden <source>.
+      if (downloadTask.pageUrl && String(downloadTask.pageUrl) !== String(downloadTask.url) &&
+          await this.retryViaPageResolution(downloadTask, downloadTask.pageUrl)) {
+        return false;
+      }
+      const wrapped = await mediaUrlInHtml(downloadTask.url).catch(() => null);
+      if (wrapped) {
+        await this.addToQueue({
+          url: wrapped,
+          filename: downloadTask.filename,
+          title: downloadTask.title || null,
+          pageUrl: downloadTask.pageUrl || downloadTask.url,
+          force: true
+        });
+        return false;
+      }
       if (await this.retryViaPageResolution(downloadTask)) {
         return false;
       }
@@ -10648,6 +10677,43 @@ async function reHarvestFromOwningTab(tabId, downloadTask) {
   // while the plain mp4 beside it just works.
   const progressive = fresh.filter(entry => !isManifestMedia(entry));
   return progressive.length > 0 ? progressive : fresh;
+}
+
+/* exported mediaUrlInHtml */
+// The first media URL named by an HTML wrapper: meta refresh, og:video, a
+// <video>/<source> src, or a JSON-LD contentUrl. Used only when a stream
+// endpoint answered HTML and the owning page named nothing — some endpoints
+// answer a stub that carries the file instead of the player.
+async function mediaUrlInHtml(url) {
+  const response = await fetchWithTimeout(url, {
+    timeoutMs: FETCH_PAGE_TIMEOUT_MS,
+    headers: await mediaHeadersFor(url, url),
+    credentials: 'include'
+  });
+  if (!response.ok) {
+    return null;
+  }
+  const html = await response.text();
+  const base = response.url || url;
+  const patterns = [
+    /<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"'\s>]+)/i,
+    /<meta[^>]+(?:property|name)=["'](?:og:video(?::url)?|twitter:player:stream)["'][^>]+content=["']([^"']+)/i,
+    /<(?:video|source)[^>]+src=["']([^"']+)/i,
+    /"(?:contentUrl|file|hls|mp4|videoUrl)"\s*:\s*"([^"]+\.(?:mp4|m3u8|mpd|webm)[^"]*)"/i
+  ];
+  for (const pattern of patterns) {
+    const hit = html.match(pattern);
+    if (!hit || !hit[1]) continue;
+    try {
+      const resolved = new URL(hit[1].replace(/&amp;/g, '&'), base).href;
+      if (/^https?:/i.test(resolved) && resolved !== url) {
+        return resolved;
+      }
+    } catch (error) {
+      // Next pattern.
+    }
+  }
+  return null;
 }
 
 // Absolute media links in a page body, whatever attribute syntax carries them

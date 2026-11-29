@@ -1135,6 +1135,9 @@ async function handleDownload(message) {
   if (message.format) {
     args.push('-f', message.format);
   } else {
+    // Best quality only, skip previews/trailers
+    args.push('-f', 'bestvideo+bestaudio/best');
+    args.push('--reject-title', 'preview|trailer|teaser|sample|promo|thumb|poster');
     args.push('--merge-output-format', 'mp4');
   }
   if (message.cookiesBrowser) {

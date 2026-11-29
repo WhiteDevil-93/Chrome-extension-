@@ -211,6 +211,9 @@ describe('Gecko DNR rulesets', () => {
     expect(pmvRules.length).toBe(3);
     for (const rule of pmvRules) {
       expect(rule.action.type).toBe('allowAllRequests');
+      // allowAllRequests is a per-document grant: Firefox drops the whole ruleset
+      // (with a console warning) if any other type is listed.
+      expect(rule.condition.resourceTypes.slice().sort()).toEqual(['main_frame', 'sub_frame']);
     }
   });
 

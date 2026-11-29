@@ -5,7 +5,7 @@
     "action": { "type": "allowAllRequests" },
     "condition": {
       "urlFilter": "||pmvhaven.com",
-      "resourceTypes": ["media", "script", "image", "xmlhttprequest", "sub_frame"]
+      "resourceTypes": ["main_frame", "sub_frame"]
     }
   },
   {
@@ -14,7 +14,7 @@
     "action": { "type": "allowAllRequests" },
     "condition": {
       "urlFilter": "||video.pmvhaven.com",
-      "resourceTypes": ["media", "script", "image", "xmlhttprequest", "sub_frame"]
+      "resourceTypes": ["main_frame", "sub_frame"]
     }
   },
   {
@@ -23,7 +23,7 @@
     "action": { "type": "allowAllRequests" },
     "condition": {
       "urlFilter": "||storage.pmvhaven.com",
-      "resourceTypes": ["media", "script", "image", "xmlhttprequest", "sub_frame"]
+      "resourceTypes": ["main_frame", "sub_frame"]
     }
   }
 ]

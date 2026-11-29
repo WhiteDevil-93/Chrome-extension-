@@ -1844,6 +1844,16 @@ function isImageMedia(media) {
 // nothing on disk. Past this threshold the URL goes straight to chrome.downloads:
 // the browser process streams it to disk.
 const DIRECT_STREAM_MIN_BYTES = 256 * 1024 * 1024;
+// Onion URLs require page-context fetch: direct HTTP from the service worker
+// lacks the browser's session/cookies and gets HTML error pages back.
+function isOnionUrl(url) {
+  try {
+    return new URL(url).hostname.endsWith('.onion');
+  } catch (e) {
+    return false;
+  }
+}
+
 // A manifest is not a file to save: it is the thing that points at the files.
 function isHlsUrl(url) {
   return /\.m3u8([?#]|$)/i.test(url || '');
@@ -1961,6 +1971,7 @@ if (typeof module !== 'undefined' && module.exports) {
     ensureMediaExtension,
     isImageMedia,
     DIRECT_STREAM_MIN_BYTES,
+    isOnionUrl,
     isHlsUrl,
     isDashUrl,
     planDownload,
@@ -5994,9 +6005,17 @@ class VideoScraper {
       console.log(`Scraper: Retrieving ${pageUrl}`);
       // Primary: read the live page in-context. A same-origin read with the
       // page's own session beats a SW fetch, which is what 403'd on x.com.
+      // For onion URLs, page-context is mandatory (SW fetch gets HTML errors).
       let rawHtml = null;
-      if (tabId !== null && tabId !== undefined) {
-        rawHtml = await fetchHtmlInPageContext(tabId).catch(() => null);
+      if (tabId !== null && tabId !== undefined || isOnionUrl(pageUrl)) {
+        if (tabId !== null && tabId !== undefined) {
+          rawHtml = await fetchHtmlInPageContext(tabId).catch(() => null);
+        }
+        // Onion URLs without a tabId cannot be scraped via SW fetch � fail
+        // clearly instead of returning an HTML error page as media.
+        if (!rawHtml && isOnionUrl(pageUrl)) {
+          throw new Error(`Cannot scrape onion URL without tab context: ${pageUrl}`);
+        }
       }
       if (!rawHtml) {
         const response = await fetchWithTimeout(pageUrl, {

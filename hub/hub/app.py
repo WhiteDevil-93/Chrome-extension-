@@ -27,7 +27,8 @@ from .protocol import (
     EnqueuePayload, LedgerEvent, LedgerStage, ChunkResumeRequest,
     CommandPayload, ItemState, ErrorClass,
 )
-from .lanes import Lane1Page, Lane2Direct, Lane2Direct, Lane3Advanced
+from .lanes import Lane1Page, Lane2Direct
+from .protocol import ItemState, ErrorClass
 
 START_TIME = time.time()
 
@@ -346,14 +347,14 @@ def make_app(
                     print(f"Worker: processing {item_id} from {item.get('url', 'unknown')}")
                     
                     # Mark as downloading
-                    jobs.set_state(item_id, "downloading")
+                    jobs.set_state(item_id, ItemState.DOWNLOADING)
                     
                     # Fetch via lane 2
                     result = lane2.fetch_item(item)
                     
                     if result.get("error"):
                         print(f"Worker: error for {item_id}: {result['error']}")
-                        jobs.fail_item(item_id, "download-failed", result.get("code"))
+                        jobs.fail_item(item_id, ErrorClass.HUB_OFFLINE, result.get("code"))
                     else:
                         print(f"Worker: completed {item_id}")
                         jobs.complete_item(item_id)

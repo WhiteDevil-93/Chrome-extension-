@@ -25,6 +25,34 @@ def _contiguous_bytes(acked: list[dict]) -> int:
     return total
 
 
+
+import re
+
+def extract_video_url(page_html, page_url):
+    """Extract video stream URL from page HTML."""
+    # Look for m3u8 playlists
+    m3u8_pattern = r'src=["']([^"']+.m3u8[^"']*)["']'
+    matches = re.findall(m3u8_pattern, page_html, re.IGNORECASE)
+    if matches:
+        from urllib.parse import urljoin
+        return urljoin(page_url, matches[0])
+    
+    # Look for mp4/webm sources
+    video_pattern = r'src=["']([^"']+\.(mp4|webm|m4v|mkv)[^"']*)["']'
+    matches = re.findall(video_pattern, page_html, re.IGNORECASE)
+    if matches:
+        from urllib.parse import urljoin
+        return urljoin(page_url, matches[0][0])
+    
+    # Look for data-src attributes
+    data_src_pattern = r'data-src=["']([^"']+\.(mp4|webm|m3u8)[^"']*)["']'
+    matches = re.findall(data_src_pattern, page_html, re.IGNORECASE)
+    if matches:
+        from urllib.parse import urljoin
+        return urljoin(page_url, matches[0][0])
+    
+    return None
+
 class Lane2Direct:
     name = "server-safe"
 
@@ -38,6 +66,18 @@ class Lane2Direct:
         itemId = item["itemId"]
         finalName = item["finalName"]
         url = item["url"]
+        
+        # If URL looks like a video page, scrape it for the actual stream URL
+        if not url.endswith(('.mp4', '.webm', '.m3u8', '.mkv', '.mov')):
+            try:
+                resp = requests.get(url, timeout=30, headers={'User-Agent': 'Mozilla/5.0'})
+                if resp.status_code == 200:
+                    stream_url = extract_video_url(resp.text, url)
+                    if stream_url:
+                        print(f"Worker: scraped stream URL from {url[:50]}...")
+                        url = stream_url
+            except Exception as e:
+                print(f"Worker: page scrape failed for {url[:50]}...: {e}")
         part_path = self.disk.part_path(finalName)
         part_path.parent.mkdir(parents=True, exist_ok=True)
 

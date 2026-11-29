@@ -12,6 +12,11 @@ let nativeHostDown = false;
 let libraryTarget = '';
 let detectedMediaList;
 let statusIndicator;
+// Ticked detections and their checkbox elements, plus the scope the label falls
+// back to. Module scope because the row builder lives outside the init closure.
+const selectedMedia = new Map();
+const rowTicks = new Map();
+let currentPrimaryScope = 'single';
 let statusText;
 
 // The Gecko/Tor build ships tor-build.json with torBuild: true. Its native yt-dlp/ffmpeg
@@ -556,6 +561,33 @@ document.addEventListener('DOMContentLoaded', async () => {
   // so a root or niche URL only becomes a crawl once anchors prove otherwise.
   const LISTING_DOM_FLOOR = 6;
 
+  // The ticked rows, queued in list order. A selection is explicit intent, so it
+  // outranks the scope: the scope only decides where an unticked click looks.
+  async function queueSelected(button) {
+    const picked = [...selectedMedia.values()];
+    if (picked.length === 0) {
+      return;
+    }
+    button.disabled = true;
+    const tab = (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+    const title = await getActiveTabTitle();
+    let queued = 0;
+    for (let i = 0; i < picked.length; i++) {
+      const item = picked[i];
+      const outcome = await queueItem(
+        item.pageUrl || !tab || !tab.url ? item : { ...item, pageUrl: tab.url },
+        title, classifyMedia(item), false, true, i);
+      if (outcome.id) {
+        queued += 1;
+      }
+    }
+    selectedMedia.clear();
+    applyPrimaryLabel(primaryScope);
+    button.disabled = false;
+    showStatus(queued > 0 ? `Queued ${queued} selected item${queued === 1 ? '' : 's'}` : 'Nothing new to queue');
+    await refreshDownloads();
+  }
+
   async function runMatrix(button) {
     const kind = primaryKind;
     const scope = primaryScope;
@@ -1017,15 +1049,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   // The one button says what it will actually take. "Download" beside a scope
   // switch left the reader guessing which scope won; the label answers it, and
   // doubles as the "is there a Download All" answer a bulk user asks first.
-  function applyPrimaryLabel(scope) {
-    const label = document.getElementById('primaryLabel');
-    if (!label) {
-      return;
-    }
-    label.textContent = scope === 'tabs'
-      ? 'Download all pages'
-      : scope === 'tab' ? 'Download this page' : 'Download item';
-  }
 
   // The scope is a preference: it gates auto-scroll, and the button the reader
   // used last should be the one lit when they come back.
@@ -1101,10 +1124,32 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const primaryButton = document.getElementById('downloadPrimary');
   if (primaryButton) {
+    const selectAllButton = document.getElementById('selectAll');
+    if (selectAllButton && selectAllButton.dataset.wired !== 'true') {
+      selectAllButton.dataset.wired = 'true';
+      selectAllButton.addEventListener('click', () => {
+        const allOn = rowTicks.size > 0 && selectedMedia.size >= rowTicks.size;
+        selectedMedia.clear();
+        for (const [url, tick] of rowTicks) {
+          tick.setAttribute('aria-checked', allOn ? 'false' : 'true');
+          if (!allOn) {
+            selectedMedia.set(url, { url });
+          }
+        }
+        selectAllButton.textContent = allOn ? 'Select all' : 'Clear selection';
+        applyPrimaryLabel(primaryScope);
+      });
+    }
+
     primaryButton.addEventListener('click', () => {
-      if (!primaryButton.disabled) {
-        runMatrix(primaryButton);
+      if (primaryButton.disabled) {
+        return;
       }
+      if (selectedMedia.size > 0) {
+        queueSelected(primaryButton);
+        return;
+      }
+      runMatrix(primaryButton);
     });
   }
   for (const group of [document.getElementById('scopeToggle'), document.getElementById('kindChips')]) {
@@ -1673,6 +1718,26 @@ async function startVideoWithYtDlp(tab, force) {
   return started;
 }
 
+// Rows carry no per-row download: the one button takes the ticked set when there
+// is one, and falls back to the scope when there is not.
+function applyPrimaryLabel(scope) {
+  currentPrimaryScope = scope || currentPrimaryScope;
+  const label = document.getElementById('primaryLabel');
+  const button = document.getElementById('downloadPrimary');
+  if (!label) {
+    return;
+  }
+  const picked = selectedMedia.size;
+  if (button) {
+    button.classList.toggle('bulk', picked > 0);
+  }
+  label.textContent = picked > 0
+    ? `Download selected (${picked})`
+    : currentPrimaryScope === 'tabs'
+      ? 'Download all pages'
+      : currentPrimaryScope === 'tab' ? 'Download this page' : 'Download item';
+}
+
 function createMediaEntry(item) {
   const entry = document.createElement('div');
   entry.className = 'detected-media-item';
@@ -1709,6 +1774,29 @@ function createMediaEntry(item) {
   }
   if (metaBits.length > 0) {
     info.appendChild(el('div', 'detected-media-meta', metaBits.join(' · ')));
+  }
+
+  const tick = document.createElement('button');
+  tick.type = 'button';
+  tick.className = 'row-select';
+  tick.setAttribute('role', 'checkbox');
+  tick.setAttribute('aria-checked', selectedMedia.has(item.url) ? 'true' : 'false');
+  tick.title = 'Select';
+  tick.addEventListener('click', () => {
+    if (selectedMedia.has(item.url)) {
+      selectedMedia.delete(item.url);
+      tick.setAttribute('aria-checked', 'false');
+    } else {
+      selectedMedia.set(item.url, item);
+      tick.setAttribute('aria-checked', 'true');
+    }
+    applyPrimaryLabel();
+  });
+  rowTicks.set(item.url, tick);
+  if (entry.insertBefore) {
+    entry.insertBefore(tick, entry.firstChild);
+  } else {
+    entry.appendChild(tick);
   }
 
   entry.appendChild(info);
@@ -1831,6 +1919,8 @@ async function refreshDetectedMedia() {
 
     const media = response.media || [];
     detectedMediaList.innerHTML = '';
+    selectedMedia.clear();
+    rowTicks.clear();
 
     // The heading carries the count so the answer to "did it find anything?" is visible
     // without scrolling the list.
@@ -1845,6 +1935,10 @@ async function refreshDetectedMedia() {
       hint.textContent = detectedSummary(media);
     }
 
+    const selectAll = document.getElementById('selectAll');
+    if (selectAll) {
+      selectAll.hidden = media.length === 0;
+    }
     if (media.length === 0) {
       detectedMediaList.innerHTML = '<p class="no-downloads">Nothing detected on this page. Players that stream through blob/MSE hide the video from detection — use Get under Video → Single for those.</p>';
       return;

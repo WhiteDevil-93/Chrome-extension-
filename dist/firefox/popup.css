@@ -175,8 +175,8 @@ header h1 {
 .detected-media-item {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 7px 9px;
+  gap: 8px;
+  padding: 6px 7px;
   border-radius: 6px;
   margin-bottom: 6px;
   background: var(--surface);
@@ -188,8 +188,8 @@ header h1 {
 
 .detected-media-thumb {
   flex-shrink: 0;
-  width: 44px;
-  height: 30px;
+  width: 40px;
+  height: 26px;
   object-fit: cover;
   border-radius: 4px;
   background: rgba(0, 0, 0, 0.4);
@@ -234,7 +234,26 @@ header h1 {
   gap: 4px;
   flex-wrap: wrap;
   justify-content: flex-end;
-  max-width: 60%;
+  max-width: 52%;
+}
+
+/* Selection: a checkbox per row and one bulk toggle, so a dozen detections are
+   a decision instead of a dozen clicks. */
+.row-select {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 1.5px solid var(--surface-border);
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.row-select[aria-checked="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 2px var(--bg);
 }
 
 .version-badge {

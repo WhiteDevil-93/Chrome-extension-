@@ -13,6 +13,7 @@ function element() {
     classList: { toggle: () => {} },
     addEventListener: (name, callback) => { listeners[name] = callback; },
     appendChild: () => {},
+    insertBefore: () => {},
     setAttribute: () => {},
     querySelector: () => null,
     querySelectorAll: () => [],

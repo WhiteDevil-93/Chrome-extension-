@@ -323,36 +323,50 @@ def make_app(
             },
         )
 
-    # Start a background worker to process enqueued jobs
-    import asyncio
-
-    async def job_worker(jobs, lane2):
-        """Simple worker that processes enqueued jobs."""
-        while True:
-            try:
-                # Get the next queued job
-                queued = jobs.db.list_items_by_status("queued")
-                if queued:
-                    item = queued[0]
-                    jobs.set_state(item["itemId"], "downloading")
-                    result = lane2.fetch_item(item)
-                    if result.get("error"):
-                        jobs.set_state(item["itemId"], "failed")
-                    else:
-                        jobs.complete_item(item["itemId"])
-                await asyncio.sleep(1)
-            except Exception as e:
-                print(f"Worker error: {e}")
-                await asyncio.sleep(5)
-
     lane2 = Lane2Direct(disk, jobs, telemetry)
 
-    # Start the job worker in a separate thread
+    # Start a background worker to process enqueued jobs
     import threading
-    def run_worker():
-        import asyncio
-        asyncio.run(job_worker(jobs, lane2))
-    worker_thread = threading.Thread(target=run_worker, daemon=True)
+    import time
+
+    def job_worker():
+        """Worker that processes queued items via lane 2."""
+        print("Worker: starting job_worker loop")
+        while True:
+            try:
+                # Get all items and find queued ones
+                all_items = jobs.db.list_items()
+                print(f"Worker: found {len(all_items)} total items")
+                queued = [item for item in all_items if item.get("status") == "queued"]
+                print(f"Worker: found {len(queued)} queued items")
+                
+                if queued:
+                    item = queued[0]
+                    item_id = item["itemId"]
+                    print(f"Worker: processing {item_id} from {item.get('url', 'unknown')}")
+                    
+                    # Mark as downloading
+                    jobs.set_state(item_id, "downloading")
+                    
+                    # Fetch via lane 2
+                    result = lane2.fetch_item(item)
+                    
+                    if result.get("error"):
+                        print(f"Worker: error for {item_id}: {result['error']}")
+                        jobs.fail_item(item_id, "download-failed", result.get("code"))
+                    else:
+                        print(f"Worker: completed {item_id}")
+                        jobs.complete_item(item_id)
+                else:
+                    time.sleep(2)
+            except Exception as e:
+                print(f"Worker error: {e}")
+                time.sleep(5)
+
+    print("Hub: creating worker thread")
+    worker_thread = threading.Thread(target=job_worker, daemon=True)
+    print("Hub: starting worker thread")
     worker_thread.start()
+    print("Hub worker thread started")
 
     return app

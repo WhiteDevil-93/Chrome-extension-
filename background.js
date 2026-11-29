@@ -263,6 +263,72 @@ async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
 let hasObjectUrl = typeof URL.createObjectURL === 'function';
 
 // Read the build marker once at startup. Chrome ships it with torBuild: false.
+
+// Hub event stream: connect to the hub's SSE endpoint to receive real-time
+// download progress and completion events.
+let hubEventSource = null;
+
+function connectHubEvents() {
+  chrome.storage.local.get(['useHub', 'hubUrl'], (settings) => {
+    if (!settings.useHub) return;
+    const hubUrl = settings.hubUrl || 'http://127.0.0.1:18789';
+    
+    if (hubEventSource) {
+      hubEventSource.close();
+    }
+    
+    try {
+      hubEventSource = new EventSource(`${hubUrl}/events`);
+      hubEventSource.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === 'status') {
+            handleHubStatusUpdate(data);
+          } else if (data.type === 'progress') {
+            handleHubProgressUpdate(data);
+          }
+        } catch (e) {
+          console.warn('Hub event parse error:', e.message);
+        }
+      };
+      hubEventSource.onerror = (error) => {
+        console.warn('Hub event stream error:', error);
+      };
+    } catch (e) {
+      console.warn('Failed to connect to hub events:', e.message);
+    }
+  });
+}
+
+function handleHubStatusUpdate(data) {
+  if (data.state === 'complete') {
+    safeSendMessage({
+      action: 'downloadComplete',
+      downloadId: data.itemId,
+      hubJobId: data.jobId
+    });
+  } else if (data.state === 'failed') {
+    safeSendMessage({
+      action: 'downloadFailed',
+      downloadId: data.itemId,
+      error: data.errorClass || 'hub-download-failed',
+      hubJobId: data.jobId
+    });
+  }
+}
+
+function handleHubProgressUpdate(data) {
+  safeSendMessage({
+    action: 'downloadProgress',
+    downloadId: data.itemId,
+    progress: data.progress || 0,
+    hubJobId: data.jobId
+  });
+}
+
+// Connect to hub events on startup
+connectHubEvents();
+
 fetchWithTimeout(chrome.runtime.getURL('tor-build.json'))
   .then((response) => response.ok ? response.json() : null)
   .then((marker) => {

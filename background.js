@@ -1017,7 +1017,7 @@ async function blobToDataUrl(blob) {
   const buffer = await blob.arrayBuffer();
   const bytes = new Uint8Array(buffer);
   let binary = '';
-  const step = 0x8000;
+  const step = 0x100000; // 1MB chunks for large file support
   for (let i = 0; i < bytes.length; i += step) {
     binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
   }
@@ -7001,6 +7001,8 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
 // Trailer and preview assets are short clips; `_tr288.mp4` is a 288p trailer,
 // which is what "20 second clips" look like on disk. `_240p` is deliberately not
 // matched: that is the full video at lower quality, not a clip.
+// Site icons/favicons are not media content � filter them out.
+const SITE_ICON_PATTERN = /\/icons?\/|\/favicon\.|\/site\.(webp|png|jpe?g|ico|svg)|\/static\/.*\.(webp|png|jpe?g|ico|svg)$/i;
 const PREVIEW_URL_PATTERN = /(preview|trailer|teaser|sample|promo|thumb|poster|sprite|heatmap|[._-]tr\d{2,4}(?![\d]))/i;
 
 // v2.0.1: sites like ThisVid hand gallery animations as bare .gif or .gif.mp4
@@ -7091,7 +7093,7 @@ function preferFullStream(tabId, candidateUrl) {
 
   const domSize = (candidates.find(m => m.url === candidateUrl) || {}).size || 0;
   const largest = candidates
-    .filter(m => !isSegmentMedia(m) && !PREVIEW_URL_PATTERN.test(m.url))
+    .filter(m => !isSegmentMedia(m) && !PREVIEW_URL_PATTERN.test(m.url) && !SITE_ICON_PATTERN.test(m.url))
     .sort((a, b) => (b.size || 0) - (a.size || 0))[0];
 
   if (!largest || largest.url === candidateUrl) {

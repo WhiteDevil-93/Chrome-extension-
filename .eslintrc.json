@@ -512,6 +512,7 @@
         "aesEncryptBlock": "readonly",
         "aesDecryptBlock": "readonly",
         "slugTitleFromUrl": "readonly",
+        "isOnionUrl": "readonly",
         "FETCH_CHUNK_TIMEOUT_MS": "readonly",
         "FETCH_PAGE_TIMEOUT_MS": "readonly",
         "FORBIDDEN_DOWNLOAD_HEADERS": "readonly",

@@ -10912,7 +10912,14 @@ async function retryViaPageResolution(engine, downloadTask, pageOverride) {
     found = await engine.mediaLinksInPage(page).catch(() => []);
   }
   if (found.length === 0) {
-    const viaScraper = await resolvePageToMedia(page).catch(() => null);
+    // For onion URLs, the scraper must use tab context (SW fetch fails).
+    // For clearnet URLs, resolvePageToMedia is fine.
+    let viaScraper = null;
+    if (isOnionUrl(page) && tabId != null) {
+      viaScraper = await engine.videoScraper.scrapeVideoPage(page, tabId).catch(() => null);
+    } else {
+      viaScraper = await resolvePageToMedia(page).catch(() => null);
+    }
     if (!viaScraper || !viaScraper.url) {
       return false;
     }

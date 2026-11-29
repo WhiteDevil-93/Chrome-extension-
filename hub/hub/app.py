@@ -330,44 +330,77 @@ def make_app(
     import threading
     import time
 
+    import concurrent.futures
+    
+    MAX_WORKERS = 4
+    
+    def process_item(item):
+        """Process a single download item."""
+        item_id = item["itemId"]
+        try:
+            print(f"Worker: processing {item_id} from {item.get('url', 'unknown')}")
+            jobs.set_state(item_id, ItemState.DOWNLOADING)
+            
+            def on_progress(item_id, bytes_done):
+                """Emit progress event."""
+                try:
+                    jobs.db.update_item(item_id, bytesDone=bytes_done)
+                    telemetry.emit({
+                        "type": "progress",
+                        "jobId": item.get("jobId"),
+                        "itemId": item_id,
+                        "bytesDone": bytes_done,
+                        "ts": time.time()
+                    })
+                except Exception as e:
+                    print(f"Progress emit error: {e}")
+            
+            result = lane2.fetch_item(item, on_progress=on_progress)
+            if result.get("error"):
+                print(f"Worker: error for {item_id}: {result['error']}")
+                jobs.fail_item(item_id, ErrorClass.HUB_OFFLINE, result.get("code"))
+            else:
+                print(f"Worker: completed {item_id}")
+                jobs.complete_item(item_id)
+        except Exception as e:
+            print(f"Worker: exception for {item_id}: {e}")
+            try:
+                jobs.fail_item(item_id, ErrorClass.HUB_OFFLINE, str(e))
+            except:
+                pass
+    
     def job_worker():
-        """Worker that processes queued items via lane 2."""
-        print("Worker: starting job_worker loop")
+        """Worker pool that processes queued items concurrently."""
+        print("Worker: starting concurrent job_worker pool")
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS)
+        futures = {}
+        
         while True:
             try:
-                # Get all items and find queued ones
+                # Submit new queued items
                 all_items = jobs.db.list_items()
-                print(f"Worker: found {len(all_items)} total items")
                 queued = [item for item in all_items if item.get("status") == "queued"]
-                print(f"Worker: found {len(queued)} queued items")
                 
-                if queued:
-                    item = queued[0]
-                    item_id = item["itemId"]
-                    print(f"Worker: processing {item_id} from {item.get('url', 'unknown')}")
-                    
-                    # Mark as downloading
-                    jobs.set_state(item_id, ItemState.DOWNLOADING)
-                    
-                    # Fetch via lane 2
-                    result = lane2.fetch_item(item)
-                    
-                    if result.get("error"):
-                        print(f"Worker: error for {item_id}: {result['error']}")
-                        jobs.fail_item(item_id, ErrorClass.HUB_OFFLINE, result.get("code"))
-                    else:
-                        print(f"Worker: completed {item_id}")
-                        jobs.complete_item(item_id)
-                else:
+                for item in queued:
+                    if item["itemId"] not in futures:
+                        future = executor.submit(process_item, item)
+                        futures[item["itemId"]] = future
+                
+                # Remove completed futures
+                done_futures = [item_id for item_id, future in futures.items() if future.done()]
+                for item_id in done_futures:
+                    del futures[item_id]
+                
+                if not queued and not futures:
                     time.sleep(2)
             except Exception as e:
-                print(f"Worker error: {e}")
+                print(f"Worker pool error: {e}")
                 time.sleep(5)
-
-    print("Hub: creating worker thread")
+    
+    print("Hub: creating worker pool thread")
     worker_thread = threading.Thread(target=job_worker, daemon=True)
-    print("Hub: starting worker thread")
+    print("Hub: starting worker pool thread")
     worker_thread.start()
-    print("Hub worker thread started")
+    print("Hub worker pool started")
 
     return app

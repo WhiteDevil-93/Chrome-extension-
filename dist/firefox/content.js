@@ -1,5 +1,10 @@
 'use strict';
 
+// Gecko has no `chrome` namespace on some surfaces; alias it before first use.
+if (typeof globalThis.chrome === 'undefined' && typeof globalThis.browser !== 'undefined') {
+  globalThis.chrome = globalThis.browser;
+}
+
 // A second injection (the export recovery path) must not stack a second
 // observer and message listener on the same document.
 var MediaDetector;
@@ -198,6 +203,7 @@ MediaDetector = class MediaDetector {
     if (this.scrollDriveActive || this.destroyed) {
       return;
     }
+    console.log('[autoscroll] driveScrollLazy starting');
     this.scrollDriveActive = true;
     const step = Math.max(400, Math.floor((window.innerHeight || 800) / 2));
     let y = step;
@@ -716,6 +722,7 @@ const bootstrapDetection = () => {
       stopDetection();
       sendResponse({ success: true });
     } else if (request.action === 'driveScroll') {
+      console.log('[autoscroll] driveScroll message received');
       // Bulk download only: give the feed a pass so lazy items mount, then answer
       // so the caller collects after it, not during.
       // A detector created here and never init()ed has no observer behind it, so

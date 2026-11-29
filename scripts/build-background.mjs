@@ -18,6 +18,7 @@ const BASE = path.join(root, 'background.js');
 // `guard` is a string that must still appear in the module, so an emptied or
 // renamed module cannot silently erase live code from the bundle.
 const MODULES = [
+  { file: 'lib/browser-shim.js', guard: 'globalThis.chrome = globalThis.browser' },
   { file: 'lib/drop-classes.js', guard: 'const DROP_CLASSES' },
   { file: 'lib/funnel-classes.js', guard: 'function funnelStageClass' },
   { file: 'lib/media-naming.js', guard: 'function sanitizeFilename' },

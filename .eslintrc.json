@@ -7,6 +7,7 @@
     "es2022": true
   },
   "globals": {
+    "require": "readonly",
     "chrome": "readonly",
     "crypto": "readonly",
     "indexedDB": "readonly",
@@ -478,7 +479,7 @@
         "module": "readonly"
       },
       "rules": {
-        "max-lines": ["error", { "max": 8500, "skipBlankLines": true, "skipComments": true }]
+        "max-lines": ["error", { "max": 9200, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -505,7 +506,11 @@
         "noteRunSettled": "readonly",
         "forgetDownloadKey": "readonly",
         "filenameFromUrl": "readonly",
+        "require": "readonly",
         "notePaywall": "readonly",
+        "aesExpandKey": "readonly",
+        "aesEncryptBlock": "readonly",
+        "aesDecryptBlock": "readonly",
         "slugTitleFromUrl": "readonly",
         "FETCH_CHUNK_TIMEOUT_MS": "readonly",
         "FETCH_PAGE_TIMEOUT_MS": "readonly",

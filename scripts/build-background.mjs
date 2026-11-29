@@ -22,6 +22,8 @@ const MODULES = [
   { file: 'lib/drop-classes.js', guard: 'const DROP_CLASSES' },
   { file: 'lib/funnel-classes.js', guard: 'function funnelStageClass' },
   { file: 'lib/paywall-detect.js', guard: 'function paywallSignals' },
+  { file: 'lib/aes-ecb.js', guard: 'function aesExpandKey' },
+  { file: 'lib/widevine-web.js', guard: 'function parseDevice' },
   { file: 'lib/media-naming.js', guard: 'function sanitizeFilename' },
   { file: 'lib/adaptive-throttle.js', guard: 'async function paceForHost' },
   { file: 'lib/failure-memory.js', guard: 'function noteFailureMemory' },

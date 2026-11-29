@@ -225,7 +225,13 @@
           <label class="setting-item">
             <span class="setting-label">Widevine Device Blob (.wvd)</span>
             <input type="text" id="widevineDevice" class="select" style="max-width: 420px; width: 100%;" placeholder="C:\keys\device.wvd">
-            <span class="setting-description">Path to an L3 device blob. With this set, DASH streams declaring Widevine are decrypted in the extension instead of being reported as unplayable. Leave empty to disable DRM support.</span>
+            <span class="setting-description">Path to an L3 device blob — used on Chrome, where the native host can read it. With this set, DASH streams declaring Widevine are decrypted in the extension instead of being reported as unplayable.</span>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">Device blob contents (Firefox / Tor)</span>
+            <input type="file" id="widevineDeviceFile" accept=".wvd" class="select" style="max-width: 420px;">
+            <span class="setting-description" id="widevineDeviceStatus">No blob loaded. Firefox and Tor have no native host to read a path, so load the .wvd file here — it is stored as bytes and never leaves the profile.</span>
           </label>
 
           <label class="setting-item">

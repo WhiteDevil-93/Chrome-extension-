@@ -62,6 +62,35 @@ const DEFAULTS = {
   widevineLicenseUrl: ''
 };
 
+// The blob is stored as bytes, not a path: Gecko has no host to read one, and
+// the browser cannot read an arbitrary disk path from an extension page either.
+function wireWidevineFile() {
+  const input = document.getElementById('widevineDeviceFile');
+  const status = document.getElementById('widevineDeviceStatus');
+  if (!input) {
+    return;
+  }
+  chrome.storage.local.get('widevineDeviceB64').then((stored) => {
+    if (status && stored.widevineDeviceB64) {
+      status.textContent = `Blob loaded (${Math.round(stored.widevineDeviceB64.length * 0.75)} bytes).`;
+    }
+  }).catch(() => {});
+  input.addEventListener('change', async () => {
+    const file = input.files && input.files[0];
+    if (!file) {
+      return;
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let bin = '';
+    for (const byte of bytes) bin += String.fromCharCode(byte);
+    const b64 = btoa(bin);
+    await chrome.storage.local.set({ widevineDeviceB64: b64 });
+    if (status) {
+      status.textContent = `Blob loaded (${bytes.length} bytes) — DASH Widevine streams decrypt in-extension.`;
+    }
+  });
+}
+
 function updateSliderValue(slider) {
   if (!slider) {
     return;
@@ -737,6 +766,7 @@ function wireLibrary() {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  wireWidevineFile();
   await applyTorBuildVisibility();
   await loadSettings();
   syncCustomLocationRow();

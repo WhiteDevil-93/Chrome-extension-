@@ -54,8 +54,8 @@ const DEFAULT_SETTINGS = {
   // Download hub: when enabled and reachable, sends jobs to the hub for
   // downloading instead of using the browser's download API. The hub can
   // route through Tor's SOCKS proxy and use yt-dlp/ffmpeg.
-  useHub: true,
-  hubUrl: 'http://127.0.0.1:18789',
+  useHub: false,
+  hubUrl: 'http://127.0.0.1:18821',
   // Widevine L3: path to the .wvd device blob and the licence-server URL to POST
   // challenges to. Both are site-specific, so they are operator settings rather
   // than constants.
@@ -271,7 +271,7 @@ let hubEventSource = null;
 function connectHubEvents() {
   chrome.storage.local.get(['useHub', 'hubUrl'], (settings) => {
     if (!settings.useHub) return;
-    const hubUrl = settings.hubUrl || 'http://127.0.0.1:18789';
+    const hubUrl = settings.hubUrl || 'http://127.0.0.1:18821';
     
     if (hubEventSource) {
       hubEventSource.close();
@@ -3861,7 +3861,7 @@ async function downloadViaHub(downloadTask) {
   const settings = await chrome.storage.local.get(['useHub', 'hubUrl', 'torProxy']);
   if (!settings.useHub) return null;
 
-  const hubUrl = settings.hubUrl || 'http://127.0.0.1:18789';
+  const hubUrl = settings.hubUrl || 'http://127.0.0.1:18821';
   const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const itemId = `item-${downloadTask.id}`;
 

@@ -30,12 +30,13 @@ class MediaFinder(HTMLParser):
         super().__init__()
         self.media_urls = []
         self.title = None
-        
+        self._in_title = False
+
     def handle_starttag(self, tag, attrs):
         attrs_dict = dict(attrs)
-        
-        if tag == 'title' and not self.title:
-            self.title = ''
+
+        if tag == 'title':
+            self._in_title = True
             
         if tag in ['video', 'audio']:
             src = attrs_dict.get('src')
@@ -58,12 +59,14 @@ class MediaFinder(HTMLParser):
                 self.media_urls.append(href)
                 
     def handle_data(self, data):
-        if self.title is not None:
-            self.title += data
-            
+        if self._in_title:
+            self.title = (self.title or '') + data
+
     def handle_endtag(self, tag):
         if tag == 'title':
-            self.title = None
+            self._in_title = False
+            if self.title is not None:
+                self.title = ' '.join(self.title.split())
 
 
 def check_url(url):

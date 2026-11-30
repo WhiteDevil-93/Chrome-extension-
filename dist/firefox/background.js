@@ -2891,6 +2891,15 @@ class AdFilterEngine {
 // A schema change must bump dbVersion and add the new store/index in onupgradeneeded
 // without dropping the existing ones � bumping the version without a migration is
 // how a library silently forgets every file it has ever downloaded.
+// The in-memory fallback is mirrored into chrome.storage.local: RAM alone dies with
+// the background page, and in permanent private browsing that happens often. The
+// mirror is keys + base64 (JSON-safe everywhere), and it is only ever used while
+// IndexedDB is read-only - the normal path never touches it.
+const MEM_DL_PREFIX = 'mem.dl.';
+const MEM_DLS_KEY = 'mem.dls';
+const MEM_CHUNK_PREFIX = 'mem.chunk.';
+const MEM_CHUNK_INDEX_PREFIX = 'mem.chunkidx.';
+
 class DownloadStorage {
   constructor() {
     this.dbName = 'AblieratedDownloadsDB';
@@ -2928,6 +2937,51 @@ class DownloadStorage {
       chunks: new Map(),
       hashes: new Map()
     };
+  }
+
+  async mirrorSet(key, value) {
+    try {
+      await chrome.storage.local.set({ [key]: value });
+    } catch (error) {
+      // A mirror failure must never fail the download it mirrors.
+    }
+  }
+
+  async mirrorGet(key) {
+    try {
+      const state = await chrome.storage.local.get(key);
+      return state ? state[key] : undefined;
+    } catch (error) {
+      return undefined;
+    }
+  }
+
+  async mirrorRemove(key) {
+    try {
+      await chrome.storage.local.remove(key);
+    } catch (error) {
+      // Same.
+    }
+  }
+
+  async mirrorIndexAdd(downloadId, chunkIndex) {
+    const key = MEM_CHUNK_INDEX_PREFIX + downloadId;
+    const list = (await this.mirrorGet(key)) || [];
+    if (!list.includes(chunkIndex)) {
+      list.push(chunkIndex);
+      await this.mirrorSet(key, list);
+    }
+  }
+
+  async mirrorIndexRemove(downloadId, chunkIndex) {
+    const key = MEM_CHUNK_INDEX_PREFIX + downloadId;
+    const list = (await this.mirrorGet(key)) || [];
+    const next = list.filter(value => value !== chunkIndex);
+    if (next.length === 0) {
+      await this.mirrorRemove(key);
+    } else {
+      await this.mirrorSet(key, next);
+    }
   }
 
   static isReadOnlyError(error) {
@@ -3003,7 +3057,14 @@ class DownloadStorage {
   async createDownload() {
     const id = crypto.randomUUID();
     if (this.usingMemory) {
-      this.memory.downloads.set(id, { id, status: 'pending', created: Date.now() });
+      const record = { id, status: 'pending', created: Date.now() };
+      this.memory.downloads.set(id, record);
+      const ids = (await this.mirrorGet(MEM_DLS_KEY)) || [];
+      if (!ids.includes(id)) {
+        ids.push(id);
+        await this.mirrorSet(MEM_DLS_KEY, ids);
+      }
+      await this.mirrorSet(MEM_DL_PREFIX + id, record);
       return id;
     }
 
@@ -3018,7 +3079,11 @@ class DownloadStorage {
 
   async getDownload(downloadId) {
     if (this.usingMemory) {
-      return this.memory.downloads.get(downloadId) || null;
+      const hot = this.memory.downloads.get(downloadId);
+      if (hot) {
+        return hot;
+      }
+      return (await this.mirrorGet(MEM_DL_PREFIX + downloadId)) || null;
     }
     const transaction = this.db.transaction(['downloads'], 'readonly');
     return (await promisifyIdb(transaction.objectStore('downloads').get(downloadId))) || null;
@@ -3030,7 +3095,9 @@ class DownloadStorage {
       if (!existing) {
         throw new Error(`Download ${downloadId} not found`);
       }
-      this.memory.downloads.set(downloadId, { ...existing, ...patch, lastModified: Date.now() });
+      const next = { ...existing, ...patch, lastModified: Date.now() };
+      this.memory.downloads.set(downloadId, next);
+      await this.mirrorSet(MEM_DL_PREFIX + downloadId, next);
       return;
     }
 
@@ -3049,13 +3116,15 @@ class DownloadStorage {
 
   async saveChunk(downloadId, chunkIndex, data) {
     if (this.usingMemory) {
-      const key = `${downloadId}:${chunkIndex}`;
-      this.memory.chunks.set(key, {
+      const bytes = new Uint8Array(data);
+      this.memory.chunks.set(`${downloadId}:${chunkIndex}`, {
         downloadId,
         chunkIndex,
-        data: new Uint8Array(data),
+        data: bytes,
         timestamp: Date.now()
       });
+      await this.mirrorSet(MEM_CHUNK_PREFIX + downloadId + ':' + chunkIndex, bytesToBase64(bytes));
+      await this.mirrorIndexAdd(downloadId, chunkIndex);
       return;
     }
 
@@ -3070,9 +3139,15 @@ class DownloadStorage {
 
   async getChunks(downloadId) {
     if (this.usingMemory) {
-      return Array.from(this.memory.chunks.values())
-        .filter(chunk => chunk.downloadId === downloadId)
-        .sort((a, b) => a.chunkIndex - b.chunkIndex);
+      const indices = await this.getChunkIndices(downloadId);
+      const out = [];
+      for (const chunkIndex of indices) {
+        const bytes = await this.getChunk(downloadId, chunkIndex);
+        if (bytes) {
+          out.push({ downloadId, chunkIndex, data: bytes });
+        }
+      }
+      return out;
     }
 
     const transaction = this.db.transaction(['chunks'], 'readonly');
@@ -3087,7 +3162,11 @@ class DownloadStorage {
   async getChunk(downloadId, chunkIndex) {
     if (this.usingMemory) {
       const chunk = this.memory.chunks.get(`${downloadId}:${chunkIndex}`);
-      return chunk ? chunk.data : null;
+      if (chunk) {
+        return chunk.data;
+      }
+      const mirrored = await this.mirrorGet(MEM_CHUNK_PREFIX + downloadId + ':' + chunkIndex);
+      return typeof mirrored === 'string' ? base64ToBytes(mirrored) : null;
     }
 
     const transaction = this.db.transaction(['chunks'], 'readonly');
@@ -3101,13 +3180,13 @@ class DownloadStorage {
   // pulling their bytes. Runs once when a paused or interrupted download restarts.
   async getChunkIndices(downloadId) {
     if (this.usingMemory) {
-      const indices = [];
+      const indices = new Set((await this.mirrorGet(MEM_CHUNK_INDEX_PREFIX + downloadId)) || []);
       for (const chunk of this.memory.chunks.values()) {
         if (chunk.downloadId === downloadId) {
-          indices.push(chunk.chunkIndex);
+          indices.add(chunk.chunkIndex);
         }
       }
-      return indices;
+      return [...indices].sort((a, b) => a - b);
     }
 
     const transaction = this.db.transaction(['chunks'], 'readonly');
@@ -3123,6 +3202,8 @@ class DownloadStorage {
   async deleteChunk(downloadId, chunkIndex) {
     if (this.usingMemory) {
       this.memory.chunks.delete(`${downloadId}:${chunkIndex}`);
+      await this.mirrorRemove(MEM_CHUNK_PREFIX + downloadId + ':' + chunkIndex);
+      await this.mirrorIndexRemove(downloadId, chunkIndex);
       return;
     }
     const transaction = this.db.transaction(['chunks'], 'readwrite');
@@ -3403,6 +3484,10 @@ class DownloadStorage {
           this.memory.chunks.delete(key);
         }
       }
+      for (const chunkIndex of (await this.mirrorGet(MEM_CHUNK_INDEX_PREFIX + downloadId)) || []) {
+        await this.mirrorRemove(MEM_CHUNK_PREFIX + downloadId + ':' + chunkIndex);
+      }
+      await this.mirrorRemove(MEM_CHUNK_INDEX_PREFIX + downloadId);
       return;
     }
 
@@ -3420,6 +3505,10 @@ class DownloadStorage {
           this.memory.chunks.delete(key);
         }
       }
+      await this.deleteChunks(downloadId);
+      await this.mirrorRemove(MEM_DL_PREFIX + downloadId);
+      const ids = ((await this.mirrorGet(MEM_DLS_KEY)) || []).filter(value => value !== downloadId);
+      await this.mirrorSet(MEM_DLS_KEY, ids);
       return;
     }
 
@@ -3438,7 +3527,18 @@ class DownloadStorage {
 
   async getAllDownloads() {
     if (this.usingMemory) {
-      return Array.from(this.memory.downloads.values());
+      const ids = new Set([
+        ...((await this.mirrorGet(MEM_DLS_KEY)) || []),
+        ...this.memory.downloads.keys()
+      ]);
+      const out = [];
+      for (const id of ids) {
+        const record = await this.getDownload(id);
+        if (record) {
+          out.push(record);
+        }
+      }
+      return out;
     }
 
     const transaction = this.db.transaction(['downloads'], 'readonly');

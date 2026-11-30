@@ -1503,14 +1503,14 @@ async function activePageTab() {
   return real[real.length - 1];
 }
 
-// Permanent private browsing makes IndexedDB read-only, so the worker stages chunks
-// in RAM for the session. A worker cycle then loses them, and nothing in the UI said
-// so; append the state to the status line instead of leaving it to a console warning.
+// Permanent private browsing makes IndexedDB read-only, so staging falls back to an
+// in-RAM store mirrored into extension storage. Say so: it is slower and loses its
+// edge over a worker cycle, and nothing in the UI used to admit either.
 async function storageModeNotice(line) {
   try {
     const state = await chrome.storage.local.get('storageMemory');
     if (line && state && state.storageMemory) {
-      line.textContent = `${line.textContent} · chunks held in RAM`;
+      line.textContent = `${line.textContent} · staging in extension storage`;
     }
   } catch (error) {
     // The line already says something useful.

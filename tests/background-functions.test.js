@@ -4100,6 +4100,33 @@ describe('R4: partition-aware capture + session probe', () => {
     expect(written.some((values) => values.storageMemory === true)).toBe(true);
   });
 
+  test('staged bytes survive a background restart through storage.local', async () => {
+    // In permanent private browsing the worker cycles often; RAM alone loses the
+    // chunk and the merge then rebuilds a file that is missing its middle.
+    const backing = {};
+    const attach = (bg) => {
+      bg.chrome.storage.local.set = async (values) => { Object.assign(backing, values); };
+      bg.chrome.storage.local.get = async (key) => (typeof key === 'string' && key in backing ? { [key]: backing[key] } : {});
+      bg.chrome.storage.local.remove = async (key) => { for (const one of [].concat(key)) delete backing[one]; };
+      return bg;
+    };
+    const before = attach(loadBackground());
+    before.downloadEngine.storage.useMemoryStorage('read-only');
+    const id = await before.downloadEngine.storage.createDownload();
+    await before.downloadEngine.storage.saveChunk(id, 0, new Uint8Array([1, 2, 3]));
+
+    // The worker died: a new instance, same storage.
+    const after = attach(loadBackground());
+    after.downloadEngine.storage.useMemoryStorage('restart');
+    expect(Array.from(await after.downloadEngine.storage.getChunk(id, 0))).toEqual([1, 2, 3]);
+    expect(await after.downloadEngine.storage.getChunkIndices(id)).toEqual([0]);
+    expect((await after.downloadEngine.storage.getDownload(id)).status).toBe('pending');
+
+    await after.downloadEngine.storage.deleteDownload(id);
+    expect(await after.downloadEngine.storage.getChunk(id, 0)).toBeNull();
+    expect(await after.downloadEngine.storage.getAllDownloads()).toEqual([]);
+  });
+
   test('First-Party Isolation is answered with firstPartyDomain, not a lost session', async () => {
     const bg = setupSiteAuth({ siteAuth: {} });
     const seen = [];

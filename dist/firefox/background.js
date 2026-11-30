@@ -1017,7 +1017,7 @@ async function blobToDataUrl(blob) {
   const buffer = await blob.arrayBuffer();
   const bytes = new Uint8Array(buffer);
   let binary = '';
-  const step = 0x100000; // 1MB chunks for large file support
+  const step = 0x2000; // 8KB chunks to avoid apply() argument limits
   for (let i = 0; i < bytes.length; i += step) {
     binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
   }
@@ -3283,12 +3283,21 @@ class DownloadStorage {
       // 'Invalid string length'. If object URLs are unavailable (some
       // Firefox event page configurations), fall back to data URLs for
       // small files and fail loudly for large ones.
-      if (hasObjectUrl) {
-        objectUrl = URL.createObjectURL(blob);
-        downloadUrl = objectUrl;
-      } else if (blob.size < 500 * 1024 * 1024) {
+      // Check object URL availability at runtime, not just startup.
+      // In Firefox event pages, URL.createObjectURL may be defined but fail.
+      let runtimeHasObjectUrl = hasObjectUrl;
+      if (runtimeHasObjectUrl) {
+        try {
+          objectUrl = URL.createObjectURL(blob);
+          downloadUrl = objectUrl;
+        } catch (e) {
+          console.warn('URL.createObjectURL failed at runtime:', e.message);
+          runtimeHasObjectUrl = false;
+        }
+      }
+      if (!runtimeHasObjectUrl && blob.size < 500 * 1024 * 1024) {
         downloadUrl = await blobToDataUrl(blob);
-      } else {
+      } else if (!runtimeHasObjectUrl) {
         throw new Error('File is too large for data-URL download and object URLs are unavailable. This typically means the extension is running in a Firefox event page configuration that lacks URL.createObjectURL. Try downloading through Chrome or a newer Firefox version.');
       }
 
@@ -7002,8 +7011,10 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
 // which is what "20 second clips" look like on disk. `_240p` is deliberately not
 // matched: that is the full video at lower quality, not a clip.
 // Site icons/favicons are not media content � filter them out.
-const SITE_ICON_PATTERN = /\/icons?\/|\/favicon\.|\/site\.(webp|png|jpe?g|ico|svg)|\/static\/.*\.(webp|png|jpe?g|ico|svg)$/i;
+const SITE_ICON_PATTERN = /\/icons?\/|\/favicon\.|\/site\.(webp|png|jpe?g|ico|svg|webm|mp4)|\/static\/.*\.(webp|png|jpe?g|ico|svg|webm|mp4)$/i;
 const PREVIEW_URL_PATTERN = /(preview|trailer|teaser|sample|promo|thumb|poster|sprite|heatmap|[._-]tr\d{2,4}(?![\d]))/i;
+// Site manifests and config files are never media content.
+const MANIFEST_URL_PATTERN = /manifest\.webmanifest|site\.manifest|app\.manifest/i;
 
 // v2.0.1: sites like ThisVid hand gallery animations as bare .gif or .gif.mp4
 // endpoints; a media candidate *ending* in an image container is an inline
@@ -7093,7 +7104,7 @@ function preferFullStream(tabId, candidateUrl) {
 
   const domSize = (candidates.find(m => m.url === candidateUrl) || {}).size || 0;
   const largest = candidates
-    .filter(m => !isSegmentMedia(m) && !PREVIEW_URL_PATTERN.test(m.url) && !SITE_ICON_PATTERN.test(m.url))
+    .filter(m => !isSegmentMedia(m) && !PREVIEW_URL_PATTERN.test(m.url) && !SITE_ICON_PATTERN.test(m.url) && !MANIFEST_URL_PATTERN.test(m.url))
     .sort((a, b) => (b.size || 0) - (a.size || 0))[0];
 
   if (!largest || largest.url === candidateUrl) {

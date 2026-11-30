@@ -8044,7 +8044,7 @@ async function queueBestForTab(tabId, mediaInfo) {
   // Check for higher quality variants
   let downloadUrl = winner.url;
   try {
-    const variants = await discoverQualityVariants(winner.url);
+    const variants = await discoverQualityVariants(winner.url, tabId);
     if (variants.best !== winner.url) {
       console.log('Quality upgrade found:', variants.best.slice(0, 80));
       downloadUrl = variants.best;
@@ -9041,6 +9041,11 @@ function handleMessage(request, sender, sendResponse) {
           break;
         }
         try {
+          // The caller's tab is the only context an onion host trusts; it is used
+          // for the page that tab is showing, never for a linked page.
+          const tabId = request.tabId != null
+            ? request.tabId
+            : (sender && sender.tab && sender.tab.id);
           const listing = isListingPageUrl(request.url);
           const maxLinks = Math.min(request.maxLinks || (listing ? 20 : 25), listing ? 20 : 50);
           const kinds = Array.isArray(request.kinds) && request.kinds.length > 0
@@ -9089,9 +9094,14 @@ function handleMessage(request, sender, sendResponse) {
               images: []
             };
             // The plan says which methods run for this page; the helpers say
-            // what each one does. No tab is involved, so the tab-local methods
-            // (sniff, harvest) are excluded.
-            const plan = planScraping({ pageUrl: url, exclude: ['sniff', 'harvest'] });
+            // what each one does. The tab-local methods (sniff, harvest) stay
+            // excluded, but the scrape keeps the caller's tab when this is the
+            // page it is showing - that is the only in-page context available.
+            const plan = planScraping({
+              pageUrl: url,
+              tabId: tabId != null && url === request.url ? tabId : null,
+              exclude: ['sniff', 'harvest']
+            });
             for (const method of plan) {
               if (method.method === 'native' && !useNative) {
                 continue;

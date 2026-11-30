@@ -878,6 +878,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       } else {
         picked = unique;
       }
+      if (picked.length === 0) {
+        // An empty pick used to return in total silence, which reads as a dead
+        // button on a page whose player the sniffer could not name.
+        showStatus('No media found here - if the player hides it, retry once the video has started');
+      }
       // Record what this flow dropped to reach the picked set, with the class of
       // the reason: the funnel's rendered count alone cannot say why a 5-item
       // page rendered one.
@@ -1099,6 +1104,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const response = await chrome.runtime.sendMessage({
       action: 'scanLinks',
       url: tab.url,
+      // The tab is where an onion host's session lives; without it the in-page
+      // scrape throws and the crawl comes back empty.
+      tabId: tab.id,
       kinds: LINK_KINDS[kind],
       maxLinks: looksLikeListing(tab.url) ? 20 : 25
     }).catch(() => null);

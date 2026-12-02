@@ -959,6 +959,22 @@ async function forgetDownloadKey(canonicalKey) {
   }
 }
 
+// Every dedup key a record owns: its canonical key AND each batched URL. Batch
+// rows (yt-dlp page jobs, card crawls) remember one key per URL, and the
+// record's canonicalKey only covers urls[0] — removing by canonicalKey alone
+// left N-1 of a 36-video batch marked 'downloading' forever, waving those pages
+// off as already-downloaded for the life of the index. cancelYtDlp already
+// iterated the full list; this makes the other paths agree with it.
+function dedupKeysForRecord(record) {
+  if (!record) return [];
+  const batchUrls = Array.isArray(record.urls) && record.urls.length > 0
+    ? record.urls
+    : [record.url];
+  return [...new Set([record.canonicalKey, ...batchUrls].filter(Boolean))]
+    .map(raw => normalizeMediaUrl(raw) || raw)
+    .filter(Boolean);
+}
+
 // A `pending`/`downloading` entry is a promise about work that may have died with
 // the service worker, and a `complete` entry is a promise about a file that may
 // have been deleted, renamed, or never relocated since. Neither used to be checked,
@@ -4096,7 +4112,11 @@ class DownloadEngine {
       // are skipped until sendNativeJob has registered the job.
       const recoverable = []; const strandedYtDlp = [];
       for (const record of downloads) {
-        if (record.status !== 'pending' && record.status !== 'downloading') continue;
+        // 'awaiting-session' rows persisted before a restart have no in-memory
+        // queue left to sit in; resumeAwaitingSessionTasks only scans the live
+        // queue, so without re-enqueueing here the row was unreachable until a
+        // coincidental capture of the same origin. The dispatch probe re-runs.
+        if (!['pending', 'downloading', 'awaiting-session'].includes(record.status)) continue;
         if (record.viaYtDlp || record.jobId) {
           if (!nativeJobs.has(record.jobId) && Date.now() - (record.startTime || 0) > 15000) strandedYtDlp.push(record);
           continue;
@@ -9712,14 +9732,8 @@ function handleMessage(request, sender, sendResponse) {
         const download = all.find(entry => entry.id === request.downloadId);
         await downloadEngine.deleteDownload(request.downloadId);
         if (download) {
-          const keys = download.canonicalKey
-            ? [download.canonicalKey]
-            : (download.urls && download.urls.length ? download.urls : [download.url]);
-          for (const raw of keys) {
-            const key = normalizeMediaUrl(raw) || raw;
-            if (key) {
-              await forgetDownloadKey(key);
-            }
+          for (const key of dedupKeysForRecord(download)) {
+            await forgetDownloadKey(key);
           }
         }
         respond({ success: true });
@@ -9779,14 +9793,8 @@ function handleMessage(request, sender, sendResponse) {
         const failed = all.filter(record =>
           record && (record.status === 'failed' || record.status === 'cancelled'));
         for (const record of failed) {
-          const keys = record.canonicalKey
-            ? [record.canonicalKey]
-            : (record.urls && record.urls.length ? record.urls : [record.url]);
-          for (const raw of keys) {
-            const key = normalizeMediaUrl(raw) || raw;
-            if (key) {
-              await forgetDownloadKey(key);
-            }
+          for (const key of dedupKeysForRecord(record)) {
+            await forgetDownloadKey(key);
           }
           await downloadEngine.cancelDownload(record.id);
         }
@@ -9807,14 +9815,8 @@ function handleMessage(request, sender, sendResponse) {
           // when the record is already gone, and that used to leave the rest behind.
           try {
             if (record.status === 'failed' || record.status === 'cancelled') {
-              const keys = record.canonicalKey
-                ? [record.canonicalKey]
-                : (record.urls && record.urls.length ? record.urls : [record.url]);
-              for (const raw of keys) {
-                const key = normalizeMediaUrl(raw) || raw;
-                if (key) {
-                  await forgetDownloadKey(key);
-                }
+              for (const key of dedupKeysForRecord(record)) {
+                await forgetDownloadKey(key);
               }
             }
             await downloadEngine.deleteDownload(record.id);
@@ -11168,7 +11170,7 @@ async function ensureHostRule(host, refererPageUrl, tabId) {
     }
     hostRefererRules.delete(key);
   }
-  const id = 9200 + (++hostRuleSeq % 900);
+  const id = 20000 + (++hostRuleSeq % 900);
   try {
     await chrome.declarativeNetRequest.updateSessionRules({
       removeRuleIds: [id],
@@ -12002,7 +12004,13 @@ async function probeSessionGatedHost(downloadTask) {
     const response = await fetchWithTimeout(downloadTask.url, {
       method: 'HEAD',
       credentials: 'include',
-      headers: await authHeadersFor(downloadTask.url),
+      // The probe must wear the same posture as the transfer it stands in for.
+      // authHeadersFor alone (Cookie + Authorization) made hotlink-guarded hosts
+      // answer 403 to a HEAD the real download answers 200: every asset from a
+      // captured origin parked as 'awaiting-session', then re-parked on each
+      // capture/resume cycle. mediaHeadersFor adds Referer/Origin, which is the
+      // difference the download itself relies on.
+      headers: await mediaHeadersFor(downloadTask.url, downloadTask.pageUrl),
       timeoutMs: 15000
     });
     if (response.status === 401 || response.status === 403) {

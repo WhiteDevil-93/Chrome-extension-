@@ -135,6 +135,7 @@ const EXPORT_NAMES = [
   'hostFor',
   'armHostRuleForTask',
   'probeSessionGatedHost',
+  'dedupKeysForRecord',
   'captureSiteAuth',
   'resumeAwaitingSessionTasks',
   'getSiteAuthMap',
@@ -4077,6 +4078,69 @@ describe('R2: page-context primary for media bytes', () => {
   });
 });
 
+describe('dedup keys cover a whole batch, at every forget site', () => {
+  function seeding(items, records) {
+    const bg = loadBackground();
+    const recent = {};
+    for (const key of items) recent[key] = 'complete';
+    bg.chrome.storage.local.get = async (keys) => (keys === 'recentDownloads' ? { recentDownloads: recent } : {});
+    bg.chrome.storage.local.set = async (values) => { Object.assign(recent, values.recentDownloads || {}); };
+    bg.downloadEngine.storage.getAllDownloads = async () => records;
+    bg.downloadEngine.deleteDownload = async () => {};
+    bg.downloadEngine.cancelDownload = async () => {};
+    return { bg, recent };
+  }
+
+  const record = { id: 'd1', url: 'https://cdn.test/a.mp4', canonicalKey: 'k0', urls: ['https://cdn.test/a.mp4', 'https://cdn.test/b.mp4', 'https://cdn.test/c.mp4'] };
+
+  test('the helper names canonical key and every batched url once', () => {
+    const bg = loadBackground();
+    expect(bg.dedupKeysForRecord(record).sort()).toEqual(['k0', 'https://cdn.test/a.mp4', 'https://cdn.test/b.mp4', 'https://cdn.test/c.mp4'].sort());
+  });
+
+  test('removeDownload forgets the whole batch, not just urls[0]', async () => {
+    const { bg, recent } = seeding(['k0', 'https://cdn.test/a.mp4', 'https://cdn.test/b.mp4', 'https://cdn.test/c.mp4'], [record]);
+    await new Promise((resolve) => bg.handleMessage({ action: 'removeDownload', downloadId: 'd1' }, null, resolve));
+    expect(Object.keys(recent)).toEqual([]);
+  });
+
+  test('clearFailedDownloads forgets the whole batch too', async () => {
+    const { bg, recent } = seeding(['k0', 'https://cdn.test/a.mp4', 'https://cdn.test/b.mp4', 'https://cdn.test/c.mp4'], [{ ...record, status: 'failed' }]);
+    await new Promise((resolve) => bg.handleMessage({ action: 'clearFailedDownloads' }, null, resolve));
+    expect(Object.keys(recent)).toEqual([]);
+  });
+
+  test('a torProxy setting halves concurrency, through the real settings path', async () => {
+    const bg = loadBackground();
+    bg.chrome.storage.local.get = async () => ({
+      concurrentDownloads: 6, chunkSize: 4, retryAttempts: 2, sendReferer: true, torProxy: 'socks5h://127.0.0.1:9150'
+    });
+    await bg.downloadEngine.loadSettings();
+    expect(bg.downloadEngine.concurrentDownloads).toBe(3);
+
+    const plain = loadBackground();
+    plain.chrome.storage.local.get = async () => ({ concurrentDownloads: 6, chunkSize: 4, retryAttempts: 2 });
+    await plain.downloadEngine.loadSettings();
+    expect(plain.downloadEngine.concurrentDownloads).toBe(6);
+  });
+
+  test('host rules carry ids in a band clear of the download-header ids', async () => {
+    const seen = [];
+    const bg = loadBackground({
+      dnrSessionRules: async (call) => {
+        for (const rule of (call && call.addRules) || []) seen.push(rule.id);
+        return [];
+      }
+    });
+    await bg.armHostRuleForTask({ url: 'https://cdn.example.com/a.mp4', pageUrl: 'https://site.example.com/p', tabId: 7 });
+    // applyDownloadHeaders uses 9000-9899; a host rule arming mid-download used
+    // to be able to collide with and delete the active download's header rule.
+    expect(seen.length).toBeGreaterThan(0);
+    for (const id of seen) expect(id).toBeGreaterThanOrEqual(20000);
+    await bg.clearHostRules();
+  });
+});
+
 describe('R4: partition-aware capture + session probe', () => {
   function setupSiteAuth(state, fetchOverride) {
     const bg = loadBackground(fetchOverride ? { fetch: fetchOverride } : undefined);
@@ -4235,6 +4299,58 @@ describe('R4: partition-aware capture + session probe', () => {
     // The status is the reason, and the item is terminal — not awaiting-session.
     expect(entry.reason).toBe('blocked-403');
     expect(task.status).toBe('failed');
+  });
+
+  test('the probe wears the transfer posture, so a hotlink guard stops parking it', async () => {
+    // A host that 403s a HEAD without Referer still serves the real download,
+    // which sends one. Probing with authHeadersFor alone parked every asset as
+    // awaiting-session and re-parked it on each capture cycle.
+    const probes = [];
+    const bg = setupSiteAuth({
+      siteAuth: { 'https://cdn.test': { cookieHeader: 'session=abc', capturedAt: Date.now() } }
+    }, async (url, init) => {
+      // The worker also fetches tor-build.json at load; only the asset matters.
+      if (String(url).includes('cdn.test')) {
+        probes.push(((init && init.headers) || {}).Referer || null);
+      }
+      const ok = Boolean(init && init.headers && init.headers.Referer);
+      return { ok, status: ok ? 200 : 403, headers: new Headers() };
+    });
+    const engine = bg.downloadEngine;
+    engine.processQueue = () => {};
+    engine.storage.useMemoryStorage('test');
+    const task = {
+      id: 'd-1',
+      url: 'https://cdn.test/x.mp4',
+      pageUrl: 'https://site.test/p',
+      canonicalKey: 'https://cdn.test/x.mp4',
+      kind: 'media',
+      status: 'pending'
+    };
+    await expect(bg.probeSessionGatedHost(task)).resolves.toBeNull();
+    expect(probes).toEqual(['https://site.test/p']);
+
+    // Negative control: with no page there is no Referer to send, so the old
+    // behaviour (park on 403) has to stand.
+    probes.length = 0;
+    await expect(bg.probeSessionGatedHost({ ...task, pageUrl: null })).resolves.toBe('awaiting-session');
+    expect(probes).toEqual([null]);
+  });
+
+  test('an awaiting-session row is recovered after a worker restart', async () => {
+    // resumeAwaitingSessionTasks only scans the live queue; a persisted
+    // awaiting-session record had nothing re-enqueueing it.
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.processQueue = () => {};
+    engine.storage.useMemoryStorage('test');
+    const id = await engine.storage.createDownload();
+    await engine.storage.updateDownload(id, { status: 'awaiting-session', url: 'https://cdn.test/x.mp4' });
+
+    await engine.recoverPendingDownloads();
+    const record = await engine.storage.getDownload(id);
+    expect(record.status).toBe('pending');
+    expect(engine.downloadQueue.items.some((task) => task.id === id)).toBe(true);
   });
 
   test('a capture that succeeds resumes awaiting-session tasks', async () => {

@@ -128,6 +128,35 @@ async function refreshWidepipeCard() {
   widepipeTargetLine.textContent = `Target: ${target} — ${stored.pendingWidepipeUrl}`;
   widepipeCard.hidden = false;
   setWidepipeStatus('', true);
+  peekHub(stored.pendingWidepipeUrl);
+}
+
+// The hub preview names its configured targets for this URL without
+// enqueueing; repeating it is free. Commit goes through the ordinary queue,
+// which uses the hub when it is enabled.
+async function peekHub(url) {
+  const result = await send('hubLinkPeek', { url });
+  const targets = result && result.ok && Array.isArray(result.targets) ? result.targets : [];
+  if (targets.length === 0) {
+    widepipePeek.hidden = true;
+    widepipeHub.hidden = true;
+    return;
+  }
+  widepipePeek.textContent = `Hub targets: ${targets.map(entry => entry.name).join(', ')}`;
+  widepipePeek.hidden = false;
+  widepipeHub.hidden = false;
+}
+
+// amd://acquire?url=... opens this page with ?link=; translate once, then the
+// storage change drives the normal card path.
+async function consumeLinkParam() {
+  const raw = new URLSearchParams(location.search).get('link');
+  if (!raw) return;
+  const inner = raw.startsWith('acquire?') ? raw.slice('acquire?'.length) : raw;
+  const url = new URLSearchParams(inner).get('url');
+  if (!url) return;
+  await chrome.storage.local.set({ pendingWidepipeUrl: url, pendingWidepipePage: url });
+  history.replaceState(null, '', location.pathname);
 }
 
 async function startAcquire() {
@@ -177,6 +206,16 @@ document.getElementById('openPageButton').addEventListener('click', async () => 
 });
 if (widepipeButton) {
   widepipeButton.addEventListener('click', startAcquire);
+}
+if (widepipeHub) {
+  widepipeHub.addEventListener('click', async () => {
+    if (!pendingWidepipe) return;
+    await send('download', {
+      downloadOptions: { url: pendingWidepipe.url, pageUrl: pendingWidepipe.pageUrl },
+      tabId: null
+    });
+    showToast('Queued');
+  });
 }
 if (widepipeHub) {
   widepipeHub.addEventListener('click', async () => {

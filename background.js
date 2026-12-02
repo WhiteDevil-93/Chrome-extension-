@@ -13634,6 +13634,26 @@ function hubPostEnqueue(session, jobId, item) {
   });
 }
 
+// Read-only preview of the hub's configured targets for a URL. No job is
+// created, so repeating it changes nothing — the panel can call it on every
+// open before committing.
+async function hubLinkPeek(url) {
+  const settings = await chrome.storage.local.get(['useHub', 'hubUrl', 'torProxy', 'hubToken']);
+  if (!settings.useHub) return { ok: false, reason: 'hub disabled' };
+  const session = await hubSession(settings).catch(() => null);
+  if (!session) return { ok: false, reason: 'hub unreachable' };
+  try {
+    const response = await fetch(`${session.hubUrl}/link-peek?url=${encodeURIComponent(url)}`, {
+      headers: { Authorization: `Bearer ${session.token}` },
+      signal: hubTimeoutSignal()
+    });
+    if (!response.ok) return { ok: false, reason: `HTTP ${response.status}` };
+    return { ok: true, ...(await response.json()) };
+  } catch (error) {
+    return { ok: false, reason: error.message };
+  }
+}
+
 // Sends one download task to the hub. Returns the hub's accepted job, or null so
 // the caller can fall back to the direct download path.
 async function hubEnqueue(downloadTask) {
@@ -13688,7 +13708,7 @@ async function hubEnqueue(downloadTask) {
 }
 
 /* exported hubSession, hubTokenFromPair, forgetHubSession, hubConnectEvents,
-   hubCloseEvents, hubEnqueue, hubFailureSummary, HUB_DEFAULT_URL */
+   hubCloseEvents, hubEnqueue, hubLinkPeek, hubFailureSummary, HUB_DEFAULT_URL */
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -13698,6 +13718,7 @@ if (typeof module !== 'undefined' && module.exports) {
     hubConnectEvents,
     hubCloseEvents,
     hubEnqueue,
+    hubLinkPeek,
     hubFailureSummary,
     HUB_DEFAULT_URL
   };

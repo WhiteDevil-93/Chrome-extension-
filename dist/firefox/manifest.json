@@ -64,6 +64,13 @@
   "omnibox": {
     "keyword": "amd"
   },
+  "protocol_handlers": [
+    {
+      "protocol": "amd",
+      "name": "Ablierated secure acquire",
+      "uriTemplate": "sidepanel.html?link=%s"
+    }
+  ],
   "commands": {
     "toggle-sniffer": {
       "suggested_key": {

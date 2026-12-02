@@ -4078,6 +4078,52 @@ describe('R2: page-context primary for media bytes', () => {
   });
 });
 
+describe('yt-dlp receipts only for complete batches', () => {
+  function ytScene(record) {
+    const bg = loadBackground();
+    const recent = {};
+    bg.chrome.storage.local.get = async (key) => (key === 'recentDownloads' ? { recentDownloads: recent } : {});
+    bg.chrome.storage.local.set = async (values) => { Object.assign(recent, values.recentDownloads || {}); };
+    bg.chrome.runtime.sendMessage = async () => {};
+    bg.downloadEngine.storage.getDownload = async () => record;
+    bg.downloadEngine.storage.updateDownload = async () => {};
+    for (const key of ['k0', 'https://cdn.test/a.mp4', 'https://cdn.test/b.mp4', 'https://cdn.test/c.mp4']) {
+      recent[key] = { status: 'downloading', at: Date.now() };
+    }
+    return { bg, recent };
+  }
+
+  const record = {
+    id: 'd1',
+    url: 'https://cdn.test/a.mp4',
+    canonicalKey: 'k0',
+    urls: ['https://cdn.test/a.mp4', 'https://cdn.test/b.mp4', 'https://cdn.test/c.mp4']
+  };
+
+  test('a short batch leaves its keys downloading for the staleness ladder', async () => {
+    const { bg, recent } = ytScene(record);
+    await bg.handleYtDlpEvent('d1', { state: 'done', files: ['/x.mp4', '/y.mp4'] });
+    expect(recent.k0.status).toBe('downloading');
+    expect(recent['https://cdn.test/c.mp4'].status).toBe('downloading');
+  });
+
+  test('a full batch earns completion receipts for every key', async () => {
+    const { bg, recent } = ytScene(record);
+    await bg.handleYtDlpEvent('d1', { state: 'done', files: ['/x.mp4', '/y.mp4', '/z.mp4'] });
+    expect(recent.k0.status).toBe('complete');
+    expect(recent['https://cdn.test/a.mp4'].status).toBe('complete');
+    expect(recent['https://cdn.test/b.mp4'].status).toBe('complete');
+    expect(recent['https://cdn.test/c.mp4'].status).toBe('complete');
+  });
+
+  test('a single-delivery job keeps its verifiable path', async () => {
+    const { bg, recent } = ytScene({ id: 'd2', url: 'https://cdn.test/one.mp4', canonicalKey: 'k1' });
+    await bg.handleYtDlpEvent('d2', { state: 'done', files: ['/only.mp4'] });
+    expect(recent.k1.status).toBe('complete');
+    expect(recent.k1.path).toBe('/only.mp4');
+  });
+});
+
 describe('Group C riders', () => {
   test('interleaved patches to one record both land', async () => {
     const bg = loadBackground();

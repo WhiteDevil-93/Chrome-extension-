@@ -7895,15 +7895,28 @@ async function handleYtDlpEvent(downloadId, event) {
       progress: 100
     });
     // Receipt: the batch's index entries were written as 'downloading'
-    // promises when the job started. Upgrade them to path-backed completions
-    // so a later wave-off can stat-verify the artifact and the staleness ladder
-    // has a path to check, exactly like an engine-lane completion.
+    // promises when the job started. But 'done' is not 'all delivered': a batch
+    // whose file count falls short of its URL count had partial losses, and
+    // stamping every key 'complete' would wave those pages off as downloaded
+    // forever (no path = trusted with no staleness window). Leave the keys at
+    // their 'downloading' promises; the staleness ladder keeps them retryable.
+    // Only a job whose deliveries match its requests earns receipts - single
+    // files get a stat-verifiable path, batches get the number check.
     try {
       const record = await downloadEngine.storage.getDownload(downloadId);
-      for (const key of dedupKeysForRecord(record)) {
-        await rememberDownloadKey(key, 'complete', {
-          size: null,
-          path: files.length === 1 ? files[0] : null
+      const requested = (record && record.urls && record.urls.length) || (record && record.url ? 1 : 0);
+      if (requested > 0 && files.length >= requested) {
+        for (const key of dedupKeysForRecord(record)) {
+          await rememberDownloadKey(key, 'complete', {
+            size: null,
+            path: files.length === 1 ? files[0] : null
+          });
+        }
+      } else if (requested > 0) {
+        logNativeEvent('ytdlp-partial', {
+          downloadId,
+          requested,
+          delivered: files.length
         });
       }
     } catch (error) {

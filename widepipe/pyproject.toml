@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "widepipe"
+version = "0.2.1"
+# 0.2.1: live plugin honors the caller-supplied challenge when it parses as
+# a real CDM-signed SignedMessage; dry-run performs zero network egress with
+# zero keys; both paths remain behind WIDEPIPE_ENABLE_LIVE_PATH=1 first.
+description = "Authorized access-control regression harness for the Ablierated toolchain"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+widepipe = "widepipe.__main__:main"
+
+# Core registers NO implementations. Operators install their own package that
+# declares these groups. The CI stub is registered by a separate test-only
+# distribution so the default install still raises NoDeviceConfigured.
+[project.entry-points."widepipe.cdm_provider"]
+[project.entry-points."widepipe.licence_client"]
+
+[tool.setuptools.packages.find]
+include = ["widepipe*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/adversarial-access"]

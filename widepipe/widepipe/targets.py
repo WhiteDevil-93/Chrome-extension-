@@ -1,0 +1,83 @@
+"""Target allowlist. Anything not explicitly permitted is refused — including
+a live service origin, even if someone pastes it into targets.toml. An allowlist
+entry is a scope guardrail, never a grant of entitlement.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from pathlib import Path
+from urllib.parse import urlsplit
+
+DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "targets.toml"
+
+
+class TargetDenied(RuntimeError):
+    """A URL outside the configured scope."""
+
+
+def load_targets(path: str | Path | None = None) -> dict:
+    with open(path or DEFAULT_CONFIG, "rb") as handle:
+        return tomllib.load(handle)
+
+
+def _host(url: str) -> str:
+    return (urlsplit(url).hostname or "").lower()
+
+
+def assert_allowed(url: str, targets: dict | None = None) -> str:
+    """Return the normalised origin, or raise TargetDenied.
+
+    Loopback mock servers are always permitted. A non-loopback dev host needs
+    both an explicit [[dev]] entry AND the opt-in environment flag. Hosts in
+    [deny] are refused unconditionally.
+    """
+    cfg = targets if targets is not None else load_targets()
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if not host or parsed.scheme not in ("http", "https"):
+        raise TargetDenied(f"unsupported target: {redact_target(url)}")
+
+    denied = {h.lower() for h in cfg.get("deny", {}).get("hosts", [])}
+    if host in denied:
+        raise TargetDenied(f"target explicitly denied: {host}")
+
+    loopback = {h.lower() for h in cfg.get("allow", {}).get("loopback", [])}
+    if host in loopback:
+        return f"{parsed.scheme}://{parsed.netloc}"
+
+    dev = {d.get("host", "").lower() for d in cfg.get("dev", [])}
+    if host not in dev:
+        raise TargetDenied(
+            f"target not in allowlist: {host}. Live third-party service origins "
+            "are out of scope; add only origins you own under [[dev]]."
+        )
+
+    env = cfg.get("allow", {}).get("dev_opt_in_env", "WIDEPIPE_ALLOW_DEV_TARGETS")
+    if os.environ.get(env) != "1":
+        raise TargetDenied(f"dev target {host} requires {env}=1")
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def redact_target(url: str) -> str:
+    """Keep host and path, drop query strings (signed URLs live there)."""
+    parsed = urlsplit(url)
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+
+
+def auth_required_for(origin: str, targets: dict | None = None) -> bool:
+    """Whether this origin demands a session credential.
+
+    Per-target [[dev]] entries override the global [auth].required default.
+
+    Fail closed: anything unrecognized stays required.
+    """
+    cfg = targets if targets is not None else load_targets()
+    host = (urlsplit(origin).hostname or "").lower()
+    if not host:
+        return True
+    for entry in cfg.get("dev", []) or []:
+        if isinstance(entry, dict) and (entry.get("host") or "").lower() == host:
+            return bool(entry.get("auth_required", True))
+    return bool((cfg.get("auth", {}) or {}).get("required", True))

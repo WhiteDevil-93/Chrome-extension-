@@ -1,0 +1,71 @@
+# widepipe target allowlist — the harness refuses anything not listed here.
+#
+# LOOPBACK ONLY by default. Add dev origins you own under [[dev]] when you
+# want to run the regression suite against a staging service you control.
+#
+# Live third-party service origins are deliberately NOT listed. This package
+# does not ship device material or a live licence implementation; the
+# allowlist is a guardrail, not permission. An allowlist entry never
+# establishes entitlement.
+
+version = 1
+
+[allow]
+loopback = ["127.0.0.1", "localhost", "::1"]
+dev_opt_in_env = "WIDEPIPE_ALLOW_DEV_TARGETS"
+
+# [[dev]]
+# host = "staging.internal.example"
+# note = "origin I own; requires WIDEPIPE_ALLOW_DEV_TARGETS=1"
+
+[deny]
+hosts = []
+
+# ---- plugin seams ---------------------------------------------------------
+# The live path ships but is inert by default: it refuses unless the operator
+# sets WIDEPIPE_ENABLE_LIVE_PATH=1 and points WIDEPIPE_WVD_PATH at their own .wvd.
+# An operator can register the implementation three ways, with zero commits
+# to core: an entry point, a TOML-declared local module path, or a CLI
+# override. See docs/extending.md.
+[plugins]
+provider_entry_point = ""
+licence_client_entry_point = ""
+provider_path = "plugins/live_device.py"
+licence_client_path = "plugins/live_device.py"
+# Bare-name CLI alias: --provider live / --licence-client live resolves to the
+# local path above (same module, same file). See docs/extending.md.
+live = "plugins/live_device.py"
+# Local paths are resolved relative to this file and must stay under it.
+# Example: provider_path = "plugins/provider.py"
+# Entry point groups: widepipe.cdm_provider and widepipe.licence_client
+
+# ---- licence URL templating ----------------------------------------------
+# Plain str.format() over {kid}, {kid_hex}, {manifest_url}, {origin},
+# {session_id}. No expressions. The rendered URL must still pass the
+# allowlist. Leave empty to use the manifest's declared licence URL.
+
+[licence]
+url_template = ""
+service_certificate_url = ""
+# Body wrapper for the live licence POST. "raw" is the challenge bytes as
+# the body; "octet-stream" sends the same bytes with an octet-stream content
+# type. The plugin reads this under licence.body_style; do not set it to
+# anything the service won't accept.
+body_style = "raw"
+
+# ---- auth credential requirement --------------------------------------------
+# Whether a session credential must accompany the request. Fail-closed by
+# default: a non-loopback [[dev]] entry with auth_required = false is the
+# only override; everything else keeps required = true.
+[auth]
+required = true
+
+# Per-host override example for an operator-owned proxy that needs no auth:
+# [[dev]]
+# host = "localhost"
+# auth_required = false
+# (The third-party shaka proxy's statement is a 500 uniform refusal, not a PASS.
+#  The loopback fixture (fixtures/licence_fixture.py) is the acceptance target;
+#  do not activate the operator override against cwip-shaka-proxy.appspot.com until
+#  its key-issues path is observed working end to end, since every cell refuses
+#  identically.)

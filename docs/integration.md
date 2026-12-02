@@ -51,7 +51,8 @@ Automated: `tests/package-script.test.js`.
 
 Manual smoke:
 
-- [ ] `node scripts/package.mjs` from a clean tree produces the packed CRX and the registration script; from a dirty tree it refuses and says `dirty=yes`.
+- [ ] `node scripts/package.mjs` from a clean tree produces the packed CRX and the registration script; from a dirty tree it refuses and says `dirty=yes` (refusal demonstrated 2026-12-02).
+- [ ] The printed id equals the manifest key's derived id (`gofecpmebnbiioellhdpnfggeedmobgg`).
 - [ ] Fresh profile: run the registration script, start Chrome with the CRX, host answers `ping`.
-- [ ] Load order documentation: host first, extension second (see the package output).
+- [ ] Load order is as printed: `dist/register-host.cmd` first, CRX second. The host manifest names the extension id; loading in the other order leaves `nativeMessaging` disconnected until a reload.
 - [ ] Unchanged version → one reload on install, no loop (marker rule).

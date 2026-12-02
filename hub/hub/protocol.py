@@ -35,6 +35,7 @@ class ErrorClass(str, Enum):
     BLOCKED_CORS = "blocked-cors"
     RATE_LIMITED = "rate-limited"
     HUB_OFFLINE = "hub-offline"
+    HUB_INTERNAL = "hub-internal"
     DISK_FULL = "disk-full"
     TAB_CLOSED = "tab-closed"
 

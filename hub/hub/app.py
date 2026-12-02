@@ -410,14 +410,14 @@ def make_app(
             result = lane2.fetch_item(item, on_progress=on_progress)
             if result.get("error"):
                 print(f"Worker: error for {item_id}: {result['error']}")
-                jobs.fail_item(item_id, ErrorClass.HUB_OFFLINE, result.get("code"))
+                jobs.fail_item(item_id, result.get("error") or ErrorClass.HUB_OFFLINE, result.get("code"))
             else:
                 print(f"Worker: completed {item_id}")
                 jobs.complete_item(item_id)
         except Exception as e:
             print(f"Worker: exception for {item_id}: {e}")
             try:
-                jobs.fail_item(item_id, ErrorClass.HUB_OFFLINE, str(e))
+                jobs.fail_item(item_id, ErrorClass.HUB_INTERNAL, f"{type(e).__name__}: {e}")
             except:
                 pass
     
@@ -484,7 +484,7 @@ def make_app(
                 "jobId": item.get("jobId"),
                 "url": item.get("url"),
                 "status": item.get("status"),
-                "progress": 0,  # Would need bytesDone/bytesTotal
+                "progress": round(item.get("bytesDone", 0) / item["bytesTotal"] * 100, 1) if item.get("bytesTotal") else 0,
                 "finalName": item.get("finalName")
             })
         return result

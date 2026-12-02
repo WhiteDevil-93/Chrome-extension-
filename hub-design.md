@@ -167,7 +167,7 @@ tax is already dead; the v2 relay is a lane-1-only refactor with the same wire s
   "bytesDone": 123456,
   "bytesTotal": 7890123,           // null when unknown — real video streams often have no Content-Length
   "etaSec": 42,                    // advisory, null when unknown
-  "errorClass": "auth-wall" | "expired-url" | "blocked-cors" | "rate-limited" | "hub-offline" | "disk-full" | null,
+  "errorClass": "auth-wall" | "expired-url" | "blocked-cors" | "rate-limited" | "hub-offline" | "hub-internal" | "disk-full" | null,
   "errorCode": "HTTP_403",          // machine-readable
   "retryAttempt": 1,
   "seq": 17,                       // GLOBAL monotonic event id for the wire — snapshot cursor + delta reconciliation (see 7a). Per-job ordering derives from timestamps, not seq.

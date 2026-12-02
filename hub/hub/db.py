@@ -20,6 +20,8 @@ import json
 
 import sqlite3
 
+import threading
+
 import time
 
 from pathlib import Path
@@ -150,6 +152,65 @@ def _utcnow_iso() -> str:
 
 
 
+class LockedConnection:
+
+    """One sqlite handle for the hub's whole worker pool.
+
+    sqlite refuses to be entered from two threads at once: it answers
+    SQLITE_MISUSE, which CPython raises as
+    InterfaceError("bad parameter or other API misuse") — the failure the
+    worker pool used to record as hub-offline. Every call takes a recursive
+    lock, recursive because list_items and list_jobs reach get_item/get_job
+    through this same handle.
+    """
+
+    def __init__(self, path):
+        self._lock = threading.RLock()
+        self._sqlite = sqlite3.connect(str(path), check_same_thread=False)
+
+    def execute(self, *args, **kwargs):
+        with self._lock:
+            return CursorProxy(self._sqlite.execute(*args, **kwargs), self._lock)
+
+    def cursor(self):
+        with self._lock:
+            return CursorProxy(self._sqlite.cursor(), self._lock)
+
+    def commit(self):
+        with self._lock:
+            self._sqlite.commit()
+
+    def close(self):
+        with self._lock:
+            self._sqlite.close()
+
+
+class CursorProxy:
+
+    """A cursor whose every read and write takes the connection's lock."""
+
+    def __init__(self, cursor, lock):
+        self._cursor = cursor
+        self._lock = lock
+
+    @property
+    def description(self):
+        with self._lock:
+            return self._cursor.description
+
+    def execute(self, *args, **kwargs):
+        with self._lock:
+            return CursorProxy(self._cursor.execute(*args, **kwargs), self._lock)
+
+    def fetchone(self):
+        with self._lock:
+            return self._cursor.fetchone()
+
+    def fetchall(self):
+        with self._lock:
+            return self._cursor.fetchall()
+
+
 class HubDB:
 
     def __init__(self, path: Path):
@@ -158,7 +219,7 @@ class HubDB:
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
-        self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        self.conn = LockedConnection(self.path)
 
         self.conn.execute("PRAGMA journal_mode=WAL")
 

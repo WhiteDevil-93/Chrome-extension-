@@ -41,7 +41,7 @@ Automated: hub suite (`hub/tests`), `tests/deep-link.test.js`.
 
 Manual smoke:
 
-- [ ] `amd://acquire?url=<manifest>` from outside Chrome opens the panel pre-filled.
+- [ ] `web+amd://acquire?url=<manifest>` from outside Chrome opens the panel pre-filled (the bare `amd` scheme is not trustworthy; `web+` is the trustworthy prefix).
 - [ ] `/link-peek` preview shows target names and does not enqueue; a refresh changes nothing until committed.
 - [ ] Committing enqueues through `/enqueue` with the existing token.
 

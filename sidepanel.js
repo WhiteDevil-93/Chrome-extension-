@@ -147,12 +147,13 @@ async function peekHub(url) {
   widepipeHub.hidden = false;
 }
 
-// amd://acquire?url=... opens this page with ?link=; translate once, then the
+// web+amd://acquire?url=... opens this page with ?link=; translate once, then the
 // storage change drives the normal card path.
 async function consumeLinkParam() {
   const raw = new URLSearchParams(location.search).get('link');
   if (!raw) return;
-  const inner = raw.startsWith('acquire?') ? raw.slice('acquire?'.length) : raw;
+  let inner = raw.replace(/^\/+/, '');
+  if (inner.startsWith('acquire?')) inner = inner.slice('acquire?'.length);
   const url = new URLSearchParams(inner).get('url');
   if (!url) return;
   await chrome.storage.local.set({ pendingWidepipeUrl: url, pendingWidepipePage: url });

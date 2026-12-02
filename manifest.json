@@ -74,9 +74,9 @@
   },
   "protocol_handlers": [
     {
-      "protocol": "webcal",
+      "protocol": "web+amd",
       "name": "Ablierated secure acquire",
-      "uriTemplate": "sidepanel.html?link=%s"
+      "uriTemplate": "/sidepanel.html?link=%s"
     }
   ],
   "commands": {

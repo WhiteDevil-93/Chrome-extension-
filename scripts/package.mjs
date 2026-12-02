@@ -10,8 +10,9 @@
 // Usage:
 //   node scripts/package.mjs [--key <pem path>]
 //
-// The key defaults to dist/pack/extension-key.pem and is created on first run.
-// dist/pack/ is gitignored; keep the key to keep one stable extension id.
+// The key defaults to keys/extension-key.pem and is created on first run.
+// keys/extension-key.pem is gitignored; keep the key to keep one stable id.
+// The key never lives inside the staged folder, so a CRX cannot carry it.
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -21,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const STAGE = path.join(ROOT, 'dist', 'pack', 'extension');
-const PEM = path.join(ROOT, 'dist', 'pack', 'extension-key.pem');
+const PEM = path.join(ROOT, 'keys', 'extension-key.pem');
 const CRX = path.join(ROOT, 'dist', 'ablierated-media-downloader.crx');
 
 // Runtime files only — same list the Firefox build stages, plus the Chrome-only
@@ -91,6 +92,10 @@ function main() {
   }
 
   fs.rmSync(STAGE, { recursive: true, force: true });
+  // Defensive: a key written here by an older layout must never ride in the CRX.
+  for (const entry of fs.existsSync(STAGE) ? fs.readdirSync(STAGE) : []) {
+    if (entry.endsWith('.pem')) fs.rmSync(path.join(STAGE, entry));
+  }
   fs.mkdirSync(STAGE, { recursive: true });
   for (const rel of COPY) {
     fs.mkdirSync(path.dirname(path.join(STAGE, rel)), { recursive: true });

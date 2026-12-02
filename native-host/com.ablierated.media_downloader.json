@@ -1,5 +1,5 @@
 {
-    "path":  "\\\\10.254.46.1\\A\\ablierated-media-downloader\\native-host\\com.ablierated.media_downloader.bat",
+    "path":  "A:\\ablierated-media-downloader\\native-host\\com.ablierated.media_downloader.bat",
     "description":  "Ablierated Media Downloader ffmpeg native host (TS to MP4 remux)",
     "name":  "com.ablierated.media_downloader",
     "type":  "stdio",

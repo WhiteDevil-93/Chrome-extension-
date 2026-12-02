@@ -4,8 +4,10 @@ Two `.wvd` files pulled from public repos, kept here so the option has something
 to point at. **Neither is trusted for licence issuance** — see the measured
 status below. Both parse and build challenges; nothing about them has been
 verified by a licence server issuing real keys. A fresh `.wvd` is the practical
-fix if either is missing; the fixture below is for exercising the pipeline,
-not for vouching for the blobs.
+fix if either is missing; the fixture below is for exercising the pipeline, not
+for vouching for the blobs. The third row is that fresh device, dumped from a
+controlled emulator on 2026-12-03 and measured against the public UAT proxy —
+it is the only row with a decisive verdict.
 
 `keys/*.wvd` is in `.gitignore`: the blobs are credentials, not source. A fresh
 clone therefore starts with this README and no device — point Options → Widevine
@@ -15,13 +17,55 @@ Device Blob at your own file, or fetch one of the two below.
 |---|---|---|---|---|
 | `community-android-generic-L3.wvd` | `medvm/widevine_keys` `cdm/devices/android_generic` | Android L3 | 4464 | 2023-01-14 |
 | `sony-L1.wvd` | `TDenisM/widevinedump` `pywidevine/cdm/devices/sony_lvl1` | Android L1 | 4149 | 2021-12-28 |
-| `chrome-<crc>_L3.wvd` (fresh) | operator keydump — local unpacked CDM-dump extension, browser route | Chrome L3 | _(fill after build)_ | _ |
+| `google_sdk_gphone_x86_64_16.0.0_a5338749_22592_l3.wvd` | `tools/wvdump` (vendored, commit 2eaa897) on the `Pixel_4a` API-30 AVD; playback = Shaka demo `angel-one-widevine` DASH asset in Chrome | Android L3 | 22592 | 2026-12-03 |
 
 ### Per-blob verdicts (three clauses, always)
 
 - `community-android-generic-L3.wvd`: fixture-passed 2026-12-02; cwip: non-decisive; not cleared for live authorisation.
 - `sony-L1.wvd`: fixture-passed 2026-12-02; cwip: non-decisive; not cleared for live authorisation.
-- `chrome-<crc>_L3.wvd` (fresh): fixture-passed <date>; cwip: <verdict>; cleared-for-operator-personal-use.
+- `google_sdk_gphone_x86_64_16.0.0_a5338749_22592_l3.wvd`: fixture-passed 2026-12-03 (dry-run keyCount 0 + live keyCount 1, both exit 0); cwip: **passed** — `pywidevine test` against the public UAT proxy returned 5 CONTENT keys + 1 SIGNING, exit 0 (cwip-shaka-proxy itself not re-probed); cleared-for-operator-personal-use.
+
+## Device dump — provenance (2026-12-03)
+
+Captured on the `Pixel_4a` AVD (Android 11 / SDK 30, `google_apis`, x86_64,
+rootable), vendored `tools/wvdump` at commit 2eaa897. Playback was the Shaka
+demo's Widevine asset, `https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/dash.mpd`,
+playing in Chrome on the AVD (EME `com.widevine.alpha` granted, licence POSTs
+200, verified-live 2026-12-03). The page was served locally over TLS
+(`https://10.0.2.2:8443`) because Chrome exposes `requestMediaKeySystemAccess`
+only in a secure context — plain `http://` on the same host yields Shaka error
+6020.
+
+Gate and shape, verbatim: `[agent] provisioning key sniff installed on 92
+functions` (non-zero, benchmark ≈81), followed by `captured plaintext RSA key`
+and `PrepareKeyRequest captured license request`. Classifications along the way,
+in order, each retried only after its cause was identified: `adb root` restart
+dropped the adb transport once (`went offline: closed`, classified
+transient-transport); `frida-server did not start` once (classified
+server-start, manual start then reused); `device went offline`-free reruns. The
+first successful capture still failed to build — the emulator's CDM sends
+`LicenseRequest.encrypted_client_id` (field 8) with no plaintext `client_id`,
+so `extract_client_id` had nothing to parse. Recovery: hook
+`ServiceCertificate::EncryptClientId` and serialize its `const
+ClientIdentification*` argument (arg 2) with `MessageLite::SerializePartialToArray`.
+A key from one provision paired with a client_id from a later one is rejected
+(`500 INVALID_LICENSE_CHALLENGE`); the committed blob's pair came from a single
+tandem run (reprovision + key sniff alongside the client_id hook).
+
+- **Dead content source:** the `wvmedia` GCS bucket (`cenc/h264/tears/...`)
+  returns `AccessDenied` (aged out, second dead endpoint after cwip). Replacement
+  used and verified 2026-12-03: the `angel-one-widevine` DASH asset above, whose
+  manifest carries 30 `ContentProtection` entries and answers 200.
+- **Old AVD diagnosis (kept for posterity):** the previous `Pixel_4a` instance
+  booted the Android 16 (SDK 36) `google_apis` image → `installed on 0
+  functions`, because `libwvhidl.so` (HIDL-era HAL, Android ≤11) does not exist
+  on the AIDL-era image. The API-30 image ships `/vendor/lib64/libwvhidl.so`
+  (2.6 MB) and runs `vendor.drm-widevine-hal-1-3`, which is what the sniffer
+  needs. API 36 on AIDL needs a different hook set, not a different filter.
+
+Artifacts live in the git-ignored `tools/wvdump/out/emulator-5554/`
+(`client_id.bin`, `private_key.pem`, `license_request.bin`); the `.wvd` is
+git-ignored like every `keys/*.wvd`.
 
 ## Status: fixture green (local + docker), cwip non-decisive — do not read as key material
 
@@ -45,6 +89,13 @@ Device Blob at your own file, or fetch one of the two below.
   classified refusal (`SessionError`), exit 1, zero stderr.
   See `fixtures/README.md` for the state record and the
   port-drift note (14431 is the container-side/local port).
+- **Fresh dump device, same matrix (2026-12-03):** with
+  `WIDEPIPE_WVD_PATH` at the new blob and the docker fixture healthy on 14435
+  (`Pong`, `Up ... (healthy)`), the CLI dry-run returned `ok: true, dryRun:
+  true, keyCount: 0`, exit 0, on a real signed payload, then the live pass
+  returned `ok: true, dryRun: false, keyCount: 1`, exit 0, zero stderr bytes.
+  Both cells ran through the plugin live path; the manifest was served on
+  14434 with `WIDEPIPE_FIXTURE_LICENCE_PORT=14435`.
 
 **cwip / external reference — non-decisive (2026-12-02, not re-probed).** The
 cwip shaka proxy keeps refusing all cells identically: the refusal body is
@@ -62,7 +113,7 @@ against `cwip-shaka-proxy.appspot.com` expecting acceptance.
 |---|---|
 | Fixture (pipeline) | green for both blobs today, local + docker |
 | cwip (external target) | `INVALID_REQUEST`, never 200 in this session |
-| keydump | android route attempted 2026-12-02 (`tools/wvdump`, emulator-5554, `--reprovision`): argued — HAL restarted, Frida hooks live (81 fns), zero identity signals because no protected-content playback happened during the ~45 s window; no `.wvd` produced. Operator tap required mid-run; retry only with a PLAYBACK |
+| keydump | android route **succeeded 2026-12-03** (`tools/wvdump` @2eaa897, `Pixel_4a` API-30 AVD, `--reprovision`): 92 hooks, plaintext RSA key captured, client_id recovered from `EncryptClientId`, blob built and `pywidevine test` passed (5 CONTENT keys). The 2026-12-02 attempt on emulator-5554 (81 fns, no playback) is superseded |
 
 | Cell | Result |
 |---|---|
@@ -102,6 +153,12 @@ Rebuild from source rather than trusting a supplied `.wvd`:
 
 ```
 pywidevine create-device -t CHROME -l 3 -k keys\dump\private_key.pem -c keys\dump\client_id.bin -o keys\
+```
+
+The 2026-12-03 dump used the android variant instead, from the capture directory:
+
+```
+pywidevine create-device -t ANDROID -l 3 -k tools\wvdump\out\emulator-5554\private_key.pem -c tools\wvdump\out\emulator-5554\client_id.bin -o keys\
 ```
 
 (Verified against pywidevine 1.9.0: the entry point is the console script

@@ -13,11 +13,8 @@ const read = (name) => fs.readFileSync(path.join(ROOT, name), 'utf8');
 describe('protocol handler', () => {
   const manifest = JSON.parse(read('manifest.json'));
 
-  test('web+amd:// is registered and lands on the panel with the link', () => {
-    const handler = (manifest.protocol_handlers || [])[0];
-    expect(handler).toBeTruthy();
-    expect(handler.protocol).toBe('web+amd');
-    expect(handler.uriTemplate).toBe('/sidepanel.html?link=%s');
+  test('no custom protocol handler (Chrome validation blocks custom schemes)', () => {
+    expect(manifest.protocol_handlers).toBeUndefined();
   });
 });
 

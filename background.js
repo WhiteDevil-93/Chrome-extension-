@@ -6577,9 +6577,12 @@ class DownloadEngine {
 
     const chunkType = response.headers.get('Content-Type') || '';
     if (!isMediaContentType(chunkType)) {
+      const noun = chunkType.split(';')[0].trim();
       throw payloadMismatch(
-        `Server returned ${chunkType.split(';')[0].trim()} instead of media ` +
-        '(the site blocked the request, so nothing was saved)'
+        `Server returned ${noun} instead of media ` +
+        (/html/i.test(chunkType)
+          ? '(the site answered a page, not the file — sign in to it in the tab, then Retry)'
+          : '(the site blocked the request, so nothing was saved)')
       );
     }
 

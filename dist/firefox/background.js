@@ -4910,6 +4910,11 @@ class DownloadEngine {
         downloadId: downloadTask.id,
         hubJobId: hubResult.jobId
       });
+      // The hub does the fetching, so this task holds no browser slot: releasing
+      // here is what lets the next queued item start. A hub task left in the map
+      // would sit there at status 'hub-queued' forever, and the concurrency gate
+      // in processQueue would never let another item through.
+      this.activeDownloads.delete(downloadTask.id);
       return true;
     }
     // Funnel: the dispatch stage. The per-item ledger lines up with the popup's render record.
@@ -6927,7 +6932,9 @@ class DownloadEngine {
 
   cleanupFinishedTasks() {
     for (const [id, task] of this.activeDownloads.entries()) {
-      if (task.status === 'complete' || task.status === 'failed' || task.status === 'cancelled') {
+      // hub-queued owns no browser fetch: the hub's event stream settles those.
+      if (task.status === 'complete' || task.status === 'failed' ||
+          task.status === 'cancelled' || task.status === 'hub-queued') {
         this.activeDownloads.delete(id);
       }
     }
@@ -13748,6 +13755,12 @@ async function hubDownloadRoot(downloadTask) {
   return rel.length ? rel : null;
 }
 
+// A manifest is not a file: only the advanced lane's binaries can resolve it into
+// one. Everything else stays server-safe, and the hub promotes on its own evidence.
+function hubLaneTagFor(downloadTask) {
+  return /\.(m3u8|mpd)([?#]|$)/i.test(String(downloadTask.url || '')) ? 'advanced' : 'server-safe';
+}
+
 // Sends one download task to the hub. Returns the hub's accepted job, or null so
 // the caller can fall back to the direct download path.
 async function hubEnqueue(downloadTask) {
@@ -13768,9 +13781,9 @@ async function hubEnqueue(downloadTask) {
     namingHint: downloadTask.filename,
     referer: downloadTask.pageUrl,
     pageUrl: downloadTask.pageUrl,
-    laneTag: 'server-safe'
+    laneTag: hubLaneTagFor(downloadTask)
   };
-  // Pass Tor proxy config to the hub for lane-2 fetches
+  // Where the hub should route the fetch when it is not the browser doing it
   if (settings.torProxy) {
     item.proxy = settings.torProxy;
   }

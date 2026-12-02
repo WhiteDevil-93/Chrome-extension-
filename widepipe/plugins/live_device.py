@@ -127,7 +127,20 @@ class LiveLicenceClient:
 
         cdm, session_id = _open_cdm(device_path)
         try:
-            pssh = _pssh_for(kid)
+            # The stream's real PSSH wins over one synthesised from the KID
+            # alone: some licence servers validate the PSSH data the manifest
+            # actually carried. A malformed caller PSSH falls back to the
+            # synthesized box rather than failing the exchange.
+            pssh = None
+            caller_pssh = (ctx.metadata or {}).get("pssh_b64")
+            if caller_pssh:
+                try:
+                    from pywidevine.pssh import PSSH
+                    pssh = PSSH(str(caller_pssh))
+                except Exception:
+                    pssh = None
+            if pssh is None:
+                pssh = _pssh_for(kid)
             real_challenge = cdm.get_license_challenge(
                 session_id, pssh, "STREAMING", privacy_mode=True
             )

@@ -2796,16 +2796,15 @@ async function postLicenseInPage(url, bodyBase64, headerPairs, tabId) {
   return injection && injection.result ? injection.result : { ok: false, status: 0 };
 }
 
-// Licence destination trust model, not a guarantee: the URL is whatever the
-// stream or player most recently declared (stream manifest, player's last
-// request on this site, or the operator setting) — there is no allowlist and
-// no user approval step for it, and nothing verifies it beyond what came out
-// of the request. What is sent to it is the device-identity challenge plus
-// the page's own headers (cookies, Origin/Referer). Web-only builds post in
-// the page with page credentials; native builds hand the same payload to the
-// native host (which re-appends /widevine once on 404). How the destination
-// is chosen at runtime is not re-checked here — only the exchange is.
-async function requestWidevineKeys(psshBase64, licenseUrl, headers, pageUrl, tabId) {
+// Licence destination trust model: the URL is whatever the stream or player
+// most recently declared (stream manifest, player's last request on this
+// site, or the operator setting) — choosing it is not re-checked here. What
+// is sent to it is the device-identity challenge plus the page's own headers
+// (cookies, Origin/Referer). Web-only builds post in the page with page
+// credentials. Native builds hand the payload to the native host, which runs
+// it through widepipe: the destination and any redirects have to pass the
+// targets.toml allowlist, and a refusal comes back classified.
+async function requestWidevineKeys(psshBase64, licenseUrl, manifestUrl, headers, pageUrl, tabId) {
   const settings = await chrome.storage.local.get(['widevineDevice', 'widevineDeviceB64', 'widevineLicenseUrl']);
   // A stored blob (bytes) works everywhere; the path only works where a host can
   // read it, which on Gecko is nowhere.
@@ -2857,6 +2856,7 @@ async function requestWidevineKeys(psshBase64, licenseUrl, headers, pageUrl, tab
       device,
       pssh: psshBase64,
       licenseUrl: license,
+      manifestUrl,
       headers: requestHeaders
     }, 45000);
     if (!response || !response.success) {
@@ -5980,6 +5980,7 @@ class DownloadEngine {
         const result = await requestWidevineKeys(
           pssh,
           widevineLaurlFromManifest(mpdText),
+          downloadTask.url,
           null,
           downloadTask.pageUrl,
           downloadTask.tabId

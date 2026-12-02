@@ -31,7 +31,7 @@ class Session:
     extra: dict = field(default_factory=dict)
 
     def headers(self) -> dict:
-        out = {}
+        out = dict(self.extra or {})
         if self.cookie_header:
             out["Cookie"] = self.cookie_header
         if self.auth_header:
@@ -50,7 +50,13 @@ class ValidatedSession:
 
 def bootstrap_session(session: Session, targets: dict | None = None,
                       gate_path: str = "/entitlement") -> ValidatedSession:
-    """Validate against the target's own entitlement gate. Fail closed."""
+    """Validate against the target's own entitlement gate. Fail closed.
+
+    An empty ``gate_path`` skips the probe: the caller's own requests (manifest
+    fetch, licence POST) then carry the credential and are the gate. This is
+    the mode a browser-driven exchange runs in — an arbitrary third-party
+    origin has no ``/entitlement`` endpoint to probe.
+    """
     origin = assert_allowed(session.origin, targets)
     if not session.entitled:
         raise SessionError("operator did not assert entitlement; refusing to run")
@@ -60,13 +66,16 @@ def bootstrap_session(session: Session, targets: dict | None = None,
     ):
         raise SessionError("no session credential supplied; refusing to run")
 
-    status, resp_headers, _ = request("GET", f"{origin}{gate_path}", headers=headers,
-                                         is_allowed=redirect_allower(targets))
-    verdict = classify_http(status, resp_headers.get("Content-Type", ""))
-    if verdict.kind == ENTITLEMENT_DENIED:
-        raise SessionError("session not entitled (401/403) — aborting, no download")
-    if verdict.kind == RATE_LIMITED:
-        raise SessionError("rate limited (429) — aborting, no retry storm")
-    if status != 200:
-        raise SessionError(f"entitlement gate returned {status} — aborting, no download")
+    if gate_path:
+        status, resp_headers, _ = request("GET", f"{origin}{gate_path}", headers=headers,
+                                             is_allowed=redirect_allower(targets))
+        verdict = classify_http(status, resp_headers.get("Content-Type", ""))
+        if verdict.kind == ENTITLEMENT_DENIED:
+            raise SessionError("session not entitled (401/403) — aborting, no download")
+        if verdict.kind == RATE_LIMITED:
+            raise SessionError("rate limited (429) — aborting, no retry storm")
+        if status != 200:
+            raise SessionError(f"entitlement gate returned {status} — aborting, no download")
+    else:
+        status = 0
     return ValidatedSession(session=session, origin=origin, gate_status=status)

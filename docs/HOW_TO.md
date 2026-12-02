@@ -229,6 +229,14 @@ or device blob.
 2. Optionally set a trusted HTTPS licence endpoint. Precedence is: the stream manifest's own URL → a recently observed player endpoint (10 min) → your configured fallback.
 3. Run against your own DASH/Widevine fixture.
 
+On the Chrome native-host lane the exchange runs on the `widepipe` pipeline
+(`python -m widepipe acquire` with the live device plugin): the manifest's
+origin must be listed in `widepipe/targets.toml` under `[[dev]]` (the host sets
+`WIDEPIPE_ALLOW_DEV_TARGETS=1`), and a redirect that leaves that allowlist
+fails the run classified rather than quietly posting the device challenge
+elsewhere. Loopback needs no entry — the fixture `[[dev]]` entry only waives
+the credential requirement.
+
 **What this does not do** (the UI now says so):
 
 - Importing bytes does not validate the file, grant a subscription, establish entitlement, prove real-service compatibility, or guarantee usable keys. L3 only; L1 device blobs parse but produce keys no CDM will accept.

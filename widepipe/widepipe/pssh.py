@@ -89,6 +89,16 @@ def pssh_from_mp4(init: bytes) -> list[PsshRecord]:
     return found
 
 
+def _pssh_payload(raw: bytes) -> bytes:
+    """Accept a complete pssh box (what DASH cenc:pssh carries per ISO/IEC
+    23001-7, and what a CDM library parses) or an already-bare body; return
+    the body starting at version/flags. Bare bodies are a fixture-era shape
+    that some manifests still use."""
+    if len(raw) >= 8 and raw[4:8] == b"pssh":
+        return raw[8:]
+    return raw
+
+
 def pssh_from_mpd(text: str) -> list[PsshRecord]:
     found: list[PsshRecord] = []
     try:
@@ -115,7 +125,7 @@ def pssh_from_mpd(text: str) -> list[PsshRecord]:
                 raw = base64.b64decode(element.text.strip(), validate=True)
             except (ValueError, base64.binascii.Error):
                 continue
-            record = _parse_pssh_body(raw, "dash:cenc:pssh")
+            record = _parse_pssh_body(_pssh_payload(raw), "dash:cenc:pssh")
             if record:
                 found.append(record)
         for name, value in element.attrib.items():

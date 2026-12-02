@@ -18,6 +18,14 @@ dev_opt_in_env = "WIDEPIPE_ALLOW_DEV_TARGETS"
 # host = "staging.internal.example"
 # note = "origin I own; requires WIDEPIPE_ALLOW_DEV_TARGETS=1"
 
+# The loopback fixture's cells are credential-free by design (/no_auth). Loopback
+# is allowlisted without the dev opt-in; this entry only waives the session
+# credential requirement, so a browser-driven acceptance pass against the
+# fixture behaves like the cell it is rather than a credentialed service.
+[[dev]]
+host = "127.0.0.1"
+auth_required = false
+
 [deny]
 hosts = []
 

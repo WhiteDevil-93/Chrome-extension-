@@ -5,13 +5,19 @@ dry-run accounting, licence templating, and the no-leak guarantees.
 from __future__ import annotations
 
 import base64
+import importlib
+import json
+import os
 import struct
+import subprocess
+import sys
+from pathlib import Path
 from uuid import UUID
 
 import pytest
 
 from conftest import VALID_COOKIE
-from stub_plugins import StubCdmProvider, StubLicenceClient, STUB_KEY
+from stub_plugins import StubCdmProvider, StubLicenceClient, STUB_KEY, STUB_KEY_2
 from widepipe import Session, acquire
 from widepipe.pssh import WIDEVINE_SYSTEM_ID
 from widepipe.seams import NoDeviceConfigured, NoLicenceClientConfigured, AcquireContext
@@ -101,6 +107,8 @@ def test_stub_plugins_complete_the_path_and_hand_keys_to_the_mux_plan(
     assert result.dry_run is True
     assert result.kids == [str(KID)]
     assert result.key_count == 2  # stub returns two canned keys per KID
+    assert result.keys == [(KID.hex, STUB_KEY), (KID.hex, STUB_KEY_2)]
+    assert result.keys == [tuple(pair) for pair in result.keys]
     assert result.plan["keyCount"] == 2
     assert result.plan["dryRun"] is True
 
@@ -182,3 +190,83 @@ def test_a_foreign_manifest_url_never_reaches_the_seam(targets, tmp_path):
     assert result.ok is False
     assert "not in allowlist" in result.reason
     assert result.stages == []
+
+
+def test_caller_licence_url_and_pssh_reach_the_client_plugin(
+        manifest_server, cfg, tmp_path, monkeypatch):
+    """The extension's captured licence URL and PSSH travel to the plugin.
+
+    A browser-driven exchange already knows both from the page; a plugin that
+    is only handed the KID has to re-guess them. The URL still passes the
+    allowlist and wins over every config/manifest declaration.
+    """
+    plugin = tmp_path / "recplugin.py"
+    plugin.write_text(
+        "from widepipe.seams import Device, SignedMessage\n"
+        "SEEN = {}\n"
+        "class P:\n"
+        "    def provide(self): return Device(handle='rec', label='rec')\n"
+        "class C:\n"
+        "    def acquire(self, challenge, kid, ctx):\n"
+        "        SEEN['url'] = ctx.licence_url\n"
+        "        SEEN['pssh'] = (ctx.metadata or {}).get('pssh_b64')\n"
+        "        return SignedMessage(keys=((kid.hex, '00' * 16),))\n"
+        "PROVIDER = P()\n"
+        "CLIENT = C()\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    caller_url = manifest_server.replace("/manifest.mpd", "/licence?from=caller")
+    result = acquire(manifest_url=manifest_server, session=_session(manifest_server),
+                     targets=cfg, output_path=tmp_path / "out.mp4",
+                     provider_override="recplugin:PROVIDER",
+                     client_override="recplugin:CLIENT",
+                     licence_url=caller_url, pssh_b64="PSSH-BOX-B64")
+    assert result.ok is True, result.reason
+    seen = importlib.import_module("recplugin").SEEN
+    assert seen["url"] == caller_url
+    assert seen["pssh"] == "PSSH-BOX-B64"
+
+
+def test_empty_gate_path_skips_the_entitlement_probe(manifest_server, cfg, tmp_path):
+    """A browser caller has no /entitlement endpoint to probe; the manifest
+    fetch and licence POST then carry the credential and are the gate."""
+    blocked = acquire(manifest_url=manifest_server, session=_session(manifest_server),
+                      targets=cfg, output_path=tmp_path / "out.mp4",
+                      gate_path="/guessed/1")
+    assert blocked.ok is False
+    assert "404" in (blocked.reason or "")
+    allowed = acquire(manifest_url=manifest_server, session=_session(manifest_server),
+                      targets=cfg, output_path=tmp_path / "out.mp4", gate_path="")
+    assert allowed.ok is True, allowed.reason
+
+
+def test_cli_emit_keys_matches_the_native_host_contract(manifest_server, tmp_path):
+    """What host.js actually runs: `python -m widepipe acquire ... --emit-keys`.
+
+    The last stdout line has to carry keys/content_keys in the widevine.py
+    shape, including the type field the host's no-CONTENT-key guard reads.
+    """
+    root = Path(__file__).resolve().parents[2]
+    # Plugin paths resolve against the package root (acquire passes no
+    # targets_path), which is why the suite-relative spelling is used here.
+    (tmp_path / "targets.toml").write_text(
+        'version = 1\n'
+        '[allow]\nloopback = ["127.0.0.1"]\n'
+        '[[dev]]\nhost = "127.0.0.1"\nauth_required = false\n'
+        '[plugins]\nprovider_path = "tests/adversarial-access/stub_plugins.py"\n'
+        'licence_client_path = "tests/adversarial-access/stub_plugins.py"\n',
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-m", "widepipe", "acquire", manifest_server,
+         "--targets", str(tmp_path / "targets.toml"),
+         "--header", f"Cookie: {VALID_COOKIE}",
+         "--gate", "", "--emit-keys"],
+        cwd=str(root), capture_output=True, text=True, timeout=120,
+        env={**os.environ, "PYTHONPATH": str(root)})
+    assert proc.returncode == 0, proc.stderr
+    last = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert last["ok"] is True
+    assert last["dryRun"] is True
+    assert last["content_keys"] == [STUB_KEY, STUB_KEY_2]
+    assert [k["key"] for k in last["keys"]] == [STUB_KEY, STUB_KEY_2]
+    assert {k["type"] for k in last["keys"]} == {"CONTENT"}
+    assert all(len(k["kid"]) == 32 for k in last["keys"])

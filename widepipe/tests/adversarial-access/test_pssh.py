@@ -54,6 +54,15 @@ def test_dash_mpd_base64_pssh():
     assert extract_kids(mpd, kind="dash") == [KID]
 
 
+def test_dash_mpd_full_pssh_box_is_accepted():
+    """cenc:pssh carries a complete box per ISO/IEC 23001-7; a CDM library
+    (pywidevine PSSH) only parses that shape, so the extractor must too."""
+    mpd = ('<MPD><Period><AdaptationSet><ContentProtection><cenc:pssh>'
+           + base64.b64encode(_pssh([KID])).decode()
+           + '</cenc:pssh></ContentProtection></AdaptationSet></Period></MPD>')
+    assert extract_kids(mpd, kind="dash") == [KID]
+
+
 def test_dash_default_kid_attribute():
     mpd = f'<MPD><Period><ContentProtection cenc:default_KID="{KID}"/></Period></MPD>'
     assert extract_kids(mpd, kind="dash") == [KID]

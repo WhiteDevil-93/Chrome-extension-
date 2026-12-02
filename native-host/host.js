@@ -268,7 +268,13 @@ const NODE_PATH = resolveTool('ABLIERATED_NODE_PATH', [process.execPath], 'node'
 // Paywall-bypass fallback shipped beside the host (needs requests + beautifulsoup4).
 const BYPASS_SCRIPT = path.join(__dirname, 'bypass.py');
 const CONVERT_GIF_SCRIPT = path.join(__dirname, 'convert_gif.py');
-const WIDEVINE_SCRIPT = path.join(__dirname, 'widevine.py');
+// The extension's Widevine exchange runs on the widepipe pipeline (allowlist,
+// redirect confinement, classified denial, key handoff/mux plan) through the
+// operator's live device plugin. It is a repo sibling rather than a pip
+// install, so the spawn needs this as cwd and `python -m widepipe` to resolve
+// the package; widevine.py stays the reference the in-worker web-only build
+// (lib/widevine-web.js) was ported from.
+const WIDEPIPE_ROOT = path.resolve(path.join(__dirname, '..', 'widepipe'));
 
 let inFlight = 0;
 let stdinClosed = false;
@@ -434,12 +440,15 @@ const PROCESS_TIMEOUT_MS = 30 * 60 * 1000;
 
 // Runs a tool to completion. `onLine` receives each stdout line as it arrives so
 // long jobs can stream progress back to the extension.
-function runProcess(tool, args, onLine, env) {
+function runProcess(tool, args, onLine, env, cwd) {
   return new Promise((resolve) => {
     let child;
     const opts = { windowsHide: true };
     if (env) {
       opts.env = env;
+    }
+    if (cwd) {
+      opts.cwd = cwd;
     }
     try {
       child = spawn(tool, args, opts);
@@ -1396,15 +1405,16 @@ async function handleFetchArticle(message) {
   }
 }
 
-// Widevine L3: hand the .wvd + PSSH + licence URL to the Python helper, which
-// performs the challenge/response and returns content keys. The extension does
-// the CENC decryption itself (cenc.js), so this is the only crypto it delegates.
+// Widevine L3: the .wvd + PSSH + licence URL go to the widepipe pipeline, which
+// owns the allowlist check, redirect confinement, the device-signed exchange
+// and the key handoff accounting. The extension does the CENC decryption
+// itself (cenc.js), so this is the only crypto it delegates.
 async function handleWidevine(message) {
-  if (!message.device || !message.pssh || !message.licenseUrl) {
+  if (!message.device || !message.pssh || !message.licenseUrl || !message.manifestUrl) {
     sendMessage({
       requestId: message.requestId,
       success: false,
-      error: 'widevine requires device, pssh and licenseUrl'
+      error: 'widevine requires device, pssh, licenseUrl and manifestUrl'
     });
     return;
   }
@@ -1416,18 +1426,44 @@ async function handleWidevine(message) {
     });
     return;
   }
+  if (!fs.existsSync(path.join(WIDEPIPE_ROOT, 'widepipe'))) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: `widepipe package not found at ${WIDEPIPE_ROOT} — the extension and the repo must stay together`
+    });
+    return;
+  }
 
   const args = [
-    WIDEVINE_SCRIPT, 'getkeys',
-    '--device', message.device,
-    '--pssh', message.pssh,
-    '--license-url', message.licenseUrl
+    '-m', 'widepipe', 'acquire', message.manifestUrl,
+    '--provider', 'live',
+    '--licence-client', 'live',
+    '--pssh-base64', message.pssh,
+    '--licence-url', message.licenseUrl,
+    // An arbitrary third-party origin has no /entitlement probe to answer;
+    // the manifest fetch and the licence POST carry the credential and are
+    // the classified gate. The page has already validated the site session.
+    '--gate', '',
+    // The extension path is always the real exchange, never the dry run.
+    '--no-dry-run',
+    // Last line of stdout carries keys/content_keys; the log fields ride along.
+    '--emit-keys'
   ];
   for (const header of message.headers || []) {
     args.push('--header', header);
   }
 
-  const { code, stdout, stderr } = await runProcess(PYTHON_PATH, args);
+  const env = {
+    ...process.env,
+    // The operator's own opt-ins: a device chosen in Options and a target
+    // written into targets.toml. Neither gate is inferred.
+    WIDEPIPE_ENABLE_LIVE_PATH: '1',
+    WIDEPIPE_ALLOW_DEV_TARGETS: '1',
+    WIDEPIPE_WVD_PATH: message.device
+  };
+
+  const { code, stdout, stderr } = await runProcess(PYTHON_PATH, args, null, env, WIDEPIPE_ROOT);
   if (code !== 0) {
     sendMessage({
       requestId: message.requestId,

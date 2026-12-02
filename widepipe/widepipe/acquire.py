@@ -46,6 +46,10 @@ class AcquireResult:
     reason: str | None = None
     device_label: str = ""
     signed_labels: list[str] = field(default_factory=list)
+    # (KID hex, key hex) pairs the licence client returned. `as_log()`
+    # deliberately leaves this out (the log is safe to paste); machine
+    # consumers (the native host) read the field directly.
+    keys: list[tuple[str, str]] = field(default_factory=list)
 
     def as_log(self) -> dict:
         """Safe to paste into an issue: no key hex, no session credential."""
@@ -63,8 +67,21 @@ def acquire(*, manifest_url: str, session: Session, targets: dict | None = None,
             client_override: str | None = None,
             dry_run: bool = True, output_path: str | Path = "widepipe-acquire.mp4",
             challenge: bytes = b"synthetic-challenge",
-            init_bytes: bytes = b"") -> AcquireResult:
-    """Run the scaffolding. Everything crossing the plugin line is operator-supplied."""
+            init_bytes: bytes = b"",
+            licence_url: str = "",
+            pssh_b64: str = "",
+            gate_path: str = "/entitlement") -> AcquireResult:
+    """Run the scaffolding. Everything crossing the plugin line is operator-supplied.
+
+    ``licence_url`` — the caller's own licence URL (what the player actually
+    called). Wins over the targets.toml template and the manifest declaration;
+    it still has to pass the allowlist.
+    ``pssh_b64`` — the caller's PSSH (base64, box or bare data). Travelled to
+    the plugin in ``ctx.metadata``; a plugin that honours it signs a challenge
+    for the stream's real PSSH instead of one synthesised from the KID alone.
+    ``gate_path`` — entitlement probe path; empty skips the probe (the
+    caller's own requests are the gate).
+    """
     cfg = targets if targets is not None else load_targets()
     result = AcquireResult(ok=False, dry_run=dry_run)
     clear_log()
@@ -72,7 +89,7 @@ def acquire(*, manifest_url: str, session: Session, targets: dict | None = None,
         assert_allowed(manifest_url, cfg)
         result.stages.append("target-allowlisted")
 
-        validated = bootstrap_session(session, cfg)
+        validated = bootstrap_session(session, cfg, gate_path=gate_path)
         result.stages.append("session-validated")
 
         status, headers, body = request("GET", manifest_url,
@@ -111,31 +128,40 @@ def acquire(*, manifest_url: str, session: Session, targets: dict | None = None,
                                                     validated.session.headers())
             result.stages.append("service-certificate-fetched")
 
+        explicit = bool(licence_url)
+        if explicit:
+            assert_allowed(licence_url, cfg)
         keys: list[tuple[str, str]] = []
         for kid in kids:
-            if template:
-                licence_url = render_licence_url(template, kid=kid,
-                                                 manifest_url=manifest_url, targets=cfg)
+            if explicit:
+                resolved_url = licence_url
+            elif template:
+                resolved_url = render_licence_url(template, kid=kid,
+                                                  manifest_url=manifest_url, targets=cfg)
             else:
                 declared = manifest.resolved_licences()
                 if not declared:
                     raise UrlError("manifest declares no licence URL and targets.toml has no template")
-                licence_url = declared[0]
-                assert_allowed(licence_url, cfg)
+                resolved_url = declared[0]
+                assert_allowed(resolved_url, cfg)
+            metadata = {"kind": manifest.kind, "provider": result.device_label}
+            if pssh_b64:
+                metadata["pssh_b64"] = pssh_b64
             ctx = AcquireContext(
-                manifest_url=manifest_url, licence_url=licence_url, kid=kid,
+                manifest_url=manifest_url, licence_url=resolved_url, kid=kid,
                 session_headers=validated.session.headers(),
                 service_certificate=certificate, dry_run=dry_run, targets=cfg,
-                metadata={"kind": manifest.kind, "provider": result.device_label},
+                metadata=metadata,
             )
             signed: SignedMessage = client.acquire(challenge, kid, ctx)
             if signed is None:
                 raise AcquireError("LicenceClient.acquire() returned None")
             keys.extend(list(signed.keys))
             result.signed_labels.append(signed.label or "signed-message")
-            assert_allowed(licence_url, cfg)
+            assert_allowed(resolved_url, cfg)
         result.stages.append("licence-acquired")
         result.key_count = len(keys)
+        result.keys = list(keys)
 
         # ---- downstream: key handoff + mux plan -----------------------------
         plan: MuxPlan = build_plan(keys, "<encrypted-input>", str(output_path))

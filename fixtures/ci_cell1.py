@@ -11,7 +11,6 @@ Exits 0 on pass, non-zero otherwise.
 """
 from __future__ import annotations
 
-import struct
 import sys
 import urllib.error
 import urllib.request
@@ -20,6 +19,30 @@ from uuid import UUID
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "native-host"))
+
+def world_stamp() -> str:
+    """The commit this checkout is at, plus dirtiness. Printed at boot so an
+
+    anomalous result self-attributes: two checkouts and several agent runtimes
+    shared one share during development, and a stale writer was invisible until
+    a test failed. A log line naming the world answers the first forensic
+    question before archaeology starts.
+    """
+    import subprocess
+    root = HERE.parent
+    try:
+        head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=root,
+                              capture_output=True, text=True, timeout=5)
+        dirty = subprocess.run(["git", "status", "--porcelain"], cwd=root,
+                               capture_output=True, text=True, timeout=5)
+        if head.returncode == 0:
+            commit = head.stdout.strip() or "unknown"
+            state = "yes" if dirty.stdout.strip() else "no"
+            return f"world={commit} dirty={state}"
+    except Exception:
+        pass
+    return "world=unknown dirty=unknown"
+
 import widevine as w  # noqa: E402
 
 WIDEVINE_SYSTEM_ID = UUID("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")
@@ -31,6 +54,7 @@ def main() -> int:
     url = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:14435/no_auth"
 
     device = w.load_device(str(device_path))
+    print(f"cell1: {world_stamp()} device={device_path.name}")
 
     # WidevinePsshData { pssh_data:1, kids:2, common_data:3 }
     pssh_data = (

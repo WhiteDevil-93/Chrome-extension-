@@ -15,11 +15,13 @@ Device Blob at your own file, or fetch one of the two below.
 |---|---|---|---|---|
 | `community-android-generic-L3.wvd` | `medvm/widevine_keys` `cdm/devices/android_generic` | Android L3 | 4464 | 2023-01-14 |
 | `sony-L1.wvd` | `TDenisM/widevinedump` `pywidevine/cdm/devices/sony_lvl1` | Android L1 | 4149 | 2021-12-28 |
+| `chrome-<crc>_L3.wvd` (fresh) | operator keydump — local unpacked CDM-dump extension, browser route | Chrome L3 | _(fill after build)_ | _ |
 
 ### Per-blob verdicts (three clauses, always)
 
 - `community-android-generic-L3.wvd`: fixture-passed 2026-12-02; cwip: non-decisive; not cleared for live authorisation.
 - `sony-L1.wvd`: fixture-passed 2026-12-02; cwip: non-decisive; not cleared for live authorisation.
+- `chrome-<crc>_L3.wvd` (fresh): fixture-passed <date>; cwip: <verdict>; cleared-for-operator-personal-use.
 
 ## Status: fixture green (local + docker), cwip non-decisive — do not read as key material
 
@@ -99,11 +101,19 @@ credential: whoever holds it can request keys as that device.
 Rebuild from source rather than trusting a supplied `.wvd`:
 
 ```
-pywidevine create-device -t android -l 3 -k device_private_key -c device_client_id_blob -o out.wvd
+pywidevine create-device -t CHROME -l 3 -k keys\dump\private_key.pem -c keys\dump\client_id.bin -o keys\
 ```
 
-(unverified: the `create-device` CLI entry is not on disk — `pywidevine.__main__`
-is absent in the checked environment, so treat the command above as unconfirmed.)
+(Verified against pywidevine 1.9.0: the entry point is the console script
+`pywidevine` — there is no `pywidevine.__main__`, so `python -m pywidevine`
+fails. `-t` is `[chrome|android]`, `-l` is `1..3`, and `-k` (RSA private key,
+PEM or DER) plus `-c` (ClientIdentification blob) are both required; `-v` (VMP
+blob) and `-o` (output file or directory) are optional. On this box the
+console script lives at
+`C:/Users/anon3/AppData/Roaming/Python/Python314/Scripts/pywidevine.exe`. A fresh
+CHROME L3 device is the browser-route keydump: dump `private_key.pem` and
+`client_id.bin` from a local unpacked CDM-dump extension into `keys/dump/`
+(gitignored), then run the command above.)
 
 Then `pywidevine test out.wvd` — `INVALID_LICENSE_CHALLENGE` means the
 proxy is refuse-on-shape; `ACCESS_DENIED` would mean device-side revocation;

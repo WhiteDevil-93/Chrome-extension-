@@ -43,6 +43,8 @@ coverage/
 
 # Local-only: DRM device blobs, download output, session exports
 keys/*.wvd
+# keydump artifacts (private_key.pem + client_id.bin); the PEM is the credential, the .wvd derives from it
+keys/dump/
 media-out/
 kimi-export-session_*.md
 

@@ -145,3 +145,13 @@ the `NoDeviceConfigured` stop, KID extraction from MP4/DASH/HLS, licence-URL
 templating, key handoff to the mux plan, dry-run accounting, temp-dir cleanup,
 and that core contains no device material or CDM import. A real implementation
 is a drop-in judged by these same assertions.
+
+### Loopback-green is a partial certificate
+
+Loopback-green certifies modeled surfaces only; unmodeled surfaces (redirects,
+redirects' headers, content negotiation) require explicit harness coverage.
+The plain loopback fixture never issues a redirect and never varies the
+`Content-Type` it receives, so a bug that only manifests on a `Location:` hop or
+an untyped body cannot be seen there. `test_redirect_confinement.py` exists
+precisely to pin the redirect behaviour the plain loopback world never
+distinguishes from correct behaviour.

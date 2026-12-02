@@ -12,7 +12,7 @@ from uuid import UUID
 
 from ._http import request
 from .classify import classify_http
-from .targets import assert_allowed
+from .targets import assert_allowed, redirect_allower
 from .guardrails import redact
 
 
@@ -58,7 +58,8 @@ def fetch_service_certificate(url: str, targets: dict | None = None,
     AcquireContext to the operator's plugin.
     """
     assert_allowed(url, targets)
-    status, response_headers, body = request("GET", url, headers=headers or {})
+    status, response_headers, body = request("GET", url, headers=headers or {},
+                                           is_allowed=redirect_allower(targets))
     verdict = classify_http(status, response_headers.get("Content-Type", ""), body)
     if verdict.stop or status != 200 or not body:
         raise UrlError(f"service certificate refused: {verdict.kind} ({status})")

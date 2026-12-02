@@ -28,7 +28,7 @@ NOTICE = """Personal/offline authorized testing only; no redistribution of decry
 Core ships no device material, no CDM credential extraction, and no live-service licence
 implementation; operators supply plugins under their own warrant."""
 
-from .targets import TargetDenied, load_targets, assert_allowed
+from .targets import TargetDenied, RedirectRefused, load_targets, assert_allowed
 from .guardrails import GuardrailError, require_opt_in, redact
 from .session import Session, SessionError, bootstrap_session
 from .manifest import Manifest, parse_manifest
@@ -47,7 +47,7 @@ from .acquire import acquire, AcquireResult
 
 __all__ = [
     "NOTICE",
-    "TargetDenied", "load_targets", "assert_allowed",
+    "TargetDenied", "RedirectRefused", "load_targets", "assert_allowed",
     "GuardrailError", "require_opt_in", "redact",
     "Session", "SessionError", "bootstrap_session",
     "Manifest", "parse_manifest",

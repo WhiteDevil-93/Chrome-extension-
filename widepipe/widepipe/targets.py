@@ -17,6 +17,28 @@ class TargetDenied(RuntimeError):
     """A URL outside the configured scope."""
 
 
+class RedirectRefused(TargetDenied):
+    """A redirect to a destination the allowlist refuses.
+
+    A redirect is an implicit second request, not a new grant: it leaves the
+    allowlist the same way an original URL does, so it is refused the same way
+    and rendered by the pipeline and CLI as a classified denial, not a
+    transport error.
+    """
+
+
+def redirect_allower(targets):
+    """Predicate for request(): the same allowlist the caller applies to the
+    initial URL. Non-allowlisted redirects are refused, failing closed."""
+    def _allowed(url: str) -> bool:
+        try:
+            assert_allowed(url, targets)
+            return True
+        except TargetDenied:
+            return False
+    return _allowed
+
+
 def load_targets(path: str | Path | None = None) -> dict:
     with open(path or DEFAULT_CONFIG, "rb") as handle:
         return tomllib.load(handle)

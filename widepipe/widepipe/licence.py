@@ -19,7 +19,7 @@ from ._http import request
 from .classify import classify_http
 from .seams import AcquireContext, SignedMessage
 from .session import ValidatedSession
-from .targets import assert_allowed
+from .targets import assert_allowed, redirect_allower
 
 CANNED_KEY = "00112233445566778899aabbccddeeff"
 
@@ -75,7 +75,8 @@ class MockLicenceClient:
         headers = dict(self.validated.session.headers())
         headers["Content-Type"] = "application/json"
         headers["X-Widepipe-Nonce"] = nonce
-        status, _, payload = request("POST", url, headers=headers, body=body)
+        status, _, payload = request("POST", url, headers=headers, body=body,
+                                       is_allowed=redirect_allower(self.targets))
         if status != 200:
             raise LicenceError(f"licence refused: {classify_http(status).kind} ({status})")
         try:

@@ -27,7 +27,7 @@ from .seams import (
 from .pssh import extract_kids
 from .seams import AcquireContext, Device, SignedMessage
 from .session import Session, bootstrap_session
-from .targets import assert_allowed, load_targets
+from .targets import assert_allowed, load_targets, redirect_allower
 from .urls import render_licence_url, fetch_service_certificate, UrlError
 
 
@@ -76,7 +76,8 @@ def acquire(*, manifest_url: str, session: Session, targets: dict | None = None,
         result.stages.append("session-validated")
 
         status, headers, body = request("GET", manifest_url,
-                                        headers=validated.session.headers())
+                                        headers=validated.session.headers(),
+                                        is_allowed=redirect_allower(cfg))
         verdict = classify_http(status, headers.get("Content-Type", ""), body)
         if verdict.stop or status != 200 or not body:
             raise AcquireError(f"manifest refused: {verdict.kind} ({status})")

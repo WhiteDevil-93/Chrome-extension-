@@ -16,7 +16,7 @@ from .licence import MockLicenceClient, LicenceError
 from .manifest import parse_manifest
 from .muxer import mux
 from .session import Session, bootstrap_session, SessionError
-from .targets import assert_allowed, TargetDenied
+from .targets import assert_allowed, TargetDenied, redirect_allower
 
 
 @dataclass
@@ -44,7 +44,8 @@ def run(*, session: Session, manifest_path: str = "/manifest.mpd",
 
         manifest_url = f"{validated.origin}{manifest_path}"
         assert_allowed(manifest_url, targets)
-        status, headers, body = request("GET", manifest_url, headers=validated.session.headers())
+        status, headers, body = request("GET", manifest_url, headers=validated.session.headers(),
+                                         is_allowed=redirect_allower(targets))
         verdict = classify_http(status, headers.get("Content-Type", ""), body)
         if verdict.stop or status != 200:
             raise SessionError(f"manifest fetch refused: {verdict.kind} ({status})")
@@ -63,7 +64,8 @@ def run(*, session: Session, manifest_path: str = "/manifest.mpd",
         chunks = []
         for media_url in manifest.resolved_media():
             assert_allowed(media_url, targets)
-            status, headers, payload = request("GET", media_url, headers=validated.session.headers())
+            status, headers, payload = request("GET", media_url, headers=validated.session.headers(),
+                                                  is_allowed=redirect_allower(targets))
             verdict = classify_http(status, headers.get("Content-Type", ""), payload)
             if verdict.stop or status != 200:
                 raise SessionError(f"media fetch refused: {verdict.kind} ({status})")

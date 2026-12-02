@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from ._http import request
 from .classify import classify_http, ENTITLEMENT_DENIED, RATE_LIMITED
-from .targets import assert_allowed, auth_required_for
+from .targets import assert_allowed, auth_required_for, redirect_allower
 
 
 class SessionError(RuntimeError):
@@ -60,7 +60,8 @@ def bootstrap_session(session: Session, targets: dict | None = None,
     ):
         raise SessionError("no session credential supplied; refusing to run")
 
-    status, resp_headers, _ = request("GET", f"{origin}{gate_path}", headers=headers)
+    status, resp_headers, _ = request("GET", f"{origin}{gate_path}", headers=headers,
+                                         is_allowed=redirect_allower(targets))
     verdict = classify_http(status, resp_headers.get("Content-Type", ""))
     if verdict.kind == ENTITLEMENT_DENIED:
         raise SessionError("session not entitled (401/403) — aborting, no download")

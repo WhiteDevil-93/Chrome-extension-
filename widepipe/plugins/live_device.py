@@ -139,7 +139,7 @@ class LiveLicenceClient:
             body_style = licence.get("body_style", "raw") or "raw"
 
             from widepipe._http import request as _request
-            from widepipe.targets import assert_allowed
+            from widepipe.targets import assert_allowed, redirect_allower
 
             assert_allowed(ctx.licence_url, ctx.targets)
             headers = dict(ctx.session_headers or {})
@@ -150,6 +150,7 @@ class LiveLicenceClient:
                 headers=headers,
                 body=real_challenge,
                 timeout=10.0,
+                is_allowed=redirect_allower(ctx.targets),
             )
             if status != 200:
                 raise RuntimeError(

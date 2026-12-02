@@ -8734,7 +8734,16 @@ async function resolvePageToMedia(pageUrl, tabId) {
   // For onion URLs, the tabId is required so the scrape runs in-page.
   const plan = planScraping({ pageUrl, tabId, exclude: ["sniff", "harvest", "native"] });
   const found = await scrapeByMethod(plan[0]);
-  const media = found.filter(v => v.kind === 'media' && v.url);
+  let media = found.filter(v => v.kind === 'media' && v.url);
+  if (media.length === 0 && tabId != null) {
+    // Scrape failed (dynamic JS player). Fall back to the sniffer's detected
+    // media for this tab — it watches for elements as they mount, which the
+    // HTML scrape structurally cannot do.
+    const detected = getDetectedMediaForTab(tabId).filter(m => m.url);
+    if (detected.length > 0) {
+      media = detected;
+    }
+  }
   if (media.length === 0) {
     return null;
   }

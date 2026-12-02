@@ -74,6 +74,7 @@ class ItemInput(BaseModel):
     referer: Optional[str] = None
     cookies: Optional[dict[str, Any]] = None
     headers: Optional[dict[str, str]] = None
+    proxy: Optional[str] = None  # per-item Tor exit ("host:port" or socks5:// URL); ABL_HUB_SOCKS_PROXY is the fallback
     laneTag: Lane = Lane.SERVER_SAFE
     ttlEstimate: Optional[int] = None
     priority: int = 50

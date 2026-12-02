@@ -146,6 +146,7 @@ tax is already dead; the v2 relay is a lane-1-only refactor with the same wire s
       "referer": "https://pmvhaven.com/...",
       "cookies": null,             // optional, lane-1 only: exported cookie jar
       "headers": { "Referer": "https://...", "Accept": "..." },  // optional, lane-2/3
+      "proxy": "127.0.0.1:9123",     // optional, lane-2/3: this item's Tor exit; ABL_HUB_SOCKS_PROXY is the hub-wide fallback
       "laneTag": "page-tapped" | "server-safe" | "advanced",   // assigned at enqueue (see H2) — promote-on-403 via closed loop
       "ttlEstimate": 3600,          // seconds, advisory — hub uses it for re-harvest timing
       "priority": 50,               // 0 = highest

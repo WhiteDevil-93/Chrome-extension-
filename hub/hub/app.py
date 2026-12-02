@@ -31,7 +31,7 @@ from .protocol import (
     EnqueuePayload, LedgerEvent, LedgerStage, ChunkResumeRequest,
     CommandPayload, ItemState, ErrorClass,
 )
-from .lanes import Lane1Page, Lane2Direct
+from .lanes import Lane1Page, Lane2Direct, Lane3Advanced
 from .protocol import ItemState, ErrorClass
 
 START_TIME = time.time()
@@ -382,6 +382,7 @@ def make_app(
         )
 
     lane2 = Lane2Direct(disk, jobs, telemetry)
+    lane3 = Lane3Advanced(disk, jobs, telemetry)
 
     # Start a background worker to process enqueued jobs
     MAX_WORKERS = 4
@@ -407,7 +408,10 @@ def make_app(
                 except Exception as e:
                     print(f"Progress emit error: {e}")
             
-            result = lane2.fetch_item(item, on_progress=on_progress)
+            lane = lane3 if item.get("lane") == "advanced" and lane3.available() else lane2
+            result = lane.fetch_item(item, on_progress=on_progress)
+            if result.get("degraded"):
+                result = lane2.fetch_item(item, on_progress=on_progress)
             if result.get("error"):
                 print(f"Worker: error for {item_id}: {result['error']}")
                 jobs.fail_item(item_id, result.get("error") or ErrorClass.HUB_OFFLINE, result.get("code"))

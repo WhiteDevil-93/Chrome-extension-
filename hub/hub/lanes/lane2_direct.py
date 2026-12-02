@@ -13,6 +13,8 @@ import requests
 
 from ..disk import CHUNK_SIZE
 
+BROWSER_UA = "Mozilla/5.0"
+
 
 def extract_video_url(page_html, page_url):
     """Extract video stream URL from page HTML."""
@@ -52,7 +54,7 @@ class Lane2Direct:
         # If URL looks like a video page, scrape it for the actual stream URL
         if not url.endswith(('.mp4', '.webm', '.m3u8', '.mkv', '.mov')):
             try:
-                resp = requests.get(url, timeout=30, headers={'User-Agent': 'Mozilla/5.0'})
+                resp = requests.get(url, timeout=30, headers=_browser_headers(item))
                 if resp.status_code == 200:
                     stream_url = extract_video_url(resp.text, url)
                     if stream_url:
@@ -66,9 +68,10 @@ class Lane2Direct:
         acked = item_fresh.get("ackedChunks") or []
         resume_offset = _contiguous_bytes(acked)
 
-        headers = {"Range": f"bytes={resume_offset}-"} if resume_offset > 0 else {}
-        socks_proxy = os.environ.get("ABL_HUB_SOCKS_PROXY")
-        proxies = {"http": f"socks5://{socks_proxy}", "https": f"socks5://{socks_proxy}"} if socks_proxy else None
+        headers = _browser_headers(item)
+        if resume_offset > 0:
+            headers["Range"] = f"bytes={resume_offset}-"
+        proxies = _proxies_for(item)
 
         try:
             resp = requests.get(url, headers=headers, stream=True, timeout=60, proxies=proxies)
@@ -99,12 +102,7 @@ class Lane2Direct:
 
         total_now = part_path.stat().st_size
         # Record the full acked set from what actually landed
-        full_chunks = (total_now + CHUNK_SIZE - 1) // CHUNK_SIZE if total_now else 0
-        acked_full = []
-        for i in range(full_chunks):
-            start = i * CHUNK_SIZE
-            end = min(start + CHUNK_SIZE, total_now)
-            acked_full.append({"index": i, "byteLength": end - start})
+        acked_full = _acked_from_bytes(total_now)
         self.jobs.db.update_item(item_id, ackedChunks=acked_full, bytesDone=total_now)
         return {"bytesDone": total_now, "rangeRejected": range_rejected}
 
@@ -122,3 +120,30 @@ def _contiguous_bytes(acked):
         total += chunk["byteLength"]
         expected_index += 1
     return total
+
+
+def _acked_from_bytes(total):
+    """The chunk table a fully-written .part of `total` bytes holds."""
+    return [
+        {"index": i, "byteLength": min(CHUNK_SIZE, total - i * CHUNK_SIZE)}
+        for i in range((total + CHUNK_SIZE - 1) // CHUNK_SIZE)
+    ]
+
+
+def _browser_headers(item):
+    """Dress a server-side fetch as the browser that found the URL."""
+    headers = {"User-Agent": BROWSER_UA}
+    referer = item.get("referer")
+    if referer:
+        headers["Referer"] = referer
+    return headers
+
+
+def _proxies_for(item):
+    """socks5 proxy dict for an item — its own Tor exit, env fallback."""
+    raw = item.get("proxy") or os.environ.get("ABL_HUB_SOCKS_PROXY")
+    if not raw:
+        return None
+    raw = raw.strip()
+    url = raw if raw.startswith(("socks5://", "socks5h://")) else f"socks5://{raw}"
+    return {"http": url, "https": url}

@@ -15,6 +15,7 @@ Thumbs.db
 
 # Extension packaging output
 *.crx
+!dist/*.crx
 *.pem
 *.zip
 # ...except the shipped Tor package, which is the only installable

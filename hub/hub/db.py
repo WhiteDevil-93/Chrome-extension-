@@ -137,6 +137,16 @@ CREATE TABLE config (
 """
 
 
+# v2: the per-item Tor exit. Workers are fed list_items() rows, not the enqueue
+# payload, so ItemInput.proxy needs a column of its own or it dies on arrival.
+
+SCHEMA_V2 = """
+
+ALTER TABLE items ADD COLUMN proxy TEXT;
+
+"""
+
+
 
 TERMINAL_STATUSES = ("complete", "failed", "expired", "cancelled")
 
@@ -265,15 +275,18 @@ class HubDB:
 
             self.conn.commit()
 
-            return
+            current = 1
 
-        cur.execute("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1")
+        else:
 
-        row = cur.fetchone()
+            cur.execute("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1")
 
-        current = row[0] if row else 0
+            row = cur.fetchone()
 
-        # v1 is the only migration; future versions append here.
+            current = row[0] if row else 0
+
+        # v1 is the only whole-schema import; later versions are patches that
+        # append here.
 
         if current < 1:
 
@@ -294,6 +307,32 @@ class HubDB:
             cur.execute(
 
                 "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (1, ?)",
+
+                (_utcnow_iso(),),
+
+            )
+
+            self.conn.commit()
+
+        if current < 2:
+
+            for stmt in SCHEMA_V2.split(";"):
+
+                stmt = stmt.strip()
+
+                if stmt:
+
+                    try:
+
+                        cur.execute(stmt)
+
+                    except sqlite3.OperationalError:
+
+                        pass  # ALTER on a DB that already carries the column
+
+            cur.execute(
+
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (2, ?)",
 
                 (_utcnow_iso(),),
 
@@ -401,9 +440,9 @@ class HubDB:
 
                 "INSERT INTO items(itemId, jobId, url, urls, lane, status, bytesDone, bytesTotal,"
 
-                " errorClass, errorCode, retryAttempt, partPath, checksum, finalName, ackedChunks,"
+                " errorClass, errorCode, retryAttempt, partPath, checksum, finalName, ackedChunks, proxy,"
 
-                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 
                 (
 
@@ -436,6 +475,8 @@ class HubDB:
                     item.get("finalName"),
 
                     json.dumps(item.get("ackedChunks", [])),
+
+                    item.get("proxy"),
 
                     item["created_at"],
 

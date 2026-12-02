@@ -56,6 +56,7 @@ class JobManager:
                 "jobId": payload.jobId,
                 "url": it.url,
                 "urls": it.urls,
+                "proxy": it.proxy,
                 "lane": it.laneTag.value,
                 "status": "queued",
                 "bytesDone": 0,

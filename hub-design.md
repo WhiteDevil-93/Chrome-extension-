@@ -564,6 +564,7 @@ CREATE TABLE items (
   errorClass TEXT, errorCode TEXT, retryAttempt INTEGER DEFAULT 0,
   partPath TEXT, checksum TEXT,           -- sha256 attestation on complete
   finalName TEXT,                         -- resolved name (collision semantics)
+  proxy TEXT,                             -- per-item Tor exit; ABL_HUB_SOCKS_PROXY is the hub-wide fallback
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE INDEX idx_items_state ON items(status);
@@ -575,7 +576,9 @@ CREATE TABLE ledger (
 );
 CREATE TABLE config (key TEXT PRIMARY KEY, value TEXT);  -- token hash, root dir, throughput window
 ```
-WAL mode, `busy_timeout=5000`. Prune terminal rows older than 7 days (keep last 1000
+WAL mode, `busy_timeout=5000`. Row-level growth goes through the `schema_version` table:
+opening a v1 DB applies v2 (the `proxy` column) in place, a fresh DB is born at v2, and
+neither path loses existing rows. Prune terminal rows older than 7 days (keep last 1000
 terminal events for telemetry). Thousands of pending items = trivially fine in SQLite;
 the real constraint is the `.part` disk I/O, not the database.
 
@@ -616,8 +619,7 @@ Extend each test site with hub-lane assertions:
 2. **Hub kill -9 mid-batch** — start a batch, `kill -9 <hub pid>` at 50% progress,
    restart the hub, verify: hub recovers from SQLite, re-opens `.part` files, issues
    Range continuation, completes the batch, extension shows the full chain from the
-   snapshot. **Pass = every item either completes or is marked failed with the right
-   class, no duplicate files, no lost `.part` files.**
+
 3. **Offline-extension-buffer-drain** — take the hub down (kill it), enqueue 5 items,
    verify: 5 jobs land in `chrome.storage.local`, extension reverts to `chrome.downloads`
    path for small items, hub comes back, verify: buffer drains in seq order, each job

@@ -1508,6 +1508,128 @@ async function handleWidevine(message) {
   });
 }
 
+// Read-only allowlist for the extension UI: loopback is always on, [[dev]]
+// entries name the operator's targets (name defaults to the host), [deny]
+// blocks. The parser is line-oriented; targets.toml is this repo's own file
+// and keeps to that shape (see the file's own comment block).
+async function handleWidepipeTargets(message) {
+  let text = '';
+  try {
+    text = await fs.promises.readFile(path.join(WIDEPIPE_ROOT, 'targets.toml'), 'utf8');
+  } catch (error) {
+    sendMessage({ requestId: message.requestId, success: false,
+      error: `targets.toml unreadable: ${error.message}` });
+    return;
+  }
+  const loopback = [];
+  const dev = [];
+  const deny = [];
+  let section = '';
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (/^\[\[dev\]\]$/.test(line)) { section = 'dev'; continue; }
+    if (/^\[allow\]$/.test(line)) { section = 'allow'; continue; }
+    if (/^\[deny\]$/.test(line)) { section = 'deny'; continue; }
+    if (line.startsWith('[')) { section = line.replace(/[[\]]/g, ''); continue; }
+    const listMatch = line.match(/^loopback\s*=\s*\[(.*)\]$/);
+    if (listMatch) {
+      for (const item of listMatch[1].split(',')) {
+        const value = item.trim().replace(/^["']|["']$/g, '');
+        if (value) loopback.push(value.toLowerCase());
+      }
+      continue;
+    }
+    if (section === 'dev' || section === 'deny') {
+      const pair = line.match(/^(\w+)\s*=\s*"([^"]*)"$/);
+      if (!pair) continue;
+      if (pair[1] === 'host' && section === 'dev') dev.push({ host: pair[2].toLowerCase(), name: '' });
+      if (pair[1] === 'name' && section === 'dev' && dev.length) dev[dev.length - 1].name = pair[2];
+      if (pair[1] === 'host' && section === 'deny') deny.push(pair[2].toLowerCase());
+      if (pair[1] === 'hosts' && section === 'deny') {
+        for (const item of pair[2].split(',')) deny.push(item.trim().toLowerCase());
+      }
+    }
+  }
+  for (const entry of dev) if (!entry.name) entry.name = entry.host;
+  sendMessage({ requestId: message.requestId, success: true, loopback, dev, deny });
+}
+
+// The acquire runs as a job so the panel can watch stage lines. Dry-run stays
+// the default; --no-dry-run is only added when the caller explicitly overrides.
+// Argument construction is pure so the mocked-host test can assert it: the
+// dry-run default is the CLI's, and --no-dry-run exists only on an explicit
+// override. --emit-keys is always present — the host has no other way to read
+// keys, and a dry run simply emits an empty list.
+function buildWidepipeArgs(message) {
+  const args = [
+    '-m', 'widepipe', 'acquire', message.manifestUrl,
+    '--provider', 'live',
+    '--licence-client', 'live',
+    '--gate', '',
+    '--emit-keys'
+  ];
+  if (message.pssh) args.push('--pssh-base64', message.pssh);
+  if (message.licenceUrl) args.push('--licence-url', message.licenceUrl);
+  if (message.dryRun === false) args.push('--no-dry-run');
+  for (const header of message.headers || []) args.push('--header', header);
+  return args;
+}
+
+// Exit classification, also pure: 3 is the CLI's seam-miss code, a 429 in the
+// reason is the rate-limit class, anything else is a plain refusal. A 0 with a
+// parseable ok payload is the only success.
+function interpretWidepipeResult(code, stdout, stderr, finalLine) {
+  let parsed = null;
+  try { parsed = JSON.parse(finalLine); } catch (error) { parsed = null; }
+  if (code === 3) {
+    return { state: 'failed', success: false, code, classified: 'seam-miss',
+      error: (parsed && parsed.error) || (stderr || stdout).slice(-300) };
+  }
+  const reason = (parsed && parsed.reason) || (stderr || '').slice(-300);
+  if (code !== 0 || !parsed || !parsed.ok) {
+    return { state: 'failed', success: false, code,
+      classified: /429/.test(`${reason} ${stderr}`) ? 'rate-limited' : 'refused',
+      error: reason || 'widepipe acquire failed' };
+  }
+  return { state: 'done', success: true, code,
+    keys: parsed.keys || [], contentKeys: parsed.content_keys || [],
+    plan: parsed.plan || null, stages: parsed.stages || [] };
+}
+
+async function handleWidepipeAcquire(message) {
+  const jobId = message.jobId;
+  const progress = (payload) => sendMessage({ action: 'job', jobId, ...payload });
+
+  if (!message.manifestUrl) {
+    progress({ state: 'failed', success: false, error: 'widepipe-acquire requires manifestUrl' });
+    return;
+  }
+  if (!fs.existsSync(path.join(WIDEPIPE_ROOT, 'widepipe'))) {
+    progress({ state: 'failed', success: false,
+      error: `widepipe package not found at ${WIDEPIPE_ROOT}` });
+    return;
+  }
+  const args = buildWidepipeArgs(message);
+
+  const env = {
+    ...process.env,
+    WIDEPIPE_ENABLE_LIVE_PATH: '1',
+    WIDEPIPE_ALLOW_DEV_TARGETS: '1'
+  };
+  if (message.device) env.WIDEPIPE_WVD_PATH = message.device;
+
+  let lastLine = '';
+  const { code, stdout, stderr } = await runProcess(PYTHON_PATH, args,
+    (line) => {
+      lastLine = line;
+      progress({ state: 'progress', line: line.slice(0, 300) });
+    }, env, WIDEPIPE_ROOT);
+
+  const finalLine = lastLine || stdout.trim().split('\n').pop() || '';
+  progress(interpretWidepipeResult(code, stdout, stderr, finalLine));
+}
+
 function main() {
   rotateDiagLog();
   // One line per host launch. Chrome hands this process an environment nobody can
@@ -1629,6 +1751,10 @@ function handleMessage(message) {
       return handleDownload(message);
     case 'widevine':
       return handleWidevine(message);
+    case 'widepipe-acquire':
+      return handleWidepipeAcquire(message);
+    case 'widepipe-targets':
+      return handleWidepipeTargets(message);
     case 'fetchArticle':
       return handleFetchArticle(message);
     case 'cancel':
@@ -1650,6 +1776,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  buildWidepipeArgs,
+  interpretWidepipeResult,
   DEFAULT_TEMPLATE,
   MEDIA_EXTENSIONS,
   resolveOutputDir,

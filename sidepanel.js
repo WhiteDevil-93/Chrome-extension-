@@ -2,13 +2,19 @@
 
 // The dockable view of the same queue the popup renders. It survives
 // navigation, so it is also the surface the widepipe hand-off pre-arms: a
-// context-menu "Send to widepipe" stores pendingWidepipeUrl and opens this
-// panel instead of trying to fit a confirmation into a menu click.
+// context-menu "Send to widepipe" stores the URL and opens this panel. The
+// Secure acquire affordance exists only when the manifest host is on
+// widepipe's allowlist — fail closed, exactly like the pipeline itself.
 
 const downloadList = document.getElementById('downloadList');
 const toast = document.getElementById('toast');
-const widepipeHint = document.getElementById('widepipeHint');
+const widepipeCard = document.getElementById('widepipeCard');
+const widepipeTargetLine = document.getElementById('widepipeTarget');
+const widepipeStatus = document.getElementById('widepipeStatus');
+const widepipeButton = document.getElementById('widepipeAcquire');
 
+let pendingWidepipe = null;
+let acquireJobId = null;
 let lastRender = 0;
 let renderQueued = false;
 
@@ -17,6 +23,12 @@ function showToast(text) {
   toast.textContent = text;
   toast.hidden = false;
   setTimeout(() => { toast.hidden = true; }, 4000);
+}
+
+function setWidepipeStatus(text, hidden) {
+  if (!widepipeStatus) return;
+  widepipeStatus.textContent = text;
+  widepipeStatus.hidden = hidden;
 }
 
 async function send(action, payload) {
@@ -29,7 +41,8 @@ function rowFor(download) {
 
   const title = document.createElement('div');
   title.className = 'download-title';
-  title.textContent = download.filename || download.url || download.id;
+  title.textContent = (download.source === 'widepipe' ? '⛓ ' : '') +
+    (download.filename || download.url || download.id);
   row.appendChild(title);
 
   const status = document.createElement('div');
@@ -88,11 +101,71 @@ function scheduleRender() {
   }, 400);
 }
 
-async function showPendingWidepipe() {
-  const { pendingWidepipeUrl } = await chrome.storage.local.get('pendingWidepipeUrl');
-  if (pendingWidepipeUrl && widepipeHint) {
-    widepipeHint.textContent = `Widepipe target: ${pendingWidepipeUrl}`;
-    widepipeHint.hidden = false;
+// The affordance: read what the context menu pre-armed, ask the host whether
+// the host is allowlisted, and show the card only when a target resolved.
+async function refreshWidepipeCard() {
+  const stored = await chrome.storage.local.get(['pendingWidepipeUrl', 'pendingWidepipePage']);
+  if (!stored.pendingWidepipeUrl) {
+    pendingWidepipe = null;
+    widepipeCard.hidden = true;
+    return;
+  }
+  const response = await send('widepipeTargets', { url: stored.pendingWidepipeUrl });
+  const target = response && response.success ? response.target : null;
+  if (!target) {
+    pendingWidepipe = null;
+    widepipeCard.hidden = true;
+    setWidepipeStatus('', true);
+    return;
+  }
+  pendingWidepipe = {
+    url: stored.pendingWidepipeUrl,
+    pageUrl: stored.pendingWidepipePage || null,
+    target
+  };
+  widepipeTargetLine.textContent = `Target: ${target} — ${stored.pendingWidepipeUrl}`;
+  widepipeCard.hidden = false;
+  setWidepipeStatus('', true);
+}
+
+async function startAcquire() {
+  if (!pendingWidepipe || acquireJobId) return;
+  widepipeButton.disabled = true;
+  setWidepipeStatus('Starting…', false);
+  const response = await send('acquireWithWidepipe', {
+    manifestUrl: pendingWidepipe.url,
+    pageUrl: pendingWidepipe.pageUrl,
+    target: pendingWidepipe.target,
+    dryRun: false
+  });
+  if (!response || !response.success) {
+    widepipeButton.disabled = false;
+    setWidepipeStatus(`Refused: ${(response && response.error) || 'no answer'}`, false);
+    return;
+  }
+  acquireJobId = response.jobId;
+}
+
+function onWidepipeProgress(message) {
+  if (!acquireJobId || message.jobId !== acquireJobId) return;
+  if (message.state === 'progress') {
+    setWidepipeStatus(message.line || 'Working…', false);
+    return;
+  }
+  acquireJobId = null;
+  widepipeButton.disabled = false;
+  if (message.state === 'done') {
+    setWidepipeStatus(
+      `Keys acquired (${(message.contentKeys || []).length}) — queued`, false);
+    chrome.storage.local.remove(['pendingWidepipeUrl', 'pendingWidepipePage']);
+    render();
+  } else {
+    const label = message.classified === 'seam-miss'
+      ? 'seam not configured'
+      : message.classified === 'rate-limited'
+        ? 'rate limited'
+        : 'refused';
+    setWidepipeStatus(`Failed (${label}): ${message.error || 'no reason given'}`, false);
   }
 }
 
@@ -100,9 +173,16 @@ document.getElementById('refreshButton').addEventListener('click', render);
 document.getElementById('openPageButton').addEventListener('click', async () => {
   await send('openSidePanelPopup');
 });
+if (widepipeButton) {
+  widepipeButton.addEventListener('click', startAcquire);
+}
 
 chrome.runtime.onMessage.addListener((message) => {
   if (!message) return;
+  if (message.action === 'widepipeProgress') {
+    onWidepipeProgress(message);
+    return;
+  }
   if (message.action === 'downloadProgress' || message.action === 'downloadComplete' ||
       message.action === 'downloadFailed' || message.action === 'downloadSkipped') {
     scheduleRender();
@@ -110,7 +190,9 @@ chrome.runtime.onMessage.addListener((message) => {
 });
 
 chrome.storage.onChanged.addListener((changes) => {
-  if (changes.pendingWidepipeUrl) showPendingWidepipe();
+  if (changes.pendingWidepipeUrl || changes.pendingWidepipePage) {
+    refreshWidepipeCard();
+  }
 });
 
 // The panel is a visible surface too: it suppresses completion notifications
@@ -120,4 +202,4 @@ beat();
 setInterval(beat, 5000);
 
 render().catch(() => showToast('Could not read the queue'));
-showPendingWidepipe().catch(() => {});
+refreshWidepipeCard().catch(() => {});

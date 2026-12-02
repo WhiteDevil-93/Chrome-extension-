@@ -2395,6 +2395,13 @@ function renderDownloadRow(download) {
 // Cheap fingerprint of everything a rendered row shows. Rows whose fingerprint
 // has not changed are reused untouched, so progress ticks keep hover state,
 // focus, and scroll steady.
+// A pipe acquisition is fetched and keyed by widepipe, not by the browser
+// engine; mark it so the two provenances are never mistaken for each other.
+function displayFilename(download) {
+  const name = download.filename || 'Unknown file';
+  return download.source === 'widepipe' ? `⛓ ${name}` : name;
+}
+
 function rowSignature(download) {
   return [
     download.status,
@@ -2420,7 +2427,7 @@ function updateDownloadRow(item, download) {
 
   if (download.status === 'downloading' || download.status === 'pending' || download.status === 'hub-queued') {
       const info = el('div', 'download-item-info');
-      info.appendChild(el('div', 'download-filename', download.filename || 'Unknown file'));
+      info.appendChild(el('div', 'download-filename', displayFilename(download)));
       const metaLine = buildMetaLine(download);
       if (metaLine) {
         info.appendChild(metaLine);
@@ -2474,7 +2481,7 @@ function updateDownloadRow(item, download) {
           : '';
 
       const info = el('div', 'download-item-info');
-      const nameLine = el('div', 'download-filename', download.filename || 'Unknown file');
+      const nameLine = el('div', 'download-filename', displayFilename(download));
       if (download.savedPath) {
         nameLine.title = download.savedPath;
       }

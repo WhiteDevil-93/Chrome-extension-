@@ -22,12 +22,12 @@ const hostSource = read(path.join('native-host', 'host.js'));
 
 // The service worker's onMessage switch: every action it can handle.
 const bgActions = new Set(
-  [...bgSource.matchAll(/\bcase\s+'([a-zA-Z][a-zA-Z0-9]*)'\s*:/g)].map((m) => m[1])
+  [...bgSource.matchAll(/\bcase\s+'([a-zA-Z][a-zA-Z0-9-]*)'\s*:/g)].map((m) => m[1])
 );
 
 // Actions literal-sent by each sender.
 const sent = (source) =>
-  new Set([...source.matchAll(/\baction:\s*'([a-zA-Z][a-zA-Z0-9]*)'/g)].map((m) => m[1]));
+  new Set([...source.matchAll(/\baction:\s*'([a-zA-Z][a-zA-Z0-9-]*)'/g)].map((m) => m[1]));
 
 const popupSent = sent(popupSource);
 const optionsSent = sent(optionsSource);
@@ -83,13 +83,14 @@ describe('no action is sent that neither handler knows', () => {
 
 describe('native host protocol', () => {
   const hostActions = new Set(
-    [...hostSource.matchAll(/\bcase\s+'([a-zA-Z][a-zA-Z0-9]*)'\s*:/g)].map((m) => m[1])
+    [...hostSource.matchAll(/\bcase\s+'([a-zA-Z][a-zA-Z0-9-]*)'\s*:/g)].map((m) => m[1])
   );
 
-  test('host switch implements exactly the documented thirteen actions', () => {
+  test('host switch implements exactly the documented fifteen actions', () => {
     expect(hostActions).toEqual(
       new Set(['ping', 'probe', 'download', 'remux', 'convertGif', 'mux', 'cancel',
-        'fetchArticle', 'widevine', 'moveFile', 'libraryTarget', 'logEvent', 'statFile'])
+        'fetchArticle', 'widevine', 'widepipe-acquire', 'widepipe-targets',
+        'moveFile', 'libraryTarget', 'logEvent', 'statFile'])
     );
   });
 
@@ -97,7 +98,7 @@ describe('native host protocol', () => {
     // Anything the worker forwards with `action: '<literal>'` that is not part
     // of its own switch must be a native-host message or a fire-and-forget
     // notification echoed to a page (e.g. downloadSkipped, background.js:2165).
-    const responseEvents = new Set(['downloadSkipped', 'downloadHubQueued']);
+    const responseEvents = new Set(['downloadSkipped', 'downloadHubQueued', 'widepipeProgress']);
     const nativeEdge = [...sent(bgSource)].filter((a) =>
       !bgActions.has(a) && !responseEvents.has(a) && !contentReceived.has(a));
     for (const action of nativeEdge) {

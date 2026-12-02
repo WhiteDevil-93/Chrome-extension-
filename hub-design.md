@@ -248,6 +248,16 @@ re-opens the `.part`, issues `Range: bytes=<bytesDone>-`, and continues. The res
 hash (sha256) returned on completion is **the hub's sha256 attestation** — the
 extension verifies it, never recomputes.
 
+**Boot reclaim (the other half of restart semantics):** the worker pool is process state,
+not row state. A hub killed mid-job leaves rows still marked in-flight, and only `queued`
+rows are ever re-picked, so those rows would hang in the queue forever. At startup the hub
+fails every `downloading`/`connecting`/`resuming` row with class `hub-offline`, code
+`interrupted: hub stopped` — the identical wording the browser lane uses when its own
+worker dies — so the panel shows a retryable failure instead of a job that never advances.
+`paused` rows carry user intent and are never reclaimed. Their `.part` files then fall to
+the startup sweep: pruned by default, kept for exactly one restart window under
+`keep_failed_parts = true` so a retry can resume rather than start from byte 0.
+
 ### 3f — Ledger events (extension → hub)
 One `POST /ledger-events` per funnel stage the extension observes — the extension's
 reporting channel into the shared ledger (H7). The hub persists these into its `ledger`
@@ -619,7 +629,12 @@ Extend each test site with hub-lane assertions:
 2. **Hub kill -9 mid-batch** — start a batch, `kill -9 <hub pid>` at 50% progress,
    restart the hub, verify: hub recovers from SQLite, re-opens `.part` files, issues
    Range continuation, completes the batch, extension shows the full chain from the
-
+   snapshot. **Pass = every item either completes or is marked failed with the right
+   class, no duplicate files, no lost `.part` files.** Reality check on the current build:
+   SIGKILL kills the worker pool along with the hub, so its rows take the boot-reclaim path
+   (failed, class `hub-offline`) and the `.part` is pruned at boot unless
+   `keep_failed_parts = true`; **Pass = the operator's retry re-acquires the item to the
+   same final name with no duplicate.**
 3. **Offline-extension-buffer-drain** — take the hub down (kill it), enqueue 5 items,
    verify: 5 jobs land in `chrome.storage.local`, extension reverts to `chrome.downloads`
    path for small items, hub comes back, verify: buffer drains in seq order, each job

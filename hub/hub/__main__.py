@@ -146,6 +146,11 @@ def main() -> None:
     # persistence
     db = HubDB(config_path.parent / "hub.db")
     disk = DiskManager(Path(cfg["root_dir"]))
+    # A hub process that died mid-job leaves rows stuck in-flight; no worker
+    # will ever re-pick them, so fail them at boot before the sweep below.
+    reclaimed = db.reclaim_stale_inflight()
+    if reclaimed:
+        print(f"[hub] reclaimed {len(reclaimed)} item row(s) left mid-download by a stopped hub")
     # Startup sweep: .part files whose final name no item row claims are
     # wreckage from crashed runs. Runs before prune_terminal so failed rows
     # are still visible to the retention decision (keep_failed_parts).

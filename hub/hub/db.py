@@ -778,6 +778,44 @@ class HubDB:
 
 
 
+    def reclaim_stale_inflight(self, before: Optional[str] = None) -> list[str]:
+
+        """Mark items stranded mid-download by a dead hub process as failed.
+
+        Workers re-pick only queued rows, so in-flight rows a stopped hub left
+        behind never advance; paused rows carry user intent and stay put.
+        """
+
+        query = "SELECT itemId FROM items WHERE status IN ('downloading','connecting','resuming')"
+
+        args = [before] if before else []
+
+        if before:
+
+            query += " AND updated_at < ?"
+
+        ids = [r[0] for r in self.conn.execute(query, args).fetchall()]
+
+        for iid in ids:
+
+            self.conn.execute(
+
+                "UPDATE items SET status='failed', errorClass='hub-offline',"
+
+                " errorCode='interrupted: hub stopped', updated_at=? WHERE itemId=?",
+
+                (_utcnow_iso(), iid),
+
+            )
+
+        if ids:
+
+            self.conn.commit()
+
+        return ids
+
+
+
     def close(self) -> None:
 
         try:

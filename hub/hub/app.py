@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import json
 import secrets
+import threading
 import time
+import concurrent.futures
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -53,7 +56,22 @@ def make_app(
     """Builds the FastAPI app. config is the loaded config.json dict;
     auth/db/disk/telemetry are constructed by the caller."""
 
-    app = FastAPI(title="Ablierated Download Hub", version=__version__)
+    # Created before the app so the lifespan handler can stop the worker pool
+    # cleanly. Without this the daemon thread keeps touching a closed DB during
+    # test teardown and the interpreter dies with an access violation.
+    worker_stop = threading.Event()
+    worker_handle = {}
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        worker_stop.set()
+        thread = worker_handle.get("thread")
+        if thread is not None:
+            thread.join(timeout=5)
+
+    app = FastAPI(title="Ablierated Download Hub", version=__version__, lifespan=lifespan)
+    app.state.worker_stop = worker_stop
     jobs = JobManager(db, disk, telemetry)
     port = config.get("port", 18789)
 
@@ -73,9 +91,19 @@ def make_app(
     # ---------------------------------------------------------------- helpers
 
     def _check_auth(request: Request) -> Optional[JSONResponse]:
-        """Returns an error response, or None if authorized."""
+        """Returns an error response, or None if authorized.
+
+        The token is the credential; Origin is checked only when the browser
+        actually sends one. A cross-site GET fetch — /health, and EventSource
+        on /events — carries no Origin header at all (verified against a real
+        extension service worker), so requiring one made every GET lane
+        unreachable from a browser. A present-but-foreign Origin is still
+        rejected. The front-runner guard that needs an Origin lives on /pair,
+        which the client calls with POST because browsers do send Origin on
+        cross-site POSTs.
+        """
         origin = request.headers.get("origin")
-        if not auth.check_origin(origin):
+        if origin and not auth.check_origin(origin):
             return JSONResponse(status_code=403, content=error_body("unauthorized", "bad-origin"))
         auth_header = request.headers.get("authorization")
         # EventSource cannot set headers, so the SSE stream authenticates with
@@ -125,6 +153,7 @@ def make_app(
     # ---------------------------------------------------------------- pair
 
     @app.get("/pair")
+    @app.post("/pair")
     async def pair(request: Request):
         origin = request.headers.get("origin")
         if not auth.is_chrome_extension_origin(origin):
@@ -327,11 +356,6 @@ def make_app(
     lane2 = Lane2Direct(disk, jobs, telemetry)
 
     # Start a background worker to process enqueued jobs
-    import threading
-    import time
-
-    import concurrent.futures
-    
     MAX_WORKERS = 4
     
     def process_item(item):
@@ -374,31 +398,38 @@ def make_app(
         print("Worker: starting concurrent job_worker pool")
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS)
         futures = {}
-        
-        while True:
+
+        while not worker_stop.is_set():
             try:
                 # Submit new queued items
                 all_items = jobs.db.list_items()
                 queued = [item for item in all_items if item.get("status") == "queued"]
-                
+
                 for item in queued:
                     if item["itemId"] not in futures:
                         future = executor.submit(process_item, item)
                         futures[item["itemId"]] = future
-                
+
                 # Remove completed futures
                 done_futures = [item_id for item_id, future in futures.items() if future.done()]
                 for item_id in done_futures:
                     del futures[item_id]
-                
+
                 if not queued and not futures:
-                    time.sleep(2)
+                    worker_stop.wait(2)
             except Exception as e:
                 print(f"Worker pool error: {e}")
-                time.sleep(5)
-    
+                worker_stop.wait(5)
+
+        # Without this the daemon thread keeps calling jobs.db after the test
+        # fixture (and a graceful hub shutdown) has closed the database. That
+        # is what produced the interpreter-shutdown access violation.
+        executor.shutdown(wait=False, cancel_futures=True)
+        print("Hub worker pool stopped")
+
     print("Hub: creating worker pool thread")
     worker_thread = threading.Thread(target=job_worker, daemon=True)
+    worker_handle["thread"] = worker_thread
     print("Hub: starting worker pool thread")
     worker_thread.start()
     print("Hub worker pool started")

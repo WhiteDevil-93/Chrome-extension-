@@ -25,9 +25,31 @@ def test_health_requires_token(tmp_hub):
     assert r.json()["error"] == "unauthorized"
 
 
-def test_health_rejects_missing_origin(tmp_hub):
-    r = tmp_hub.client.get("/health", headers={"authorization": "Bearer test-token-abc123", "origin": ""})
+def test_health_accepts_browser_style_get_without_origin(tmp_hub):
+    """A browser extension's cross-site GET carries no Origin header at all
+    (verified against a live service worker). The token alone must be enough,
+    or /health and EventSource can never work from a real browser."""
+    r = tmp_hub.client.get("/health", headers={"authorization": "Bearer test-token-abc123"})
+    assert r.status_code == 200
+    r = tmp_hub.client.get("/health", headers={"authorization": "Bearer wrong"})
     assert r.status_code == 403
+    assert r.json()["code"] == "bad-token"
+
+
+def test_pair_post_burns_nonce(tmp_hub):
+    """The client pairs with POST because browsers send Origin on cross-site
+    POSTs but not on GETs. The POST lane gets the same nonce semantics."""
+    r1 = tmp_hub.client.post("/pair?nonce=test-nonce-xyz789", headers={"origin": ORIGIN})
+    assert r1.status_code == 200
+    assert r1.json()["token"]
+    r2 = tmp_hub.client.post("/pair?nonce=test-nonce-xyz789", headers={"origin": ORIGIN})
+    assert r2.status_code == 403
+
+
+def test_pair_post_still_requires_an_extension_origin(tmp_hub):
+    r = tmp_hub.client.post("/pair?nonce=whatever", headers={"origin": ""})
+    assert r.status_code == 403
+    assert r.json()["code"] == "bad-origin"
 
 
 def test_pair_rate_limit_exempt_after_pairing(tmp_hub, pair_token):

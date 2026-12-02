@@ -78,7 +78,7 @@ def tmp_hub(tmp_path):
 @pytest.fixture
 def pair_token(tmp_hub):
     """Pair the hub and return (token, client-with-auth)."""
-    r = tmp_hub.client.get("/pair?nonce=test-nonce-xyz789", headers={"origin": ORIGIN})
+    r = tmp_hub.client.post("/pair?nonce=test-nonce-xyz789", headers={"origin": ORIGIN})
     assert r.status_code == 200
     token = r.json()["token"]
     tmp_hub.client.headers["authorization"] = f"Bearer {token}"

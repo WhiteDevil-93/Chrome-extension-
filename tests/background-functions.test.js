@@ -4078,6 +4078,56 @@ describe('R2: page-context primary for media bytes', () => {
   });
 });
 
+describe('Group C riders', () => {
+  test('interleaved patches to one record both land', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    const id = await engine.storage.createDownload();
+    await Promise.all([
+      engine.storage.updateDownload(id, { progress: 42 }),
+      engine.storage.updateDownload(id, { status: 'paused' })
+    ]);
+    const record = await engine.storage.getDownload(id);
+    expect(record.progress).toBe(42);
+    expect(record.status).toBe('paused');
+  });
+
+  test('a failed preview owner attempt does not spend the general one-shot', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.getFileMetadata = async () => ({ status: 200, size: 10, supportsRange: false, contentType: 'video/mp4' });
+    engine.isImageByMagic = async () => false;
+    engine.planHttpMode = () => 'chunked';
+    engine.updateDownloadIgnoreMissing = async () => {};
+    engine.retryViaPageResolution = async (task) => {
+      // Simulate the ladder marking the task as resolved-from-page.
+      task.resolvedFromPage = true;
+      return false;
+    };
+    engine.storage.saveChunk = async () => {};
+    engine.storage.getChunkIndices = async () => [];
+    engine.storage.mergeChunks = async () => ({ savedPath: 'x.mp4' });
+    const task = {
+      id: 'd-preview',
+      url: 'https://cdn.test/preview/trailer-720-abc.mp4',
+      filename: 'clip.mp4',
+      pageUrl: 'https://site.test/videos/123',
+      canonicalKey: 'https://cdn.test/preview/trailer-720-abc.mp4',
+      kind: 'media',
+      status: 'downloading',
+      totalChunks: 1,
+      totalSize: 10,
+      chunkSize: 10
+    };
+    await engine.runHttpDownload(task).catch(() => null);
+    // The owner attempt spent ownerPageTried; the general one-shot is intact
+    // for the later non-media recovery the ladder still needs.
+    expect(task.ownerPageTried).toBe(true);
+    expect(task.resolvedFromPage).toBeFalsy();
+  });
+});
+
 describe('dedup keys cover a whole batch, at every forget site', () => {
   function seeding(items, records) {
     const bg = loadBackground();

@@ -1949,6 +1949,10 @@ describe('a page queued as a file resolves instead of failing', () => {
     const queued = [];
     let marked = null;
     engine.getFileMetadata = async () => ({ status: 200, contentType: 'text/html; charset=UTF-8', size: 0, supportsRange: false });
+    // The magic byte classifier must agree with the mock metadata, or the
+    // download proceeds to the chunk engine instead of failing with the
+    // content-type message the test expects.
+    engine.classifyPayloadByMagic = async () => 'markup';
     engine.addToQueue = async (options) => { queued.push(options); return 'q1'; };
     engine.updateDownloadIgnoreMissing = async (id, patch) => { marked = patch; };
     pgBg.videoScraper.scrapeVideoPage = async () => scrape;

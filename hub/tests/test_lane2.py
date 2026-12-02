@@ -94,7 +94,7 @@ def _setup_partial(tmp_hub, acked_bytes, marker):
         acked.append({"index": i, "byteLength": end - start})
     tmp_hub.db.update_item("item-lane2", ackedChunks=acked, bytesDone=acked_bytes)
     for a in acked:
-        tmp_hub.disk.write_chunk(item["finalName"], a["index"], marker * a["byteLength"])
+        tmp_hub.disk.write_chunk(item["finalName"], a["index"], marker * a["byteLength"], subdir="Downloads")
     return tmp_hub.db.get_item("item-lane2")
 
 
@@ -119,7 +119,7 @@ def test_range_reject_falls_back_to_part2(tmp_hub, pair_token, origin_server):
     assert result["bytesDone"] == len(body)
 
     final_name = item["finalName"]
-    part = tmp_hub.disk.part_path(final_name)
+    part = tmp_hub.disk.part_path(final_name, "Downloads")
     assert part.exists()
     assert part.stat().st_size == len(body)
 
@@ -144,5 +144,5 @@ def test_range_honor_resumes_from_offset(tmp_hub, pair_token, origin_server):
     assert result["rangeRejected"] is False
     assert result["bytesDone"] == len(body)
 
-    part = tmp_hub.disk.part_path(item["finalName"])
+    part = tmp_hub.disk.part_path(item["finalName"], "Downloads")
     assert part.stat().st_size == len(body)

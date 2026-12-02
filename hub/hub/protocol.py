@@ -109,6 +109,7 @@ class StatusPayload(BaseModel):
     seq: Optional[int] = None
     finalName: Optional[str] = None
     checksum: Optional[str] = None
+    finalPath: Optional[str] = None  # absolute path where the hub placed the file (H4 placement; null = hub root)
     ts: str = Field(default_factory=utc_now_iso)
 
 

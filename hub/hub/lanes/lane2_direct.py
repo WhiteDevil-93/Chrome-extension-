@@ -45,7 +45,8 @@ class Lane2Direct:
         item_id = item["itemId"]
         final_name = item["finalName"]
         url = item["url"]
-        part_path = self.disk.part_path(final_name)
+        subdir = self.jobs.item_subdir(item)
+        part_path = self.disk.part_path(final_name, subdir)
         part_path.parent.mkdir(parents=True, exist_ok=True)
 
         # If URL looks like a video page, scrape it for the actual stream URL
@@ -86,7 +87,7 @@ class Lane2Direct:
                         if on_progress:
                             on_progress(item_id, f.tell())
             resp.close()
-            self.disk.atomic_swap_part2(final_name, part2)
+            self.disk.atomic_swap_part2(final_name, part2, subdir)
         else:
             with open(part_path, "ab" if resume_offset > 0 else "wb") as f:
                 for chunk in resp.iter_content(CHUNK_SIZE):

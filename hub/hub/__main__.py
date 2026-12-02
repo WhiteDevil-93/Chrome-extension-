@@ -49,6 +49,7 @@ def load_config(path: Path, root_dir: Optional[str] = None) -> dict:
     cfg.setdefault("paired_origin", None)
     cfg.setdefault("root_dir", root_dir or _default_root())
     cfg.setdefault("port", DEFAULT_PORT)
+    cfg.setdefault("keep_failed_parts", True)
     return cfg
 
 
@@ -144,8 +145,19 @@ def main() -> None:
 
     # persistence
     db = HubDB(config_path.parent / "hub.db")
-    db.prune_terminal()
     disk = DiskManager(Path(cfg["root_dir"]))
+    # Startup sweep: .part files whose final name no item row claims are
+    # wreckage from crashed runs. Runs before prune_terminal so failed rows
+    # are still visible to the retention decision (keep_failed_parts).
+    rows = db.list_items()
+    terminal_states = ("complete", "failed", "expired", "cancelled")
+    keep = {it["finalName"] for it in rows if it.get("finalName") and it.get("status") not in terminal_states}
+    retain = {it["finalName"] for it in rows if it.get("finalName") and it.get("status") in ("failed", "expired")} \
+        if cfg.get("keep_failed_parts", True) else set()
+    swept = disk.sweep_orphan_parts(keep, retain)
+    if swept["deleted"]:
+        print(f"[hub] swept {len(swept['deleted'])} orphan .part file(s) from {cfg['root_dir']}")
+    db.prune_terminal()
     telemetry = Telemetry(db)
     auth = AuthManager(cfg["token"], cfg.get("paired_origin"), cfg.get("nonce"))
 

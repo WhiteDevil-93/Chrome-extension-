@@ -330,7 +330,7 @@ async function handleHubStatusUpdate(data) {
     await settleHubDownload(downloadId, {
       patch: { status: 'complete', completedAt: Date.now(), size: data.bytesDone || null },
       status: 'complete',
-      receipt: { size: data.bytesDone || null, path: null }
+      receipt: { size: data.bytesDone || null, path: data.finalPath || null }
     });
     safeSendMessage({
       action: 'downloadComplete',
@@ -5689,10 +5689,20 @@ class DownloadEngine {
       if (await this.retryViaPageResolution(downloadTask)) {
         return false;
       }
-      throw new Error(
-        `Refusing to save non-media response (${(fileInfo.contentType || 'unknown').split(';')[0].trim()}) ` +
-        'for ' + downloadTask.url.slice(0, 80)
-      );
+      // Content type says HTML but the payload might still be real media — some
+      // servers lie about the content type or wrap the media in a meta refresh.
+      // Check the magic bytes before giving up.
+      const verdict = await this.classifyPayloadByMagic(
+        downloadTask.url, downloadTask.pageUrl, downloadTask);
+      if (verdict === 'media' || verdict === 'image' || verdict === 'unknown') {
+        // The payload is real media (or we can't tell); proceed with the download.
+        console.log('Non-media content type but payload looks like media; downloading anyway:', downloadTask.url.slice(0, 80));
+      } else {
+        throw new Error(
+          `Refusing to save non-media response (${(fileInfo.contentType || 'unknown').split(';')[0].trim()}) ` +
+          'for ' + downloadTask.url.slice(0, 80)
+        );
+      }
     }
     // A manifest served from a URL with no .mpd suffix (justfor.fans/blurred/
     // <token>) is a DASH stream, not a file to save: parse it and pull the
@@ -7471,6 +7481,7 @@ class VideoScraper {
 const videoScraper = new VideoScraper();
 const adFilterEngine = new AdFilterEngine();
 const downloadEngine = new DownloadEngine();
+downloadEngine.videoScraper = videoScraper;
 const memoryManager = new MemoryManager(downloadEngine);
 
 const detectedMediaByTab = new Map();
@@ -9709,28 +9720,43 @@ function handleMessage(request, sender, sendResponse) {
             const extension = filename.split('.').pop();
             outputFilename = `${folder}/${title} [${shortUrlHash(url).slice(0, 8)}].${extension}`;
           }
+          // data: URLs are not accepted by downloads.download on Firefox;
+          // convert to a blob URL so both runtimes can download the file.
+          let downloadUrl = url;
+          try {
+            downloadUrl = URL.createObjectURL(blob);
+          } catch (error) {
+            console.warn('URL.createObjectURL failed; falling back to data URL:', error.message);
+          }
           const headerPairs = await downloadHeaderPairs(url, mediaInfo.pageUrl);
           const headerRuleId = await applyDownloadHeaders(url, headerPairs);
           try {
             if (headerPairs.length > 0) {
               await chrome.downloads.download({
-                url,
+                url: downloadUrl,
                 filename: outputFilename,
                 saveAs: false,
                 headers: headerPairs
               });
             } else {
-              await chrome.downloads.download({ url, filename: outputFilename, saveAs: false });
+              await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
             }
           } catch (error) {
             // A runtime that rejects the headers member still gets them from the
             // session rule; losing the member must not lose the file.
-            await chrome.downloads.download({ url, filename: outputFilename, saveAs: false });
+            await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
           }
           // The rule must outlive the call rather than the request: download() returns
           // before Chrome has issued the request, so clearing here could strip the
           // headers before they are ever sent. Session rules expire with the session.
           setTimeout(() => clearDownloadHeaders(headerRuleId), 15000);
+          // Revoke the blob URL after a delay to give downloads.download time
+          // to start the download.
+          if (downloadUrl !== url) {
+            setTimeout(() => {
+              try { URL.revokeObjectURL(downloadUrl); } catch (error) { /* ignore */ }
+            }, 30000);
+          }
           await rememberContentHash(hash, outputFilename, outputFilename);
           respond({ success: true });
         } finally {
@@ -10279,8 +10305,17 @@ function handleMessage(request, sender, sendResponse) {
         const results = await new Promise(resolve =>
           chrome.downloads.search({ filename, limit: 1 }, resolve));
         if (results && results.length > 0) {
-          chrome.downloads.open(results[0].id);
-          respond({ success: true });
+          try {
+            if (typeof chrome.downloads.open === 'function') {
+              chrome.downloads.open(results[0].id);
+            } else {
+              // Firefox < 109: downloads.open is not available; open via URL
+              chrome.tabs.create({ url: 'file://' + results[0].filename, active: true });
+            }
+            respond({ success: true });
+          } catch (openError) {
+            respond({ success: false, error: 'Failed to open download: ' + openError.message });
+          }
         } else {
           respond({ success: false, error: 'File not found in browser downloads' });
         }
@@ -13654,7 +13689,7 @@ function warnHubUnreachable(downloadTask, hubUrl) {
   );
 }
 
-function hubPostEnqueue(session, jobId, item) {
+function hubPostEnqueue(session, jobId, item, downloadRoot) {
   // fetchWithTimeout is the bundle's paced fetch: a hub write to disk can take a
   // while, so the default window applies rather than the 1.5s probe window.
   const send = typeof fetchWithTimeout === 'function' ? fetchWithTimeout : fetch;
@@ -13664,7 +13699,7 @@ function hubPostEnqueue(session, jobId, item) {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${session.token}`
     },
-    body: JSON.stringify({ jobId, items: [item] })
+    body: JSON.stringify(downloadRoot ? { jobId, items: [item], downloadRoot } : { jobId, items: [item] })
   });
 }
 
@@ -13686,6 +13721,31 @@ async function hubLinkPeek(url) {
   } catch (error) {
     return { ok: false, reason: error.message };
   }
+}
+
+// Placement intent for the hub protocol (downloadRoot is relative, never
+// absolute): when the task carries an absolute target inside the library
+// share, tell the hub the folder under its root so the file lands there
+// directly instead of being moved there after the fact. hostLibraryTarget is
+// background-side, so the typeof guard keeps this module testable standalone.
+async function hubDownloadRoot(downloadTask) {
+  const target = downloadTask.absoluteTarget;
+  if (!target || typeof hostLibraryTarget !== 'function') return null;
+  let root = null;
+  try {
+    root = await hostLibraryTarget();
+  } catch (error) {
+    return null;
+  }
+  if (!root) return null;
+  const norm = (s) => String(s).replace(/\\/g, '/').replace(/\/+$/, '');
+  const targetDir = norm(target).replace(/\/[^/]*$/, '');
+  const rootDir = norm(root);
+  if (!rootDir || targetDir.length <= rootDir.length) return null;
+  if (targetDir.slice(0, rootDir.length).toLowerCase() !== rootDir.toLowerCase() ||
+      targetDir[rootDir.length] !== '/') return null;
+  const rel = targetDir.slice(rootDir.length + 1);
+  return rel.length ? rel : null;
 }
 
 // Sends one download task to the hub. Returns the hub's accepted job, or null so
@@ -13715,8 +13775,11 @@ async function hubEnqueue(downloadTask) {
     item.proxy = settings.torProxy;
   }
 
+  // Placement intent, if the task knows one (folder under the library root).
+  const downloadRoot = await hubDownloadRoot(downloadTask);
+
   try {
-    let response = await hubPostEnqueue(session, jobId, item);
+    let response = await hubPostEnqueue(session, jobId, item, downloadRoot);
     if (response.status === 401 || response.status === 403) {
       // Token for another profile or a rotated secret: drop it, re-pair, and try
       // this download once more before giving up on the hub.
@@ -13726,7 +13789,7 @@ async function hubEnqueue(downloadTask) {
         warnHubUnreachable(downloadTask, settings.hubUrl || HUB_DEFAULT_URL);
         return null;
       }
-      response = await hubPostEnqueue(session, jobId, item);
+      response = await hubPostEnqueue(session, jobId, item, downloadRoot);
     }
     if (!response.ok) {
       console.warn(`Hub enqueue failed: ${response.status}`);

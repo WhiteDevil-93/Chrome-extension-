@@ -48,7 +48,8 @@ class JobManager:
 
         created_items = []
         for it in payload.items:
-            finalName = self.disk.resolve_final_name(it.namingHint, it.url, it.itemId, self.reserved)
+            finalName = self.disk.resolve_final_name(
+                it.namingHint, it.url, it.itemId, self.reserved, subdir=payload.downloadRoot)
             self.reserved.add(finalName)  # enqueue-time reservation
             created = self.db.create_item({
                 "itemId": it.itemId,
@@ -60,6 +61,7 @@ class JobManager:
                 "bytesDone": 0,
                 "bytesTotal": it.totalBytes,
                 "finalName": finalName,
+                "partPath": str(self.disk.part_path(finalName, payload.downloadRoot)),
                 "created_at": now,
                 "updated_at": now,
             })
@@ -73,6 +75,14 @@ class JobManager:
 
     def get_item(self, itemId: str) -> Optional[dict]:
         return self.db.get_item(itemId)
+
+    def item_subdir(self, item: dict) -> Optional[str]:
+        """Placement for an item row: its job's downloadRoot — the single
+        source of placement truth (item.partPath is derived from it)."""
+        if not item.get("jobId"):
+            return None
+        job = self.db.get_job(item["jobId"])
+        return (job or {}).get("downloadRoot")
 
     def set_state(self, itemId: str, state: ItemState, **fields) -> dict:
         """Transition + emit STATUS event. Terminal states are terminal."""
@@ -115,7 +125,7 @@ class JobManager:
 
         finalName = item["finalName"]
         # write at offset index * CHUNK_SIZE
-        self.disk.write_chunk(finalName, index, data)
+        self.disk.write_chunk(finalName, index, data, subdir=self.item_subdir(item))
         # persist ack record
         acked = list(item.get("ackedChunks") or [])
         acked = [a for a in acked if a["index"] != index]
@@ -153,7 +163,7 @@ class JobManager:
         highest = max((a["index"] for a in acked), default=-1) + 1
         declared = item.get("bytesTotal") or 0
         total_chunks = max(highest, -(-declared // CHUNK_SIZE))
-        disk_prefix = self.disk.resume_ack(item["finalName"], total_chunks)
+        disk_prefix = self.disk.resume_ack(item["finalName"], total_chunks, subdir=self.item_subdir(item))
         bytes_written = min(acked_prefix, disk_prefix)
         return {"type": "CHUNK_RESUME_ACK", "itemId": itemId, "bytesWritten": bytes_written}
 
@@ -170,7 +180,7 @@ class JobManager:
         # plus short last chunk when total unknown). Refusal → 409/incomplete.
         if bytes_total > 0 and bytes_done < bytes_total:
             raise ValueError(f"incomplete: bytesDone {bytes_done} < bytesTotal {bytes_total}")
-        final_path = self.disk.rename_part(finalName, bytes_total)
+        final_path = self.disk.rename_part(finalName, bytes_total, subdir=self.item_subdir(item))
         checksum = self.disk.sha256_file(final_path)
         self.reserved.discard(finalName)  # release reservation on complete
         self.db.update_item(
@@ -181,6 +191,7 @@ class JobManager:
         )
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState.COMPLETE)
+        event["finalPath"] = str(final_path)
         self.telemetry.emit(event)
         self._ledger(item, "hub-complete", {"path": str(final_path)})
         return event
@@ -190,7 +201,7 @@ class JobManager:
         if not item:
             return {}
         finalName = item["finalName"]
-        self.disk.delete_part(finalName)
+        self.disk.delete_part(finalName, subdir=self.item_subdir(item))
         self.reserved.discard(finalName)  # release reservation on cancel
         self.db.update_item(itemId, status="cancelled")
         item = self.db.get_item(itemId)

@@ -33,7 +33,7 @@ def test_chunk_push_ack_and_part_growth(tmp_hub, pair_token):
 
     # .part on disk matches the acked bytes
     item = tmp_hub.db.get_item("item-1")
-    part = tmp_hub.disk.part_path(item["finalName"])
+    part = tmp_hub.disk.part_path(item["finalName"], "Downloads")
     assert part.exists()
     assert part.stat().st_size == 3 * CHUNK_SIZE
 
@@ -100,7 +100,7 @@ def test_complete_emits_sha256_attestation(tmp_hub, pair_token):
 
     # the attestation matches the actual bytes on disk
     item = tmp_hub.db.get_item("item-1")
-    final = tmp_hub.disk.final_path(item["finalName"])
+    final = tmp_hub.disk.final_path(item["finalName"], "Downloads")
     assert final.exists()
     h = hashlib.sha256(final.read_bytes()).hexdigest()
     assert body["checksum"] == f"sha256:{h}"
@@ -171,7 +171,7 @@ def test_out_of_order_chunk_writes(tmp_hub, pair_token):
     assert r.status_code == 200
     # Verify .part has exact concatenation
     item = tmp_hub.db.get_item("item-ooo")
-    part = tmp_hub.disk.part_path(item["finalName"])
+    part = tmp_hub.disk.part_path(item["finalName"], "Downloads")
     with open(part, "rb") as f:
         content = f.read()
     assert content == (b"A" * CHUNK_SIZE) + (b"B" * CHUNK_SIZE) + (b"Z" * CHUNK_SIZE)
@@ -300,7 +300,7 @@ def test_complete_refuses_short_item_with_409(tmp_hub, pair_token):
     item = tmp_hub.db.get_item("item-short")
     assert item["status"] != "complete"
     assert item["checksum"] is None
-    assert tmp_hub.disk.part_path(item["finalName"]).exists()
+    assert tmp_hub.disk.part_path(item["finalName"], "Downloads").exists()
 
     # Fill the rest: the same call now completes and attests.
     tmp_hub.client.post("/chunk/item-short/1", content=b"B" * CHUNK_SIZE)
@@ -308,4 +308,4 @@ def test_complete_refuses_short_item_with_409(tmp_hub, pair_token):
     r = tmp_hub.client.post("/command", json={"type": "complete", "itemId": "item-short"})
     assert r.status_code == 200
     assert r.json()["checksum"].startswith("sha256:")
-    assert not tmp_hub.disk.part_path(item["finalName"]).exists()
+    assert not tmp_hub.disk.part_path(item["finalName"], "Downloads").exists()

@@ -172,7 +172,8 @@ tax is already dead; the v2 relay is a lane-1-only refactor with the same wire s
   "retryAttempt": 1,
   "seq": 17,                       // GLOBAL monotonic event id for the wire — snapshot cursor + delta reconciliation (see 7a). Per-job ordering derives from timestamps, not seq.
   "finalName": "Presley elise (2).mp4",   // present on terminal — the hub-resolved FINAL name (collision semantics, H4). NEVER the requested name.
-  "checksum": "sha256:ab12..."      // present on complete — the hub's sha256 attestation
+  "checksum": "sha256:ab12...",     // present on complete — the hub's sha256 attestation
+  "finalPath": "C:\\Downloads\\Ablierated\\scene\\Presley elise (2).mp4"  // present on complete — absolute path where the hub placed the file (downloadRoot honoured + collision resolution; null when the hub did not place it)
 }
 ```
 

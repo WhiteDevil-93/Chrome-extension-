@@ -49,10 +49,28 @@ class DiskManager:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
 
+    def _dir(self, subdir: Optional[str]) -> Path:
+        """Placement directory for a relative downloadRoot (H3 §3a: the
+        protocol forbids absolute roots, so this clamps — each segment goes
+        through the filename sanitizer, separators are consumed by splitting,
+        and a leading '/' or drive prefix simply yields empty segments)."""
+        if not subdir:
+            return self.root
+        segments = []
+        for raw in str(subdir).replace("\\", "/").split("/"):
+            seg = sanitize_filename(raw, fallback="")
+            if seg:
+                segments.append(seg)
+        if not segments:
+            return self.root
+        target = self.root.joinpath(*segments)
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
     # ------------------------------------------------------------ naming
 
     def resolve_final_name(self, namingHint: Optional[str], url: str, itemId: str,
-                           reserved: Optional[set] = None) -> str:
+                           reserved: Optional[set] = None, subdir: Optional[str] = None) -> str:
         """Hub-resolved final name with collision semantics (H4):
         <name>.ext, <name>(2).ext, <name>(3).ext, ... first free counter.
         Treats both final and .part existence as taken, plus any names in the
@@ -62,7 +80,7 @@ class DiskManager:
         base = sanitize_filename(namingHint or "", fallback=sanitize_filename(itemId, "untitled"))
         if not base:
             base = "untitled"
-        existing = {p.name for p in self.root.iterdir() if p.is_file()}
+        existing = {p.name for p in self._dir(subdir).iterdir() if p.is_file()}
         if reserved:
             existing.update(reserved)
         candidate = base + ext
@@ -74,17 +92,17 @@ class DiskManager:
 
     # ------------------------------------------------------------ .part
 
-    def part_path(self, finalName: str) -> Path:
-        return self.root / (finalName + ".part")
+    def part_path(self, finalName: str, subdir: Optional[str] = None) -> Path:
+        return self._dir(subdir) / (finalName + ".part")
 
-    def final_path(self, finalName: str) -> Path:
-        return self.root / finalName
+    def final_path(self, finalName: str, subdir: Optional[str] = None) -> Path:
+        return self._dir(subdir) / finalName
 
-    def write_chunk(self, finalName: str, index: int, data: bytes) -> int:
+    def write_chunk(self, finalName: str, index: int, data: bytes, subdir: Optional[str] = None) -> int:
         """Write the chunk at its offset. Returns the byte offset after the
         chunk. Idempotent for the same (index, data) — overwrite.
         Uses r+b/w+b (never ab). Truncation happens in complete_item."""
-        path = self.part_path(finalName)
+        path = self.part_path(finalName, subdir)
         offset = index * CHUNK_SIZE
         if path.exists():
             mode = "r+b"
@@ -95,14 +113,14 @@ class DiskManager:
             f.write(data)
         return offset + len(data)
 
-    def part_bytes(self, finalName: str) -> int:
-        p = self.part_path(finalName)
+    def part_bytes(self, finalName: str, subdir: Optional[str] = None) -> int:
+        p = self.part_path(finalName, subdir)
         return p.stat().st_size if p.exists() else 0
 
-    def resume_ack(self, finalName: str, total_chunks: int) -> int:
+    def resume_ack(self, finalName: str, total_chunks: int, subdir: Optional[str] = None) -> int:
         """Walk the contiguous on-disk prefix (stat between indexes, stop at
         first hole). Returns the acked prefix in bytes (min against total)."""
-        path = self.part_path(finalName)
+        path = self.part_path(finalName, subdir)
         if not path.exists():
             return 0
         size = path.stat().st_size
@@ -120,36 +138,58 @@ class DiskManager:
             index += 1
         return index * CHUNK_SIZE
 
-    def rename_part(self, finalName: str, bytes_total: int = 0) -> Path:
+    def rename_part(self, finalName: str, bytes_total: int = 0, subdir: Optional[str] = None) -> Path:
         """On complete: .part → final. Truncates to bytes_total if provided.
         Raises if .part is missing. Returns the final path."""
-        part = self.part_path(finalName)
+        part = self.part_path(finalName, subdir)
         if not part.exists():
             raise FileNotFoundError(f".part file missing: {part}")
         # Truncate to the expected total size (handles out-of-order writes)
         if bytes_total > 0:
             with open(part, "r+b") as f:
                 f.truncate(bytes_total)
-        final = self.final_path(finalName)
+        final = self.final_path(finalName, subdir)
         if final.exists():
-            final = self._next_free(final.stem, final.suffix)
+            final = self._next_free(final.stem, final.suffix, subdir)
         part.rename(final)
         return final
 
-    def _next_free(self, stem: str, suffix: str) -> Path:
+    def _next_free(self, stem: str, suffix: str, subdir: Optional[str] = None) -> Path:
+        base = self._dir(subdir)
         i = 2
-        while (self.root / f"{stem} ({i}){suffix}").exists():
+        while (base / f"{stem} ({i}){suffix}").exists():
             i += 1
-        return self.root / f"{stem} ({i}){suffix}"
+        return base / f"{stem} ({i}){suffix}"
 
-    def delete_part(self, finalName: str) -> None:
-        p = self.part_path(finalName)
+    def delete_part(self, finalName: str, subdir: Optional[str] = None) -> None:
+        p = self.part_path(finalName, subdir)
         if p.exists():
             p.unlink()
 
-    def atomic_swap_part2(self, finalName: str, part2: Path) -> Path:
+    def sweep_orphan_parts(self, keep_names: set, retain_names: Optional[set] = None) -> dict:
+        """Startup sweep: a *.part whose stem no live item row claims is
+        wreckage from a crashed run — delete it. keep_names (in-flight items)
+        are never touched; retain_names (failed items kept for one restart
+        window) are listed but left alone."""
+        deleted, retained = [], []
+        for path in self.root.rglob("*.part"):
+            if not path.is_file():
+                continue
+            if path.stem in keep_names:
+                continue
+            if retain_names and path.stem in retain_names:
+                retained.append(str(path))
+                continue
+            try:
+                path.unlink()
+                deleted.append(str(path))
+            except OSError:
+                retained.append(str(path))
+        return {"deleted": deleted, "retained": retained}
+
+    def atomic_swap_part2(self, finalName: str, part2: Path, subdir: Optional[str] = None) -> Path:
         """Atomic swap .part2 → .part (never blind append)."""
-        part = self.part_path(finalName)
+        part = self.part_path(finalName, subdir)
         if part2.exists():
             part2.replace(part)
         return part

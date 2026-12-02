@@ -60,7 +60,16 @@ def device_for_client_id(client_id: bytes):
         device = w.load_device(str(path))
         if device['client_id'] == client_id:
             return device
-    raise ValueError('challenge client_id matches no mounted device blob')
+    # Name the world state, not just the miss: the mounted set is what a local
+    # operator needs to see, and the CI step is named inline so the error alone
+    # is self-serving. The resolver stays single-source (no second mount), so
+    # which identity signs a challenge is never ambiguous.
+    mounted = sorted(path.name for path in KEYS_DIR.glob('*.wvd'))
+    raise ValueError(
+        'challenge client_id matches no mounted device blob '
+        f'(mounted: {", ".join(mounted) or "none"}; CI copies '
+        'fixtures/ci-test-device.wvd into keys/ before boot - see fixtures/README.md)'
+    )
 
 
 def licence_from_challenge(challenge: bytes) -> tuple[bytes, dict]:

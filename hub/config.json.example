@@ -3,5 +3,6 @@
   "nonce": "REPLACE-with-pairing-nonce",
   "paired_origin": "chrome-extension://REPLACE-with-32-char-extension-id/",
   "root_dir": "C:\Users\YOU\Downloads\Ablierated",
-  "port": 18821
+  "port": 18821,
+  "keep_failed_parts": false
 }

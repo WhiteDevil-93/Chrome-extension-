@@ -49,7 +49,7 @@ def load_config(path: Path, root_dir: Optional[str] = None) -> dict:
     cfg.setdefault("paired_origin", None)
     cfg.setdefault("root_dir", root_dir or _default_root())
     cfg.setdefault("port", DEFAULT_PORT)
-    cfg.setdefault("keep_failed_parts", True)
+    cfg.setdefault("keep_failed_parts", False)
     return cfg
 
 
@@ -153,7 +153,7 @@ def main() -> None:
     terminal_states = ("complete", "failed", "expired", "cancelled")
     keep = {it["finalName"] for it in rows if it.get("finalName") and it.get("status") not in terminal_states}
     retain = {it["finalName"] for it in rows if it.get("finalName") and it.get("status") in ("failed", "expired")} \
-        if cfg.get("keep_failed_parts", True) else set()
+        if cfg.get("keep_failed_parts", False) else set()
     swept = disk.sweep_orphan_parts(keep, retain)
     if swept["deleted"]:
         print(f"[hub] swept {len(swept['deleted'])} orphan .part file(s) from {cfg['root_dir']}")

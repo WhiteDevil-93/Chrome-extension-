@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ablierated downloads</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body class="sidepanel-body">
+  <header>
+    <span class="brand-mark" aria-hidden="true"></span>
+    <h1>Downloads</h1>
+  </header>
+
+  <p class="toast" id="toast" hidden aria-live="polite"></p>
+  <p class="toast" id="widepipeHint" hidden></p>
+
+  <main>
+    <section class="popup-section">
+      <h2>Queue</h2>
+      <div class="download-list" id="downloadList"></div>
+    </section>
+  </main>
+
+  <footer>
+    <button id="openPageButton" type="button" class="footer-button">Popup controls</button>
+    <button id="refreshButton" type="button" class="footer-button">Refresh</button>
+  </footer>
+
+  <script src="lib/browser-shim.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

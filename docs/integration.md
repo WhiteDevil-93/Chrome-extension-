@@ -1,0 +1,57 @@
+# Integration: extension surfaces, widepipe, hub link, packaging
+
+Each group below ships with automated coverage in the named test files; the
+checklists are the manual pass that automation cannot do (real Chrome, real
+menus). Anything without a checked box in this file is untested, stated as
+untested.
+
+## Group 1 — browser surfaces
+
+Automated: `tests/browser-surface.test.js` (menu construction and payloads,
+shortcut effects, omnibox suggestions/enter, notification gates, manifest keys).
+
+Manual smoke, one Chrome profile, extension loaded unpacked:
+
+- [ ] Right-click a `<video>` → all three items appear; "Download with Ablierated" queues the video and the queue shows one row.
+- [ ] Right-click a media link → the link URL is what queues, not the page.
+- [ ] Select a media URL on a page → the selection wins over the element under the cursor.
+- [ ] Right-click a page ("Download related videos") → the related crawl runs (or reports "none found").
+- [ ] "Send to widepipe" → the side panel opens and shows the target URL hint.
+- [ ] Popup footer → **Panel** opens the side panel, and the panel survives navigating the page.
+- [ ] Panel rows: pause/resume/cancel a running download; the row updates.
+- [ ] Omnibox: type `amd`, a page URL, and space → suggestions list media found; Enter queues the top one.
+- [ ] Shortcuts: Alt+Shift+S toggles the sniffer setting; Alt+Shift+D queues the best media in the tab; Alt+Shift+P pauses running work and, pressed again, resumes it.
+- [ ] Finish a download with the popup closed → one system notification naming the file; repeat with the popup open → no notification.
+- [ ] Set the notification setting off in Options → no notification even with the popup closed.
+- [ ] A failing download (e.g. block its host) → failure notification with the error.
+
+## Group 2 — widepipe as an extension action
+
+Automated: `tests/widepipe-action.test.js`.
+
+Manual smoke:
+
+- [ ] On a loopback fixture page with the fixture in `widepipe/targets.toml`, the panel shows **Secure acquire**; on an unlisted site it is absent.
+- [ ] Secure acquire against the fixture completes and the library row is marked as a pipe acquisition (distinct icon), not a browser download.
+- [ ] Missing device path → classified "no device configured" error, not a crash.
+
+## Group 3 — hub-mediated deep link
+
+Automated: hub suite (`hub/tests`), `tests/deep-link.test.js`.
+
+Manual smoke:
+
+- [ ] `amd://acquire?url=<manifest>` from outside Chrome opens the panel pre-filled.
+- [ ] `/link-peek` preview shows target names and does not enqueue; a refresh changes nothing until committed.
+- [ ] Committing enqueues through `/enqueue` with the existing token.
+
+## Group 4 — packaging & install continuity
+
+Automated: `tests/package-script.test.js`.
+
+Manual smoke:
+
+- [ ] `node scripts/package.mjs` from a clean tree produces the packed CRX and the registration script; from a dirty tree it refuses and says `dirty=yes`.
+- [ ] Fresh profile: run the registration script, start Chrome with the CRX, host answers `ping`.
+- [ ] Load order documentation: host first, extension second (see the package output).
+- [ ] Unchanged version → one reload on install, no loop (marker rule).

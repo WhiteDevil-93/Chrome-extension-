@@ -21,7 +21,10 @@
     "nativeMessaging",
     "declarativeNetRequest",
     "identity",
-    "offscreen"
+    "offscreen",
+    "contextMenus",
+    "notifications",
+    "sidePanel"
   ],
   "oauth2": {
     "client_id": "962596027591-vsod2e6fd4attjnvj6uqlk7r772jaqu3.apps.googleusercontent.com",
@@ -62,6 +65,26 @@
   ],
   "action": {
     "default_popup": "popup.html"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "omnibox": {
+    "keyword": "amd"
+  },
+  "commands": {
+    "toggle-sniffer": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Toggle the media sniffer"
+    },
+    "download-best": {
+      "suggested_key": { "default": "Alt+Shift+D" },
+      "description": "Download the best detected media in this tab"
+    },
+    "pause-resume-all": {
+      "suggested_key": { "default": "Alt+Shift+P" },
+      "description": "Pause all downloads, or resume the paused ones"
+    }
   },
   "options_page": "options.html",
   "content_security_policy": {

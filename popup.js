@@ -196,6 +196,27 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (optionsButton) {
     optionsButton.addEventListener('click', openOptions);
   }
+  const panelButton = document.getElementById('panelButton');
+  if (panelButton) {
+    panelButton.addEventListener('click', async () => {
+      const response = await chrome.runtime.sendMessage({ action: 'openSidePanel' })
+        .catch(() => null);
+      if (response && response.success) {
+        window.close();
+      }
+    });
+  }
+  // The worker suppresses completion notifications while this popup is the
+  // surface in view. Closing the popup stops the heartbeat and notifications
+  // resume on the next grace expiry; a missed final beat inside the grace
+  // window is covered by the window itself.
+  const popupBeat = () => {
+    chrome.runtime.sendMessage({ action: 'popupVisible' }).catch(() => {});
+  };
+  popupBeat();
+  if (typeof setInterval === 'function') {
+    setInterval(popupBeat, 5000);
+  }
   if (pauseResumeButton) {
     // One button, labelled with what the NEXT click does. Which word it wears now
     // follows the actual state (see syncToolAvailability), not the last click.

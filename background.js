@@ -16,6 +16,9 @@ const MAX_AUTO_DOWNLOADS_PER_TAB = 25;
 
 const DEFAULT_SETTINGS = {
   autoDownloadEnabled: true,
+  // Background completions raise a system notification; a completion while the
+  // popup is open is already visible there and stays quiet.
+  notificationsEnabled: true,
   autoScrollFeeds: true,
   autoMergeChunks: true,
   adBlockingEnabled: false,
@@ -1130,7 +1133,203 @@ function safeSendMessage(message) {
   } catch (error) {
     // Extension context invalidated or no listener; safe to ignore.
   }
+  if (message && (message.action === 'downloadComplete' || message.action === 'downloadFailed')) {
+    notifyOutcome(message).catch(() => {});
+  }
 }
+
+// ---- Browser surfaces -------------------------------------------------------
+// Context menus, the side panel, the omnibox, shortcuts and notifications all
+// funnel into handleMessage, so a surface click behaves exactly like the popup
+// button that owns the same action. Tests swap surfaceDispatch for a recorder
+// and assert the exact (action, payload) pair each surface produces.
+let surfaceDispatch = (action, payload) =>
+  new Promise((resolve) => handleMessage({ action, ...payload }, {}, resolve));
+
+// Exported for the surface tests only; production never replaces the seam.
+// eslint-disable-next-line no-unused-vars
+function setSurfaceDispatch(fn) {
+  surfaceDispatch = fn;
+}
+
+const CONTEXT_MENUS = [
+  { id: 'amd-download', title: 'Download with Ablierated', contexts: ['video', 'link', 'selection'] },
+  { id: 'amd-related', title: 'Download related videos', contexts: ['link', 'page'] },
+  { id: 'amd-widepipe', title: 'Send to widepipe', contexts: ['video', 'link', 'page'] }
+];
+
+// A selected URL wins over the element under the cursor: selecting the address
+// of the thing you want is the least ambiguous target a right-click can carry.
+function contextMenuTarget(info) {
+  const selection = String((info && info.selectionText) || '').trim();
+  if (/^https?:\/\//i.test(selection)) return selection;
+  return (info && (info.linkUrl || info.srcUrl || info.pageUrl)) || '';
+}
+
+function contextMenuAction(menuItemId) {
+  if (menuItemId === 'amd-related') return 'contextRelated';
+  if (menuItemId === 'amd-widepipe') return 'contextWidepipe';
+  return 'contextDownload';
+}
+
+async function onContextMenuClicked(info, tab) {
+  const url = contextMenuTarget(info);
+  if (!url) return;
+  await surfaceDispatch(contextMenuAction(info.menuItemId), {
+    url,
+    pageUrl: (info && info.pageUrl) || null,
+    tabId: tab ? tab.id : null
+  });
+}
+
+function installContextMenus(api) {
+  // removeAll first: every worker start re-runs this, and create() with an id
+  // that already exists throws unless the old tree is gone.
+  api.onClicked.addListener(onContextMenuClicked);
+  api.removeAll(() => {
+    for (const item of CONTEXT_MENUS) api.create(item);
+  });
+}
+
+async function openSidePanel() {
+  if (!chrome.sidePanel || !chrome.sidePanel.open) return false;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || tab.windowId === undefined) return false;
+  await chrome.sidePanel.open({ windowId: tab.windowId });
+  return true;
+}
+
+async function toggleSnifferSetting() {
+  const settings = await chrome.storage.local.get('autoDownloadEnabled');
+  const enabled = settings.autoDownloadEnabled === false;
+  await chrome.storage.local.set({ autoDownloadEnabled: enabled });
+  return enabled;
+}
+
+// One shortcut for both directions: pause everything while something runs,
+// otherwise resume what is paused. A single keystroke cannot ask which state
+// the user is in, so the running state decides.
+async function pauseOrResumeAll() {
+  const active = await downloadEngine.getActiveDownloads();
+  const running = active.filter(job => job.status === 'downloading' || job.status === 'pending');
+  const paused = active.filter(job => job.status === 'paused');
+  if (running.length > 0 || paused.length === 0) {
+    for (const job of running) await downloadEngine.pauseDownload(job.id);
+    return { state: 'paused', count: running.length };
+  }
+  for (const job of paused) await downloadEngine.resumeDownload(job.id);
+  return { state: 'resumed', count: paused.length };
+}
+
+async function handleCommand(command) {
+  switch (command) {
+    case 'toggle-sniffer': {
+      await toggleSnifferSetting();
+      break;
+    }
+    case 'download-best': {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab) break;
+      const media = getDetectedMediaForTab(tab.id);
+      const best = Array.isArray(media) ? media[0] : null;
+      if (best && best.url) {
+        await surfaceDispatch('download', {
+          downloadOptions: { url: best.url, pageUrl: best.pageUrl || tab.url || null },
+          tabId: tab.id
+        });
+      }
+      break;
+    }
+    case 'pause-resume-all': {
+      await pauseOrResumeAll();
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+function omniboxUrl(text) {
+  const value = String(text || '').trim();
+  return /^https?:\/\//i.test(value) ? value : '';
+}
+
+// scanLinks answers {pages: [{hls_streams, video_sources, site}]}; the omnibox
+// flattens that into one suggestion per media URL, manifest entries first.
+function flattenScanLinks(result) {
+  const out = [];
+  const pages = result && Array.isArray(result.pages) ? result.pages : [];
+  for (const page of pages) {
+    for (const url of [...(page.hls_streams || []), ...(page.video_sources || [])]) {
+      out.push({ url, title: page.site || '' });
+    }
+  }
+  return out;
+}
+
+async function handleOmniboxInput(text) {
+  const url = omniboxUrl(text);
+  if (!url) {
+    return [{ content: 'amd <url>', description: 'Type a page URL after "amd" to scan it for media' }];
+  }
+  let items = [];
+  try {
+    const result = await surfaceDispatch('scanLinks', { url, maxLinks: 8 });
+    items = flattenScanLinks(result).slice(0, 8);
+  } catch (error) {
+    items = [];
+  }
+  if (items.length === 0) {
+    return [{ content: url, description: `Download the best media from ${url}` }];
+  }
+  return items.map(item => ({
+    content: item.url,
+    description: item.title ? `${item.title} — ${item.url}` : item.url
+  }));
+}
+
+async function handleOmniboxEnter(text) {
+  const url = omniboxUrl(text) || String(text || '').trim();
+  if (!url) return;
+  const suggestions = await handleOmniboxInput(url);
+  const top = suggestions[0];
+  const target = top && /^https?:\/\//i.test(top.content) ? top.content : url;
+  await surfaceDispatch('download', {
+    downloadOptions: { url: target, pageUrl: url },
+    tabId: null
+  });
+}
+
+// A completion only earns a notification when the popup is not the surface the
+// user is watching. The popup heartbeats popupVisible while it is open; a
+// completion inside the grace window stays UI-only.
+const POPUP_VISIBLE_GRACE_MS = 10 * 1000;
+let lastPopupSeenAt = 0;
+
+function markPopupVisible() {
+  lastPopupSeenAt = Date.now();
+}
+
+async function notifyOutcome(message) {
+  if (!chrome.notifications || !chrome.notifications.create) return false;
+  const settings = await chrome.storage.local.get('notificationsEnabled');
+  if (settings.notificationsEnabled === false) return false;
+  if (Date.now() - lastPopupSeenAt < POPUP_VISIBLE_GRACE_MS) return false;
+  const complete = message.action === 'downloadComplete';
+  const detail = complete
+    ? String(message.savedPath || '').split(/[\\/]/).pop() || 'Saved'
+    : String(message.error || 'unknown error').slice(0, 120);
+  const id = `amd-${complete ? 'done' : 'fail'}-${message.downloadId || Date.now()}`;
+  return new Promise((resolve) => {
+    chrome.notifications.create(id, {
+      type: 'basic',
+      iconUrl: 'icons/icon128.png',
+      title: complete ? 'Download finished' : 'Download failed',
+      message: detail
+    }, () => resolve(true));
+  });
+}
+
 
 // >>> lib/media-naming.js (generated by scripts/build-background.mjs -- edit lib/media-naming.js) >>>
 // lib/media-naming.js -- what a URL, a filename and a container *are*.
@@ -9118,6 +9317,25 @@ async function cancelCardCrawls(jobId) {
 
 chrome.runtime.onMessage.addListener(handleMessage);
 
+// Surfaces are wired once per worker lifetime; listener registration dies with
+// the worker and every start re-runs this block.
+if (chrome.contextMenus) {
+  installContextMenus(chrome.contextMenus);
+}
+if (chrome.commands) {
+  chrome.commands.onCommand.addListener((command) => {
+    Promise.resolve(handleCommand(command)).catch(() => null);
+  });
+}
+if (chrome.omnibox) {
+  chrome.omnibox.onInputChanged.addListener((text, suggest) => {
+    Promise.resolve(handleOmniboxInput(text)).then(suggest).catch(() => suggest([]));
+  });
+  chrome.omnibox.onInputEntered.addListener((text) => {
+    Promise.resolve(handleOmniboxEnter(text)).catch(() => null);
+  });
+}
+
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === 'storageQuotaCheck') {
     // Nothing is attached to this promise, so a rejection here is an unhandled
@@ -9802,6 +10020,76 @@ function handleMessage(request, sender, sendResponse) {
         await chrome.storage.local.set({ [key]: request.enabled });
         await adFilterEngine.syncWithSettings();
         respond({ success: true });
+        break;
+      }
+
+      case 'popupVisible': {
+        markPopupVisible();
+        respond({ success: true });
+        break;
+      }
+
+      case 'openSidePanel': {
+        respond({ success: await openSidePanel().catch(() => false) });
+        break;
+      }
+
+      case 'openSidePanelPopup': {
+        // The panel's way back to the popup's controls; openPopup needs the
+        // click gesture the panel button provides.
+        try {
+          await chrome.action.openPopup();
+          respond({ success: true });
+        } catch (error) {
+          respond({ success: false, error: error.message });
+        }
+        break;
+      }
+
+      case 'contextDownload': {
+        const dlUrl = String(request.url || '');
+        if (!dlUrl) {
+          respond({ success: false, error: 'contextDownload requires url' });
+          break;
+        }
+        try {
+          const tabId = request.tabId != null ? request.tabId : (sender && sender.tab && sender.tab.id);
+          const downloadId = await downloadEngine.addToQueue({
+            url: dlUrl,
+            pageUrl: request.pageUrl || null,
+            tabId: tabId != null ? tabId : null,
+            title: request.title || null,
+            fromSurface: 'context-menu'
+          }, {});
+          respond({ success: true, downloadId });
+        } catch (error) {
+          respond({ success: false, error: error.message });
+        }
+        break;
+      }
+
+      case 'contextRelated': {
+        // Same page crawl the popup runs; the surface only supplies the page.
+        const pageUrl = String(request.url || request.pageUrl || '');
+        if (!pageUrl) {
+          respond({ success: false, error: 'contextRelated requires url' });
+          break;
+        }
+        respond(await new Promise(resolve =>
+          handleMessage({ action: 'downloadRelatedWithYtDlp', url: pageUrl }, sender, resolve)));
+        break;
+      }
+
+      case 'contextWidepipe': {
+        // Pre-arms the panel; the panel decides once it knows the target.
+        const url = String(request.url || '');
+        if (!url) {
+          respond({ success: false, error: 'contextWidepipe requires url' });
+          break;
+        }
+        await chrome.storage.local.set({ pendingWidepipeUrl: url });
+        const opened = await openSidePanel().catch(() => false);
+        respond({ success: true, opened, url });
         break;
       }
 

@@ -1238,3 +1238,48 @@ input:focus-visible,
   color: var(--text);
   background: var(--hover-shade);
 }
+
+/* ---- side panel -----------------------------------------------------------
+   The panel is a full-height column rather than a 320px popup; same tokens,
+   roomier rows. */
+body.sidepanel-body {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+.download-row {
+  padding: 10px;
+  margin-bottom: 8px;
+  background: var(--surface-raised);
+  border-radius: 6px;
+}
+.download-row .download-title {
+  font-size: 12px;
+  color: var(--text);
+  word-break: break-all;
+}
+.download-row .download-status {
+  font-size: 11px;
+  color: var(--muted);
+  margin: 4px 0 6px;
+}
+.download-row .download-actions {
+  display: flex;
+  gap: 6px;
+}
+.download-row .download-actions button {
+  padding: 4px 8px;
+  font-size: 11px;
+  border: 1px solid var(--surface-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.download-row .download-actions button:hover {
+  background: var(--hover-shade);
+}
+.sidepanel-body .empty {
+  color: var(--muted);
+  font-size: 12px;
+}

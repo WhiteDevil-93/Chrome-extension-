@@ -34,3 +34,38 @@ jobs:
       # BUILD_INFO.json carries a fresh timestamp every run, so it is excluded.
       - name: dist is up to date
         run: git diff --exit-code -- ':!dist/BUILD_INFO.json'
+
+      # Fixture-as-smoke-test: build the fixture image and require the Pong
+      # route from outside the container, then run acceptance cell 1
+      # (challenge -> POST -> parse_license) against it. Cheap (layer-cached),
+      # and proves the same build a user would hit for the milestone-A check.
+      # The synthetic fixture proves pipeline, not key material body-level.
+      - name: Fixture smoke test
+        run: |
+          docker compose -f fixtures/docker-compose.yml up -d --build
+          pong=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:14435/ >/dev/null 2>&1; then
+              echo "fixture Pong — smoke test passed"
+              pong=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$pong" != "1" ]; then
+            echo "fixture never answered Pong"
+            docker compose -f fixtures/docker-compose.yml ps
+            docker compose -f fixtures/docker-compose.yml logs
+            exit 1
+          fi
+          # Cell 1: sign a challenge with the committed synthetic CI device
+          # (fixtures/ci-test-device.wvd; keys/ is git-ignored so it is copied
+          # in at run time), POST it to the fixture, and verify the licence
+          # with the harness's own parse_license. Needs only cryptography.
+          python3 -m pip install --quiet cryptography
+          mkdir -p keys && cp fixtures/ci-test-device.wvd keys/
+          python3 fixtures/ci_cell1.py keys/ci-test-device.wvd http://127.0.0.1:14435/no_auth
+
+      - name: Tear down fixture
+        if: always()
+        run: docker compose -f fixtures/docker-compose.yml down

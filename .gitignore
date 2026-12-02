@@ -63,3 +63,16 @@ widepipe/.pytest_cache/
 
 # One-off backups of this file
 .gitignore.bak-*
+
+# Session scratch (probe/agent working areas; contents are ephemeral)
+.tmp-probe/
+.tmp-porn/
+.tmp-tor/
+.pi/
+pi-session-*.html
+
+# Hub runtime state (live token in config.json; SQLite WAL/SHM sidecars).
+# The tracked default is hub/hub/config.json; see hub/config.json.example.
+hub/config.json
+hub/hub.db-wal
+hub/hub.db-shm

@@ -309,3 +309,57 @@ def test_complete_refuses_short_item_with_409(tmp_hub, pair_token):
     assert r.status_code == 200
     assert r.json()["checksum"].startswith("sha256:")
     assert not tmp_hub.disk.part_path(item["finalName"], "Downloads").exists()
+
+
+def test_download_root_places_in_nested_subdir(tmp_hub, pair_token):
+    """downloadRoot is a placement intent: the final file lands under
+    root_dir/<relative root>, never flat at the hub root (H3 §3a / H4)."""
+    from pathlib import Path
+    r = tmp_hub.client.post("/enqueue", json={
+        "jobId": "job-nest",
+        "items": [{
+            "itemId": "item-nest",
+            "url": "https://cdn.example.com/v/placed clip.mp4",
+            "namingHint": "placed clip",
+            "laneTag": "page-tapped",
+            "priority": 50,
+        }],
+        "downloadRoot": "library/season 1",
+        "source": "extension",
+    })
+    assert r.status_code == 200
+
+    r = tmp_hub.client.post("/chunk/item-nest/0", content=b"nested placement" * 8)
+    assert r.status_code == 200
+
+    r = tmp_hub.client.post("/command", json={"type": "complete", "itemId": "item-nest"})
+    assert r.status_code == 200
+    body = r.json()
+
+    item = tmp_hub.db.get_item("item-nest")
+    root = Path(tmp_hub.config["root_dir"])
+    placed = root / "library" / "season 1" / item["finalName"]
+    assert placed.exists()
+    assert not (root / item["finalName"]).exists()
+
+    # the status event carries the absolute path of the placement
+    assert body["finalPath"]
+    assert Path(body["finalPath"]).is_absolute()
+    assert Path(body["finalPath"]) == placed
+
+
+def test_complete_event_final_path_absolute(tmp_hub, pair_token):
+    """The status event's finalPath is non-null and absolute even for a
+    plain relative-root job — the extension's hub mover needs it, not null."""
+    from pathlib import Path
+    _enqueue(tmp_hub, job_id="job-rootpath", item_id="item-rootpath")
+    r = tmp_hub.client.post("/chunk/item-rootpath/0", content=b"root placement")
+    assert r.status_code == 200
+    r = tmp_hub.client.post("/command", json={"type": "complete", "itemId": "item-rootpath"})
+    assert r.status_code == 200
+    body = r.json()
+
+    final_path = Path(body["finalPath"])
+    assert final_path.is_absolute()
+    assert final_path.exists()
+    assert final_path.parent == Path(tmp_hub.config["root_dir"]) / "Downloads"

@@ -12,6 +12,8 @@ const widepipeCard = document.getElementById('widepipeCard');
 const widepipeTargetLine = document.getElementById('widepipeTarget');
 const widepipeStatus = document.getElementById('widepipeStatus');
 const widepipeButton = document.getElementById('widepipeAcquire');
+const widepipePeek = document.getElementById('widepipePeek');
+const widepipeHub = document.getElementById('widepipeHub');
 
 let pendingWidepipe = null;
 let acquireJobId = null;
@@ -176,6 +178,16 @@ document.getElementById('openPageButton').addEventListener('click', async () => 
 if (widepipeButton) {
   widepipeButton.addEventListener('click', startAcquire);
 }
+if (widepipeHub) {
+  widepipeHub.addEventListener('click', async () => {
+    if (!pendingWidepipe) return;
+    await send('download', {
+      downloadOptions: { url: pendingWidepipe.url, pageUrl: pendingWidepipe.pageUrl },
+      tabId: null
+    });
+    showToast('Queued');
+  });
+}
 
 chrome.runtime.onMessage.addListener((message) => {
   if (!message) return;
@@ -201,5 +213,7 @@ const beat = () => { send('popupVisible'); };
 beat();
 setInterval(beat, 5000);
 
+consumeLinkParam()
+  .then(() => refreshWidepipeCard())
+  .catch(() => {});
 render().catch(() => showToast('Could not read the queue'));
-refreshWidepipeCard().catch(() => {});

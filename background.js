@@ -10158,6 +10158,12 @@ function handleMessage(request, sender, sendResponse) {
         break;
       }
 
+      case 'hubLinkPeek': {
+        respond(await hubLinkPeek(String(request.url || '')).catch((error) => (
+          { ok: false, reason: error.message })));
+        break;
+      }
+
       case 'widepipeTargets': {
         const targets = await fetchWidepipeTargets();
         respond({ success: true, target: widepipeTargetFor(request.url, targets), targets });

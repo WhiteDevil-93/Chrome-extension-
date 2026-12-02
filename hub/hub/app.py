@@ -15,6 +15,7 @@ import concurrent.futures
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any, Optional
 
 from fastapi import FastAPI, Request
@@ -176,6 +177,33 @@ def make_app(
             status_code=200,
             content={"token": auth.token, "port": port},
         )
+
+    # ---------------------------------------------------------------- link peek
+
+    @app.get("/link-peek")
+    async def link_peek(request: Request):
+        """Read-only: which configured targets claim this URL.
+
+        No job and no ledger row is created, so a double invocation is
+        indistinguishable from one — the panel previews before committing.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        url = request.query_params.get("url") or ""
+        host = ""
+        try:
+            host = (urlsplit(url).hostname or "").lower()
+        except ValueError:
+            host = ""
+        targets = []
+        configured = config.get("targets") or {}
+        for name, entry in configured.items():
+            target_host = entry.get("host") if isinstance(entry, dict) else entry
+            if host and str(target_host or "").lower() == host:
+                targets.append({"name": name, "host": target_host})
+        return JSONResponse(status_code=200,
+                            content={"url": url, "host": host, "targets": targets})
 
     # ---------------------------------------------------------------- enqueue
 

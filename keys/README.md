@@ -62,7 +62,7 @@ against `cwip-shaka-proxy.appspot.com` expecting acceptance.
 |---|---|
 | Fixture (pipeline) | green for both blobs today, local + docker |
 | cwip (external target) | `INVALID_REQUEST`, never 200 in this session |
-| keydump | parked — not attempted — do not assume reusable |
+| keydump | android route attempted 2026-12-02 (`tools/wvdump`, emulator-5554, `--reprovision`): argued — HAL restarted, Frida hooks live (81 fns), zero identity signals because no protected-content playback happened during the ~45 s window; no `.wvd` produced. Operator tap required mid-run; retry only with a PLAYBACK |
 
 | Cell | Result |
 |---|---|

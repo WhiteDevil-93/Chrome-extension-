@@ -4605,7 +4605,7 @@ describe('Hub events land on the download record they belong to', () => {
 
   test('a complete event closes the record the popup reads', async () => {
     const { bg, sent } = loadWithMessages();
-    bg.handleHubStatusUpdate({
+    await bg.handleHubStatusUpdate({
       type: 'status', jobId: 'job-2', itemId: 'item-d-9', state: 'complete', bytesDone: 4096
     });
     const record = sent.find((message) => message.action === '__record');
@@ -4615,9 +4615,9 @@ describe('Hub events land on the download record they belong to', () => {
     expect(done.downloadId).toBe('d-9');
   });
 
-  test('an expired item fails the record instead of leaving it queued', () => {
+  test('an expired item fails the record instead of leaving it queued', async () => {
     const { bg, sent } = loadWithMessages();
-    bg.handleHubStatusUpdate({
+    await bg.handleHubStatusUpdate({
       type: 'status', jobId: 'job-3', itemId: 'item-d-10', state: 'expired', errorClass: 'expired'
     });
     const record = sent.find((message) => message.action === '__record');

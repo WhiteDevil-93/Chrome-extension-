@@ -281,23 +281,53 @@ function hubDownloadId(data) {
   return itemId.startsWith('item-') ? itemId.slice('item-'.length) : itemId;
 }
 
-// Hub records are the source of truth for a hub-run download, so a terminal event
-// has to land in the same store the popup reads. Without this the row stayed
-// "hub-queued" forever while the file was already on disk. Safe to call directly:
-// the stream is only opened from initialize(), after downloadEngine exists.
-function applyHubTerminalState(downloadId, patch) {
+// Hub records are the source of truth for a hub-run download, so a terminal
+// event lands in the same store the popup reads - and pays the same bookkeeping
+// the direct engine pays at completion: the dedup index graduates from its
+// queue-time 'pending' promise to a receipt, a failure drops the claims so a
+// retry is possible, and the run summary's per-page tally settles. Without
+// this, hub jobs left run summaries 'unfinished' forever, their index entries
+// expired after the staleness window (inviting re-downloads), and a successful
+// download left its failure-memory marker standing. Safe to call from the event
+// stream: only opened from initialize(), after downloadEngine exists.
+async function settleHubDownload(downloadId, { patch, status, reason, receipt }) {
   if (!downloadId) return;
-  downloadEngine.updateDownloadIgnoreMissing(downloadId, patch).catch(() => {});
+  let record = null;
+  try {
+    record = await downloadEngine.storage.getDownload(downloadId);
+  } catch (error) {
+    // Already gone (removed mid-job); the store write below stays harmless.
+  }
+  try {
+    await downloadEngine.updateDownloadIgnoreMissing(downloadId, patch);
+  } catch (error) {
+    console.warn('Hub terminal state write failed:', error.message);
+  }
+  if (!record) return;
+  const keys = dedupKeysForRecord(record);
+  if (status === 'complete') {
+    for (const key of keys) {
+      await rememberDownloadKey(key, 'complete', receipt || null);
+    }
+  } else {
+    for (const key of keys) {
+      await forgetDownloadKey(key);
+    }
+  }
+  if (record.pageUrl && (record.canonicalKey || record.url)) {
+    recordRunOutcome(record.pageUrl, record.canonicalKey || keys[0], status, reason || null, record.url);
+    noteRunSettled(record.pageUrl);
+  }
 }
 
-function handleHubStatusUpdate(data) {
+async function handleHubStatusUpdate(data) {
   const downloadId = hubDownloadId(data);
   if (!downloadId) return;
   if (data.state === 'complete') {
-    applyHubTerminalState(downloadId, {
+    await settleHubDownload(downloadId, {
+      patch: { status: 'complete', completedAt: Date.now(), size: data.bytesDone || null },
       status: 'complete',
-      completedAt: Date.now(),
-      size: data.bytesDone || null
+      receipt: { size: data.bytesDone || null, path: null }
     });
     safeSendMessage({
       action: 'downloadComplete',
@@ -306,14 +336,17 @@ function handleHubStatusUpdate(data) {
       hubJobId: data.jobId
     });
   } else if (data.state === 'failed' || data.state === 'expired' || data.state === 'cancelled') {
-    applyHubTerminalState(downloadId, {
-      status: data.state === 'failed' ? 'failed' : 'cancelled',
-      error: data.errorClass || `hub-${data.state}`
+    const status = data.state === 'failed' ? 'failed' : 'cancelled';
+    const reason = data.errorClass || `hub-${data.state}`;
+    await settleHubDownload(downloadId, {
+      patch: { status, error: reason },
+      status,
+      reason
     });
     safeSendMessage({
       action: 'downloadFailed',
       downloadId,
-      error: data.errorClass || `hub-${data.state}`,
+      error: reason,
       hubJobId: data.jobId
     });
   }
@@ -329,7 +362,9 @@ function handleHubProgressUpdate(data) {
   safeSendMessage({
     action: 'downloadProgress',
     downloadId,
-    progress,
+    // Indeterminate-total streams must not hand the UI a bare undefined to
+    // call .toFixed on; tickProgress floors at 0 everywhere else, so match it.
+    progress: Number.isFinite(progress) ? progress : 0,
     bytesDone,
     totalBytes: bytesTotal === null ? undefined : bytesTotal,
     hubJobId: data.jobId
@@ -590,7 +625,14 @@ function noteRunSettled(pageUrl) {
 }
 
 function flushRunSummary(entry) {  if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
-  pageRuns.delete(entry.page);  const skipped = {}; const failedMessages = new Map();
+  pageRuns.delete(entry.page);
+  // Mirror of the quiet-window guard: a settle straggler can recreate the entry
+  // after the timer already flushed and deleted it; emitting a zero-everything
+  // summary would log a run that never happened.
+  if (entry.detected === 0 && entry.queued === 0 && entry.outcomes.size === 0) {
+    return;
+  }
+  const skipped = {}; const failedMessages = new Map();
   let downloaded = 0; let failed = 0; let cancelled = 0;
   for (const { status, reason } of entry.outcomes.values()) {
     if (status === 'complete') downloaded += 1;
@@ -3047,6 +3089,22 @@ const MEM_DLS_KEY = 'mem.dls';
 const MEM_CHUNK_PREFIX = 'mem.chunk.';
 const MEM_CHUNK_INDEX_PREFIX = 'mem.chunkidx.';
 
+// A huge transfer can lawfully outrun the fixed 120 s landing window: null then
+// read as "failed to land" while Chrome was still writing the file, failing a
+// download that later completed - with its dedup claims dropped and its chunks
+// already swept. Scale the window by byte count at an assumed ~2 MB/s with
+// headroom, floored at the original window, capped at 30 minutes so a wedged
+// download still resolves eventually.
+function saveDeadlineForBytes(sizeBytes) {
+  const DEFAULT_MS = 120000;
+  const CAP_MS = 30 * 60 * 1000;
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+    return DEFAULT_MS;
+  }
+  const assumedMs = (sizeBytes / (2 * 1024 * 1024)) * 1000 * 2;
+  return Math.min(CAP_MS, Math.max(DEFAULT_MS, Math.round(assumedMs)));
+}
+
 class DownloadStorage {
   constructor() {
     this.dbName = 'AblieratedDownloadsDB';
@@ -3054,6 +3112,8 @@ class DownloadStorage {
     this.db = null;
     this.usingMemory = false;
     this.memory = null;
+    // Per-record write chains; see updateDownload.
+    this.recordWrites = new Map();
   }
 
   // Tor Browser runs in permanent private browsing, where IndexedDB is opened read-only.
@@ -3237,6 +3297,28 @@ class DownloadStorage {
   }
 
   async updateDownload(downloadId, patch) {
+    // The immediate write is read-modify-write with the read and write in
+    // SEPARATE transactions, so two interleaved patches both read the same
+    // 'existing' and the later put silently dropped the earlier's fields - a
+    // pause flip could be overwritten by the very progress write it raced.
+    // Serialize per record; the chain orders the memory-store path too.
+    const previous = this.recordWrites.get(downloadId) || Promise.resolve();
+    const run = previous.then(() => this.updateDownloadImmediate(downloadId, patch));
+    const tail = run.catch(() => {});
+    this.recordWrites.set(downloadId, tail);
+    tail.then(() => {
+      // Self-clean, but only while this chain is still the tail: a queued
+      // successor keeps the slot alive.
+      if (this.recordWrites.get(downloadId) === tail) {
+        this.recordWrites.delete(downloadId);
+      }
+    });
+    return run;
+  }
+
+  // The serialized tail of updateDownload: runs only after every earlier patch
+  // for this id has landed.
+  async updateDownloadImmediate(downloadId, patch) {
     if (this.usingMemory) {
       const existing = this.memory.downloads.get(downloadId);
       if (!existing) {
@@ -3537,7 +3619,7 @@ class DownloadStorage {
       let result;
       if (folder.mode === 'subdir') {
         try {
-          result = await this.startDownload(downloadUrl, `${folder.sub}/${leaf}`);
+          result = await this.startDownload(downloadUrl, `${folder.sub}/${leaf}`, null, null, null, blob.size);
         } catch (error) {
           console.warn(`Download into "${folder.sub}" was rejected (${error.message}); retrying in the download folder root`);
           result = null;
@@ -3546,13 +3628,13 @@ class DownloadStorage {
         // Subdirectory rejected for any reason. Rather than lose the file, retry at the
         // root of the download folder.
         if (!result || !result.savedPath) {
-          result = await this.startDownload(downloadUrl, leaf);
+          result = await this.startDownload(downloadUrl, leaf, null, null, null, blob.size);
           result.fellBackFrom = folder.sub;
         }
       } else {
         // mode 'move': write at the download root, then relocate to the absolute
         // destination once the file is complete (see startDownload).
-        result = await this.startDownload(downloadUrl, leaf, null, folder.absolute || null, metadata);
+        result = await this.startDownload(downloadUrl, leaf, null, folder.absolute || null, metadata, blob.size);
       }
 
       await this.rememberHash(hash, filename, result.savedPath);
@@ -3574,7 +3656,7 @@ class DownloadStorage {
     }
   }
 
-  async startDownload(url, filename, pageUrl = null, absoluteTarget = null, metadata = null) {
+  async startDownload(url, filename, pageUrl = null, absoluteTarget = null, metadata = null, expectedBytes = null) {
     // Whether chrome.downloads was reached at all is the question nobody can answer from
     // the UI: a scrape that found nothing and a download Chrome refused look identical
     // on screen, and only the machine that ran it has the answer.
@@ -3597,21 +3679,35 @@ class DownloadStorage {
     try {
       chromeDownloadId = await chrome.downloads.download(options);
     } catch (error) {
+      // The retry below fails for the SAME reason as often as not (an illegal
+      // filename rejects both shapes), and its error used to replace the
+      // original in the logs. Diagnose the first attempt before losing it.
+      logNativeEvent('download-retry', {
+        reason: error.message,
+        filename: String(filename).slice(0, 200)
+      });
       // Older runtimes reject the headers member outright; the session rule still
       // carries them, so retrying without it keeps the download alive.
-      chromeDownloadId = await chrome.downloads.download({
-        url,
-        filename,
-        conflictAction: 'uniquify',
-        saveAs: false
-      });
+      try {
+        chromeDownloadId = await chrome.downloads.download({
+          url,
+          filename,
+          conflictAction: 'uniquify',
+          saveAs: false
+        });
+      } catch (retryError) {
+        const combined = new Error(
+          `${retryError.message} (the initial attempt with headers also failed: ${error.message})`);
+        try { combined.cause = error; } catch (ignored) { /* older runtimes */ }
+        throw combined;
+      }
     }
     try {
       // Wait for it to land so the caller can report the real path. A timeout here only
       // costs the path, not the file. The relocate is deferred to the completion block:
       // the file is remuxed/muxed locally first, so the library receives the finished
       // bytes, never a pre-remux copy (staging policy: write, remux, relocate).
-      const savedPath = await this.resolveSavedPath(chromeDownloadId);
+      const savedPath = await this.resolveSavedPath(chromeDownloadId, saveDeadlineForBytes(expectedBytes));
       logNativeEvent('download-complete', {
         chromeDownloadId,
         savedPath
@@ -3645,6 +3741,9 @@ class DownloadStorage {
   }
 
   async deleteDownload(downloadId) {
+    // The departed record's chain slot would linger; ids are UUIDs, so no
+    // successor reuses it.
+    this.recordWrites.delete(downloadId);
     if (this.usingMemory) {
       this.memory.downloads.delete(downloadId);
       for (const [key, chunk] of this.memory.chunks) {
@@ -4511,6 +4610,10 @@ class DownloadEngine {
     // Try the hub first: it can route through Tor and use yt-dlp/ffmpeg.
     const hubResult = await downloadViaHub(downloadTask);
     if (hubResult) {
+      // The direct lane emits these after the hub branch returns; a hub job is
+      // dispatched work all the same, so the funnel says so at the same stage.
+      funnelStage(downloadTask.pageUrl, 'dispatched', 1);
+      funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: downloadTask.canonicalKey || downloadTask.url, kind: downloadTask.kind }, 'dispatched', null);
       // Hub accepted the job � update status and return. The hub will
       // download the file and we'll get notified via events.
       downloadTask.status = 'hub-queued';
@@ -5028,9 +5131,19 @@ class DownloadEngine {
     // fMP4/fCMAF HLS stages its video as `.mp4`, so the `.ts` → `.mp4` replace
     // above was a no-op and the mux destroyed the file it was merging.
     const replaced = videoPath.replace(/\.(ts|m2ts)$/i, '.mp4');
-    const outputPath = (replaced === videoPath || replaced === audioPath)
-      ? `${videoPath.replace(/\.[^.\\/]*$/, '')}.muxed.mp4`
+    let outputPath = (replaced === videoPath || replaced === audioPath)
+      ? `${videoPath.replace(/\.[^./\\]*$/, '')}.muxed.mp4`
       : replaced;
+    // The naive `.ts`->`.mp4` rewrite can name a DIFFERENT task's finished file
+    // (two videos whose stems agree): ffmpeg runs with -y and would destroy an
+    // unrelated library file silently. Verify, and disambiguate by id if taken.
+    if (outputPath !== audioPath && outputPath !== videoPath && chromeDownloadId != null) {
+      const stat = await nativeRequest({ action: 'statFile', path: outputPath }, 15000).catch(() => null);
+      const occupied = stat && stat.success && stat.exists && (stat.size === null || stat.size > 0);
+      if (occupied) {
+        outputPath = `${videoPath.replace(/\.[^./\\]*$/, '')}.muxed.${String(chromeDownloadId).slice(0, 8)}.mp4`;
+      }
+    }
     const response = await nativeRequest({
       action: 'mux',
       inputs: [videoPath, audioPath],
@@ -5230,8 +5343,17 @@ class DownloadEngine {
       downloadTask.ownerPageTried = true;
       const owner = previewOwnerUrl(downloadTask.url, downloadTask.pageUrl);
       if (owner && owner !== downloadTask.pageUrl) {
-        if (await this.retryViaPageResolution(downloadTask, owner)) {
-          return false;
+        // Spend ownerPageTried, not the general resolvedFromPage one-shot: a
+        // failed owner-page attempt used to lock the later non-media recovery
+        // out of the ladder, collapsing the task straight to 'throw' with the
+        // ladder's strongest remaining rung unused.
+        const wasResolved = downloadTask.resolvedFromPage;
+        try {
+          if (await this.retryViaPageResolution(downloadTask, owner)) {
+            return false;
+          }
+        } finally {
+          downloadTask.resolvedFromPage = wasResolved;
         }
       }
     }
@@ -5385,18 +5507,21 @@ class DownloadEngine {
       if (folder.mode === 'subdir') {
         try {
           result = await this.storage.startDownload(
-            downloadTask.url, `${folder.sub}/${leaf}`, downloadTask.pageUrl, null, sidecarRecord(downloadTask));
+              downloadTask.url, `${folder.sub}/${leaf}`, downloadTask.pageUrl, null,
+              sidecarRecord(downloadTask), downloadTask.totalSize);
         } catch (error) {
           console.warn(`Direct stream into "${folder.sub}" was rejected (${error.message}); retrying at the download root`);
           result = null;
         }
         if (!result || !result.savedPath) {
-          result = await this.storage.startDownload(downloadTask.url, leaf, downloadTask.pageUrl);
+          result = await this.storage.startDownload(
+            downloadTask.url, leaf, downloadTask.pageUrl, null, null, downloadTask.totalSize);
           result.fellBackFrom = folder.sub;
         }
       } else {
         result = await this.storage.startDownload(
-          downloadTask.url, leaf, downloadTask.pageUrl, folder.absolute || null, sidecarRecord(downloadTask));
+          downloadTask.url, leaf, downloadTask.pageUrl, folder.absolute || null,
+          sidecarRecord(downloadTask), downloadTask.totalSize);
       }
       if (!result || !result.savedPath) {
         throw new Error(
@@ -7769,6 +7894,21 @@ async function handleYtDlpEvent(downloadId, event) {
       filename: name,
       progress: 100
     });
+    // Receipt: the batch's index entries were written as 'downloading'
+    // promises when the job started. Upgrade them to path-backed completions
+    // so a later wave-off can stat-verify the artifact and the staleness ladder
+    // has a path to check, exactly like an engine-lane completion.
+    try {
+      const record = await downloadEngine.storage.getDownload(downloadId);
+      for (const key of dedupKeysForRecord(record)) {
+        await rememberDownloadKey(key, 'complete', {
+          size: null,
+          path: files.length === 1 ? files[0] : null
+        });
+      }
+    } catch (error) {
+      // A lost receipt costs only the stale check's evidence, not the file.
+    }
     safeSendMessage({
       action: 'downloadComplete',
       downloadId,
@@ -7789,6 +7929,17 @@ async function handleYtDlpEvent(downloadId, event) {
     // media and give the internal engine one attempt before the failure stands.
     if (/Unsupported URL/i.test(message) && await fallbackToInternalEngine(downloadId)) {
       return;
+    }
+    // Terminal failure: drop the 'downloading' index entries the job start
+    // wrote. Left alone they aged out only via the staleness window, during
+    // which a retry of any batched page read as still in flight.
+    try {
+      const record = await downloadEngine.storage.getDownload(downloadId);
+      for (const key of dedupKeysForRecord(record)) {
+        await forgetDownloadKey(key);
+      }
+    } catch (error) {
+      // The failed row stands either way.
     }
     await downloadEngine.storage.updateDownload(downloadId, {
       status: 'failed',
@@ -8121,6 +8272,19 @@ function extractEmbeddedJsonText(html, pageUrl) {
 }
 
 async function fetchArticleText(pageUrl) {
+  if (typeof DOMParser === 'undefined') {
+    // MV3 service workers have no DOMParser (crbug.com/1056354, still open).
+    // Every extractor below constructs one unguarded, so on Chromium without
+    // the native host each of the six lanes failed inside its own try, and the
+    // caller received the misleading 'No full text found in AMP, feeds,
+    // archives, meter reset, bot UA, or the page itself'. Name the real
+    // constraint instead; an offscreen-document extractor can layer on later.
+    return {
+      success: false,
+      error: 'in-page HTML extraction is unavailable in this build (service workers '
+        + 'have no DOM parser) - install the native host for full-text parsing'
+    };
+  }
   const attempts = [
     ampVariants(pageUrl),
     RSS_FEED_PATHS.map(path => new URL(path, pageUrl).href),

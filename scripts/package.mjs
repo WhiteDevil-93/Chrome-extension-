@@ -1,0 +1,143 @@
+#!/usr/bin/env node
+// One-command packed build: refuses a dirty tree, stages only runtime files,
+// signs a CRX with a persistent key, and emits the native-host registration
+// script for the resulting extension id.
+//
+// Load order is fixed: register the host FIRST, then load/install the packed
+// extension. The host manifest names the extension id, and Chrome only spawns
+// the host for an id that matches.
+//
+// Usage:
+//   node scripts/package.mjs [--key <pem path>]
+//
+// The key defaults to dist/pack/extension-key.pem and is created on first run.
+// dist/pack/ is gitignored; keep the key to keep one stable extension id.
+
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const STAGE = path.join(ROOT, 'dist', 'pack', 'extension');
+const PEM = path.join(ROOT, 'dist', 'pack', 'extension-key.pem');
+const CRX = path.join(ROOT, 'dist', 'ablierated-media-downloader.crx');
+
+// Runtime files only — same list the Firefox build stages, plus the Chrome-only
+// surfaces. Explicit so node_modules and notes can never ride along.
+const COPY = [
+  'manifest.json',
+  'background.js',
+  'content.js',
+  'dialog-stub.js',
+  'popup.html',
+  'popup.js',
+  'popup.css',
+  'options.html',
+  'options.js',
+  'options.css',
+  'sidepanel.html',
+  'sidepanel.js',
+  'lib/drop-classes.js',
+  'lib/browser-shim.js'
+];
+const COPY_DIRS = ['icons'];
+
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe'
+].filter(Boolean);
+
+function fail(message) {
+  console.error(message);
+  process.exit(1);
+}
+
+function git(args) {
+  return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
+}
+
+// Chrome derives an extension id from the manifest public key: SHA-256 of the
+// DER SPKI, first 16 bytes, hex nibbles mapped 0-f -> a-p.
+export function extensionIdFromKey(base64Key) {
+  const der = Buffer.from(base64Key, 'base64');
+  const digest = createHash('sha256').update(der).digest().subarray(0, 16);
+  let id = '';
+  for (const byte of digest) {
+    id += String.fromCharCode(97 + (byte >> 4));
+    id += String.fromCharCode(97 + (byte & 0x0f));
+  }
+  return id;
+}
+
+function main() {
+  const keyArg = process.argv.indexOf('--key');
+  const keyPath = keyArg >= 0 && process.argv[keyArg + 1] ? path.resolve(process.argv[keyArg + 1]) : PEM;
+
+  const dirty = git(['status', '--porcelain']);
+  if (dirty) {
+    console.error('dirty=yes — refusing to pack. Uncommitted paths:');
+    console.error(dirty);
+    console.error('Commit or stash first; the packed artifact must name a commit.');
+    process.exit(1);
+  }
+  console.log(`world=${git(['rev-parse', '--short', 'HEAD'])} dirty=no`);
+
+  const chrome = CHROME_CANDIDATES.find((candidate) => fs.existsSync(candidate));
+  if (!chrome) {
+    fail('Chrome not found. Set CHROME_PATH or install Chrome for --pack-extension.');
+  }
+
+  fs.rmSync(STAGE, { recursive: true, force: true });
+  fs.mkdirSync(STAGE, { recursive: true });
+  for (const rel of COPY) {
+    fs.mkdirSync(path.dirname(path.join(STAGE, rel)), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, rel), path.join(STAGE, rel));
+  }
+  for (const dir of COPY_DIRS) {
+    fs.cpSync(path.join(ROOT, dir), path.join(STAGE, dir), { recursive: true });
+  }
+
+  const args = [`--pack-extension=${STAGE}`, '--no-message-box'];
+  if (fs.existsSync(keyPath)) {
+    args.push(`--pack-extension-key=${keyPath}`);
+  }
+  execFileSync(chrome, args, { stdio: 'inherit' });
+
+  const producedCrx = `${STAGE}.crx`;
+  const producedPem = `${STAGE}.pem`;
+  if (!fs.existsSync(producedCrx)) {
+    fail(`packing produced no CRX at ${producedCrx}`);
+  }
+  fs.mkdirSync(path.dirname(keyPath), { recursive: true });
+  if (fs.existsSync(producedPem)) {
+    // First run: Chrome generated the key beside the stage dir; keep it.
+    fs.renameSync(producedPem, keyPath);
+  }
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+  const extensionId = extensionIdFromKey(manifest.key);
+  fs.copyFileSync(producedCrx, CRX);
+
+  const registerScript = path.join(ROOT, 'dist', 'register-host.cmd');
+  fs.writeFileSync(registerScript,
+    '@echo off\r\n' +
+    'rem Registers the Ablierated native host for this extension id, then load the CRX.\r\n' +
+    `powershell -ExecutionPolicy Bypass -File "${path.join(ROOT, 'scripts', 'register-native-host.ps1')}" -ExtensionId ${extensionId}\r\n`);
+
+  console.log('');
+  console.log('Packed.');
+  console.log(`  crx:      ${CRX}`);
+  console.log(`  key:      ${keyPath}`);
+  console.log(`  id:       ${extensionId}`);
+  console.log(`  register: ${registerScript}`);
+  console.log('');
+  console.log('Load order: run register-host.cmd FIRST, then drag the CRX onto chrome://extensions.');
+  console.log('The key is the id: keep it, or every rebuild registers as a different extension.');
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

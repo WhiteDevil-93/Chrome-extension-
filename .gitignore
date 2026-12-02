@@ -78,3 +78,4 @@ pi-session-*.html
 hub/config.json
 hub/hub.db-wal
 hub/hub.db-shm
+dist/pack/

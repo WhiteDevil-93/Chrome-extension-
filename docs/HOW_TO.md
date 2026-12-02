@@ -36,6 +36,7 @@ not a permission check; it produces both false negatives and false positives.
 2. **Load unpacked** → select `A:\ablierated-media-downloader`.
 3. Confirm the id is `gofecpmebnbiioellhdpnfggeedmobgg` (derived from the manifest `key`). The hub pairs against exactly this id.
 4. **After every build, click Reload.** Chrome caches the registered MV3 service-worker script while the manifest version stays the same, so an un-reloaded extension keeps running yesterday's code even though `background.js` changed on disk. This was verified live via CDP.
+5. Chrome shows **"This extension is not listed in the Chrome Web Store and may have been added without your knowledge."** That is listing status, not an intrusion: nothing else added it, and the id in step 3 comes from the manifest `key`, so hub pairing survives relaunches. Dismiss it with **Allow extensions / Keep**. The dialog carries a countdown, and letting it expire disables the extension, which is what stalls the queue pump with items still counted as downloading. Never click **Remove** — `chrome.storage.local` survives, but the extension is gone and must be loaded again.
 
 ### Firefox / Tor build
 

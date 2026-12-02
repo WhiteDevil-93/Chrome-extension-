@@ -4542,6 +4542,16 @@ class DownloadEngine {
   // both "already in the library" and a genuine failure, which is how the popup
   // ended up claiming "already have them" for a request that never reached Chrome.
   async addToQueue(downloadOptions, report) {
+    // A urls list built from page URLs is a malformed queue item: whatever hands
+    // it here is the producer, and the only record of which one is the stack.
+    if (Array.isArray(downloadOptions.urls) &&
+        downloadOptions.urls.some(link => looksLikePageUrl(link))) {
+      logNativeEvent('queue-anomaly-urls', {
+        url: downloadOptions.url,
+        urls: downloadOptions.urls,
+        origin: (new Error().stack || '').split('\n').slice(1, 5).join(' | ')
+      });
+    }
     // Every path that reaches the queue funnels through here, so unwrapping the
     // RedGifs JSON endpoint at this single entry point is what covers the yt-dlp
     // row, the internal-engine fallback and cards the crawl queued. Resolving it

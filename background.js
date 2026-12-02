@@ -4542,6 +4542,16 @@ class DownloadEngine {
   // both "already in the library" and a genuine failure, which is how the popup
   // ended up claiming "already have them" for a request that never reached Chrome.
   async addToQueue(downloadOptions, report) {
+    // A urls list built from page URLs is a malformed queue item: whatever hands
+    // it here is the producer, and the only record of which one is the stack.
+    if (Array.isArray(downloadOptions.urls) &&
+        downloadOptions.urls.some(link => looksLikePageUrl(link))) {
+      logNativeEvent('queue-anomaly-urls', {
+        url: downloadOptions.url,
+        urls: downloadOptions.urls,
+        origin: (new Error().stack || '').split('\n').slice(1, 5).join(' | ')
+      });
+    }
     // Every path that reaches the queue funnels through here, so unwrapping the
     // RedGifs JSON endpoint at this single entry point is what covers the yt-dlp
     // row, the internal-engine fallback and cards the crawl queued. Resolving it
@@ -5517,9 +5527,9 @@ class DownloadEngine {
         }
         const segmentType = response.headers.get('Content-Type') || '';
         if (!isMediaContentType(segmentType)) {
-          throw new Error(
-            `Server returned ${segmentType.split(';')[0].trim()} instead of a media segment ` +
-            '(the site blocked the request, so nothing was saved)'
+          throw payloadMismatch(
+            `Server returned ${segmentType.split(';')[0].trim()} instead of a media segment — ` +
+            'the URL points at a page, not media'
           );
         }
         return await readBodyWithProgress(response, onBytes || null);
@@ -9170,11 +9180,23 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
   const pageSlug = slugTitleFromUrl(pageUrl);
   for (const item of selected) {
     ensureCardCrawlActive(job, tabState);
+    // A urls list whose only entry is a page is not a segments job: the card
+    // advertised the page it crawled, so a urls of [pageUrl] would fetch HTML
+    // into the segment reader. Drop the segments and hand the page to the queue
+    // instead, which is how a page-shaped card item is meant to be queued.
+    let mediaUrl = item.url;
+    let segmentUrls = item.urls || null;
+    if (segmentUrls && segmentUrls.length === 1 && looksLikePageUrl(segmentUrls[0])) {
+      if (looksLikePageUrl(mediaUrl)) {
+        mediaUrl = segmentUrls[0];
+      }
+      segmentUrls = null;
+    }
     const ownTitle = item.itemTitle || item.title || null;
     const id = await downloadEngine.addToQueue({
-      url: item.url,
-      urls: item.urls || null,
-      filename: item.filename || filenameFromUrl(item.url),
+      url: mediaUrl,
+      urls: segmentUrls,
+      filename: item.filename || filenameFromUrl(mediaUrl),
       title: ownTitle || pageSlug || item.pageTitle || null,
       // Only an explicit per-item title is trusted to stand alone: a slug can
       // repeat across cards, so it still takes the identity suffix.

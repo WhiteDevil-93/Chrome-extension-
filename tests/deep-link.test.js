@@ -13,10 +13,10 @@ const read = (name) => fs.readFileSync(path.join(ROOT, name), 'utf8');
 describe('protocol handler', () => {
   const manifest = JSON.parse(read('manifest.json'));
 
-  test('amd:// is registered and lands on the panel with the link', () => {
+  test('webcal:// is registered and lands on the panel with the link', () => {
     const handler = (manifest.protocol_handlers || [])[0];
     expect(handler).toBeTruthy();
-    expect(handler.protocol).toBe('amd');
+    expect(handler.protocol).toBe('webcal');
     expect(handler.uriTemplate).toBe('sidepanel.html?link=%s');
   });
 });

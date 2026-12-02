@@ -11,6 +11,7 @@ const CHECKBOX_SETTING_MAP = {
   memoryOptimization: 'memoryOptimization',
   saveToGoogleDrive: 'saveToGoogleDrive',
   useYtDlp: 'useYtDlp',
+  useHub: 'useHub',
   autoLibraryToggle: 'autoLibraryTarget'
 };
 
@@ -54,6 +55,7 @@ const DEFAULTS = {
   autoLibraryTarget: true,
   namingTemplate: '',
   useYtDlp: true,
+  useHub: false,
   ytDlpOutputDir: '',
   filenameTemplate: '%(title)s [%(id)s].%(ext)s',
   theme: 'dark',

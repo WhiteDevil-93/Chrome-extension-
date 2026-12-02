@@ -225,19 +225,23 @@
           <label class="setting-item">
             <span class="setting-label">Widevine Device Blob (.wvd)</span>
             <input type="text" id="widevineDevice" class="select" style="max-width: 420px; width: 100%;" placeholder="C:\keys\device.wvd">
-            <span class="setting-description">Path to an L3 device blob — used on Chrome, where the native host can read it. With this set, DASH streams declaring Widevine are decrypted in the extension instead of being reported as unplayable.</span>
+            <span class="setting-description">Advanced, experimental DRM setting for authorized testing only. A device file does not grant a subscription or guarantee decryption. The native path requires a configured host; leave blank for ordinary downloads.</span>
           </label>
 
           <label class="setting-item">
             <span class="setting-label">Device blob contents (Firefox / Tor)</span>
             <input type="file" id="widevineDeviceFile" accept=".wvd" class="select" style="max-width: 420px;">
-            <span class="setting-description" id="widevineDeviceStatus">No blob loaded. Firefox and Tor have no native host to read a path, so load the .wvd file here — it is stored as bytes and never leaves the profile.</span>
+            <span class="setting-description" id="widevineDeviceStatus">No device file loaded. Import only a device file you are authorized to use. Imported bytes are stored in extension-local storage, not a secure credential vault. Licence challenges can transmit device identity to the licence server; importing a file does not grant access.</span>
           </label>
+          <div class="setting-item">
+            <button type="button" id="clearWidevineDevice">Remove imported device file</button>
+            <span class="setting-description">Removes imported bytes from extension storage. It does not delete the original file, configured path, backups, or copies.</span>
+          </div>
 
           <label class="setting-item">
             <span class="setting-label">Widevine Licence URL</span>
-            <input type="text" id="widevineLicenseUrl" class="select" style="max-width: 420px; width: 100%;" placeholder="https://cdn.example.com/licence">
-            <span class="setting-description">Only a fallback. The stream's own manifest licence URL is used when it declares one, and the endpoint the player just called is captured from its own POST for ten minutes. Set this for sites that need a fixed URL. Requires the device blob above.</span>
+            <input type="text" id="widevineLicenseUrl" class="select" style="max-width: 420px; width: 100%;" placeholder="Optional authorized licence endpoint (HTTPS)">
+            <span class="setting-description">Optional fallback after the manifest endpoint and recently observed player endpoint. Use only a trusted endpoint you are authorized to contact: requests may include session credentials and device identity. The server still decides entitlement. No real-service DRM compatibility is guaranteed.</span>
           </label>
 
           <label class="setting-item tor-only">

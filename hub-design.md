@@ -283,16 +283,23 @@ re-derives ledger stages from the cache — it renders the chain from the hub's 
   extension's `chrome.storage.local` as `hubToken` (plaintext — it's local, low-stakes,
   but not hardcoded). Presented on every request and every WS upgrade via
   `Authorization: Bearer <token>`.
-- **Origin validation:** every request must carry `Origin: chrome-extension://<id>/`
-  (browser-supplied, never set manually). Requests without it → 403. This is
-  the front-runner guard: any webpage on the network can *probe* `127.0.0.1:<port>`,
-  and a webpage-navigation request (no Origin or `Origin: null`) must not get a handshake.
+- **Origin validation:** the browser-supplied `Origin: chrome-extension://<id>/`
+  is validated wherever the browser actually sends it. Verified against a live
+  extension service worker: a cross-site **GET** fetch — `/health`, and
+  EventSource on `/events` — carries **no** `Origin` header at all, while a
+  cross-site **POST** does. So the front-runner guard lives on `/pair` (called
+  with POST): a present-but-foreign or absent Origin there → 403. On the
+  token lanes, a present-but-foreign Origin → 403, and an absent Origin is
+  accepted with a valid Bearer token — the token is the credential. A webpage
+  still cannot pair (it cannot read the nonce response cross-origin, and it
+  cannot forge an extension Origin), and a webpage-navigation probe with no
+  Origin still gets no handshake.
 - **CORS — validated preflight, never CORS-none:** every response carries
   `Access-Control-Allow-Origin: chrome-extension://<id>/` (echoed, never `*`) with
   `Access-Control-Allow-Methods` and `Access-Control-Allow-Headers: Authorization,
   Content-Type`; the OPTIONS preflight echoes the origin back and permits
   Authorization/Content-Type. A webpage-navigation request without a matching origin
-  gets 403, not a CORS pass.
+  gets no CORS pass, so it cannot read any response.
 - **Path-traversal armor:** hub accepts **only** sanitized filenames
   (`[A-Za-z0-9._\- ]` + unicode, no path separators, no `..`) and a **designated
   download-root dir** (from `hub/config.json`, default

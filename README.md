@@ -459,13 +459,22 @@ Verified in this build:
 - `Referer` was confirmed necessary in the field: the Bitmovin MPD returns 403
   without one and 200 with one.
 
-**Still no live key fetch.** Two community devices were tested end to end
-(`medvm/widevine_keys` android_generic, `TDenisM/widevinedump` sony L1). Both
-parse, both produce challenges that the server *accepts structurally*, and both
-are refused with `ACCESS_DENIED` — as is pywidevine's own challenge with the same
-devices, which classifies the refusal as device revocation, not this code. Both
-source repos are stale (last pushed 2023-01 and 2021-12), so the devices are
-likely revoked. A current `.wvd` is required.
+**Live key fetch status (2026-12-02).** cwip 500-cells remain the open
+question; the local loopback fixture is green today and is the operative
+acceptance target.
+The cwip shaka proxy refuses all cells identically — community and sony
+blobs, pywidevine and the extension's JS builder, raw and base64-wrapped,
+with and without privacy wrapping — and the 500-body is **15 plain ASCII
+`INVALID_REQUEST` bytes**, a plain-text refusal not a signed Widevine error.
+So cwip is not usable for a key-material verdict, and the refusal is
+unattributable to key material as-is. The fixture is exercised instead:
+both blobs build a challenge and parse_license() accepts the 391-byte
+synthetic licence, and the CLI `getkeys` path passes for both — a pipeline
+proof, not key material.
+The docker-compose fixture (`fixtures/docker-compose.yml`) remains a spec;
+it has not been spun up. The fixture README carries the two-part verdict:
+local fixture green, cwip 50-50 refusal unresolved, keydump parked until
+c-minus is actually decided by a fresh .wvd.
 
 Device blobs are inert: a PEM key and a protobuf `ClientIdentification`, no
 executable content. The certificates in both tested blobs have public keys that

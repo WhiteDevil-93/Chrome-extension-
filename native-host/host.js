@@ -531,6 +531,19 @@ async function handlePing(message) {
   });
 }
 
+// The ffmpeg complaints that mean "this is not a complete, openable stream":
+// a fragmented MP4 with no init segment, or bytes that were never a container.
+// Everything else (a codec it will not copy, a full disk) is a real remux failure.
+const REMUX_UNPLAYABLE_PATTERN = /no tfhd was found|trun track id unknown|moov atom not found|Invalid data found when processing input|Error opening input|could not find code tag|Failed to open segment/i;
+
+// True when ffmpeg's complaint is "I cannot open these bytes at all" rather than
+// "I converted most of it and then hit something". The first kind will never be
+// fixed by retrying, so the extension keeps the file and says so; the second is a
+// real remux failure worth its own line.
+function remuxUnplayable(stderr) {
+  return REMUX_UNPLAYABLE_PATTERN.test(String(stderr || ''));
+}
+
 async function handleRemux(message) {
   if (!message.input || !message.output) {
     sendMessage({ requestId: message.requestId, success: false, error: 'remux requires input and output' });
@@ -565,6 +578,11 @@ async function handleRemux(message) {
     sendMessage({
       requestId: message.requestId,
       success: false,
+      // ffmpeg refusing to open the input is a different event from a conversion
+      // that failed halfway: the first says these bytes will never be playable, so
+      // the extension keeps the file and says so instead of retrying the remux.
+      unplayable: remuxUnplayable(stderr),
+      evidence: (stderr || '').slice(0, 300),
       error: `ffmpeg exited with code ${code}: ${stderr.slice(0, 500)}`
     });
   }
@@ -835,6 +853,11 @@ async function handleMux(message) {
     sendMessage({
       requestId: message.requestId,
       success: false,
+      // ffmpeg refusing to open the input is a different event from a conversion
+      // that failed halfway: the first says these bytes will never be playable, so
+      // the extension keeps the file and says so instead of retrying the remux.
+      unplayable: remuxUnplayable(stderr),
+      evidence: (stderr || '').slice(0, 300),
       error: `ffmpeg exited with code ${code}: ${stderr.slice(0, 500)}`
     });
   }
@@ -1611,6 +1634,7 @@ module.exports = {
   writableDirectory,
   handleLibraryTarget,
   handleLogEvent,
+  remuxUnplayable,
   writeCookieJar,
   removeCookieJar
 };

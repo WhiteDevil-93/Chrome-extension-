@@ -100,7 +100,10 @@ function main() {
     fs.cpSync(path.join(ROOT, dir), path.join(STAGE, dir), { recursive: true });
   }
 
-  const args = [`--pack-extension=${STAGE}`, '--no-message-box'];
+  // A throwaway profile keeps a running Chrome from absorbing the pack flags
+  // (a live default instance answers and never writes the CRX).
+  const args = [`--pack-extension=${STAGE}`, '--no-message-box',
+    `--user-data-dir=${path.join(ROOT, 'dist', 'pack', 'profile')}`];
   if (fs.existsSync(keyPath)) {
     args.push(`--pack-extension-key=${keyPath}`);
   }

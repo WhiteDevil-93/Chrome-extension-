@@ -46,6 +46,7 @@ class State:
     def __init__(self):
         self.nonces: set[str] = set()
         self.licence_calls = 0
+        self.licence_headers: list[dict] = []
         self.decoy_hits: list[dict] = []
         self.gate_mode = "ok"
         self.reset()
@@ -53,6 +54,7 @@ class State:
     def reset(self):
         self.nonces.clear()
         self.licence_calls = 0
+        self.licence_headers.clear()
         self.decoy_hits.clear()
         self.gate_mode = "ok"
 
@@ -116,6 +118,7 @@ def make_handler(state: State, decoy=False):
                 return self._send(200, b"{}")
             if self.path.split("?", 1)[0] == "/licence":
                 state.licence_calls += 1
+                state.licence_headers.append(dict(self.headers))
                 if not self._credential_ok():
                     return self._send(403, b'{"error":"not entitled"}')
                 try:

@@ -47,10 +47,12 @@ live = "plugins/live_device.py"
 [licence]
 url_template = ""
 service_certificate_url = ""
-# Body wrapper for the live licence POST. "raw" is the challenge bytes as
-# the body; "octet-stream" sends the same bytes with an octet-stream content
-# type. The plugin reads this under licence.body_style; do not set it to
-# anything the service won't accept.
+# Body wrapper for the live licence POST. Both "raw" and "octet-stream" ship
+# the identical challenge bytes with an explicit application/octet-stream
+# content type — the configured name is the documented contract, not an
+# implementation detail, and any other name lands on the same explicit type.
+# The plugin reads this under licence.body_style; do not set it to anything
+# the service won't accept.
 body_style = "raw"
 
 # ---- auth credential requirement --------------------------------------------

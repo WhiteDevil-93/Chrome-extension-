@@ -1,5 +1,10 @@
 """The boundary is a test, not a paragraph. Core must stay free of device
 material, CDM libraries, key unwrapping, and live-service licence logic.
+
+Loopback-green certifies modeled surfaces only; unmodeled surfaces
+(redirects, redirects' headers, content negotiation) require explicit
+harness coverage - a green loopback run that never redirects says nothing
+about redirect behaviour.
 """
 
 from __future__ import annotations

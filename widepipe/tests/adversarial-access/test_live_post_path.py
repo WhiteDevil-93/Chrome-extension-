@@ -103,14 +103,41 @@ def test_live_exchange_refuses_through_mock_server_as_documented(plugin, monkeyp
         server.server_close()
 
 
-def _ctx_for(url, dry_run):
+@pytest.mark.parametrize("body_style", ["raw", "octet-stream", "some-future-wrapper"])
+def test_live_licence_post_always_ships_an_explicit_octet_stream_type(plugin, body_style):
+    """Every configured style, including an unknown one, types the body.
+
+    Without the explicit header a POSTed challenge goes out as urllib's implied
+    application/x-www-form-urlencoded, and a proxied or service endpoint then
+    reads protobuf bytes as a form submission.
+    """
+    from conftest import State, start_server
+
+    state = State()
+    server = start_server(state)
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/licence"
+        client = plugin.LiveLicenceClient()
+        with pytest.raises(RuntimeError, match="licence endpoint returned 400"):
+            client.acquire(b"synthetic-challenge", KID, _ctx_for(url, dry_run=False, body_style=body_style))
+        assert state.licence_headers, "the mock endpoint saw no request"
+        assert state.licence_headers[0].get("Content-Type") == "application/octet-stream"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _ctx_for(url, dry_run, body_style=None):
     from widepipe import AcquireContext
+    targets = {"allow": {"loopback": ["127.0.0.1"]}, "deny": {"hosts": []},
+               "dev": [], "plugins": {}}
+    if body_style is not None:
+        targets["licence"] = {"body_style": body_style}
     return AcquireContext(
         manifest_url=url.replace("/licence", "/manifest.mpd"),
         licence_url=url,
         kid=KID,
         session_headers={"Cookie": VALID_COOKIE},
         dry_run=dry_run,
-        targets={"allow": {"loopback": ["127.0.0.1"]}, "deny": {"hosts": []},
-                 "dev": [], "plugins": {}},
+        targets=targets,
     )

@@ -36,6 +36,18 @@ from widepipe.seams import (
     SignedMessage,
 )
 
+# The live-plugin POST ships the challenge bytes with an explicit
+# application/octet-stream content type in both configured styles. Raw
+# challenge bytes and octet-stream are both "the bytes, spelled out" - the
+# explicit content type is what makes a proxied or service endpoint know it
+# is a protobuf body, not a form submission. Any unknown style name configured
+# by an operator still lands on the same octet-stream type rather than a
+# urllib-implied default.
+CONTENT_TYPE_FOR = {
+    "raw": "application/octet-stream",
+    "octet-stream": "application/octet-stream",
+}
+
 ENV_OPT_IN = "WIDEPIPE_ENABLE_LIVE_PATH"
 ENV_WVD_PATH = "WIDEPIPE_WVD_PATH"
 ENV_WVD_ALIAS = "WIDEPIPE_CDM_DEVICE"
@@ -132,19 +144,18 @@ class LiveLicenceClient:
             if _is_wellformed_signed_request(challenge):
                 real_challenge = challenge
 
-            # Body wrapper is config-controlled, not plugin-hardcoded: the
-            # caller's normal contract is raw bytes; a service that wants
-            # octet-stream is configured in targets.toml, not in code.
+            # Both configured styles ship identical bytes with an explicit
+            # content type; unknown styles also get the explicit type.
             licence = (ctx.targets or {}).get("licence", {}) or {}
             body_style = licence.get("body_style", "raw") or "raw"
+            content_type = CONTENT_TYPE_FOR.get(body_style, "application/octet-stream")
 
             from widepipe._http import request as _request
             from widepipe.targets import assert_allowed, redirect_allower
 
             assert_allowed(ctx.licence_url, ctx.targets)
             headers = dict(ctx.session_headers or {})
-            if body_style == "octet-stream":
-                headers["Content-Type"] = "application/octet-stream"
+            headers["Content-Type"] = content_type
             status, _headers, body = _request(
                 "POST", ctx.licence_url,
                 headers=headers,

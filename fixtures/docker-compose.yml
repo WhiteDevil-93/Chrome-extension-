@@ -1,0 +1,32 @@
+# C-minus loopback acceptance target.
+#
+# Runs the same 4-cell matrix (community blob, sony blob, raw + base64)
+# against a licence endpoint I control. The local fixture
+# (fixtures/licence_fixture.py on :14431) is the operative acceptance target
+# as of 2026-12-02; this compose file is the spun-up docker fixture (Pong + healthy).
+# The local fixture (fixtures/licence_fixture.py) is the CPU-side equivalent; both are green.
+#
+# Usage:
+#   docker compose -f fixtures/docker-compose.yml up --build -d
+#   python .tmp-probe/fixture_probe.py keys/community-android-generic-L3.wvd
+#     --license-url http://127.0.0.1:14431/no_auth   (for local runs)
+
+services:
+  licence-proxy:
+    # Local licence server — a loopback port of the shaka-demo "/no_auth"
+    # route. It mints a licence from the challenge itself; it is not a
+    # third-party endpoint, so no key material has to be fetched.
+    build:
+      context: ..
+      dockerfile: fixtures/Dockerfile
+    ports:
+      - "14435:14431"
+    volumes:
+      # The blob is a credential: mount read-only, never baked into the image.
+      # The fixture reads community-android-generic-L3.wvd from this mount.
+      - ../keys:/app/keys:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:14431/', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5

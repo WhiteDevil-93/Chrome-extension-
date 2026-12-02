@@ -387,3 +387,117 @@ describe('asset identity in names', () => {
       .toBe('Nice Clip');
   });
 });
+
+describe('container sniffing decides whether the remux is the right instrument', () => {
+  // The log that started this: a capture named .ts whose bytes were fragmented
+  // MP4. ffmpeg said "trun track id unknown, no tfhd was found" and the remux
+  // path treated that as a remux failure, when the truth was that the fragment
+  // never carried an init segment and no tool could open it alone.
+  const ts = () => {
+    // Three MPEG-TS packets: sync byte 0x47 every 188 bytes.
+    const packets = new Uint8Array(188 * 3);
+    packets[0] = 0x47;
+    packets[188] = 0x47;
+    packets[376] = 0x47;
+    return packets;
+  };
+  const box = (type, payload = 0) => {
+    const size = 8 + payload;
+    const bytes = new Uint8Array(size);
+    bytes[0] = (size >>> 24) & 0xff;
+    bytes[1] = (size >>> 16) & 0xff;
+    bytes[2] = (size >>> 8) & 0xff;
+    bytes[3] = size & 0xff;
+    for (let i = 0; i < 4; i++) bytes[4 + i] = type.charCodeAt(i);
+    return bytes;
+  };
+  const join = (...parts) => {
+    const total = parts.reduce((sum, part) => sum + part.length, 0);
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const part of parts) {
+      out.set(part, offset);
+      offset += part.length;
+    }
+    return out;
+  };
+
+  test('an MPEG-TS capture is recognised by its repeated packet sync', () => {
+    expect(naming.sniffContainer(ts())).toBe('mpegts');
+  });
+
+  test('a complete MP4 is MP4, not a fragment', () => {
+    expect(naming.sniffContainer(join(box('ftyp'), box('moov')))).toBe('mp4');
+  });
+
+  test('ftyp + moof is a fragment: it has no init segment of its own', () => {
+    expect(naming.sniffContainer(join(box('ftyp'), box('moof'), box('mdat', 16)))).toBe('mp4-fragment');
+    expect(naming.sniffContainer(join(box('styp'), box('moof')))).toBe('mp4-fragment');
+  });
+
+  test('an empty or unreadable body has no container', () => {
+    expect(naming.sniffContainer(new Uint8Array(0))).toBeNull();
+    expect(naming.sniffContainer(null)).toBeNull();
+    expect(naming.sniffContainer(new TextEncoder().encode('{"error":"denied"}'))).toBeNull();
+  });
+
+  test('only MPEG-TS (or an unknown .ts body) is sent to ffmpeg', () => {
+    expect(naming.remuxPlan({ path: 'a.ts', container: 'mpegts' }).mode).toBe('remux');
+    expect(naming.remuxPlan({ path: 'a.ts', container: null }).mode).toBe('remux');
+    for (const container of ['mp4', 'mp4-fragment', 'matroska']) {
+      const plan = naming.remuxPlan({ path: 'a.ts', container });
+      expect(plan.mode).toBe('skip');
+      expect(plan.note).toBeTruthy();
+    }
+  });
+
+  test('a non-.ts file is never remuxed, whatever the container says', () => {
+    expect(naming.remuxPlan({ path: 'a.mp4', container: 'mpegts' })).toEqual({ mode: 'skip', note: null });
+    expect(naming.remuxPlan({})).toEqual({ mode: 'skip', note: null });
+  });
+});
+
+describe('a DASH init segment is not a playable video', () => {
+  const box = (type, payload = 0) => {
+    const size = 8 + payload;
+    const bytes = new Uint8Array(size);
+    bytes[0] = (size >>> 24) & 0xff;
+    bytes[1] = (size >>> 16) & 0xff;
+    bytes[2] = (size >>> 8) & 0xff;
+    bytes[3] = size & 0xff;
+    for (let i = 0; i < 4; i++) bytes[4 + i] = type.charCodeAt(i);
+    return bytes;
+  };
+  const join = (...parts) => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  };
+
+  test('ftyp + free + moov with no mdat is an init segment', () => {
+    const init = join(box('ftyp', 8), box('free', 8), box('moov', 64));
+    expect(naming.sniffContainer(init)).toBe('mp4');
+    expect(naming.isInitOnlyMp4(init)).toBe(true);
+  });
+
+  test('init plus a fragment with mdat is a real video', () => {
+    const withData = join(box('ftyp', 8), box('moov', 64), box('moof', 16), box('mdat', 32));
+    expect(naming.sniffContainer(withData)).toBe('mp4-fragment');
+    expect(naming.isInitOnlyMp4(withData)).toBe(false);
+  });
+
+  test('a plain MP4 with mdat stays mp4', () => {
+    const full = join(box('ftyp', 8), box('moov', 16), box('mdat', 32));
+    expect(naming.sniffContainer(full)).toBe('mp4');
+    expect(naming.isInitOnlyMp4(full)).toBe(false);
+  });
+
+  test('a faststart prefix (moov first, mdat in a later chunk) is not init-only', () => {
+    const prefix = join(box('ftyp', 8), box('moov', 16));
+    // The guard only fires on a complete single-chunk body; a truncated walk
+    // with trailing bytes must never reject a real video.
+    const truncated = join(prefix, new Uint8Array([0, 0, 0x20, 0x6d, 0x64, 0x61, 0x74, 0x00]));
+    expect(naming.isInitOnlyMp4(truncated)).toBe(false);
+  });
+});

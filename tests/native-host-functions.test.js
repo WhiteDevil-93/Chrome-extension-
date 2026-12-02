@@ -693,3 +693,22 @@ describe('the stat that verifies a dedup claim', () => {
     expect(reply.error).toContain('absolute');
   });
 });
+
+describe('ffmpeg refusals are classified, not just reported', () => {
+  // The live failure that started this: "@Shark's profile_1 [...].ts" was a
+  // fragmented MP4 segment with no init segment. ffmpeg said so exactly, the
+  // extension logged it as a remux failure, and the retry loop kept asking.
+  test('an input that cannot be opened at all is unplayable', () => {
+    expect(host.remuxUnplayable(
+      '[mov,mp4,m4a,3gp,3g2,mj2 @ 0000] trun track id unknown, no tfhd was found')).toBe(true);
+    expect(host.remuxUnplayable('Error opening input: Invalid data found when processing input')).toBe(true);
+    expect(host.remuxUnplayable('moov atom not found')).toBe(true);
+  });
+
+  test('a conversion failure is not mistaken for an unplayable file', () => {
+    expect(host.remuxUnplayable('Unknown encoder h264_nvenc')).toBe(false);
+    expect(host.remuxUnplayable('No space left on device')).toBe(false);
+    expect(host.remuxUnplayable('')).toBe(false);
+    expect(host.remuxUnplayable(null)).toBe(false);
+  });
+});

@@ -732,3 +732,18 @@ test('a saved bulk scope lights its button again on open', async () => {
 
   expect(tabButton.active).toBe(true);
 });
+
+// Regression: a page with many detected videos must queue them, not hand the
+// page URL to yt-dlp and leave the sniffer list untouched ("24 detected, no
+// downloads started").
+test('a multi-video page queues every detected file instead of yt-dlp', async () => {
+  const many = Array.from({ length: 8 }, (_, i) => ({
+    url: `https://cdn.test/clip-${i}.mp4`, mimeType: 'video/mp4', size: 9 * 1024 * 1024
+  }));
+  const { ready, elements, queued, sent } = boot(many);
+  await ready[0]();
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+  expect(queued.length).toBe(8);
+  expect(sent.some((m) => m.action === 'downloadWithYtDlp')).toBe(false);
+  expect(queued.every((o) => /clip-\d+\.mp4$/.test(o.url))).toBe(true);
+});

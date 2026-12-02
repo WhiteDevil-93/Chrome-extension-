@@ -1,0 +1,326 @@
+'use strict';
+
+// The hub port is shared ground: a stranger's server, an SPA, or a WSL relay can
+// answer on it and return 200 text/html for every path. The client must not read
+// that as a hub. These assertions pin the three things that were missing when a
+// text/html EventSource was opened and every /enqueue came back 404:
+//   1. only a responder that completes the nonce handshake and passes an
+//      authenticated /health counts as a hub,
+//   2. the real hub is found on another port and that port is remembered,
+//   3. the token is actually sent (header for /enqueue, ?token= for the stream).
+
+const TOKEN = 'hub-test-token';
+
+function makeChrome(initial) {
+  const store = { ...initial };
+  return {
+    store,
+    storage: {
+      local: {
+        get: async (keys) => {
+          const list = Array.isArray(keys) ? keys : [keys];
+          const out = {};
+          for (const key of list) {
+            if (key in store) out[key] = store[key];
+          }
+          return out;
+        },
+        set: async (values) => {
+          Object.assign(store, values);
+        },
+        remove: async (key) => {
+          delete store[key];
+        }
+      }
+    }
+  };
+}
+
+// A plain web app: HTML for everything, exactly what broke the stream.
+function htmlResponder() {
+  return {
+    status: 200,
+    ok: true,
+    headers: { get: () => 'text/html; charset=utf-8' },
+    json: async () => {
+      throw new SyntaxError('Unexpected token <');
+    }
+  };
+}
+
+function jsonResponse(status, body) {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    headers: { get: () => 'application/json' },
+    json: async () => body
+  };
+}
+
+function hubHandler(calls) {
+  return async (url, init = {}) => {
+    const parsed = new URL(url);
+    calls.push({ path: `${parsed.pathname}${parsed.search}`, init });
+    const authorization = (init.headers && init.headers.Authorization)
+      || new URLSearchParams(parsed.search).get('token');
+
+    if (parsed.pathname === '/pair') {
+      const nonce = parsed.searchParams.get('nonce');
+      if (nonce !== 'good-nonce') {
+        return jsonResponse(403, { error: 'unauthorized', code: 'bad-nonce', nonce: 'good-nonce' });
+      }
+      return jsonResponse(200, { token: TOKEN, port: Number(parsed.port) });
+    }
+    if (parsed.pathname === '/health') {
+      if (authorization !== `Bearer ${TOKEN}`) {
+        return jsonResponse(403, { error: 'unauthorized', code: 'bad-token' });
+      }
+      return jsonResponse(200, { status: 'ok', version: '0.1.0' });
+    }
+    if (parsed.pathname === '/enqueue') {
+      if (authorization !== `Bearer ${TOKEN}`) {
+        return jsonResponse(403, { error: 'unauthorized', code: 'bad-token' });
+      }
+      const body = JSON.parse(init.body);
+      return jsonResponse(200, { jobId: body.jobId, status: 'accepted', duplicate: false, items: body.items });
+    }
+    return jsonResponse(404, { detail: 'Not Found' });
+  };
+}
+
+function loadClient() {
+  jest.resetModules();
+  return require('../lib/hub-client.js');
+}
+
+describe('hub client refuses a stranger on the hub port', () => {
+  afterEach(() => {
+    delete global.fetch;
+    delete global.chrome;
+    delete global.EventSource;
+  });
+
+  test('a text/html responder is not a session and never reaches /enqueue', async () => {
+    const calls = [];
+    global.chrome = makeChrome({});
+    global.fetch = async (url) => {
+      calls.push({ url: String(url) });
+      return htmlResponder();
+    };
+
+    const { hubSession, hubEnqueue } = loadClient();
+    const settings = { useHub: true, hubUrl: 'http://127.0.0.1:18821' };
+
+    await expect(hubSession(settings)).resolves.toBeNull();
+    await expect(hubEnqueue({ id: '1', url: 'https://example.test/a.jpg' })).resolves.toBeNull();
+    expect(calls.every((call) => !String(call.url).includes('/enqueue'))).toBe(true);
+  });
+
+  test('a remembered port belonging to a stranger is replaced by the real hub', async () => {
+    const calls = [];
+    const hub = hubHandler(calls);
+    global.chrome = makeChrome({});
+    global.fetch = async (url, init) => {
+      const parsed = new URL(url);
+      // 18789 is a web app on this machine; the hub is on 18821.
+      if (parsed.port === '18789') {
+        calls.push({ path: `${parsed.pathname}${parsed.search}`, init });
+        return htmlResponder();
+      }
+      if (parsed.port === '18821') {
+        return hub(url, init);
+      }
+      throw new Error(`connect ECONNREFUSED ${parsed.port}`);
+    };
+
+    const { hubSession } = loadClient();
+    const session = await hubSession({ useHub: true, hubUrl: 'http://127.0.0.1:18789' });
+
+    expect(session).not.toBeNull();
+    expect(session.hubUrl).toBe('http://127.0.0.1:18821');
+    expect(session.token).toBe(TOKEN);
+    // The move is recorded so the next worker lifetime does not probe again.
+    expect(global.chrome.store.hubUrl).toBe('http://127.0.0.1:18821');
+    expect(global.chrome.store.hubToken).toBe(TOKEN);
+  });
+});
+
+describe('hub client authenticates both lanes', () => {
+  afterEach(() => {
+    delete global.fetch;
+    delete global.chrome;
+    delete global.EventSource;
+  });
+
+  test('/enqueue carries the bearer token and returns the accepted job', async () => {
+    const calls = [];
+    const hub = hubHandler(calls);
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    global.fetch = hub;
+
+    const { hubEnqueue } = loadClient();
+    const result = await hubEnqueue({
+      id: 'abc',
+      url: 'https://cdn.example.test/clip.mp4',
+      urls: ['https://cdn.example.test/clip.mp4'],
+      filename: 'clip.mp4',
+      pageUrl: 'https://example.test/page'
+    });
+
+    expect(result).not.toBeNull();
+    expect(result.status).toBe('accepted');
+    expect(result.items[0].itemId).toBe('item-abc');
+
+    const enqueue = calls.find((call) => call.path.startsWith('/enqueue'));
+    expect(enqueue).toBeDefined();
+    expect(enqueue.init.headers.Authorization).toBe(`Bearer ${TOKEN}`);
+    expect(JSON.parse(enqueue.init.body).items[0].laneTag).toBe('server-safe');
+  });
+
+  test('the event stream is opened with ?token= because EventSource cannot send headers', async () => {
+    const calls = [];
+    const hub = hubHandler(calls);
+    const opened = [];
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    global.fetch = hub;
+    global.EventSource = class FakeEventSource {
+      constructor(url) {
+        opened.push(url);
+      }
+      close() {}
+    };
+
+    const received = [];
+    const { hubConnectEvents, hubCloseEvents } = loadClient();
+    const session = await hubConnectEvents({ onStatus: (data) => received.push(data) });
+
+    expect(session).not.toBeNull();
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toBe(`http://127.0.0.1:18821/events?token=${encodeURIComponent(TOKEN)}`);
+    hubCloseEvents();
+  });
+
+  test('a 403 on /enqueue drops the stale token and re-pairs once', async () => {
+    const calls = [];
+    const hub = hubHandler(calls);
+    global.chrome = makeChrome({
+      useHub: true,
+      hubUrl: 'http://127.0.0.1:18821',
+      hubToken: 'stale-token'
+    });
+    global.fetch = hub;
+
+    const { hubEnqueue } = loadClient();
+    const result = await hubEnqueue({
+      id: 'xyz',
+      url: 'https://cdn.example.test/clip.mp4',
+      pageUrl: 'https://example.test/page'
+    });
+
+    expect(result).not.toBeNull();
+    expect(global.chrome.store.hubToken).toBe(TOKEN);
+    const pairs = calls.filter((call) => call.path.startsWith('/pair'));
+    expect(pairs.length).toBeGreaterThan(0);
+  });
+});
+
+describe('a hub that cannot be reached says why, and stops hammering', () => {
+  afterEach(() => {
+    delete global.fetch;
+    delete global.chrome;
+    delete global.EventSource;
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  // The storm in the field: eight candidate ports probed per attempt, the hub's
+  // own /pair guard is ten a minute, and every candidate's error was discarded.
+  // The result was a page of identical "no authenticated hub" traces with the
+  // actual cause (429 rate-limited / bad-origin) nowhere in it.
+  function rateLimitedHub(calls) {
+    return async (url) => {
+      const parsed = new URL(url);
+      calls.push(parsed.pathname);
+      if (parsed.pathname === '/pair') {
+        return {
+          status: 429,
+          ok: false,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ error: 'rate-limited', code: 'pair-rate-limited' })
+        };
+      }
+      return {
+        status: 403,
+        ok: false,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ error: 'unauthorized', code: 'bad-token' })
+      };
+    };
+  }
+
+  test('the pairing rejection is surfaced instead of a generic message', async () => {
+    const calls = [];
+    global.chrome = makeChrome({});
+    global.fetch = rateLimitedHub(calls);
+    const { hubSession, hubFailureSummary } = loadClient();
+
+    await expect(hubSession({ useHub: true, hubUrl: 'http://127.0.0.1:18821' })).resolves.toBeNull();
+    const summary = hubFailureSummary();
+    expect(summary).toContain('rate-limited');
+    expect(summary).toContain('18821');
+  });
+
+  test('a rate-limited handshake parks the loop instead of repeating it', async () => {
+    const calls = [];
+    global.chrome = makeChrome({});
+    global.fetch = rateLimitedHub(calls);
+    const { hubSession } = loadClient();
+
+    // One sweep may probe every candidate, but the 429 it hits must be latched on
+    // the way through, not learned after the sweep has already spent the budget.
+    await hubSession({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    const attemptsAfterFirst = calls.filter((path) => path === '/pair').length;
+    expect(attemptsAfterFirst).toBeGreaterThan(0);
+
+    // Immediately afterwards the cooldown must stop a second sweep entirely.
+    await hubSession({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    expect(calls.filter((path) => path === '/pair').length).toBe(attemptsAfterFirst);
+  });
+
+  test('the cooldown expires and pairing is attempted again', async () => {
+    const calls = [];
+    global.chrome = makeChrome({});
+    global.fetch = rateLimitedHub(calls);
+    const { hubSession } = loadClient();
+
+    // A fresh module per test: the cooldown is module state on purpose, so the
+    // clock has to be moved before the latch is set.
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date());
+    await hubSession({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    const first = calls.filter((path) => path === '/pair').length;
+
+    jest.setSystemTime(Date.now() + 70000);
+    await hubSession({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    expect(calls.filter((path) => path === '/pair').length).toBeGreaterThan(first);
+  });
+
+  test('the stream warns once a minute, not once a retry', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    global.fetch = rateLimitedHub([]);
+    global.EventSource = class { close() {} };
+
+    const { hubConnectEvents, hubCloseEvents } = loadClient();
+    await hubConnectEvents();
+    await hubConnectEvents();
+    await hubConnectEvents();
+
+    const hubWarnings = warn.mock.calls
+      .map((call) => String(call[0]))
+      .filter((line) => line.includes('Hub event stream not opened'));
+    expect(hubWarnings).toHaveLength(1);
+    expect(hubWarnings[0]).toContain('rate-limited');
+    hubCloseEvents();
+  });
+});

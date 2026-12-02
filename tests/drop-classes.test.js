@@ -26,6 +26,7 @@ const CANONICAL = {
   SIGNATURE_EXPIRED: 'signature-expired-on-select',
   AWAITING_SESSION: 'awaiting-session',
   REFERER_DEFEATED: 'referer-defeated',
+  PAYLOAD_NOT_MEDIA: 'payload-not-media',
   UNRECOVERABLE_403: 'unrecoverable-403'
 };
 

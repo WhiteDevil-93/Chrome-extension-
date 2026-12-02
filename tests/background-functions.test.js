@@ -138,7 +138,18 @@ const EXPORT_NAMES = [
   'captureSiteAuth',
   'resumeAwaitingSessionTasks',
   'getSiteAuthMap',
-  'SITE_AUTH_COOKIE_TTL_MS'
+  'SITE_AUTH_COOKIE_TTL_MS',
+  'hubDownloadId',
+  'handleHubProgressUpdate',
+  'handleHubStatusUpdate',
+  'isExpiredOrBlocked',
+  'payloadMismatch',
+  'escalateToYtDlp',
+  'ytDlpEscalated',
+  'noteYtDlpEscalation',
+  'pickBaseFilename',
+  'GENERATED_TITLE_PATTERN',
+  'fallbackToDetectedPageMedia'
 ];
 
 function deepStub(name) {
@@ -1691,6 +1702,19 @@ describe('yt-dlp Unsupported URL falls back to the built-in engine', () => {
 
     expect(queued).toHaveLength(0);
     expect(updates.at(-1)).toMatchObject({ status: 'failed' });
+  });
+
+  test('an unsupported X profile queues captured media with its owning tab', async () => {
+    const { ytBg, updates, queued } = setup({ id: 'x1', url: 'https://x.com/mcdeksmoot20', filename: 'yt-dlp' });
+    ytBg.context.resolveXProfile = async () => ({
+      posts: [], tabId: 12, media: [{ url: 'https://video.twimg.com/clip.mp4' }]
+    });
+    await ytBg.handleYtDlpEvent('x1', failed('ERROR: Unsupported URL: https://x.com/mcdeksmoot20'));
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({
+      url: 'https://video.twimg.com/clip.mp4', tabId: 12, pageUrl: 'https://x.com/mcdeksmoot20'
+    });
+    expect(updates.at(-1).status).toBe('complete');
   });
 
   test('other yt-dlp failures do not fall back', async () => {
@@ -4418,5 +4442,455 @@ describe('R1: reason-code granularity in the failure ledger', () => {
     const memory = bg.failureMemoryEntry('https://cdn.test/x.mp4');
     expect(memory).toBeTruthy();
     expect(memory.reason).toBe('blocked-410');
+  });
+});
+
+describe('Hub events land on the download record they belong to', () => {
+  // The hub names its items "item-<downloadId>"; every other message in the worker
+  // keys on the bare id. The first version forwarded the hub id straight into
+  // downloadProgress/downloadComplete, so the popup matched nothing and the row sat
+  // on "hub-queued" while the file was already written.
+  function loadWithMessages() {
+    const bg = loadBackground();
+    const sent = [];
+    bg.chrome.runtime.sendMessage = (message) => {
+      sent.push(message);
+      return Promise.resolve();
+    };
+    bg.downloadEngine.updateDownloadIgnoreMissing = async (id, patch) => {
+      sent.push({ action: '__record', downloadId: id, patch });
+    };
+    return { bg, sent };
+  }
+
+  test('the item- prefix is stripped from the download id', () => {
+    const bg = loadBackground();
+    expect(bg.hubDownloadId({ itemId: 'item-d-42' })).toBe('d-42');
+    expect(bg.hubDownloadId({ itemId: 'd-42' })).toBe('d-42');
+    expect(bg.hubDownloadId({})).toBe('');
+  });
+
+  test('a progress tick reports bytes, and never claims completion', () => {
+    const { bg, sent } = loadWithMessages();
+    bg.handleHubProgressUpdate({
+      type: 'progress', jobId: 'job-1', itemId: 'item-d-7', bytesDone: 500, bytesTotal: 1000
+    });
+    const tick = sent.find((message) => message.action === 'downloadProgress');
+    expect(tick.downloadId).toBe('d-7');
+    expect(tick.bytesDone).toBe(500);
+    expect(tick.totalBytes).toBe(1000);
+    expect(tick.progress).toBe(50);
+
+    const { bg: bg2, sent: sent2 } = loadWithMessages();
+    bg2.handleHubProgressUpdate({ itemId: 'item-d-8', bytesDone: 1000, bytesTotal: 1000 });
+    const full = sent2.find((message) => message.action === 'downloadProgress');
+    expect(full.progress).toBeLessThanOrEqual(99.9);
+  });
+
+  test('a complete event closes the record the popup reads', async () => {
+    const { bg, sent } = loadWithMessages();
+    bg.handleHubStatusUpdate({
+      type: 'status', jobId: 'job-2', itemId: 'item-d-9', state: 'complete', bytesDone: 4096
+    });
+    const record = sent.find((message) => message.action === '__record');
+    expect(record.downloadId).toBe('d-9');
+    expect(record.patch.status).toBe('complete');
+    const done = sent.find((message) => message.action === 'downloadComplete');
+    expect(done.downloadId).toBe('d-9');
+  });
+
+  test('an expired item fails the record instead of leaving it queued', () => {
+    const { bg, sent } = loadWithMessages();
+    bg.handleHubStatusUpdate({
+      type: 'status', jobId: 'job-3', itemId: 'item-d-10', state: 'expired', errorClass: 'expired'
+    });
+    const record = sent.find((message) => message.action === '__record');
+    expect(record.patch.status).toBe('cancelled');
+    const failed = sent.find((message) => message.action === 'downloadFailed');
+    expect(failed.downloadId).toBe('d-10');
+  });
+});
+
+describe('a 200 that is not the file walks the ladder', () => {
+  // Every one of these throws used to terminal-fail on the spot: the message
+  // contained the word "blocked" but none of the tokens the classifier looked
+  // for, so a hotlink-gated video was recorded as a dead link and the page was
+  // never asked for a fresh URL.
+  test('the payload guard marks its error and is classified as blocked', () => {
+    const bg = loadBackground();
+    const error = bg.payloadMismatch('Server sent a non-media body for a video URL');
+    expect(error.blocked).toBe(true);
+    expect(error.dropClass).toBe('payload-not-media');
+    expect(bg.isExpiredOrBlocked(error)).toBe(true);
+  });
+
+  test('a 404 is treated like a 403: the signature expired, the file did not', () => {
+    const bg = loadBackground();
+    expect(bg.isExpiredOrBlocked(new Error('HTTP error! status: 404'))).toBe(true);
+    expect(bg.isExpiredOrBlocked(new Error('HTTP error! status: 410'))).toBe(true);
+  });
+
+  test('a 429 stays on the rate-limit path, not the re-resolve path', () => {
+    const bg = loadBackground();
+    expect(bg.isExpiredOrBlocked(new Error('HTTP error! status: 429'))).toBe(false);
+  });
+
+  test('a disk or quota failure is not mistaken for a blocked asset', () => {
+    const bg = loadBackground();
+    expect(bg.isExpiredOrBlocked(new Error('QuotaExceededError: storage is full'))).toBe(false);
+  });
+});
+
+describe('the last instrument: yt-dlp escalation', () => {
+  function loadWithEscalation({ useYtDlp = true, gecko = false, result } = {}) {
+    const bg = loadBackground({
+      manifest: gecko ? { browser_specific_settings: { gecko: { id: 'x@example.test' } } } : {}
+    });
+    const calls = [];
+    bg.chrome.storage.local.get = async () => ({ useYtDlp });
+    bg.downloadEngine.updateDownloadIgnoreMissing = async (id, patch) => {
+      calls.push({ id, patch });
+    };
+    const sandboxResult = result === undefined
+      ? { success: true, downloadId: 'ytdlp-1' }
+      : result;
+    bg.context.startYtDlpDownload = async (url, playlist, force) => {
+      calls.push({ url, playlist, force });
+      return sandboxResult;
+    };
+    return { bg, calls };
+  }
+
+  const task = {
+    id: 'd-1',
+    url: 'https://cdn.example.test/signed/clip.mp4',
+    pageUrl: 'https://example.test/video/1',
+    canonicalKey: 'https://cdn.example.test/signed/clip.mp4'
+  };
+
+  test('the page is handed over once, and the row says why', async () => {
+    const { bg, calls } = loadWithEscalation();
+    await expect(bg.escalateToYtDlp(task, 'non-media body')).resolves.toBe(true);
+    const handed = calls.find((call) => call.url === 'https://example.test/video/1');
+    expect(handed).toBeTruthy();
+    // The page, not the signed CDN string: yt-dlp has extractors for pages.
+    expect(handed.force).toBe(true);
+    expect(calls.some((call) => call.patch && call.patch.skipReason === 'escalated-to-yt-dlp')).toBe(true);
+  });
+
+  test('a second asset on the same page is covered by the first hand-off', async () => {
+    // A yt-dlp page job fetches every video the page carries, so the second asset
+    // is resolved by that job. It must not start a second job, and it must not be
+    // marked failed while its file is arriving.
+    const { bg, calls } = loadWithEscalation();
+    await bg.escalateToYtDlp(task, 'first');
+    const afterFirst = calls.filter((call) => call.url).length;
+    await expect(bg.escalateToYtDlp({ ...task, id: 'd-2', url: 'https://cdn.example.test/other.mp4' }, 'second'))
+      .resolves.toBe(true);
+    expect(calls.filter((call) => call.url).length).toBe(afterFirst);
+    const second = calls.find((call) => call.id === 'd-2');
+    expect(second.patch.status).toBe('skipped');
+    expect(second.patch.skipReason).toBe('escalated-to-yt-dlp');
+  });
+
+  test('an image has nothing to extract and is not escalated', async () => {
+    const { bg, calls } = loadWithEscalation();
+    const image = { ...task, url: 'https://cdn.example.test/photo.jpg' };
+    await expect(bg.escalateToYtDlp(image, 'blocked')).resolves.toBe(false);
+    expect(calls.filter((call) => call.url).length).toBe(0);
+  });
+
+  test('the setting and the Tor build both switch it off', async () => {
+    const off = loadWithEscalation({ useYtDlp: false });
+    await expect(off.bg.escalateToYtDlp(task, 'blocked')).resolves.toBe(false);
+    expect(off.calls.filter((call) => call.url).length).toBe(0);
+
+    const tor = loadWithEscalation({ gecko: true });
+    await expect(tor.bg.escalateToYtDlp(task, 'blocked')).resolves.toBe(false);
+    expect(tor.calls.filter((call) => call.url).length).toBe(0);
+  });
+
+  test('a job the host refused leaves the failure standing', async () => {
+    const { bg } = loadWithEscalation({ result: { success: false, error: 'unsupported' } });
+    await expect(bg.escalateToYtDlp(task, 'blocked')).resolves.toBe(false);
+  });
+
+  test('a task with no page has nothing to hand over', async () => {
+    const { bg } = loadWithEscalation();
+    await expect(bg.escalateToYtDlp({ id: 'd-3', url: 'https://cdn.test/a.mp4' }, 'blocked')).resolves.toBe(false);
+  });
+});
+
+describe('probe verdict: a blocked video is not an image', () => {
+  const enc = (s) => new TextEncoder().encode(s);
+
+  test('HTML, JSON and SVG bodies are classified distinctly', () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    expect(engine.isMarkupHead(enc('<html><body>sign in</body></html>'))).toBe(true);
+    expect(engine.isJsonHead(enc('{"error":"denied"}'))).toBe(true);
+    expect(engine.isSvgHead(enc('<svg xmlns="http://www.w3.org/2000/svg"></svg>'))).toBe(true);
+    expect(engine.isSvgHead(enc('<html><body>x</body></html>'))).toBe(false);
+    expect(engine.isRealImageHead(new Uint8Array([0xff, 0xd8, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0]))).toBe(true);
+    expect(engine.isRealImageHead(enc('<html><body>x</body></html>'))).toBe(false);
+  });
+
+  test('an HTML login page is markup, never an image', async () => {
+    let served = enc('<html><body>sign in to watch</body></html>');
+    const bg = loadBackground({
+      fetch: async () => ({
+        ok: true, status: 206, headers: new Headers({ 'Content-Type': 'text/html' }),
+        arrayBuffer: async () => served.buffer.slice(served.byteOffset, served.byteOffset + served.byteLength)
+      })
+    });
+    const engine = bg.downloadEngine;
+    const task = { id: 'd', url: 'https://cdn.test/clip.mp4', pageUrl: 'https://site.test/watch/1' };
+    await expect(engine.classifyPayloadByMagic(task.url, task.pageUrl, task)).resolves.toBe('markup');
+    await expect(engine.isImageByMagic(task.url, task.pageUrl, task)).resolves.toBe(false);
+  });
+
+  test('a real PNG under a video URL is still an image', async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const bg = loadBackground({
+      fetch: async () => ({
+        ok: true, status: 206, headers: new Headers({ 'Content-Type': 'video/mp4' }),
+        arrayBuffer: async () => png.buffer.slice(0, png.byteLength)
+      })
+    });
+    await expect(bg.downloadEngine.classifyPayloadByMagic(
+      'https://cdn.test/clip.mp4', 'https://site.test/watch/1', { id: 'd' }
+    )).resolves.toBe('image');
+  });
+
+  test('a real MP4 is media and proceeds to download', async () => {
+    const mp4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+    const bg = loadBackground({
+      fetch: async () => ({
+        ok: true, status: 206, headers: new Headers({ 'Content-Type': 'video/mp4' }),
+        arrayBuffer: async () => mp4.buffer.slice(0, mp4.byteLength)
+      })
+    });
+    await expect(bg.downloadEngine.classifyPayloadByMagic(
+      'https://cdn.test/clip.mp4', 'https://site.test/watch/1', { id: 'd' }
+    )).resolves.toBe('media');
+  });
+});
+
+describe('a synthesized fallback title cannot override an explicit filename', () => {
+  test('item_1 and item_1 [hash] lose to the caller filename', () => {
+    const bg = loadBackground();
+    expect(bg.pickBaseFilename('diagnose.mp4', 'item_1')).toBe('diagnose');
+    expect(bg.pickBaseFilename('diagnose.mp4', 'item_1 [34736999]')).toBe('diagnose');
+    expect(bg.pickBaseFilename('clip.mp4', 'item_12 [abcdef12]')).toBe('clip');
+  });
+
+  test('a real title still wins', () => {
+    const bg = loadBackground();
+    expect(bg.pickBaseFilename('clip.mp4', 'My Great Video')).toBe('My Great Video');
+    expect(bg.pickBaseFilename('video.mp4', 'downloaded_media')).toBe('video');
+  });
+});
+
+describe('detection: the popup must see every video on the page', () => {
+  // Real reproduction: six media responses detected on a tab, and the popup
+  // showed ONE because the manifest branch retired every normal-sized stream.
+  // getDetectedMediaForTab is exactly what the 'getDetectedMedia' handler calls.
+  const mk = (url, size, mime = 'video/mp4') => ({ url, size, mimeType: mime, timestamp: Date.now() });
+
+  function seed(bg, entries, tabId = 424242) {
+    bg.detectedMediaByTab.set(tabId, new Map(entries.map(e => [e.url, e])));
+    return tabId;
+  }
+
+  test('a manifest plus five ordinary videos yields six rows, not one', () => {
+    const bg = loadBackground();
+    const entries = [
+      mk('https://cdn.test/v/1.m3u8', null, 'application/vnd.apple.mpegurl'),
+      ...[1, 2, 3, 4, 5].map(n => mk(`https://cdn.test/v/${n}.mp4`, 9 * 1024 * 1024))
+    ];
+    const tabId = seed(bg, entries);
+    const listed = bg.getDetectedMediaForTab(tabId);
+    expect(listed).toHaveLength(6);
+    expect(listed.some(m => m.url.endsWith('.m3u8'))).toBe(true);
+    expect(listed.filter(m => m.url.endsWith('.mp4'))).toHaveLength(5);
+  });
+
+  test('five normal-sized videos are all listed', () => {
+    const bg = loadBackground();
+    const entries = [1, 2, 3, 4, 5].map(n => mk(`https://cdn.test/v/${n}.mp4`, 8 * 1024 * 1024));
+    expect(bg.getDetectedMediaForTab(seed(bg, entries))).toHaveLength(5);
+  });
+
+  test('a short clip with a small Content-Length is not hidden from the popup', () => {
+    const bg = loadBackground();
+    const entries = [1, 2, 3].map(n => mk(`https://cdn.test/v/${n}.mp4`, 53));
+    // The 1 KB floor is for tracking pixels, not video. The payload guard at
+    // download time is where a 53-byte body gets rejected.
+    expect(bg.getDetectedMediaForTab(seed(bg, entries, 424243))).toHaveLength(3);
+  });
+
+  test('a tiny tracking image is still filtered', () => {
+    const bg = loadBackground();
+    const entries = [
+      mk('https://cdn.test/v/1.mp4', 8 * 1024 * 1024),
+      mk('https://cdn.test/pixel.gif', 43, 'image/gif')
+    ];
+    const listed = bg.getDetectedMediaForTab(seed(bg, entries, 424244));
+    expect(listed.some(m => m.url.endsWith('pixel.gif'))).toBe(false);
+    expect(listed.some(m => m.url.endsWith('1.mp4'))).toBe(true);
+  });
+});
+
+describe('yt-dlp transport failure hands detected page media to the internal engine', () => {
+  function setup(record, tabMedia = []) {
+    const bg = loadBackground();
+    const storage = bg.downloadEngine.storage;
+    storage.useMemoryStorage('test');
+    storage.getDownload = async () => record;
+    const updates = [];
+    const queued = [];
+    storage.updateDownload = async (id, patch) => { updates.push(patch); };
+    bg.downloadEngine.addToQueue = async (options) => { queued.push(options); return `q${queued.length}`; };
+    bg.context.tabIdForPageUrl = async () => 7;
+    bg.detectedMediaByTab.set(7, new Map(tabMedia.map(m => [m.url, m])));
+    // getDetectedMediaForTab is inlined and reads detectedMediaByTab directly.
+    return { bg, updates, queued };
+  }
+
+  test('a dead SOCKS proxy still queues the files the sniffer saw', async () => {
+    const { bg, updates, queued } = setup(
+      { id: 'd', url: 'https://site.test/watch/1', pageUrl: 'https://site.test/watch/1', filename: 'yt-dlp' },
+      [
+        { url: 'https://cdn.test/a.mp4', size: 9e6, mimeType: 'video/mp4', timestamp: Date.now() },
+        { url: 'https://cdn.test/b.mp4', size: 9e6, mimeType: 'video/mp4', timestamp: Date.now() }
+      ]
+    );
+    await bg.handleYtDlpEvent('d', {
+      state: 'failed', error: 'yt-dlp exited with code 1: curl: (97) cannot complete SOCKS5 connection'
+    });
+    expect(queued.map(q => q.url)).toEqual(['https://cdn.test/a.mp4', 'https://cdn.test/b.mp4']);
+    expect(queued[0]).toMatchObject({ pageUrl: 'https://site.test/watch/1', tabId: 7 });
+    expect(updates.at(-1)).toMatchObject({ status: 'complete' });
+  });
+
+  test('a bare asset URL with no detected media keeps the original failure', async () => {
+    const { bg, updates, queued } = setup(
+      { id: 'd2', url: 'https://cdn.test/x.mp4', filename: 'x' }, []
+    );
+    await bg.handleYtDlpEvent('d2', { state: 'failed', error: 'ERROR: HTTP Error 403: Forbidden' });
+    expect(queued).toHaveLength(0);
+    expect(updates.at(-1)).toMatchObject({ status: 'failed', errorMessage: expect.stringContaining('403') });
+  });
+
+  test('images and HLS fragments are not handed to the internal engine', async () => {
+    const { bg, queued } = setup(
+      { id: 'd3', url: 'https://site.test/watch/2', pageUrl: 'https://site.test/watch/2', filename: 'yt-dlp' },
+      [
+        { url: 'https://cdn.test/poster.jpg', size: 9e6, mimeType: 'image/jpeg', timestamp: Date.now() },
+        { url: 'https://cdn.test/seg1.ts', size: 1e6, mimeType: 'video/mp2t', timestamp: Date.now() }
+      ]
+    );
+    await bg.handleYtDlpEvent('d3', { state: 'failed', error: 'native host disconnected' });
+    expect(queued).toHaveLength(0);
+  });
+});
+
+describe('a crashed worker must not dedupe every later download', () => {
+  test('an hour-old downloading row is retired and a fresh request runs', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    const staleId = await engine.storage.createDownload();
+    const url = 'https://cdn.test/interrupted.mp4';
+    await engine.storage.updateDownload(staleId, {
+      id: staleId, url, canonicalKey: url, status: 'downloading',
+      startTime: Date.now() - 60 * 60 * 1000
+    });
+    engine.activeDownloads.clear();
+    engine.startDownload = async (task) => { task.status = 'downloading'; return true; };
+
+    const report = {};
+    const freshId = await engine.addToQueue({ url, filename: 'clip.mp4', force: true }, report);
+
+    expect(report.deduped).toBeUndefined();
+    expect(freshId).toBeTruthy();
+    expect(freshId).not.toBe(staleId);
+    const stale = await engine.storage.getDownload(staleId);
+    expect(stale.status).toBe('failed');
+  });
+
+  test('a live downloading row is still deduped', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    const liveId = await engine.storage.createDownload();
+    const url = 'https://cdn.test/live.mp4';
+    await engine.storage.updateDownload(liveId, {
+      id: liveId, url, canonicalKey: url, status: 'downloading', startTime: Date.now()
+    });
+    engine.activeDownloads.set(liveId, { id: liveId });
+    const report = {};
+    const result = await engine.addToQueue({ url, filename: 'clip.mp4' }, report);
+    expect(result).toBe(liveId);
+    expect(report.deduped).toBe('record');
+  });
+});
+
+describe('one X post with five renditions yields one download', () => {
+  const base = 'https://video.twimg.com/amplify_video/1978519828638965760/pl/';
+  const mk = (url, size, mime = 'video/mp4') => ({ url, size, mimeType: mime, timestamp: Date.now() });
+
+  test('audio and video renditions of the same post collapse to the manifest', () => {
+    const bg = loadBackground();
+    const tabId = 888001;
+    const entries = [
+      mk(base + 'master.m3u8', null, 'application/vnd.apple.mpegurl'),
+      mk(base + '32000/audio.mp4', 187135),
+      mk(base + '128000/audio.mp4', 716252),
+      mk(base + '720x1090/video.mp4', 2747984),
+      mk(base + '320x484/video.mp4', 694231)
+    ];
+    bg.detectedMediaByTab.set(tabId, new Map(entries.map(e => [e.url, e])));
+    const listed = bg.getDetectedMediaForTab(tabId);
+    expect(listed).toHaveLength(1);
+    expect(listed[0].url).toContain('master.m3u8');
+  });
+
+  test('two different posts stay two downloads', () => {
+    const bg = loadBackground();
+    const tabId = 888002;
+    const other = 'https://video.twimg.com/amplify_video/1991283040878985216/pl/';
+    const entries = [
+      mk(base + 'master.m3u8', null, 'application/vnd.apple.mpegurl'),
+      mk(base + '720x1090/video.mp4', 2747984),
+      mk(other + 'master.m3u8', null, 'application/vnd.apple.mpegurl'),
+      mk(other + '720x1066/video.mp4', 975431)
+    ];
+    bg.detectedMediaByTab.set(tabId, new Map(entries.map(e => [e.url, e])));
+    expect(bg.getDetectedMediaForTab(tabId)).toHaveLength(2);
+  });
+
+  test('a gallery of differently-named clips is not grouped', () => {
+    const bg = loadBackground();
+    const tabId = 888003;
+    const entries = Array.from({ length: 8 }, (_, i) =>
+      mk(`https://cdn.test/clip-${i}.mp4`, 9 * 1024 * 1024));
+    bg.detectedMediaByTab.set(tabId, new Map(entries.map(e => [e.url, e])));
+    expect(bg.getDetectedMediaForTab(tabId)).toHaveLength(8);
+  });
+
+  test('renditions with no manifest pick the largest video, not the audio track', () => {
+    const bg = loadBackground();
+    const tabId = 888004;
+    const entries = [
+      mk(base + '32000/audio.mp4', 187135),
+      mk(base + '128000/audio.mp4', 716252),
+      mk(base + '720x1090/video.mp4', 2747984),
+      mk(base + '320x484/video.mp4', 694231)
+    ];
+    bg.detectedMediaByTab.set(tabId, new Map(entries.map(e => [e.url, e])));
+    const listed = bg.getDetectedMediaForTab(tabId);
+    expect(listed).toHaveLength(1);
+    expect(listed[0].url).toContain('720x1090');
   });
 });

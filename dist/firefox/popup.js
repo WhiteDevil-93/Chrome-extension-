@@ -600,6 +600,27 @@ document.addEventListener('DOMContentLoaded', async () => {
         showStatus(RESTRICTED_PAGE_MESSAGE, true);
         return;
       }
+      // A page showing several real files is a timeline/gallery, not a
+      // single-player page. The Single shortcut below hands the PAGE to yt-dlp
+      // and returns, so every file the sniffer found sat untouched — "24
+      // detected, no downloads started". Count them before choosing a lane.
+      let detectedVideos = 0;
+      let ytDlpPreferred = true;
+      try {
+        const tabId = await getActiveTabId();
+        const detected = await chrome.runtime.sendMessage({ action: 'getDetectedMedia', tabId });
+        detectedVideos = ((detected && detected.media) || [])
+          .filter(item => classifyMedia(item) === 'video').length;
+      } catch (error) {
+        detectedVideos = 0;
+      }
+      try {
+        const ytSettings = await chrome.storage.local.get(['useYtDlp']);
+        ytDlpPreferred = ytSettings.useYtDlp !== false;
+      } catch (error) {
+        ytDlpPreferred = true;
+      }
+      const manyVideos = detectedVideos > 1;
       const listing = looksLikeListing(tab.url);
       let domLinks = [];
       if (scope !== 'single' && (kind === 'video' || kind === 'auto')) {
@@ -627,7 +648,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         await refreshDownloads();
         return;
       }
-      if ((kind === 'video' || kind === 'auto') && scope === 'single' && !listing) {
+      if ((kind === 'video' || kind === 'auto') && scope === 'single' && !listing && !manyVideos && ytDlpPreferred) {
         // The page's own video beats anything else when one exists; only fall
         // through to the generic picker when it does not. In auto the throw from
         // a non-page URL must not stop the fallback.
@@ -652,7 +673,9 @@ document.addEventListener('DOMContentLoaded', async () => {
           await refreshDownloads();
           return;
         }
-        if (kind === 'video' && !noNativeTools()) {
+        // yt-dlp did not take the job. The picker below still holds the
+        // detected files, so fall through instead of dead-ending here.
+        if (kind === 'video' && !noNativeTools() && ytDlpPreferred) {
           // Nothing was attempted, so silence here reads as a dead button.
           showStatus(nativeHostDown
             ? 'Could not start yt-dlp - the local tools are not reachable (Settings & tools)'
@@ -865,7 +888,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       });
 
       let picked;
-      if (scope === 'single') {
+      if (scope === 'single' && !manyVideos) {
         picked = [ranked[0]];
       } else if (kind === 'auto') {
         // Bulk: keep the media worth having. Stills below the floor are dropped

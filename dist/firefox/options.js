@@ -64,6 +64,49 @@ const DEFAULTS = {
 
 // The blob is stored as bytes, not a path: Gecko has no host to read one, and
 // the browser cannot read an arbitrary disk path from an extension page either.
+// Structural validation mirrors lib/widevine-web.js parseDevice but checks only
+// file shape: no signature check, no decryption. 'Parseable' means the bytes
+// look like a WVD device file, not that the file will work.
+function validateDeviceBytes(raw) {
+  if (!raw || raw.length < 9) {
+    return { ok: false, reason: 'file too short (' + (raw ? raw.length : 0) + ' bytes; need at least 9)' };
+  }
+  if (raw[0] !== 0x57 || raw[1] !== 0x56 || raw[2] !== 0x44) {
+    return { ok: false, reason: 'not a WVD device file (magic mismatch)' };
+  }
+  const version = raw[3];
+  if (version !== 1 && version !== 2) {
+    return { ok: false, reason: 'unsupported WVD version ' + version };
+  }
+  const keyLen = (raw[7] << 8) | raw[8];
+  const derEnd = 9 + keyLen;
+  if (derEnd + 2 > raw.length) {
+    return { ok: false, reason: 'DER key length (' + keyLen + ' bytes) exceeds file size (' + raw.length + ' bytes)' };
+  }
+  const clientLen = (raw[derEnd] << 8) | raw[derEnd + 1];
+  if (derEnd + 2 + clientLen > raw.length) {
+    return { ok: false, reason: 'client ID length (' + clientLen + ' bytes) exceeds file size (' + raw.length + ' bytes)' };
+  }
+  return { ok: true, version, type: raw[4], level: raw[5], derLen: keyLen, clientLen };
+}
+
+function base64ToBytes(b64) {
+  if (typeof atob !== 'function') {
+    return null;
+  }
+  const raw = atob(b64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+// Retention and logging of this material — what the note means to the facts:
+// the device bytes live only in chrome.storage.local (browser profile), are
+// never written to a log or console, are never included in statistics or
+// devtools checks beyond a loaded/not-loaded boolean, and are transmitted
+// nowhere except to the licence endpoint the stream or operator selected.
+// The structural validator below only proves the shape of the bytes, not a
+// signature, a decryption, or that the device is trusted.
 function wireWidevineFile() {
   const input = document.getElementById('widevineDeviceFile');
   const status = document.getElementById('widevineDeviceStatus');
@@ -72,21 +115,47 @@ function wireWidevineFile() {
   }
   chrome.storage.local.get('widevineDeviceB64').then((stored) => {
     if (status && stored.widevineDeviceB64) {
-      status.textContent = `Blob loaded (${Math.round(stored.widevineDeviceB64.length * 0.75)} bytes).`;
+      const decoded = base64ToBytes(stored.widevineDeviceB64);
+      const check = decoded ? validateDeviceBytes(decoded) : null;
+      if (check && check.ok) {
+        status.textContent = 'Stored device file parseable (Widevine v' + check.version + ', type ' + check.type + ', level ' + check.level + ', ' + decoded.length + ' bytes). Compatibility and access are not verified. Licence requests may transmit device identity.';
+      } else {
+        const reason = decoded ? check.reason : 'stored bytes could not be decoded';
+        status.textContent = 'Stored device file could not be parsed (' + reason + '). Compatibility and access are not verified. Licence requests may transmit device identity.';
+      }
     }
   }).catch(() => {});
+  const clear = document.getElementById('clearWidevineDevice');
+  if (clear) {
+    clear.addEventListener('click', async () => {
+      try {
+        await chrome.storage.local.remove('widevineDeviceB64');
+        input.value = '';
+        if (status) status.textContent = 'No imported device file stored. Original files, paths, and backups are unchanged.';
+      } catch (error) {
+        if (status) status.textContent = 'Could not remove device file: ' + error.message;
+      }
+    });
+  }
   input.addEventListener('change', async () => {
     const file = input.files && input.files[0];
     if (!file) {
       return;
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
+    const check = validateDeviceBytes(bytes);
+    if (!check.ok) {
+      if (status) {
+        status.textContent = 'Not imported: ' + check.reason + '. Nothing was stored. Original files, paths, and backups are unchanged.';
+      }
+      return;
+    }
     let bin = '';
     for (const byte of bytes) bin += String.fromCharCode(byte);
     const b64 = btoa(bin);
     await chrome.storage.local.set({ widevineDeviceB64: b64 });
     if (status) {
-      status.textContent = `Blob loaded (${bytes.length} bytes) — DASH Widevine streams decrypt in-extension.`;
+      status.textContent = 'Device file stored and parseable (Widevine v' + check.version + ', type ' + check.type + ', level ' + check.level + ', ' + bytes.length + ' bytes). Compatibility and access are not verified. Licence requests may transmit device identity.';
     }
   });
 }

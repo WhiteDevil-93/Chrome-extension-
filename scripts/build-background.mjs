@@ -30,9 +30,8 @@ const MODULES = [
   { file: 'lib/header-engine.js', guard: 'function hotlinkHeadersFor' },
   { file: 'lib/page-acquisition.js', guard: 'function collectPageMediaHistory' },
   { file: 'lib/session-capture.js', guard: 'function captureSiteAuth' },
-  { file: 'lib/url-oracle.js', guard: 'function inferUrlGrammar' },
-  { file: 'lib/sig-surgery.js', guard: 'function massageExpiryParams' },
-  { file: 'lib/deep-harvest.js', guard: 'function harvestFrameworkStores' },
+  { file: 'lib/x-profile.js', guard: 'function resolveXProfile' },
+  { file: 'lib/hub-client.js', guard: 'function hubSession' },
   { file: 'cenc.js', guard: 'function decryptSegment' }
 ];
 

@@ -107,10 +107,17 @@ function main() {
   if (fs.existsSync(keyPath)) {
     args.push(`--pack-extension-key=${keyPath}`);
   }
-  execFileSync(chrome, args, { stdio: 'inherit' });
-
   const producedCrx = `${STAGE}.crx`;
   const producedPem = `${STAGE}.pem`;
+  fs.rmSync(producedCrx, { force: true });
+  execFileSync(chrome, args, { stdio: 'inherit' });
+
+  // Chrome's launcher can return before the writer finishes on Windows; wait
+  // for the artifact instead of checking once.
+  const deadline = Date.now() + 20000;
+  while (!fs.existsSync(producedCrx) && Date.now() < deadline) {
+    execFileSync(process.execPath, ['-e', 'setTimeout(() => {}, 200)']);
+  }
   if (!fs.existsSync(producedCrx)) {
     fail(`packing produced no CRX at ${producedCrx}`);
   }

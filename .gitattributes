@@ -1,0 +1,35 @@
+# Without this file git decides line endings per clone, from each user's
+# core.autocrlf, so the same commit is different bytes on Windows and Linux. That
+# was not cosmetic: dist/BUILD_INFO.json carries a sha256 of the build's inputs,
+# and the extension test that re-derives it (`build freshness` in
+# tests/build-consistency.test.js) hashes the checked-out bytes. Built on Windows,
+# the digest described CRLF sources; CI checks out LF, re-derived a different hash,
+# and reported a stale dist that was exactly as fresh as the commit it came from.
+#
+# eol=lf makes one commit mean one set of bytes everywhere. text=auto still sniffs
+# for binaries, and the explicit rules below stop that sniffing deciding the
+# contents of a package or a key file.
+* text=auto eol=lf
+
+# Windows runs these; cmd.exe's handling of a label or a goto is not uniform
+# across LF, and core.autocrlf used to hand them over with CRLF anyway.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Not text, whatever a NUL-byte heuristic guesses the week it is committed.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.svg text
+*.zip binary
+*.xpi binary
+*.crx binary
+*.wvd binary
+*.mp4 binary
+*.m4s binary
+*.ts binary
+*.woff binary
+*.woff2 binary

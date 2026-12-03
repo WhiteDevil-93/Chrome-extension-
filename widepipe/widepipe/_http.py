@@ -61,12 +61,17 @@ class ConfiningRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def request(method: str, url: str, headers: dict | None = None,
             body: bytes | None = None, timeout: float = 5.0,
-            is_allowed=None):
+            is_allowed=None, read_limit: int | None = None):
     """Return (status, headers_dict, body_bytes). HTTP errors are values, not
     exceptions: the classification ladder needs the status, not a traceback.
 
     `is_allowed` is an optional callable url -> bool used to confine
     redirects. When omitted, every redirect is refused (fail closed).
+
+    `read_limit` caps how many bytes are buffered. A caller that is sampling a
+    response — a probe, a robots.txt — cannot afford to buffer whatever a host
+    decides to send back, so the cap is applied here rather than trusting the
+    server to honour a Range header. Omitted means read the whole body.
     """
     if is_allowed is None:
         is_allowed = _refuse_all
@@ -82,11 +87,17 @@ def request(method: str, url: str, headers: dict | None = None,
     opener = urllib.request.build_opener(handler)
     try:
         with opener.open(req, timeout=timeout) as response:
-            return response.status, dict(response.headers), response.read()
+            return response.status, dict(response.headers), _read(response, read_limit)
     except urllib.error.HTTPError as error:
-        return error.code, dict(error.headers), error.read()
+        return error.code, dict(error.headers), _read(error, read_limit)
     except urllib.error.URLError as error:
         raise TransportError(f"transport failure for {redact(url)}: {error.reason}") from error
+
+
+def _read(response, read_limit: int | None) -> bytes:
+    if read_limit is None:
+        return response.read()
+    return response.read(int(read_limit))
 
 
 def clear_log() -> None:

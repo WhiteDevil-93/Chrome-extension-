@@ -17,8 +17,6 @@ mistaken for a template — which is why a learned template is only ever used to
 
 from __future__ import annotations
 
-import urllib.error
-import urllib.request
 from collections import defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -26,7 +24,8 @@ from urllib.parse import urlsplit
 
 from ..core.budget import BYTES, PROBE, Governor
 from ..core.fingerprints import PROBE_SIZE, Fingerprint, order_headers, preset
-from ..core.targets import guard
+from ..core.targets import guard, redirect_allower
+from ..toolkit import TransportError, confined_request
 
 # Strategy codes: what the response looked like, on both alive and dead ends.
 HEAD_LENGTH = "head-length"
@@ -222,8 +221,15 @@ class Prober:
         pairs = list(self.fingerprint.headers(self.referer))
         if use_range:
             pairs.append(("Range", f"bytes=0-{PROBE_SIZE - 1}"))
-        sender = self.transport or http_transport
-        return sender(url, method, order_headers(pairs))
+        ordered = order_headers(pairs)
+        if self.transport is not None:
+            return self.transport(url, method, ordered)
+        try:
+            return http_transport(url, method, ordered, targets=self.targets)
+        except TransportError:
+            # The verdict vocabulary keeps a dead transport a value, so a probe
+            # of an unreachable candidate reads as transport-error, not a crash.
+            return ProbeResponse(status=0)
 
 
 def is_media_type(content_type: str) -> bool:
@@ -241,33 +247,36 @@ def is_media_type(content_type: str) -> bool:
     }
 
 
-def http_transport(url: str, method: str, headers: list[tuple[str, str]]) -> ProbeResponse:
-    """The default transport: stdlib urllib, loopback-friendly, no third-party import.
+def http_transport(
+    url: str, method: str, headers: list[tuple[str, str]], targets: dict | None = None
+) -> ProbeResponse:
+    """The default transport: widepipe's, so redirects cannot leave the allowlist.
 
     Header order is what :func:`~scraper.core.fingerprints.order_headers` decided;
-    urllib re-cases names but sends what it is given, and an operator's own
-    curl_cffi client can be injected in place of this function.
+    the confined transport re-cases names but sends what it is given, and an
+    operator's own curl_cffi client can be injected in place of this function.
+
+    The body read is capped at one probe window: a host that ignores our
+    ``Range:`` and answers 200 with the whole file must not be able to make a
+    probe buffer the file. An HTTP status comes back as a value, which is what
+    :meth:`Prober._judge` wants; a refused redirect is a RedirectRefused and
+    propagates, because leaving scope is a denial, not a transport error.
     """
-    request = urllib.request.Request(url, method=method, headers=dict(headers))
-    try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            body = b"" if method == "HEAD" else response.read(PROBE_SIZE)
-            return ProbeResponse(
-                status=int(response.status),
-                content_length=_header_number(response.headers, "Content-Length"),
-                body_len=len(body),
-                content_type=str(response.headers.get("Content-Type") or ""),
-                retry_after=_header_number(response.headers, "Retry-After"),
-            )
-    except urllib.error.HTTPError as error:
-        return ProbeResponse(
-            status=int(error.code),
-            content_length=_header_number(error.headers, "Content-Length"),
-            content_type=str(error.headers.get("Content-Type") or ""),
-            retry_after=_header_number(error.headers, "Retry-After"),
-        )
-    except (urllib.error.URLError, OSError, TimeoutError):
-        return ProbeResponse(status=0)
+    status, response_headers, body = confined_request(
+        method,
+        url,
+        headers=dict(headers),
+        timeout=15.0,
+        is_allowed=redirect_allower(targets),
+        read_limit=PROBE_SIZE,
+    )
+    return ProbeResponse(
+        status=int(status),
+        content_length=_header_number(response_headers, "Content-Length"),
+        body_len=len(body),
+        content_type=str(response_headers.get("Content-Type") or ""),
+        retry_after=_header_number(response_headers, "Retry-After"),
+    )
 
 
 def _header_number(headers: object, name: str) -> int | None:

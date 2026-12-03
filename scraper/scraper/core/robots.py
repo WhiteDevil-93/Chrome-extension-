@@ -15,16 +15,19 @@ from __future__ import annotations
 import re
 import time
 import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
 
+from ..toolkit import TransportError, confined_request
 from .budget import PAGE, Governor
-from .targets import guard
+from .targets import guard, redirect_allower
 
 DEFAULT_TTL = 1800.0
 DEFAULT_UA = "AblieratedScraper/0.1 (+authorized personal use)"
+# A robots.txt is a statement of rules, not a payload: read enough of one and no
+# further, whatever the host decides to send back.
+ROBOTS_READ_LIMIT = 200_000
 
 # Decision reason codes, so a log line always names why.
 ALLOW = "robots-allow"
@@ -142,16 +145,23 @@ class Robots:
         if self.governor is not None:
             host = (urlsplit(url).hostname or "").lower()
             self.governor.acquire(host, PAGE)
-        fetcher = self.fetch or _http_get
         try:
-            return fetcher(url, self.user_agent)
+            if self.fetch is None:
+                status, body = _http_get(url, self.user_agent, self.targets)
+            else:
+                status, body = self.fetch(url, self.user_agent)
         except urllib.error.HTTPError as error:
-            status = int(error.code)
-            if status == 404:
-                return 404, ""
-            raise RobotsUnreadable(f"http-{status}") from error
-        except (urllib.error.URLError, OSError, TimeoutError) as error:
+            status, body = int(error.code), ""
+        except (TransportError, urllib.error.URLError, OSError, TimeoutError) as error:
             raise RobotsUnreadable("transport-failure") from error
+        # One ladder for both paths: an injected fetch may raise HTTPError or
+        # return its status, and widepipe's transport always returns the status,
+        # so anything that is not 200 or 404 is unreadable rather than absent.
+        if status == 404:
+            return 404, ""
+        if status != 200:
+            raise RobotsUnreadable(f"http-{status}")
+        return status, body
 
 
 def parse_robots(text: str) -> tuple[list[_Group], list[str]]:
@@ -200,10 +210,22 @@ def _select(groups: list[_Group], ua: str = "") -> _Group | None:
     return best or wildcard
 
 
-def _http_get(url: str, ua: str) -> tuple[int, str]:
-    request = urllib.request.Request(url, headers={"User-Agent": ua, "Accept": "text/plain"})
-    with urllib.request.urlopen(request, timeout=15) as response:
-        return int(response.status), response.read(200_000).decode("utf-8", "replace")
+def _http_get(url: str, ua: str, targets: dict | None = None) -> tuple[int, str]:
+    """widepipe's transport, so a redirect cannot take the robots fetch off-scope.
+
+    The allowlist that gated the first request gates every ``Location:`` hop
+    too; a hop outside it raises RedirectRefused, which is a classified denial
+    and deliberately not swallowed as a transport failure.
+    """
+    status, _headers, body = confined_request(
+        "GET",
+        url,
+        headers={"User-Agent": ua, "Accept": "text/plain"},
+        timeout=15.0,
+        is_allowed=redirect_allower(targets),
+        read_limit=ROBOTS_READ_LIMIT,
+    )
+    return int(status), body.decode("utf-8", "replace")
 
 
 def absolutize(base: str, href: str) -> str:

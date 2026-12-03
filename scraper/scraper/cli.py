@@ -1,9 +1,10 @@
 """``scraper`` command line.
 
-The only command in Group 1 is ``doctor``: it prints the policy grant table and
-the governor's live budget state so an operator can see what the package is
-permitted to do and how much of each budget is left before it does anything.
-Session health and the last-run ledger join this output as their groups land.
+The only command is ``doctor``: it prints the policy grant table, the
+governor's live budget state, and session-bank health, so an operator can see
+what the package is permitted to do, how much of each budget is left, and which
+sessions are loaded before it does anything. The last-run ledger joins this
+output when enumeration lands.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from collections.abc import Sequence
 from .core import budget as budget_mod
 from .core import policy
 from .core.targets import LOOPBACK, SUBSCRIBED, UNKNOWN, allowlist_path
+from .session.bank import READER_LIBRARY, SessionBank, browser_cookie3_available
 
 __all__ = ["main", "doctor_report"]
 
@@ -40,6 +42,17 @@ def doctor_report() -> str:
         out.append("  no spend recorded")
     for host, kinds in state.items():
         out.append(f"  {host}  " + "  ".join(f"{kind}={kinds[kind]:g}" for kind in sorted(kinds)))
+    out.append("")
+    out.append("session health")
+    absent = f"absent (pip install {READER_LIBRARY})"
+    out.append(f"  browser reader: {'available' if browser_cookie3_available() else absent}")
+    rows = SessionBank().health()
+    if not rows:
+        out.append("  no sessions imported")
+    for row in rows:
+        out.append(
+            f"  {row['host']}  {row['status']}  {row['source']}  cookies={row['cookie_count']}"
+        )
     out.append("")
     out.append(f"allowlist: {allowlist_path()}")
     return "\n".join(out)

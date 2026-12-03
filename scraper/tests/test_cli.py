@@ -15,6 +15,9 @@ def test_doctor_prints_grants_budget_and_allowlist(capsys):
     assert "enumeration" in out
     assert "budget state" in out
     assert "no spend recorded" in out
+    assert "session health" in out
+    assert "browser reader:" in out
+    assert "no sessions imported" in out
     assert "targets.toml" in out
     for cls in ("loopback", "subscribed", "unknown"):
         assert cls in out

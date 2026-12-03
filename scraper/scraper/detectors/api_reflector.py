@@ -1,0 +1,157 @@
+"""Replay the page's own API calls, GET-only, wearing the page's own session.
+
+A SPA got its playlist from ``/api/v1/media?id=9`` — a URL no HTML mentions.
+The browser recorded that fetch; replaying it (same session, same scope) is
+not a guess, it is the site's own traffic pattern. The lanes' hard edges:
+
+* **GET only.** A recorded POST/PUT/DELETE is a state change; replaying one
+  could buy something, rate a like, or delete a clip. Recorded writes are
+  named and skipped, never sent.
+* **Policy first.** ``api_reflector`` is a SESSION technique: an origin that
+  has not earned session traffic gets a classified stop before a socket opens.
+* **Metered.** Every replay takes a page grant from the governor; a refusal
+  costs zero requests.
+* **Redaction.** Log lines go through the shared Logbook — the recorded
+  request's Cookie header never reaches a log, and neither does a signed URL's
+  query.
+"""
+
+from __future__ import annotations
+
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+
+from ..core.budget import PAGE, Governor
+from ..core.logbook import Logbook
+from ..core.targets import guard
+from ..session.rider import SessionRider
+from .base import Finding, absolutize, media_kind, require
+from .manifest_hunter import ManifestHunter
+
+TECHNIQUE = "api_reflector"
+
+
+@dataclass(frozen=True)
+class RecordedRequest:
+    """One request the browser made, as the CDP recorder saw it."""
+
+    url: str
+    method: str = "GET"
+    referer: str | None = None
+
+
+@dataclass(frozen=True)
+class ReflectResponse:
+    status: int
+    content_type: str = ""
+    body: bytes = b""
+
+
+Transport = Callable[[str, tuple[tuple[str, str], ...]], ReflectResponse]
+
+
+@dataclass
+class ApiReflector:
+    """Replay recorded GETs through the session, harvest what came back."""
+
+    targets: dict | None = None
+    rider: SessionRider | None = None
+    governor: Governor | None = None
+    transport: Transport | None = None
+    logbook: Logbook | None = None
+    hunter: ManifestHunter = field(default_factory=ManifestHunter)
+
+    def reflect(self, records: Iterable[RecordedRequest], page_url: str) -> list[Finding]:
+        require(page_url, TECHNIQUE, self.targets, self.logbook)
+        findings: list[Finding] = []
+        seen: set[str] = set()
+        for record in records:
+            guard(record.url, self.targets)
+            if record.method.upper() != "GET":
+                if self.logbook is not None:
+                    self.logbook.event(
+                        "replay-skipped", url=record.url,
+                        reason=f"not-get:{record.method.lower()}",
+                    )
+                continue
+            host = self._host(record.url)
+            if self.governor is not None:
+                self.governor.acquire(host, PAGE)
+            response = self._send(record)
+            for finding in self._harvest(record, response):
+                if finding.url in seen:
+                    continue
+                seen.add(finding.url)
+                findings.append(finding)
+        return findings
+
+    def _send(self, record: RecordedRequest) -> ReflectResponse:
+        sender = self.transport or _urllib_transport
+        headers: list[tuple[str, str]] = []
+        if self.rider is not None:
+            cookie = self.rider.cookie_header(record.url)
+            if cookie:
+                headers.append(("Cookie", cookie))
+            if record.referer:
+                headers.append(("Referer", record.referer))
+        return sender(record.url, tuple(headers))
+
+    def _harvest(self, record: RecordedRequest, response: ReflectResponse) -> list[Finding]:
+        out: list[Finding] = []
+        kind = media_kind(record.url)
+        content_kind = _kind_from_content_type(response.content_type)
+        if response.status == 200 and (kind or content_kind):
+            out.append(Finding(url=record.url, technique=TECHNIQUE, kind=kind or content_kind,
+                                meta={"attribute": "replay"}))
+            return out
+        if response.status != 200:
+            if self.logbook is not None:
+                self.logbook.event("replay-refused", url=record.url,
+                                   reason=f"http-{response.status}")
+            return out
+        text = response.body.decode("utf-8", "replace")
+        for candidate in self.hunter._candidates(text):
+            absolute = absolutize(record.url, candidate)
+            if absolute is None:
+                continue
+            out.append(Finding(url=absolute, technique=TECHNIQUE, kind=media_kind(absolute),
+                                meta={"attribute": "replay-body"}))
+        if not out and self.logbook is not None:
+            self.logbook.event("replay-empty", url=record.url, reason="no-media-in-body")
+        return out
+
+    @staticmethod
+    def _host(url: str) -> str:
+        from urllib.parse import urlsplit
+
+        return (urlsplit(url).hostname or "").lower()
+
+
+def _kind_from_content_type(content_type: str) -> str | None:
+    flat = (content_type or "").split(";", 1)[0].strip().lower()
+    if flat.startswith("video/"):
+        return "video"
+    if flat.startswith("audio/"):
+        return "audio"
+    if flat.startswith("image/"):
+        return "image"
+    if flat in ("application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml"):
+        return "playlist"
+    return None
+
+
+def _urllib_transport(url: str, headers: tuple[tuple[str, str], ...]) -> ReflectResponse:
+    request = urllib.request.Request(url, headers=dict(headers))
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return ReflectResponse(
+                status=int(response.status),
+                content_type=str(response.headers.get("Content-Type") or ""),
+                body=response.read(512 * 1024),
+            )
+    except urllib.error.HTTPError as error:
+        return ReflectResponse(status=int(error.code))
+    except (urllib.error.URLError, OSError, TimeoutError):
+        return ReflectResponse(status=0)

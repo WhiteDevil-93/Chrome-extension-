@@ -22,7 +22,11 @@ pipeline aborts on any missing, expired, or denied session — no valid session,
 no download. All tests use locally generated synthetic key material.
 """
 
-__version__ = "0.2.0"
+# Kept in step with `version` above in pyproject.toml. tests/adversarial-access/
+# test_package_metadata.py fails the suite when the two drift again, which is what
+# happened between 0.2.0 and 0.2.1: the bump landed in the packaging file only, so
+# the module — and `scraper doctor`, which reads it — reported the older release.
+__version__ = "0.2.1"
 
 NOTICE = """Personal/offline authorized testing only; no redistribution of decrypted output.
 Core ships no device material, no CDM credential extraction, and no live-service licence

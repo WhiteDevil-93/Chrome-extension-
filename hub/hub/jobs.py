@@ -48,8 +48,9 @@ class JobManager:
 
         created_items = []
         for it in payload.items:
+            subdir = self._subdir_for(it.proxy, payload.downloadRoot)
             finalName = self.disk.resolve_final_name(
-                it.namingHint, it.url, it.itemId, self.reserved, subdir=payload.downloadRoot)
+                it.namingHint, it.url, it.itemId, self.reserved, subdir=subdir)
             self.reserved.add(finalName)  # enqueue-time reservation
             created = self.db.create_item({
                 "itemId": it.itemId,
@@ -62,7 +63,7 @@ class JobManager:
                 "bytesDone": 0,
                 "bytesTotal": it.totalBytes,
                 "finalName": finalName,
-                "partPath": str(self.disk.part_path(finalName, payload.downloadRoot)),
+                "partPath": str(self.disk.part_path(finalName, subdir)),
                 "created_at": now,
                 "updated_at": now,
             })
@@ -79,11 +80,19 @@ class JobManager:
 
     def item_subdir(self, item: dict) -> Optional[str]:
         """Placement for an item row: its job's downloadRoot — the single
-        source of placement truth (item.partPath is derived from it)."""
+        source of placement truth (item.partPath is derived from it) — with a
+        `Tor` leaf for anything routed through an exit, so Tor fetches never
+        mix into the clearnet run's folder."""
         if not item.get("jobId"):
             return None
         job = self.db.get_job(item["jobId"])
-        return (job or {}).get("downloadRoot")
+        return self._subdir_for(item.get("proxy"), (job or {}).get("downloadRoot"))
+
+    @staticmethod
+    def _subdir_for(proxy: Optional[str], root: Optional[str]) -> Optional[str]:
+        if not proxy:
+            return root
+        return f"{root}/Tor" if root else "Tor"
 
     def set_state(self, itemId: str, state: ItemState, **fields) -> dict:
         """Transition + emit STATUS event. Terminal states are terminal."""

@@ -95,7 +95,7 @@ three source versions together if you raise it.
 | Setting | Default | What it does |
 |---|---|---|
 | `useYtDlp` | `true` | Enables the native host / yt-dlp lane and automatic escalation. |
-| `useHub` | `false` | Enables the local download hub. Turn on only if the hub is running. |
+| `useHub` | `true` | Enables the local download hub. On by default: with no hub listening, items fall back to the browser engine one by one. |
 | `hubUrl` | `http://127.0.0.1:18821` | Saved automatically when port discovery finds the hub elsewhere. |
 | `ytDlpOutputDir` | Downloads folder | Where yt-dlp writes finished files. |
 | `filenameTemplate` | `%(title)s [%(id)s].%(ext)s` | yt-dlp naming syntax (not the browser naming pattern). |

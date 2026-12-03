@@ -2365,6 +2365,33 @@ describe('yt-dlp naming template carries the id', () => {
   });
 });
 
+describe('the download hub ships on', () => {
+  test('the shipped default enables the hub lane', () => {
+    expect(bg.DEFAULT_SETTINGS.useHub).toBe(true);
+  });
+
+  test('a profile still at the old off default is promoted', async () => {
+    const tBg = loadBackground();
+    const seen = {};
+    tBg.chrome.storage.local.get = async () => ({ useHub: false });
+    tBg.chrome.storage.local.set = async (values) => { Object.assign(seen, values); };
+
+    await tBg.downloadEngine.migrateHubDefault();
+    expect(seen.useHub).toBe(bg.DEFAULT_SETTINGS.useHub);
+    expect(seen.hubDefaultOn).toBe(true);
+  });
+
+  test('an opt-out made after the stamp stays off', async () => {
+    const tBg = loadBackground();
+    let wrote = false;
+    tBg.chrome.storage.local.get = async () => ({ useHub: false, hubDefaultOn: true });
+    tBg.chrome.storage.local.set = async () => { wrote = true; };
+
+    await tBg.downloadEngine.migrateHubDefault();
+    expect(wrote).toBe(false);
+  });
+});
+
 describe('v2.2.8 root-cause fix 1: detection that does not depend on when the worker started', () => {
   // The sniffer map is filled by webRequest listeners, so it can only ever contain
   // traffic that happened after the worker began. A tab opened before the extension

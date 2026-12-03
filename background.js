@@ -57,7 +57,9 @@ const DEFAULT_SETTINGS = {
   // Download hub: when enabled and reachable, sends jobs to the hub for
   // downloading instead of using the browser's download API. The hub can
   // route through Tor's SOCKS proxy and use yt-dlp/ffmpeg.
-  useHub: false,
+  // On by default: with no hub listening, hubEnqueue returns null and the queue
+  // downloads each item directly, so enabling it costs nothing until a hub answers.
+  useHub: true,
   hubUrl: 'http://127.0.0.1:18821',
   // Widevine L3: path to the .wvd device blob and the licence-server URL to POST
   // challenges to. Both are site-specific, so they are operator settings rather
@@ -4413,6 +4415,7 @@ class DownloadEngine {
     await this.storage.initialize();
     await this.migrateContentHashIndex();
     await this.migrateFilenameTemplate();
+    await this.migrateHubDefault();
     await this.loadSettings();
     await this.recoverPendingDownloads();
   }
@@ -4433,6 +4436,25 @@ class DownloadEngine {
       }
     } catch (error) {
       // Keeping the old template only costs the id token.
+    }
+  }
+
+  // The hub lane used to ship off, so an operator running a hub still had to find
+  // the tick. Enabling it is now the safe default (a dead port falls back to the
+  // browser engine), so a profile still sitting at the old value is moved once and
+  // stamped; after the stamp an explicit opt-out means "off" rather than "untouched"
+  // and stays off.
+  async migrateHubDefault() {
+    try {
+      const stored = await chrome.storage.local.get(['useHub', 'hubDefaultOn']);
+      if (stored.hubDefaultOn) return;
+      const values = { hubDefaultOn: true };
+      if (stored.useHub === false) {
+        values.useHub = DEFAULT_SETTINGS.useHub;
+      }
+      await chrome.storage.local.set(values);
+    } catch (error) {
+      // Leaving the stored value alone only costs the hub being off until ticked.
     }
   }
 

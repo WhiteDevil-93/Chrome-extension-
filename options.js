@@ -56,7 +56,7 @@ const DEFAULTS = {
   autoLibraryTarget: true,
   namingTemplate: '',
   useYtDlp: true,
-  useHub: false,
+  useHub: true,
   ytDlpOutputDir: '',
   filenameTemplate: '%(title)s [%(id)s].%(ext)s',
   theme: 'dark',

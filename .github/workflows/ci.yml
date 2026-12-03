@@ -22,6 +22,12 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      # tests/gif-conversion.test.js builds its animated PNG and WebP fixtures
+      # with Pillow before asking the host to convert them, so the raster half of
+      # that suite needs a working interpreter with Pillow in it.
+      - name: Pillow for the animated-raster fixtures
+        run: python3 -m pip install --quiet pillow
+
       - name: Test
         run: npm test
 

@@ -11,7 +11,12 @@ const FFMPEG = process.env.ABLIERATED_FFMPEG_PATH ||
   (fs.existsSync('A:\\HypnoForge\\tools\\ffmpeg.exe') ? 'A:\\HypnoForge\\tools\\ffmpeg.exe' : 'ffmpeg');
 const FFPROBE = FFMPEG.replace(/ffmpeg(?:\.exe)?$/i, match =>
   match.toLowerCase().endsWith('.exe') ? 'ffprobe.exe' : 'ffprobe');
-const PYTHON = process.env.ABLIERATED_PYTHON_PATH || 'C:\\Python314\\python.exe';
+// The animated-raster fixtures are made with Pillow. ABLIERATED_PYTHON_PATH is
+// the override for a machine whose interpreter is not on PATH; the default is
+// what each OS actually calls it, because a Windows path in a Linux CI is a test
+// that can only ever pass on one laptop.
+const PYTHON = process.env.ABLIERATED_PYTHON_PATH ||
+  (process.platform === 'win32' ? 'C:\\Python314\\python.exe' : 'python3');
 let tempDir;
 
 function runFfmpeg(args) {

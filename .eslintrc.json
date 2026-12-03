@@ -501,6 +501,9 @@
       // gains nothing from redeclaring one of those names.
       "globals": {
         "DROP_CLASSES": "readonly",
+        "KNOWN_MEDIA_EXTENSIONS": "readonly",
+        "IMAGE_MEDIA_EXTENSIONS": "readonly",
+        "MEDIA_NAME_EXTENSIONS": "readonly",
         "module": "readonly",
         "safeSendMessage": "readonly",
         "resolvePageToMedia": "readonly",

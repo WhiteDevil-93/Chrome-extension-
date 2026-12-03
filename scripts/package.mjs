@@ -8,7 +8,7 @@
 // the host for an id that matches.
 //
 // Usage:
-//   node scripts/package.mjs [--key <pem path>]
+//   node scripts/package.mjs [--key <pem path>] [--allow-dirty]
 //
 // The key defaults to keys/extension-key.pem and is created on first run.
 // keys/extension-key.pem is gitignored; keep the key to keep one stable id.
@@ -41,7 +41,8 @@ const COPY = [
   'sidepanel.html',
   'sidepanel.js',
   'lib/drop-classes.js',
-  'lib/browser-shim.js'
+  'lib/browser-shim.js',
+  'lib/media-kinds.js'
 ];
 const COPY_DIRS = ['icons'];
 
@@ -77,14 +78,17 @@ function main() {
   const keyArg = process.argv.indexOf('--key');
   const keyPath = keyArg >= 0 && process.argv[keyArg + 1] ? path.resolve(process.argv[keyArg + 1]) : PEM;
 
+  // Packing a dirty tree refuses by default: the artifact must name a commit.
+  // --allow-dirty is the local-development opt-out.
+  const allowDirty = process.argv.includes('--allow-dirty');
   const dirty = git(['status', '--porcelain']);
-  if (dirty) {
+  if (dirty && !allowDirty) {
     console.error('dirty=yes — refusing to pack. Uncommitted paths:');
     console.error(dirty);
-    console.error('Commit or stash first; the packed artifact must name a commit.');
+    console.error('Commit or stash first, or pass --allow-dirty for a local build.');
     process.exit(1);
   }
-  console.log(`world=${git(['rev-parse', '--short', 'HEAD'])} dirty=no`);
+  console.log(`world=${git(['rev-parse', '--short', 'HEAD'])} dirty=${dirty ? 'yes (--allow-dirty)' : 'no'}`);
 
   const chrome = CHROME_CANDIDATES.find((candidate) => fs.existsSync(candidate));
   if (!chrome) {

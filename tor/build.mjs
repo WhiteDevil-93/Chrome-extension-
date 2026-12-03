@@ -25,10 +25,11 @@ const COPY = [
   'options.html',
   'options.js',
   'options.css',
-  // popup.html loads this one as a plain script; the rest are inlined into
+  // popup.html loads these as plain scripts; the rest are inlined into
   // background.js and have no runtime file of their own.
   'lib/drop-classes.js',
-  'lib/browser-shim.js'
+  'lib/browser-shim.js',
+  'lib/media-kinds.js'
 ];
 const COPY_DIRS = ['icons'];
 

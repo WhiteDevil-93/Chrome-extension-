@@ -112,7 +112,9 @@ process.on('exit', (code) => {
 // connection. The resolved proxy (or null for direct) travels with each request.
 const DEFAULT_TOR_SOCKS = 'socks5h://127.0.0.1:9150';
 
-const MEDIA_EXTENSIONS = /\.(mp4|mkv|webm|mov|m4v|avi|flv|ts|m2ts|mp3|m4a|aac|ogg|opus|wav)$/i;
+// One vocabulary for every lane: the media-kind containers live in lib/.
+const MEDIA_KINDS = require('../lib/media-kinds.js');
+const MEDIA_EXTENSIONS = MEDIA_KINDS.MEDIA_EXTENSIONS;
 
 function torSocksUrl(message) {
   const fromMessage = message && typeof message.torSocks === 'string' ? message.torSocks.trim() : '';
@@ -128,6 +130,29 @@ async function resolveProxy(message) {
   const socksUrl = torSocksUrl(message);
   const reachable = await checkTorSocks(socksUrl);
   return reachable.ok ? socksUrl : null;
+}
+
+// A 403/429 from an exit node is not the site's verdict: Cloudflare and friends
+// block data-centre IPs wholesale, and the same page answers 200 from a home
+// connection (measured: SoundCloud). One classified retry without the proxy is
+// the difference between "site unsupported" and "Tor exit blocked". Reported in
+// the reply, never silent.
+const PROXY_BLOCKED = /(?:^|\D)(?:403|429|503)(?:\D|$)|Forbidden|Too Many Requests|Service Unavailable|unusual traffic|Just a moment|Enable JavaScript and cookies|Access denied|captcha/i;
+function proxyBlocked(text) {
+  return PROXY_BLOCKED.test(String(text || ''));
+}
+
+// Drop an `--proxy <url>` pair so the same argument list can run direct.
+function withoutProxyFlag(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--proxy') {
+      i += 1;
+      continue;
+    }
+    out.push(args[i]);
+  }
+  return out;
 }
 
 // yt-dlp and its download threads must use the resolved proxy: `--proxy` alone is not
@@ -259,6 +284,14 @@ const YTDLP_PATH = resolveTool('ABLIERATED_YTDLP_PATH', [
 const PYTHON_PATH = resolveTool('ABLIERATED_PYTHON_PATH', [
   'C:\\Python314\\python.exe'
 ], 'python');
+
+// The widepipe plan ends in mp4decrypt; without it a protected download stops at
+// the plan. Bento4 ships it as a standalone exe, so an absolute path is the whole
+// requirement (same PATH-blindness as ffmpeg above).
+const MP4DECRYPT_PATH = resolveTool('ABLIERATED_MP4DECRYPT_PATH', [
+  'C:\\AI-Apps\\Bento4\\mp4decrypt.exe',
+  WINGET_LINKS_DIR ? path.join(WINGET_LINKS_DIR, 'mp4decrypt.exe') : null
+], 'mp4decrypt');
 
 // yt-dlp needs a JavaScript runtime to solve YouTube's signature/nsig challenges; without
 // one it warns "some formats may be missing" and hands back URLs that 403 on fetch. The
@@ -815,6 +848,90 @@ function sameFile(left, right) {
 // Two-input mux: a video input plus a separate-rendition audio input, both streams
 // copied into one MP4. Used for HLS masters whose sound ships as an EXT-X-MEDIA
 // rendition: without this, a master playlist downloaded directly saved silent.
+// mp4decrypt exits 0 even when the key is wrong — it does not validate the
+// bitstream. Decode a window and require a silent run: on real content a wrong
+// key prints h264 errors while the right one prints nothing (measured on a
+// packager-produced CENC asset). No ffmpeg, no verification.
+async function verifyDecode(pathToFile) {
+  if (!FFMPEG_PATH || !fs.existsSync(FFMPEG_PATH)) {
+    return { ok: true, verified: false };
+  }
+  const { code, stderr } = await runProcess(FFMPEG_PATH,
+    ['-v', 'error', '-i', pathToFile, '-t', '30', '-f', 'null', '-']);
+  if (code === 0 && !String(stderr || '').trim()) {
+    return { ok: true, verified: true };
+  }
+  return { ok: false, verified: true, error: (stderr || '').trim().split('\n')[0].replace(/\r$/, '') || 'output does not decode' };
+}
+
+async function handleDecrypt(message) {
+  if (!message.input || !message.output) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'decrypt requires input and output' });
+    return;
+  }
+  const pairs = (Array.isArray(message.keys) ? message.keys : [])
+    .filter((entry) => entry && entry.kid && entry.key)
+    .map((entry) => `${String(entry.kid).replace(/-/g, '')}:${entry.key}`);
+  if (!pairs.length) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'decrypt requires at least one kid:key pair' });
+    return;
+  }
+  if (!fs.existsSync(message.input)) {
+    sendMessage({ requestId: message.requestId, success: false, error: `decrypt input not found: ${message.input}` });
+    return;
+  }
+  if (sameFile(message.input, message.output)) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'decrypt output must not be its input' });
+    return;
+  }
+
+  const args = [];
+  for (const pair of pairs) {
+    args.push('--key', pair);
+  }
+  args.push(message.input, message.output);
+
+  const { code, stderr } = await runProcess(MP4DECRYPT_PATH, args);
+  if (code === 0 && fs.existsSync(message.output)) {
+    const check = await verifyDecode(message.output);
+    if (check.ok) {
+      // Keys never go in the reply by default; the caller already has them.
+      sendMessage({
+        requestId: message.requestId,
+        success: true,
+        code,
+        verified: check.verified,
+        files: [message.output]
+      });
+      return;
+    }
+    try {
+      fs.rmSync(message.output, { force: true });
+    } catch (error) {
+      // Cleanup is best-effort.
+    }
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      code,
+      classified: 'bad-key-or-corrupt',
+      error: check.error
+    });
+    return;
+  }
+  try {
+    fs.rmSync(message.output, { force: true });
+  } catch (error) {
+    // Cleanup is best-effort.
+  }
+  sendMessage({
+    requestId: message.requestId,
+    success: false,
+    code,
+    error: (stderr || '').trim().split('\n').pop() || 'mp4decrypt failed'
+  });
+}
+
 async function handleMux(message) {
   const inputs = Array.isArray(message.inputs) ? message.inputs.filter(Boolean) : null;
   if (!inputs || inputs.length < 2 || !inputs[0] || !inputs[1] || !message.output) {
@@ -913,18 +1030,30 @@ async function handleProbe(message) {
   args.push(message.url);
 
   const { code, stdout, stderr } = await runProcess(YTDLP_PATH, args);
-  if (code !== 0) {
+  let direct = false;
+  let finalCode = code;
+  let finalOut = stdout;
+  let finalErr = stderr;
+  if (code !== 0 && socksUrl && proxyBlocked(`${stderr}\n${stdout}`)) {
+    const retry = await runProcess(YTDLP_PATH, withoutProxyFlag(args));
+    direct = true;
+    finalCode = retry.code;
+    finalOut = retry.stdout;
+    finalErr = retry.stderr;
+  }
+  if (finalCode !== 0) {
     sendMessage({
       requestId: message.requestId,
       success: false,
-      error: `yt-dlp exited with code ${code}: ${(stderr || stdout).slice(-500)}`
+      retriedDirect: direct,
+      error: `yt-dlp exited with code ${finalCode}: ${(finalErr || finalOut).slice(-500)}`
     });
     return;
   }
 
   let data;
   try {
-    data = JSON.parse(stdout.trim().split(/\r?\n/).pop());
+    data = JSON.parse(finalOut.trim().split(/\r?\n/).pop());
   } catch (error) {
     sendMessage({ requestId: message.requestId, success: false, error: 'Could not parse yt-dlp output' });
     return;
@@ -941,6 +1070,7 @@ async function handleProbe(message) {
   sendMessage({
     requestId: message.requestId,
     success: true,
+    retriedDirect: direct,
     title: data.title || null,
     id: data.id || null,
     extractor: data.extractor || null,
@@ -1330,6 +1460,13 @@ async function handleDownload(message) {
     let code;
     try {
       code = await runAttempt(args);
+      if (code !== 0 && socksUrl && proxyBlocked(stderr)) {
+        // Tor exit blocked the site, not the other way round: retry the same job
+        // direct once, and say so rather than reporting a refusal.
+        progress({ state: 'retry', reason: 'proxy-blocked', direct: true });
+        stderr = '';
+        code = await runAttempt(withoutProxyFlag(args));
+      }
     } finally {
       // The jar holds live session cookies, so it must not outlive the run
       // that needed it. The finally also covers a spawn that threw before
@@ -1592,6 +1729,16 @@ function interpretWidepipeResult(code, stdout, stderr, finalLine) {
       classified: /429/.test(`${reason} ${stderr}`) ? 'rate-limited' : 'refused',
       error: reason || 'widepipe acquire failed' };
   }
+  if (parsed && parsed.plan && Array.isArray(parsed.plan.decrypt)
+      && parsed.plan.decrypt[0] === 'mp4decrypt' && MP4DECRYPT_PATH) {
+    // The plan names the tool bare for readability; make the copy-pasteable
+    // command resolve the same way this host does.
+    parsed.plan.decrypt[0] = MP4DECRYPT_PATH;
+  }
+  if (parsed && parsed.plan && Array.isArray(parsed.plan.mux)
+      && parsed.plan.mux[0] === 'ffmpeg' && FFMPEG_PATH) {
+    parsed.plan.mux[0] = FFMPEG_PATH;
+  }
   return { state: 'done', success: true, code,
     keys: parsed.keys || [], contentKeys: parsed.content_keys || [],
     plan: parsed.plan || null, stages: parsed.stages || [] };
@@ -1745,6 +1892,8 @@ function handleMessage(message) {
       return handleLogEvent(message);
     case 'mux':
       return handleMux(message);
+    case 'decrypt':
+      return handleDecrypt(message);
     case 'probe':
       return handleProbe(message);
     case 'download':

@@ -1,4 +1,4 @@
-/* global DROP_CLASSES */
+/* global DROP_CLASSES, KNOWN_MEDIA_EXTENSIONS, MEDIA_EXTENSIONS, classifyMedia, hasTypeClaim */
 'use strict';
 
 let downloadList;
@@ -261,39 +261,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Type x scope matrix. "Single" takes the best one, "this tab" reads the page plus
   // whatever the sniffer already saw, "all tabs" uses the sniffer across every tab.
-  const KIND_EXTENSIONS = {
-    video: /\.(mp4|webm|mkv|mov|m4v|m3u8|mpd|ts)$/i,
-    image: /\.(jpe?g|png|webp|avif|bmp|svg)$/i,
-    gif: /\.gif$/i,
-    audio: /\.(mp3|m4a|aac|ogg|opus|wav|flac)$/i
-  };
-
-  function classifyMedia(item) {
-    const mime = String((item && item.mimeType) || '').toLowerCase();
-    const stream = String((item && item.streamType) || '').toLowerCase();
-    let path = '';
-    try {
-      path = new URL(item.url).pathname;
-    } catch (error) {
-      path = String((item && item.url) || '');
-    }
-    let pagePath = '';
-    try {
-      pagePath = new URL(item.pageUrl || '').pathname;
-    } catch (error) {
-      pagePath = '';
-    }
-    const webpOnGifPage = /(?:^|\/)gifs?(?:\/|$)/i.test(pagePath) &&
-      (mime === 'image/webp' || /\.webp$/i.test(path));
-    // GIF before image: image/gif is an image MIME but wants its own row. Sites
-    // such as Sex.com serve the animated items on GIF listings as WebP.
-    if (mime === 'image/gif' || KIND_EXTENSIONS.gif.test(path) || webpOnGifPage) return 'gif';
-    if (mime.startsWith('image/') || KIND_EXTENSIONS.image.test(path)) return 'image';
-    if (mime.startsWith('audio/') || KIND_EXTENSIONS.audio.test(path)) return 'audio';
-    if (mime.startsWith('video/') || stream === 'hls' || stream === 'dash' ||
-        KIND_EXTENSIONS.video.test(path)) return 'video';
-    return null;
-  }
+  // The kind vocabulary and classifyMedia live in lib/media-kinds.js, loaded by
+  // popup.html before this file: one name per container means no button here can
+  // be blind to a stream format the worker will happily save.
 
   // A tab that was already open when the extension reloaded has no content
   // script, so DOM work silently does nothing. Inject once and retry before
@@ -830,7 +800,11 @@ document.addEventListener('DOMContentLoaded', async () => {
           continue;
         }
         const itemKind = classifyMedia(item);
-        if (kind === 'auto' ? !itemKind : itemKind !== kind) {
+        // No name and no type claim is not a mismatch: tokenised stream endpoints
+        // (a URL like /a1b2c3 that never says what it is) classify as null, and
+        // under Auto the worker's Content-Type gate plus the payload-not-media
+        // drop class are the real instrument — refusing them here hides real media.
+        if (kind === 'auto' ? (!itemKind && hasTypeClaim(item)) : itemKind !== kind) {
           pushFiltered(item, 'kind-mismatch');
           continue;
         }
@@ -892,7 +866,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       const ranked = unique.slice().sort((a, b) => {
-        const rank = (KIND_RANK[classifyMedia(a)] ?? 9) - (KIND_RANK[classifyMedia(b)] ?? 9);
+        // Unnameable items rank as video: a tokenised stream endpoint is far more
+        // likely a clip than chrome, and ranking only orders — it never vetoes.
+        const rank = (KIND_RANK[classifyMedia(a) || 'video'] ?? 9) - (KIND_RANK[classifyMedia(b) || 'video'] ?? 9);
         if (rank !== 0) {
           return rank;
         }
@@ -1587,7 +1563,9 @@ function formatMediaLabel(media) {
     path = String(media.url || '').split('/').pop() || '';
   }
 
-  const looksLikeFile = /\.(mp4|webm|m4v|mkv|mov|m3u8|mpd|ts|mp3|m4a|ogg|opus|aac|wav)$/i.test(path);
+  // Every container the vocabulary knows: a name ending in one of these is a
+  // file worth showing by name, so a new format needs no edit here.
+  const looksLikeFile = MEDIA_EXTENSIONS.test(path);
   let label;
 
   if (looksLikeFile) {
@@ -1673,13 +1651,15 @@ function isStaticAssetUrl(url) {
   // like /assets/ legitimately serve uploaded clips, so let those through even
   // when the folder name reads like an asset tree. Only the versioned-static
   // brand tree above (static/prod-style) outranks that.
-  const mediaClaim = /(^|\/)(?!.*manifest).*\.(mp4|webm|m4v|mkv|mov|mp3|m4a|ogg|opus|wav|aac|ts|m3u8|mpd)$/;
+  // Photos stay out of the claim on their own: thumbnails live in the same trees,
+  // so only the stream/audio containers (the KNOWN set) survive here.
+  const mediaClaim = !/manifest/.test(path) && KNOWN_MEDIA_EXTENSIONS.test(path);
   // Photos ARE media now (photo-first sites like OnlyFans serve their posts as
   // image/*), so no blanket image veto: only root-level favicons and bare SVG
   // icons are chrome, and the brand trees above already cover the rest.
   const rootFavicon = /^(favicon\.(ico|cur|png)|[^/]*\.svg)$/;
   return staticTree.test(path) || strictDir.test(path) || manifestFile ||
-    rootFavicon.test(file) || (uploadDir.test(path) && !mediaClaim.test(path));
+    rootFavicon.test(file) || (uploadDir.test(path) && !mediaClaim);
 }
 
 // A dedupe stop is not a download, and a request that was refused is not one either.
@@ -1960,17 +1940,12 @@ function createMediaEntry(item) {
 // count, not a promise: on a page with nothing it says so before a click.
 function detectedSummary(media) {
   const counts = { video: 0, audio: 0, gif: 0, image: 0 };
+  // Count with the classifier the type buttons use, so the summary line can never
+  // advertise a category the matching button would refuse.
   for (const item of media) {
-    const mime = String(item.mimeType || '').toLowerCase();
-    const path = String(item.url || '').toLowerCase();
-    if (mime.startsWith('video/') || item.streamType || /\.(mp4|webm|mkv|mov|m4v|m3u8|mpd|ts)(\?|$)/.test(path)) {
-      counts.video += 1;
-    } else if (mime.startsWith('audio/') || /\.(mp3|m4a|aac|ogg|opus|wav|flac)(\?|$)/.test(path)) {
-      counts.audio += 1;
-    } else if (mime === 'image/gif' || /\.gif(\?|$)/.test(path)) {
-      counts.gif += 1;
-    } else if (mime.startsWith('image/') || /\.(jpe?g|png|webp|avif|bmp|svg)(\?|$)/.test(path)) {
-      counts.image += 1;
+    const kind = classifyMedia(item);
+    if (kind && counts[kind] !== undefined) {
+      counts[kind] += 1;
     }
   }
   const bits = [];

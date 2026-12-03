@@ -18,18 +18,18 @@ BROWSER_UA = "Mozilla/5.0"
 
 def extract_video_url(page_html, page_url):
     """Extract video stream URL from page HTML."""
-    # Look for m3u8 playlists
-    m3u8_matches = re.findall(r'src=["\']([^"\']+\.m3u8[^"\']*)["\']', page_html, re.IGNORECASE)
+    # Look for stream manifests (mirrors lib/media-kinds.js KIND_CONTAINERS.video)
+    m3u8_matches = re.findall(r'src=["\']([^"\']+\.(?:m3u8|ism|mss|m4s|mpd)[^"\']*)["\']', page_html, re.IGNORECASE)
     if m3u8_matches:
         return urljoin(page_url, m3u8_matches[0])
 
     # Look for mp4/webm sources
-    video_matches = re.findall(r'src=["\']([^"\']+\.(?:mp4|webm|m4v|mkv)[^"\']*)["\']', page_html, re.IGNORECASE)
+    video_matches = re.findall(r'src=["\']([^"\']+\.(?:mp4|webm|m4v|mkv|avi|flv|wmv|m2ts|mts)[^"\']*)["\']', page_html, re.IGNORECASE)
     if video_matches:
         return urljoin(page_url, video_matches[0])
 
     # Look for data-src attributes
-    data_src_matches = re.findall(r'data-src=["\']([^"\']+\.(?:mp4|webm|m3u8)[^"\']*)["\']', page_html, re.IGNORECASE)
+    data_src_matches = re.findall(r'data-src=["\']([^"\']+\.(?:mp4|webm|m3u8|avi|flv|wmv|m4v)[^"\']*)["\']', page_html, re.IGNORECASE)
     if data_src_matches:
         return urljoin(page_url, data_src_matches[0])
 
@@ -51,8 +51,13 @@ class Lane2Direct:
         part_path = self.disk.part_path(final_name, subdir)
         part_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # If URL looks like a video page, scrape it for the actual stream URL
-        if not url.endswith(('.mp4', '.webm', '.m3u8', '.mkv', '.mov')):
+        # If URL looks like a video page, scrape it for the actual stream URL.
+        # Mirrors lib/media-kinds.js KIND_CONTAINERS: outside this set the url
+        # is a page to scrape rather than a stream to fetch.
+        if not url.endswith((
+            '.mp4', '.webm', '.m3u8', '.mkv', '.mov', '.m4v', '.avi', '.flv',
+            '.wmv', '.m2ts', '.mts', '.ts', '.mpd', '.mp3', '.m4a', '.wav', '.flac'
+        )):
             try:
                 resp = requests.get(url, timeout=30, headers=_browser_headers(item))
                 if resp.status_code == 200:

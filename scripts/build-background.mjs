@@ -24,6 +24,7 @@ const MODULES = [
   { file: 'lib/paywall-detect.js', guard: 'function paywallSignals' },
   { file: 'lib/aes-ecb.js', guard: 'function aesExpandKey' },
   { file: 'lib/widevine-web.js', guard: 'function parseDevice' },
+  { file: 'lib/media-kinds.js', guard: 'const KIND_CONTAINERS' },
   { file: 'lib/media-naming.js', guard: 'function sanitizeFilename' },
   { file: 'lib/adaptive-throttle.js', guard: 'async function paceForHost' },
   { file: 'lib/failure-memory.js', guard: 'function noteFailureMemory' },
@@ -69,7 +70,7 @@ for (const { file, guard } of MODULES) {
   if (!marker.test(base)) {
     throw new Error('could not find the trailing initialize() call in background.js');
   }
-  base = base.replace(marker, `\n${block}\n\ninitialize();`);
+  base = base.replace(marker, () => `\n${block}\n\ninitialize();`);
 }
 
 // Contract tests: verify the inlining is complete and correct before writing.

@@ -19,7 +19,8 @@ function loadPopup(pick, sendMessage) {
     URL
   };
   const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
-    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8')].join(String.fromCharCode(10));
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'media-kinds.js'), 'utf8')].join(String.fromCharCode(10));
   return new vm.Script(`${source}\n;(${pick});`)
     .runInContext(vm.createContext(sandbox));
 }
@@ -92,7 +93,8 @@ test('the row label names the outcome it actually got', async () => {
 
 test('the status lines name the folder the host reports', () => {
   const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
-    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8')].join(String.fromCharCode(10));
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'media-kinds.js'), 'utf8')].join(String.fromCharCode(10));
   // The toast answers "where did that go" right after a click, and the completed
   // header keeps the answer on screen after the toast fades; both read the same
   // field off the tools probe rather than asking the host twice.
@@ -154,7 +156,8 @@ test('the rate comes from two samples and a stalled stream reads as stalled', ()
 
 test('the bar is driven by ticks, not by a re-render on a timer', () => {
   const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
-    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8')].join(String.fromCharCode(10));
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'media-kinds.js'), 'utf8')].join(String.fromCharCode(10));
   // The old wording is what made the bar useless: it printed a whole-number
   // percentage that only moved when a chunk finished.
   expect(source).not.toContain('downloading - ${request.progress');

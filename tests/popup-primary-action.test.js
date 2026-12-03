@@ -149,7 +149,8 @@ function boot(media, extras = {}) {
     Date
   };
   const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
-    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8')].join(String.fromCharCode(10));
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'media-kinds.js'), 'utf8')].join(String.fromCharCode(10));
   new vm.Script(source).runInContext(vm.createContext(sandbox));
   return { ready, elements, queued, toTab, sent, injections, delays, written };
 }

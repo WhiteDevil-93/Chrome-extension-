@@ -17,6 +17,19 @@ const FFPROBE = FFMPEG.replace(/ffmpeg(?:\.exe)?$/i, match =>
 // that can only ever pass on one laptop.
 const PYTHON = process.env.ABLIERATED_PYTHON_PATH ||
   (process.platform === 'win32' ? 'C:\\Python314\\python.exe' : 'python3');
+// A runner with no ffmpeg is a missing tool, not a broken converter: probe both
+// binaries once and skip by name, so the report says "skipped, no ffmpeg"
+// instead of a null exit status that reads like the host misbehaving.
+const HAS_FFMPEG =
+  spawnSync(FFMPEG, ['-version'], { encoding: 'utf8' }).status === 0 &&
+  spawnSync(FFPROBE, ['-version'], { encoding: 'utf8' }).status === 0;
+if (!HAS_FFMPEG) {
+  console.warn(
+    `no usable ffmpeg/ffprobe at ${FFMPEG}: GIF conversion tests skip — install ffmpeg ` +
+    'or set ABLIERATED_FFMPEG_PATH to run them'
+  );
+}
+const conversionTest = HAS_FFMPEG ? test : test.skip;
 let tempDir;
 
 function runFfmpeg(args) {
@@ -76,7 +89,7 @@ afterAll(() => {
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
-test('animated WebP becomes a real animated GIF without overwriting another file', async () => {
+conversionTest('animated WebP becomes a real animated GIF without overwriting another file', async () => {
   const input = path.join(tempDir, 'animated.webp');
   const output = path.join(tempDir, 'animated.gif');
   runFfmpeg([
@@ -106,7 +119,7 @@ test('animated WebP becomes a real animated GIF without overwriting another file
   expect(Number(probe.stdout.trim())).toBeGreaterThan(1);
 });
 
-test('animated PNG also becomes a real animated GIF', async () => {
+conversionTest('animated PNG also becomes a real animated GIF', async () => {
   const input = path.join(tempDir, 'animated.png');
   const output = path.join(tempDir, 'animated-apng.gif');
   const fixture = spawnSync(PYTHON, [
@@ -131,7 +144,7 @@ test('animated PNG also becomes a real animated GIF', async () => {
   expect(Number(probe.stdout.trim())).toBeGreaterThan(1);
 });
 
-test('failed conversion preserves the original and leaves no partial GIF', async () => {
+conversionTest('failed conversion preserves the original and leaves no partial GIF', async () => {
   const input = path.join(tempDir, 'broken.webp');
   const output = path.join(tempDir, 'broken.gif');
   fs.writeFileSync(input, 'not an image');

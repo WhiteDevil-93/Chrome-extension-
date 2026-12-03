@@ -22,6 +22,13 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      # tests/gif-conversion.test.js asks a real ffmpeg to build its animated
+      # fixtures and the native host to convert them. The runner image has no
+      # ffmpeg on PATH, and a missing binary surfaces as "ffmpeg exited null",
+      # which reads like a broken converter rather than a missing tool.
+      - name: ffmpeg for the GIF conversion suite
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       # tests/gif-conversion.test.js builds its animated PNG and WebP fixtures
       # with Pillow before asking the host to convert them, so the raster half of
       # that suite needs a working interpreter with Pillow in it.

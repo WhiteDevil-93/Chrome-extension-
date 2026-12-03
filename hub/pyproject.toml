@@ -9,6 +9,12 @@ dependencies = [
     "pydantic>=2.0",
     "pystray>=0.19.5",
     "Pillow>=10.0",
+    # Lane 2 fetches with requests at module scope (hub/lanes/lane2_direct.py), so
+    # this is not optional: without it `import hub.lanes` is a ModuleNotFoundError
+    # and every hub test fails to collect. 2.31 is the floor because that release
+    # stops urllib3 leaking Authorization across redirects to a proxy — and hub
+    # hands proxies to these same calls.
+    "requests>=2.31",
 ]
 
 [project.optional-dependencies]

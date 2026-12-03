@@ -19,6 +19,7 @@ const TEXT_SETTINGS = [
   'ytDlpOutputDir',
   'filenameTemplate',
   'torSocks',
+  'torProxy',
   'customLocationPath',
   'namingTemplate',
   'widevineDevice',
@@ -60,6 +61,7 @@ const DEFAULTS = {
   filenameTemplate: '%(title)s [%(id)s].%(ext)s',
   theme: 'dark',
   torSocks: 'socks5h://127.0.0.1:9150',
+  torProxy: '',
   widevineDevice: '',
   widevineLicenseUrl: ''
 };

@@ -4524,7 +4524,7 @@ class DownloadEngine {
 
   async loadSettings() {
     try {      const settings = await chrome.storage.local.get([
-        'concurrentDownloads', 'chunkSize', 'retryAttempts', 'sendReferer'
+        'concurrentDownloads', 'chunkSize', 'retryAttempts', 'sendReferer', 'torProxy'
       ]);      this.concurrentDownloads = coerceNumericSetting(settings.concurrentDownloads, 'concurrentDownloads');
       // Apply Tor-aware concurrency if proxy is set
       if (settings.torProxy) {

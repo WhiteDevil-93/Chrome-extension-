@@ -6,15 +6,33 @@
 //   (no args)  pages, sw-state, sw-console
 //   pages      list browser targets (also launches the browser)
 //   open <url> open a page in the debug browser
+//   open <url> eval <js> open the page, then evaluate <js> in its service worker
 //   sw-state   chrome.storage.local keys of interest (values redacted where sensitive)
 //   sw-console recent service-worker console messages
 //   eval <js>  evaluate a JS expression string in the service worker
+//   wire [p]   store keys/*.wvd (p, or the newest one) as the device blob in
+//              both shapes: the path for the native host, base64 for web/Tor
 //
 // Debris note: this launches a visible Chrome window on first use; the profile
 // persists at the server's default cache dir.
 
 import { spawn, execSync } from 'node:child_process';
 import readline from 'node:readline';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
+
+// The newest blob is the one the operator last dumped; keys/ is gitignored, so
+// "newest" only ever picks from what this machine holds, and the choice is
+// printed before anything is stored.
+function newestWvd() {
+  const dir = path.resolve('keys');
+  const blobs = readdirSync(dir).filter((name) => name.endsWith('.wvd'));
+  if (blobs.length === 0) throw new Error('no .wvd device blobs in keys/');
+  const newest = blobs
+    .map((name) => ({ name, mtime: statSync(path.join(dir, name)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime)[0];
+  return path.join(dir, newest.name);
+}
 
 // A killed MCP server can orphan its browser; the next launch then attaches to
 // that stale instance and runs yesterday's extension. Sweep only the debug
@@ -95,7 +113,7 @@ function parsePageList(text) {
 }
 
 async function main() {
-  const steps = process.argv.slice(2);
+  let steps = process.argv.slice(2);
   await call('initialize', {
     protocolVersion: '2024-11-05',
     capabilities: {},
@@ -122,12 +140,42 @@ async function main() {
   if (steps[0] === 'open') {
     await tool('new_page', { url: steps[1] }, 60000);
     console.log(`opened ${steps[1]}`);
-    return;
+    if (steps[2] !== 'eval') return;
+    steps = steps.slice(2);
   }
 
   if (workers.length > 0) {
     const sw = workers[0];
     console.log(`\n== service worker: ${sw.desc} ==`);
+    if (steps[0] === 'wire') {
+      const chosen = steps[1] || newestWvd();
+      const raw = readFileSync(chosen);
+      const b64 = raw.toString('base64');
+      console.log(`device blob: ${chosen} (${raw.length} bytes, ${b64.length} base64)`);
+      const wired = await tool('evaluate_script', {
+        serviceWorkerId: sw.id,
+        function: `async () => {
+          const keys = ['useHub', 'hubUrl', 'hubToken', 'useYtDlp', 'widevineDevice', 'widevineDeviceB64', 'widevineLicenseUrl'];
+          await chrome.storage.local.set({
+            widevineDevice: ${JSON.stringify(chosen)},
+            widevineDeviceB64: ${JSON.stringify(b64)}
+          });
+          // A stored false predates the default-on flip and outranks it.
+          await chrome.storage.local.remove('useHub');
+          const stored = await chrome.storage.local.get(keys);
+          return {
+            manifest: chrome.runtime.getManifest().version,
+            widevineDevice: stored.widevineDevice ?? null,
+            deviceBytes: stored.widevineDeviceB64 ? Math.round(String(stored.widevineDeviceB64).length * 3 / 4) : null,
+            widevineLicenseUrl: stored.widevineLicenseUrl || '(unset: discovered per page)',
+            useHub: stored.useHub ?? 'default (on)'
+          };
+        }`
+      });
+      console.log('== wired ==');
+      console.log(wired.text);
+      return;
+    }
     if (steps[0] === 'eval') {
       const expr = steps.slice(1).join(' ');
       const out = await tool('evaluate_script', { serviceWorkerId: sw.id, function: `async () => (${expr})` });

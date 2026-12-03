@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import pytest
 from _servers import Response, Router, serve
-from conftest import make_targets
 
 from scraper.core.budget import BYTES, PROBE, BudgetExhausted, Governor, Policy
 from scraper.core.targets import TargetDenied
@@ -32,6 +31,7 @@ from scraper.enumeration.prober import (
     http_transport,
     is_media_type,
 )
+from scraper.testing import make_targets
 
 OFF_ALLOWLIST = "https://elsewhere.example/media/100.mp4"
 NOWHERE = "http://127.0.0.1:9/media/100.mp4"

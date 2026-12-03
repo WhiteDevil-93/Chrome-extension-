@@ -63,6 +63,6 @@ def test_permitted_names_filters_caller_choices():
 
 
 def make_loopback_cfg() -> dict:
-    from conftest import make_targets
+    from scraper.testing import make_targets
 
     return make_targets()

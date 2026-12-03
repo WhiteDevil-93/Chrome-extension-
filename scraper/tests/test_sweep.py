@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import pytest
 from _servers import Response, Router, serve
-from conftest import make_targets
 
 from scraper.core.budget import BudgetExhausted, Governor, Policy
 from scraper.core.logbook import Logbook
@@ -34,6 +33,7 @@ from scraper.enumeration.halt import (
 )
 from scraper.enumeration.prober import Prober
 from scraper.enumeration.sweep import sweep
+from scraper.testing import make_targets
 
 EXEMPLARS = (100, 101)
 ALIVE = tuple(range(99, 106))

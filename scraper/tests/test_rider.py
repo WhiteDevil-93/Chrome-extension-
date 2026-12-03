@@ -9,13 +9,13 @@ called out explicitly.
 from __future__ import annotations
 
 import pytest
-from conftest import DEV_OPTIN, make_targets
 
 from scraper.core.fingerprints import preset
 from scraper.core.logbook import Logbook
 from scraper.core.targets import TargetDenied
 from scraper.session.bank import Cookie, SessionBank
 from scraper.session.rider import SessionHostMismatch, SessionRider, registrable_host
+from scraper.testing import DEV_OPTIN, make_targets
 
 LEAK_HOSTS = (
     "a.com",

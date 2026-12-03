@@ -9,32 +9,17 @@ from pathlib import Path
 
 import pytest
 
+from scraper.testing import DEV_OPTIN, make_targets
+
 PKG_ROOT = Path(__file__).resolve().parent.parent
-if str(PKG_ROOT) not in sys.path:
-    sys.path.insert(0, str(PKG_ROOT))
+# Front-of-path, not merely present: a presence test is satisfied by any earlier
+# entry that happens to list the same directory, and the entry that wins is the one
+# that decides which module a bare name resolves to.
+if str(PKG_ROOT) in sys.path:
+    sys.path.remove(str(PKG_ROOT))
+sys.path.insert(0, str(PKG_ROOT))
 
-DEV_OPTIN = "SCRAPER_TEST_DEV_OPTIN"
-
-
-def make_targets(
-    dev_hosts: tuple[str, ...] = ("media.test", "www.test"),
-    no_auth_hosts: tuple[str, ...] = (),
-    deny: tuple[str, ...] = (),
-) -> dict:
-    """An in-memory allowlist shaped like targets.toml, with a private opt-in var."""
-    dev = []
-    for host in dev_hosts:
-        entry: dict[str, object] = {"host": host}
-        if host in no_auth_hosts:
-            entry["auth_required"] = False
-        dev.append(entry)
-    return {
-        "version": 1,
-        "allow": {"loopback": ["127.0.0.1", "localhost", "::1"], "dev_opt_in_env": DEV_OPTIN},
-        "dev": dev,
-        "deny": {"hosts": list(deny)},
-        "auth": {"required": True},
-    }
+__all__ = ["DEV_OPTIN", "make_targets"]
 
 
 @pytest.fixture

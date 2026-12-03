@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from conftest import DEV_OPTIN, make_targets
 
 from scraper.core import targets as T
+from scraper.testing import DEV_OPTIN, make_targets
 
 
 def test_loopback_passes_and_classifies(targets_cfg):

@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import pytest
 from _servers import Router, serve
-from conftest import DEV_OPTIN, make_targets
 
 from scraper.core.logbook import REASON_RE, Logbook
 from scraper.core.targets import TargetDenied
 from scraper.session.bank import Cookie, SessionBank
 from scraper.session.portal import LOGIN_MARKERS, Portal, Verdict
+from scraper.testing import DEV_OPTIN, make_targets
 
 HOST = "media.test"
 URL = f"https://{HOST}/watch/42"

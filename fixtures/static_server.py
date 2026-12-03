@@ -14,13 +14,13 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # The same PSSH bytes the fixture probe uses (KID 0011...); kept in a text
 # file beside the probe so the MPD and the probe can never drift apart.
 PSSH_B64_PATH = ".tmp-probe/pssh_b64.txt"
 
-import os
 LICENCE_PORT = os.environ.get("WIDEPIPE_FIXTURE_LICENCE_PORT", "14431")
 
 

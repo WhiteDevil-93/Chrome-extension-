@@ -9,10 +9,10 @@ about redirect behaviour.
 
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 
 import pytest
-import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE = ROOT / "widepipe"

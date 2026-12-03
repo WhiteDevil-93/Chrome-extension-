@@ -19,8 +19,8 @@ Usage: python fixtures/licence_fixture.py [--host 127.0.0.1] [--port 14431]
 from __future__ import annotations
 
 import argparse
-import hmac
 import hashlib
+import hmac
 import json
 import secrets
 import sys
@@ -32,10 +32,9 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / 'native-host'))
 
 import widevine as w  # noqa: E402
-from cryptography.hazmat.primitives import hashes  # noqa: E402
-from cryptography.hazmat.primitives import padding  # noqa: E402
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes  # noqa: E402
+from cryptography.hazmat.primitives import hashes, padding  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import padding as apadding  # noqa: E402
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes  # noqa: E402
 
 KEYS_DIR = REPO / 'keys'
 

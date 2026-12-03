@@ -6,10 +6,10 @@ variants, RSS feeds, archive.today, the Wayback Machine, then a cookie-free
 fetch of the page itself.
 """
 
+import json
+import os
 import re
 import sys
-import os
-import json
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 import requests

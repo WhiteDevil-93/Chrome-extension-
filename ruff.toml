@@ -9,6 +9,10 @@
 # convention and re-wrapping ~40 lines of hub worker code would blur every blame line for
 # no behaviour change. The scraper enforces it on code written since.
 line-length = 100
+# Matches the requires-python floor of hub/, widepipe/ and scraper/. It also decides
+# which names isort treats as standard library: without it ruff defaults to py39 and
+# files a `tomllib` import under third-party.
+target-version = "py311"
 extend-exclude = [
     "tools",            # vendored clone with its own uv environment; see pytest.ini
     "node_modules",

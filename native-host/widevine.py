@@ -34,7 +34,6 @@ from typing import Any, Iterable
 from cryptography.hazmat.primitives import cmac, hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 # ---- Minimal protobuf ------------------------------------------------------
 # Only what the Widevine messages need: varint, length-delimited, and the two
@@ -357,8 +356,8 @@ def parse_license(license_bytes: bytes, device: dict[str, Any],
     enc_key, mac_key = derive_keys(
         contexts["enc_context"], contexts["mac_context"], session_key)
 
-    import hmac
     import hashlib
+    import hmac
 
     # The licence echoes the request_id back inside LicenseIdentification; if it
     # is not the one this challenge sent, the context and the response belong to

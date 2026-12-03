@@ -902,6 +902,13 @@ const SCRAPE_ALL_TABS_CONCURRENCY = 6;
 // the per-host limiter is ours to own, not the browser's.
 const MAX_PER_HOST_CONCURRENCY = 3;
 
+// A hub-accepted job never gets a browser worker that settles it, so the hub
+// branch has to hand scheduling back itself. These constants cover the case
+// where nobody ever does: a queue holding work but making no dispatch keeps
+// prodding on a timer (instead of freezing at the first three items) until a
+// real path — recovery, resume, a finally — takes over.
+const QUEUE_DRAIN_MS = 5000, QUEUE_STALL_DRAINS = 6;
+
 // Tor-aware timeout and concurrency settings. When the target host is .onion
 // or the torProxy setting is active, use more conservative values to match
 // Tor's latency and bandwidth characteristics.
@@ -4538,9 +4545,16 @@ function parseDashManifest(mpdText, downloadTask) {
 // lib/hub-client.js. /enqueue is authenticated — without a bearer token the hub
 // answers 403, and an unrelated app on the same port answers 404 or 200 HTML.
 // Returning null means "no hub", and the queue falls back to a direct download.
+// A throw here is worse than a null: startDownload takes its browser and per-host
+// slots before calling this, so an escaping error would leak both and leave nobody
+// to schedule the rest of the queue. Swallow it and let the fallback lane run.
 async function downloadViaHub(downloadTask) {
-  const result = await hubEnqueue(downloadTask);
-  return result || null;
+  try {
+    return (await hubEnqueue(downloadTask)) || null;
+  } catch (error) {
+    console.warn('Hub enqueue threw, falling back to the browser engine:', error.message);
+    return null;
+  }
 }
 
 class DownloadEngine {
@@ -4552,6 +4566,8 @@ class DownloadEngine {
     this.activeDownloads = new Map();
     this.hostActive = new Map();
     this.rateLimitedUntil = {};  // host -> timestamp when rate-limit expires
+    this.queueDrainScheduled = false;
+    this.idleDrains = 0;
     this.storage = new DownloadStorage();
   }
 
@@ -4997,15 +5013,40 @@ class DownloadEngine {
     }
   }
 
+  releaseDispatchSlots(downloadTask) {
+    this.activeDownloads.delete(downloadTask.id);
+    // slotHeld marks tasks that took a per-host slot in processQueue; direct callers
+    // (tests, recovery) own no slot and must not decrement a counter they never took.
+    if (!downloadTask.slotHeld) {
+      return;
+    }
+    downloadTask.slotHeld = false;
+    const host = this.hostKeyFor(downloadTask);
+    const remaining = (this.hostActive.get(host) || 1) - 1;
+    if (remaining <= 0) {
+      this.hostActive.delete(host);
+    } else {
+      this.hostActive.set(host, remaining);
+    }
+  }
+
   async processQueue() {
     // Bounded by the queue length at entry: a paused task is put straight back, and
     // an all-paused queue must not spin in here forever.
+    // Counted so the drain net below can tell a queue that keeps spinning with
+    // nobody making progress from one that is genuinely dispatching.
+    let dispatched = 0;
     let passes = this.downloadQueue.size();
     while (passes-- > 0 && this.downloadQueue.size() > 0 &&
            this.activeDownloads.size < this.concurrentDownloads) {
       const downloadTask = this.downloadQueue.dequeue();
       if (!downloadTask) {
         break;
+      }
+      // A second dispatch of an owned id would double-count the host slot and
+      // race two writers into one file.
+      if (this.activeDownloads.has(downloadTask.id)) {
+        continue;
       }
       if (downloadTask.status === 'paused') {
         this.downloadQueue.enqueue(downloadTask);
@@ -5042,6 +5083,7 @@ class DownloadEngine {
         await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'awaiting-session', reason: 'awaiting-session' }).catch(() => {});
         continue;
       }
+      downloadTask.slotHeld = true;
       this.hostActive.set(host, (this.hostActive.get(host) || 0) + 1);
       this.startDownload(downloadTask).catch(async (error) => {
         const url = await this.taskUrlForLog(downloadTask);
@@ -5050,6 +5092,34 @@ class DownloadEngine {
           url
         });
       });
+      dispatched++;
+    }
+
+    // Hub jobs return without a worker, so a queue holding work and making no
+    // dispatch has no owner to re-arm it. The catch-up timers are the net: one
+    // pending prod, one stall log, a bounded total for a paused backlog.
+    if (this.downloadQueue.size() > 0) {
+      if (dispatched === 0) {
+        this.idleDrains++;
+        if (this.idleDrains === QUEUE_STALL_DRAINS) {
+          logNativeEvent('queue-stall', {
+            queued: this.downloadQueue.size(),
+            active: this.activeDownloads.size(),
+            hosts: Array.from(this.hostActive.keys()).join(',').slice(0, 200)
+          });
+        }
+        if (!this.queueDrainScheduled && this.idleDrains < QUEUE_STALL_DRAINS * 20) {
+          this.queueDrainScheduled = true;
+          setTimeout(() => {
+            this.queueDrainScheduled = false;
+            Promise.resolve(this.processQueue()).catch(() => {});
+          }, QUEUE_DRAIN_MS);
+        }
+      } else {
+        this.idleDrains = 0;
+      }
+    } else {
+      this.idleDrains = 0;
     }
   }
 
@@ -5076,11 +5146,14 @@ class DownloadEngine {
         downloadId: downloadTask.id,
         hubJobId: hubResult.jobId
       });
-      // The hub does the fetching, so this task holds no browser slot: releasing
-      // here is what lets the next queued item start. A hub task left in the map
-      // would sit there at status 'hub-queued' forever, and the concurrency gate
-      // in processQueue would never let another item through.
-      this.activeDownloads.delete(downloadTask.id);
+      // The hub does the fetching, so no browser worker will ever settle this
+      // task: we own both a browser slot (claimed at the top of startDownload)
+      // and, when dispatched from processQueue, a per-host slot. Releasing here
+      // is what lets the next queued item start; leaving either counter behind
+      // would freeze the queue at 'hub-queued' forever, with no finally block
+      // reached on this path to clean up after us.
+      this.releaseDispatchSlots(downloadTask);
+      Promise.resolve(this.processQueue()).catch(() => {});
       return true;
     }
     // Funnel: the dispatch stage. The per-item ledger lines up with the popup's render record.
@@ -5465,16 +5538,10 @@ class DownloadEngine {
       });
     } finally {
       downloadTask.writerDone = true;
-      this.activeDownloads.delete(downloadTask.id);
-      // Release the per-host slot this task was dispatched on, or the next
-      // task for that host waits forever.
-      const host = this.hostKeyFor(downloadTask);
-      const remaining = (this.hostActive.get(host) || 1) - 1;
-      if (remaining <= 0) {
-        this.hostActive.delete(host);
-      } else {
-        this.hostActive.set(host, remaining);
-      }
+      // One call owns all the slot bookkeeping: it clears activeDownloads and,
+      // only for tasks processQueue actually dispatched, decrements the host
+      // counter (the direct test and recovery callers never took one).
+      this.releaseDispatchSlots(downloadTask);
       Promise.resolve(this.processQueue()).catch(() => {});
     }
   }

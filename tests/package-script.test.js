@@ -18,6 +18,11 @@ test('a dirty tree is reported and refused', () => {
   expect(source).toContain('process.exit(1)');
 });
 
+test('--allow-dirty is the local-development opt-out', () => {
+  expect(source).toContain("process.argv.includes('--allow-dirty')");
+  expect(source).toContain('dirty && !allowDirty');
+});
+
 test('the pack uses Chrome and stages only the runtime list', () => {
   expect(source).toContain('--pack-extension=');
   expect(source).toContain("'sidepanel.html'");

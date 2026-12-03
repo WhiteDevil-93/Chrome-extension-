@@ -29,16 +29,22 @@ def sanitize_filename(name: str, fallback: str = "untitled") -> str:
     return cleaned
 
 
+MANIFEST_CONTAINER_EXT = {".m3u8": ".mp4", ".mpd": ".mp4", ".ism": ".mp4", ".mss": ".mp4"}
+
+
 def guess_extension(url: str) -> str:
     """Pre-download placeholder extension from the URL path — NOT the final
-    authority (that's the observed content-type at confirm stage)."""
+    authority (that's the observed content-type at confirm stage). A manifest
+    URL names the playlist, not what lands on disk: m3u8/mpd downloads are
+    delivered as a merged MP4, so they map to .mp4 rather than keeping the
+    manifest suffix."""
     try:
         path = url.split("?", 1)[0].split("#", 1)[0]
         last = path.rsplit("/", 1)[-1]
         if "." in last:
             ext = last.rsplit(".", 1)[-1].lower()
             if re.fullmatch(r"[a-z0-9]{1,10}", ext):
-                return "." + ext
+                return MANIFEST_CONTAINER_EXT.get("." + ext, "." + ext)
     except Exception:
         pass
     return ""
@@ -83,6 +89,19 @@ class DiskManager:
         existing = {p.name for p in self._dir(subdir).iterdir() if p.is_file()}
         if reserved:
             existing.update(reserved)
+        known = MANIFEST_CONTAINER_EXT.get(ext, ext)
+        low = base.lower()
+        # A hint that already carries a suffix must not double it — and a
+        # manifest suffix on the hint must become the container the file
+        # actually is (.m3u8 stem + .mp4 output, not .mp4.mp4).
+        stripped = next((m for m in MANIFEST_CONTAINER_EXT if low.endswith(m)), None)
+        if stripped:
+            base = base[: -len(stripped)]
+            low = base.lower()
+        elif ext and low.endswith(ext):
+            ext = ""
+        if ext:
+            ext = known
         candidate = base + ext
         n = 1
         while candidate in existing or (candidate + ".part") in existing:

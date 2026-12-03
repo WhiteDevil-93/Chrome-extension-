@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Ablierated Media Downloader — Operator Workflow</title>
+  <style>
+    body { font-family: sans-serif; max-width: 1000px; margin: 20px auto; padding: 20px; }
+    h1 { border-bottom: 2px solid #ccc; padding-bottom: 10px; }
+    h2 { color: #333; }
+    .stage { background: #f9f9f9; border-left: 4px solid #007acc; padding: 15px; margin: 15px 0; }
+    .stage h3 { margin-top: 0; color: #007acc; }
+    .decision { background: #fff8e1; border: 1px solid #ffc107; padding: 15px; margin: 15px 0; border-radius: 5px; }
+    .decision h4 { margin-top: 0; color: #856404; }
+    table { border-collapse: collapse; width: 100%; margin: 15px 0; }
+    th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+    th { background: #f0f0f0; }
+    code { background: #f5f5f5; padding: 2px 4px; border-radius: 3px; font-size: 0.9em; }
+    .tip { background: #e8f5e9; border-left: 4px solid #4caf50; padding: 10px; margin: 10px 0; font-style: italic; }
+    .meta { background: #e3f2fd; border: 1px solid #2196f3; padding: 15px; margin: 15px 0; border-radius: 5px; }
+  </style>
+</head>
+<body>
+  <h1>Ablierated Media Downloader — Operator Workflow</h1>
+
+  <div class="stage">
+    <h3>Stage 0: One-time Readiness</h3>
+    <ol>
+      <li><strong>Install order:</strong> native host → hub (port 18821) → extension</li>
+      <li><strong>Verify:</strong> popup shows native host reachable + hub session live</li>
+      <li><strong>Log in to sites</strong> you have entitlements for in this browser profile</li>
+    </ol>
+    <div class="tip">Your session cookies ARE the download capability. The system captures them automatically.</div>
+  </div>
+
+  <div class="stage">
+    <h3>Stage 1: The Page</h3>
+    <ol>
+      <li>Open the media page</li>
+      <li><strong>Play for 3–5 seconds</strong> — the sniffer populates from the player's own requests</li>
+    </ol>
+    <div class="tip">Playing = the page introduces you to its real CDN URLs. DOM-only scraping is the weakest source.</div>
+  </div>
+
+  <div class="decision">
+    <h4>Stage 2: Pick the Right Lever</h4>
+    <table>
+      <tr><th>Scenario</th><th>Action</th></tr>
+      <tr>
+        <td>List shows real files (mp4/m3u8, sane sizes)</td>
+        <td>Item tab → download single item</td>
+      </tr>
+      <tr>
+        <td>Want this page's haul</td>
+        <td>"Download this page" (Auto filter ranks manifests over segments, full streams over previews)</td>
+      </tr>
+      <tr>
+        <td>Want linked gallery/listing too</td>
+        <td>Check ☐ Include media from linked pages BEFORE clicking Download this page</td>
+      </tr>
+      <tr>
+        <td>List empty, page has video</td>
+        <td>Check if MSE/blob-based → use "Single" tab → Download with yt-dlp</td>
+      </tr>
+      <tr>
+        <td>List shows junk (thumbnails, previews)</td>
+        <td>Tighten chip filter; previews auto-demoted when real candidate ≥5MB exists</td>
+      </tr>
+    </table>
+  </div>
+
+  <div class="stage">
+    <h3>Stage 3: Background Acquisition</h3>
+    <p>Once queued, <strong>the system runs itself.</strong></p>
+    <p>Watch order: <code>queued → dispatched → downloading → complete</code></p>
+    <div class="tip">DON'T micro-watch. If a row sits in an intermediate state > 2 minutes, THEN investigate. Click the row for the error line.</div>
+  </div>
+
+  <div class="stage">
+    <h3>Stage 4: Escalation Ladder</h3>
+    <ol>
+      <li>Click row, read error class (<code>payload-not-media</code> = wrong address; <code>blocked-403</code> = session issue)</li>
+      <li>Sign-in test: does video play in tab? If yes but download fails → session cookie issue</li>
+      <li>Retry button (re-queues with force:true past dedup)</li>
+      <li>Still dead → yt-dlp button (external extractor, last instrument)</li>
+      <li>"Already in library" ghosts → Clear finished or Remove specific row</li>
+    </ol>
+  </div>
+
+  <div class="stage">
+    <h3>Stage 5: Library Hygiene (weekly, 2 minutes)</h3>
+    <ul>
+      <li>Files land in Downloads temporarily, then relocate to library target after remux</li>
+      <li>Sidecars (.thumb/.subtitle/.json) travel with files — don't dedupe manually</li>
+      <li>Clear finished monthly keeps popup fast</li>
+    </ul>
+  </div>
+
+  <div class="meta">
+    <h4>Maintenance Rhythm</h4>
+    <table>
+      <tr><th>Cadence</th><th>Act</th></tr>
+      <tr><td>Every session boot</td><td>World stamp line appears; cite hash before touching code</td></tr>
+      <tr><td>Weekly</td><td>Scan run-summary logs for filter/download ratios</td></tr>
+      <tr><td>Monthly</td><td>Check fallback-hit counts and awaiting-session residuals</td></tr>
+      <tr><td>Any incident</td><td>Capture stack/log before theorizing; discrimination test before believing fix</td></tr>
+    </table>
+  </div>
+
+  <div class="meta">
+    <strong>Meta-rule:</strong> The system grades evidence — user clicks are sacred, scans are graded, sessions are captured, failures are classified, and green is proven, not presumed. Operate the same way: trust the tiles over the list, the error class over the guess, the log excerpt over the memory.
+  </div>
+</body>
+</html>

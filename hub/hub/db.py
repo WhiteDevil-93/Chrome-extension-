@@ -146,6 +146,16 @@ ALTER TABLE items ADD COLUMN proxy TEXT;
 
 """
 
+# v3: whether an item had to leave its Tor exit to succeed. A Cloudflare 403 is
+# the exit's problem, not the URL's, so the lane retries direct once; without
+# this column the batch cannot say which files came from the exit and which did
+# not.
+SCHEMA_V3 = """
+
+ALTER TABLE items ADD COLUMN proxyBypassed INTEGER DEFAULT 0;
+
+"""
+
 
 
 TERMINAL_STATUSES = ("complete", "failed", "expired", "cancelled")
@@ -333,6 +343,32 @@ class HubDB:
             cur.execute(
 
                 "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (2, ?)",
+
+                (_utcnow_iso(),),
+
+            )
+
+            self.conn.commit()
+
+        if current < 3:
+
+            for stmt in SCHEMA_V3.split(";"):
+
+                stmt = stmt.strip()
+
+                if stmt:
+
+                    try:
+
+                        cur.execute(stmt)
+
+                    except sqlite3.OperationalError:
+
+                        pass  # ALTER on a DB that already carries the column
+
+            cur.execute(
+
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (3, ?)",
 
                 (_utcnow_iso(),),
 
@@ -581,6 +617,8 @@ class HubDB:
             "status", "bytesDone", "bytesTotal", "errorClass", "errorCode",
 
             "retryAttempt", "partPath", "checksum", "finalName", "ackedChunks",
+
+            "proxyBypassed",
 
             "updated_at",
 

@@ -55,7 +55,10 @@ A Chrome MV3 extension that sniffs and downloads web media through chunked, HLS,
    - Open chrome://extensions/
    - Enable "Developer mode"
    - Click "Load unpacked"
-   - Select the extension directory
+   - Select `dist/pack/extension`, **not the repository root** — the root carries
+     `keys/extension-key.pem`, `tools/wvdump/out/*/private_key.pem` and scratch PEMs,
+     and Chrome warns about each one. The staged folder is built from the runtime
+     list only and ships no keys.
 
    **Firefox:**
    - The Chrome-format manifest in the repository root will not load in Gecko

@@ -6,7 +6,8 @@
     "kept permission: nativeMessaging (yt-dlp host, routed through Tor SOCKS)",
     "dropped permission: identity (cloud uploads are refused in this build)",
     "dropped permission: downloads.ui (Chrome-only; Gecko answers absolutePath without it)",
-    "dropped fields: key and oauth2 (Chrome Web Store identity and OAuth)",
+    "dropped permissions: offscreen and sidePanel (Chrome-only; Gecko warns and drops)",
+    "dropped fields: key, oauth2 and side_panel (Chrome Web Store identity, OAuth, Chrome UI)",
     "added declarative_net_request rulesets (Gecko has no dynamic DNR rules)"
   ]
 }

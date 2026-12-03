@@ -15,6 +15,9 @@ from ..disk import CHUNK_SIZE
 
 BROWSER_UA = "Mozilla/5.0"
 
+# Statuses an exit node earns and a home line does not.
+BLOCKED_BY_EXIT = (403, 429, 503)
+
 
 def extract_video_url(page_html, page_url):
     """Extract video stream URL from page HTML."""
@@ -77,11 +80,26 @@ class Lane2Direct:
         if resume_offset > 0:
             headers["Range"] = f"bytes={resume_offset}-"
         proxies = _proxies_for(item)
-
-        try:
-            resp = requests.get(url, headers=headers, stream=True, timeout=60, proxies=proxies)
-        except Exception as e:
-            return {"error": "hub-offline", "code": type(e).__name__}
+        # A Cloudflare 403 is the exit's problem, not the URL's (measured: the
+        # same page answers 200 from a home line). One retry without the proxy,
+        # recorded so the batch can say which files left the exit.
+        attempts = [(proxies, False)] + ([(None, True)] if proxies else [])
+        resp = None
+        for attempt_proxies, direct in attempts:
+            try:
+                resp = requests.get(url, headers=headers, stream=True, timeout=60, proxies=attempt_proxies)
+            except Exception as e:
+                return {"error": "hub-offline", "code": type(e).__name__}
+            if resp.status_code in BLOCKED_BY_EXIT and not direct:
+                resp.close()
+                continue
+            if direct:
+                self.jobs.db.update_item(item_id, proxyBypassed=1)
+            break
+        if resp is not None and resp.status_code >= 400:
+            code = f"http-{resp.status_code}"
+            resp.close()
+            return {"error": "hub-offline", "code": code}
 
         range_rejected = resp.status_code == 200 and resume_offset > 0
 

@@ -18,10 +18,8 @@
     "scripting",
     "nativeMessaging",
     "declarativeNetRequest",
-    "offscreen",
     "contextMenus",
-    "notifications",
-    "sidePanel"
+    "notifications"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -57,9 +55,6 @@
   ],
   "action": {
     "default_popup": "popup.html"
-  },
-  "side_panel": {
-    "default_path": "sidepanel.html"
   },
   "omnibox": {
     "keyword": "amd"

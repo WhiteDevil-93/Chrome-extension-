@@ -28,11 +28,12 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   }
 
   m.permissions = (m.permissions || []).filter(
-    (p) => !['identity', 'declarativeNetRequestWithHostAccess', 'downloads.ui'].includes(p)
+    (p) => !['identity', 'declarativeNetRequestWithHostAccess', 'downloads.ui', 'offscreen', 'sidePanel'].includes(p)
   );
 
   delete m.key;
   delete m.oauth2;
+  delete m.side_panel;
 
   m.browser_specific_settings = {
     gecko: {

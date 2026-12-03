@@ -2392,6 +2392,107 @@ describe('the download hub ships on', () => {
   });
 });
 
+describe('hub-accepted dispatch keeps the queue alive', () => {
+  const hubState = async (n) => {
+    for (let i = 0; i < n; i++) await Promise.resolve();
+  };
+
+  test('a bulk of hub-accepted jobs drains to the last item', async () => {
+    const accepted = [];
+    const tBg = loadBackground({
+      fetch: async (url, init) => {
+        const headers = new Headers([['content-type', 'application/json']]);
+        if (/\/health$/.test(url)) {
+          return { ok: true, status: 200, headers, json: () => Promise.resolve({ status: 'ok', version: '0.1.0' }) };
+        }
+        if (/\/enqueue$/.test(url)) {
+          const payload = JSON.parse(String(init && init.body));
+          accepted.push(payload.items[0].itemId);
+          return {
+            ok: true,
+            status: 200,
+            headers,
+            json: () => Promise.resolve({ jobId: payload.jobId, itemId: payload.items[0].itemId, status: 'queued' })
+          };
+        }
+        return { ok: false, status: 404, headers: new Headers(), json: () => Promise.resolve({}) };
+      }
+    });
+    const state = { useHub: true, hubUrl: 'http://127.0.0.1:18821', hubToken: 'tok-1' };
+    tBg.chrome.storage.local.get = async (keys) => Object.fromEntries(
+      (Array.isArray(keys) ? keys : [keys]).filter(key => key in state).map(key => [key, state[key]])
+    );
+    tBg.chrome.storage.local.set = async (values) => { Object.assign(state, values); };
+    const engine = tBg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    engine.updateDownloadIgnoreMissing = async () => {};
+
+    for (let i = 1; i <= 4; i++) {
+      engine.downloadQueue.enqueue({
+        id: `d-hub-${i}`,
+        url: `https://cdn.test/x${i}.mp4`,
+        filename: `x${i}.mp4`,
+        pageUrl: 'https://site.test/p',
+        canonicalKey: `https://cdn.test/x${i}.mp4`,
+        assetKey: null,
+        kind: 'media',
+        status: 'pending',
+        priority: 0,
+        tabId: 7
+      });
+    }
+    await engine.processQueue();
+    await hubState(5000);
+
+    // All four left the queue: the hub branch releases both its browser slot and
+    // its per-host slot and re-arms the loop, so the item that waited on the
+    // host gate gets dispatched after a hub accept instead of sitting forever.
+    expect(new Set(accepted).size).toBe(4);
+    expect(engine.downloadQueue.items).toHaveLength(0);
+    expect(engine.activeDownloads.size).toBe(0);
+    expect(engine.hostActive.has('cdn.test')).toBe(false);
+  });
+
+  test('a queue that cannot dispatch keeps getting prodded instead of freezing', async () => {
+    const tBg = loadBackground();
+    const prodSites = [];
+    // Never run the callback: the stacks name which call sites scheduled a
+    // timer, so the assertion below can isolate the drain net from unrelated
+    // fetch/timeout timers the harness may fire around it.
+    tBg.context.setTimeout = (_fn) => {
+      prodSites.push(new Error().stack.split('\n').slice(1, 4).join(' | '));
+      return 1;
+    };
+    const engine = tBg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    engine.updateDownloadIgnoreMissing = async () => {};
+    for (let i = 1; i <= 2; i++) {
+      engine.downloadQueue.enqueue({
+        id: `d-stall-${i}`,
+        url: `https://cdn.test/x${i}.mp4`,
+        filename: `x${i}.mp4`,
+        pageUrl: 'https://site.test/p',
+        canonicalKey: `https://cdn.test/x${i}.mp4`,
+        assetKey: null,
+        kind: 'media',
+        status: 'pending',
+        priority: 0,
+        tabId: 7
+      });
+    }
+    // Pretend three live downloads already hold the host at its cap.
+    engine.hostActive.set('cdn.test', 3);
+
+    await engine.processQueue();
+    // Nothing dispatched; the queue is preserved and exactly one deferred
+    // prod is scheduled — the frozen queue of the old code becomes a slow
+    // heartbeat that a released slot (or a recovery pass) picks up.
+    expect(prodSites.filter((site) => site.includes('processQueue')).length).toBe(1);
+    expect(engine.downloadQueue.items).toHaveLength(2);
+    expect(engine.queueDrainScheduled).toBe(true);
+  });
+});
+
 describe('v2.2.8 root-cause fix 1: detection that does not depend on when the worker started', () => {
   // The sniffer map is filled by webRequest listeners, so it can only ever contain
   // traffic that happened after the worker began. A tab opened before the extension
@@ -4237,20 +4338,34 @@ describe('dedup keys cover a whole batch, at every forget site', () => {
     expect(Object.keys(recent)).toEqual([]);
   });
 
-  test('a torProxy setting halves concurrency, through the real settings path', async () => {
-    const bg = loadBackground();
-    bg.chrome.storage.local.get = async () => ({
-      concurrentDownloads: 6, chunkSize: 4, retryAttempts: 2, sendReferer: true, torProxy: 'socks5h://127.0.0.1:9150'
-    });
-    await bg.downloadEngine.loadSettings();
-    expect(bg.downloadEngine.concurrentDownloads).toBe(3);
-
-    const plain = loadBackground();
-    plain.chrome.storage.local.get = async () => ({ concurrentDownloads: 6, chunkSize: 4, retryAttempts: 2 });
-    await plain.downloadEngine.loadSettings();
-    expect(plain.downloadEngine.concurrentDownloads).toBe(6);
-  });
-
+  test('a torProxy setting halves concurrency, through the real settings path', async () => {
+
+    const bg = loadBackground();
+
+    bg.chrome.storage.local.get = async () => ({
+
+      concurrentDownloads: 6, chunkSize: 4, retryAttempts: 2, sendReferer: true, torProxy: 'socks5h://127.0.0.1:9150'
+
+    });
+
+    await bg.downloadEngine.loadSettings();
+
+    expect(bg.downloadEngine.concurrentDownloads).toBe(3);
+
+
+
+    const plain = loadBackground();
+
+    plain.chrome.storage.local.get = async () => ({ concurrentDownloads: 6, chunkSize: 4, retryAttempts: 2 });
+
+    await plain.downloadEngine.loadSettings();
+
+    expect(plain.downloadEngine.concurrentDownloads).toBe(6);
+
+  });
+
+
+
   test('host rules carry ids in a band clear of the download-header ids', async () => {
     const seen = [];
     const bg = loadBackground({

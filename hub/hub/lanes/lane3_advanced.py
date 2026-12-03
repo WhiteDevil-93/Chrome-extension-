@@ -37,23 +37,52 @@ class Lane3Advanced:
         part_path = self.disk.part_path(item["finalName"], subdir)
         part_path.parent.mkdir(parents=True, exist_ok=True)
 
-        cmd = [yt_dlp, "--no-playlist", "--force-overwrite"]
+        base_cmd = [yt_dlp, "--no-playlist", "--force-overwrite"]
         if item.get("referer"):
-            cmd += ["--referer", item["referer"]]
+            base_cmd += ["--referer", item["referer"]]
         proxies = _proxies_for(item)
-        if proxies:
-            cmd += ["--proxy", proxies["https"]]
-        cmd += ["-o", str(part_path), item["url"]]
-
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=LANE3_TIMEOUT_SEC)
-        except subprocess.TimeoutExpired:
-            return {"error": "hub-offline", "code": "yt-dlp-timeout"}
-        except OSError as e:
-            return {"error": "hub-offline", "code": type(e).__name__}
+        # Same exit-block rule as lane 2: a 403/429 from Cloudflare names the exit,
+        # not the URL. One direct retry, recorded on the item.
+        attempts = [(proxies, False)] + ([(None, True)] if proxies else [])
+        proc = None
+        for attempt_proxies, direct in attempts:
+            cmd = list(base_cmd)
+            if attempt_proxies:
+                cmd += ["--proxy", attempt_proxies["https"]]
+            cmd += ["-o", str(part_path), item["url"]]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=LANE3_TIMEOUT_SEC)
+            except subprocess.TimeoutExpired:
+                return {"error": "hub-offline", "code": "yt-dlp-timeout"}
+            except OSError as e:
+                return {"error": "hub-offline", "code": type(e).__name__}
+            if proc.returncode == 0:
+                if direct:
+                    self.jobs.db.update_item(item_id, proxyBypassed=1)
+                break
+            output = f"{proc.stderr or ''}{proc.stdout or ''}"
+            if direct or not any(str(s) in output for s in (403, 429, 503)):
+                break
 
         if proc.returncode != 0:
             return {"error": "hub-offline", "code": f"yt-dlp-exit-{proc.returncode}"}
+
+        # yt-dlp appends the container suffix to a template without one, and a
+        # merged HLS/DASH download lands as `<part>.<ext>` while its fragments
+        # were `<part>.fNNN.<ext>`. The completion step renames the bare `.part`,
+        # so normalise here: keep the largest landing artifact as the `.part`
+        # and drop the leftovers.
+        if not part_path.exists():
+            landed = [p for p in part_path.parent.glob(part_path.name + ".*") if p.is_file()]
+            if not landed:
+                return {"error": "hub-internal", "code": "yt-dlp-wrote-nothing"}
+            landed.sort(key=lambda p: p.stat().st_size, reverse=True)
+            landed[0].rename(part_path)
+            for leftover in landed[1:]:
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
 
         # yt-dlp owns the resume, so the hub only needs the landed byte count.
         # Recording it as a contiguous ack table keeps a later lane-2 pass in

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Ablierated Media Downloader — Architecture</title>
+  <style>
+    body { font-family: sans-serif; max-width: 900px; margin: 20px auto; padding: 20px; }
+    h1 { border-bottom: 2px solid #ccc; padding-bottom: 10px; }
+    table { border-collapse: collapse; width: 100%; margin: 20px 0; }
+    th, td { border: 1px solid #ccc; padding: 8px; text-align: left; }
+    th { background: #f0f0f0; }
+    code { background: #f5f5f5; padding: 2px 4px; border-radius: 3px; }
+  </style>
+</head>
+<body>
+  <h1>Ablierated Media Downloader — Architecture</h1>
+
+  <h2>Flow Diagram</h2>
+  <pre>
+User visits page
+    ↓
+content.js injects into page
+    ↓
+Sniffs media elements (video, audio, source tags)
+    ↓
+Reports detected media to background.js (service worker)
+    ↓
+User opens popup/sidepanel
+    ↓
+popup.js/sidepanel.js asks background.js for detected media
+    ↓
+User clicks download
+    ↓
+background.js DownloadEngine routes by media type:
+    ├── Direct URL → Lane 1: Browser download (chrome.downloads API)
+    ├── HLS/DASH → Lane 2: Chunked download (segments)
+    ├── Complex site → Lane 3: yt-dlp via native host
+    └── Widevine DRM → Lane 4: widepipe acquire pipeline
+    ↓
+Output file saved to disk
+  </pre>
+
+  <h2>Key Files</h2>
+  <table>
+    <tr><th>Component</th><th>File</th><th>Purpose</th></tr>
+    <tr><td>Extension entry</td><td><code>manifest.json</code></td><td>MV3 manifest, permissions, service worker</td></tr>
+    <tr><td>Service worker</td><td><code>background.js</code></td><td>Main download engine, media detection, queue</td></tr>
+    <tr><td>Content script</td><td><code>content.js</code></td><td>Injects into pages, sniffs media elements</td></tr>
+    <tr><td>Popup UI</td><td><code>popup.js, popup.html</code></td><td>Quick download actions</td></tr>
+    <tr><td>Side panel</td><td><code>sidepanel.js, sidepanel.html</code></td><td>Persistent download queue view</td></tr>
+    <tr><td>Options</td><td><code>options.js, options.html</code></td><td>Settings</td></tr>
+    <tr><td>Native host</td><td><code>native-host/host.js</code></td><td>Bridges extension to yt-dlp/ffmpeg</td></tr>
+    <tr><td>Hub</td><td><code>hub/hub/app.py</code></td><td>Local FastAPI server for coordination</td></tr>
+    <tr><td>Widepipe</td><td><code>widepipe/widepipe/acquire.py</code></td><td>DRM acquisition pipeline</td></tr>
+  </table>
+
+  <h2>Download Lanes</h2>
+  <ol>
+    <li><strong>Lane 1 (Browser)</strong>: Simple URLs → <code>chrome.downloads</code> API</li>
+    <li><strong>Lane 2 (Chunked)</strong>: HLS/DASH → download segments, concatenate</li>
+    <li><strong>Lane 3 (yt-dlp)</strong>: Complex sites → <code>yt-dlp</code> via native messaging</li>
+    <li><strong>Lane 4 (Widepipe)</strong>: DRM content → widepipe pipeline with license exchange</li>
+  </ol>
+</body>
+</html>

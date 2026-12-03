@@ -238,6 +238,13 @@ fails the run classified rather than quietly posting the device challenge
 elsewhere. Loopback needs no entry — the fixture `[[dev]]` entry only waives
 the credential requirement.
 
+The plan the pipeline returns ends in `mp4decrypt` then `ffmpeg`; the host
+rewrites both to the binaries it resolved (`ABLIERATED_MP4DECRYPT_PATH`, then
+`tool-paths.txt`, then PATH). Bento4 is not shipped — install `mp4decrypt` or
+the plan's command line is not runnable. The host also exposes a `decrypt`
+action (`input`, `output`, `keys:[{kid,key}]`) so the step can be run without a
+shell.
+
 **What this does not do** (the UI now says so):
 
 - Importing bytes does not validate the file, grant a subscription, establish entitlement, prove real-service compatibility, or guarantee usable keys. L3 only; L1 device blobs parse but produce keys no CDM will accept.

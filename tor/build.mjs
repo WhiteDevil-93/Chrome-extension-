@@ -39,7 +39,8 @@ const GECKO_DELTAS = [
   'kept permission: nativeMessaging (yt-dlp host, routed through Tor SOCKS)',
   'dropped permission: identity (cloud uploads are refused in this build)',
   'dropped permission: downloads.ui (Chrome-only; Gecko answers absolutePath without it)',
-  'dropped fields: key and oauth2 (Chrome Web Store identity and OAuth)',
+  'dropped permissions: offscreen and sidePanel (Chrome-only; Gecko warns and drops)',
+  'dropped fields: key, oauth2 and side_panel (Chrome Web Store identity, OAuth, Chrome UI)',
   'added declarative_net_request rulesets (Gecko has no dynamic DNR rules)'
 ];
 
@@ -53,11 +54,13 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   }
 
   m.permissions = (m.permissions || []).filter((p) =>
-    !['identity', 'declarativeNetRequestWithHostAccess', 'downloads.ui'].includes(p)
+    !['identity', 'declarativeNetRequestWithHostAccess', 'downloads.ui', 'offscreen', 'sidePanel'].includes(p)
   );
 
   delete m.key;
   delete m.oauth2;
+  // The side panel is Chrome-only UI; Gecko ignores the key and warns about it.
+  delete m.side_panel;
 
   m.browser_specific_settings = {
     gecko: {

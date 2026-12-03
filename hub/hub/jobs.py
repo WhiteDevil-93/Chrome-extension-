@@ -110,6 +110,7 @@ class JobManager:
             "retryAttempt": item.get("retryAttempt", 0),
             "finalName": item.get("finalName"),
             "checksum": item.get("checksum"),
+            "proxyBypassed": bool(item.get("proxyBypassed")),
             "ts": utc_now_iso(),
         }
 

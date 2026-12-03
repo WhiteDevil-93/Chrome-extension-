@@ -22,12 +22,12 @@ describe('output directory resolution', () => {
   test('a relative directory falls back to Downloads rather than the CWD', () => {
     const resolved = host.resolveOutputDir('relative/dir');
     expect(path.isAbsolute(resolved)).toBe(true);
-    expect(resolved).toBe(path.join(process.env.USERPROFILE || '.', 'Downloads'));
+    expect(resolved).toBe(path.join(process.env.USERPROFILE || os.homedir(), 'Downloads'));
   });
 
   test('a missing directory falls back to Downloads', () => {
     expect(host.resolveOutputDir(undefined)).toBe(
-      path.join(process.env.USERPROFILE || '.', 'Downloads')
+      path.join(process.env.USERPROFILE || os.homedir(), 'Downloads')
     );
   });
 });

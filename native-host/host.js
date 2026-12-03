@@ -1101,7 +1101,12 @@ function resolveOutputDir(requested) {
   if (requested && path.isAbsolute(requested)) {
     return path.normalize(requested);
   }
-  return path.join(process.env.USERPROFILE || '.', 'Downloads');
+  // USERPROFILE is what Windows sets and what this host has always used. The
+  // fallback used to be '.', which on any other OS puts "Downloads" next to
+  // whatever directory the browser happened to spawn the host in, and reports it
+  // as a relative path; os.homedir() reads the same variable on Windows and a
+  // real one everywhere else.
+  return path.join(process.env.USERPROFILE || os.homedir(), 'Downloads');
 }
 
 // The naming template comes from extension settings and is resolved against the

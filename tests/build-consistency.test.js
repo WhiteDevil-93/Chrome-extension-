@@ -301,4 +301,21 @@ describe('installable packages', () => {
     expect(entries).toContain('manifest.json');
     expect(entries).toContain('background.js');
   });
+
+  // CI compares a freshly built archive against the committed one byte for byte, on
+  // a different operating system, so the entry order has to come from the tree
+  // rather than from whatever order the filesystem returned. A packed list that
+  // follows readdirSync is the same package with different bytes.
+  test('its entries are listed in an order the tree decides', () => {
+    const zip = fs.readFileSync(zipPath);
+    const marker = Buffer.from([0x50, 0x4b, 0x01, 0x02]); // central directory header
+    const names = [];
+    for (let at = zip.indexOf(marker); at !== -1; at = zip.indexOf(marker, at + 1)) {
+      const nameLength = zip.readUInt16LE(at + 28);
+      names.push(zip.subarray(at + 46, at + 46 + nameLength).toString('utf8'));
+    }
+    expect(names.length).toBeGreaterThan(10);
+    expect(names).toContain('manifest.json');
+    expect(names).toEqual([...names].sort());
+  });
 });

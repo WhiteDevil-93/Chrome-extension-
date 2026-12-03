@@ -21,8 +21,14 @@ function crc32(buf) {
   return (crc ^ -1) >>> 0;
 }
 
+// readdirSync hands back whatever order the filesystem keeps — NTFS and ext4 do
+// not agree — and the archive's bytes depend on that order. Sorting makes the
+// package a function of its contents, which is what lets a CI job on Linux compare
+// a freshly built archive against the one committed from Windows.
 function collect(dir, prefix, out) {
-  for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+  const items = fs.readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const item of items) {
     const full = path.join(dir, item.name);
     const name = prefix ? `${prefix}/${item.name}` : item.name;
     if (item.isDirectory()) collect(full, name, out);

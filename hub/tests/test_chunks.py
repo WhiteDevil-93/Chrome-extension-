@@ -1,7 +1,6 @@
 """Chunk push → ack → .part growth → resume-after-drop → sha256 attestation."""
 
 import hashlib
-import json
 
 
 def _enqueue(tmp_hub, job_id="job-1", item_id="item-1", naming_hint="Presley elise"):
@@ -62,11 +61,11 @@ def test_chunk_resume_after_simulated_drop(tmp_hub, pair_token):
     import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).parent.parent))
+    from hub.app import make_app
+    from hub.auth import AuthManager
     from hub.db import HubDB
     from hub.disk import DiskManager
     from hub.telemetry import Telemetry
-    from hub.auth import AuthManager
-    from hub.app import make_app
 
     new_db = HubDB(tmp_hub.tmp / "hub.db")
     new_disk = DiskManager(Path(tmp_hub.config["root_dir"]))

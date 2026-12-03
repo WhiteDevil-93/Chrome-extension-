@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..core.state import default_state_path
+from ..core.state import default_state_path, ensure_parent
 from ..posture.sig_refresh import canonical_url
 from .manifest_writer import AcquisitionItem
 
@@ -120,6 +120,7 @@ class DedupStore:
         self.ttl = max(0.0, float(ttl_days)) * DAY
         self.limit = max(1, int(limit))
         self.clock = clock
+        ensure_parent(self.path)
         self._db = sqlite3.connect(self.path)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)

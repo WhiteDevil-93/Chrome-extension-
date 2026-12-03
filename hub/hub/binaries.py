@@ -6,7 +6,7 @@ Design doc: hub-design.md §H2 (lane 3) + §7b.
 from __future__ import annotations
 
 import shutil
-from typing import Any, Optional
+from typing import Optional
 
 PROBE_TOOLS = ["yt-dlp", "yt-dlp.exe", "ffmpeg", "ffmpeg.exe", "aria2c", "aria2c.exe", "curl", "curl.exe"]
 

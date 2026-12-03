@@ -12,8 +12,8 @@ from uuid import UUID
 
 from ._http import request
 from .classify import classify_http
-from .targets import assert_allowed, redirect_allower
 from .guardrails import redact
+from .targets import assert_allowed, redirect_allower
 
 
 class UrlError(RuntimeError):

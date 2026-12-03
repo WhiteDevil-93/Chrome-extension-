@@ -7,7 +7,7 @@ import json
 import sys
 from urllib.parse import urlsplit
 
-from . import NOTICE, Session, run, acquire
+from . import NOTICE, Session, acquire, run
 from .seams import NoDeviceConfigured, NoLicenceClientConfigured, PluginError
 from .targets import load_targets
 

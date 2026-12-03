@@ -29,7 +29,7 @@ VALID_COOKIE = "sid=operator-owned-synthetic-session"
 SYNTHETIC_KEY_ID = "synthetic-key-" + secrets.token_hex(4)
 CLEAR_SEGMENT = b"CLEAR-SYNTHETIC-SEGMENT-0" * 8
 
-MPD = f"""<?xml version="1.0"?>
+MPD = """<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013" type="static">
   <Period>
     <AdaptationSet>

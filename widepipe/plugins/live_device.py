@@ -190,7 +190,7 @@ class LiveLicenceClient:
                     for k in cdm.get_keys(session_id, type_="CONTENT")
                 ]
             except Exception as error:
-                raise RuntimeError(f"licence parse failed: {error}")
+                raise RuntimeError(f"licence parse failed: {error}") from error
 
             if not keys:
                 raise RuntimeError("licence exchange produced no CONTENT keys")

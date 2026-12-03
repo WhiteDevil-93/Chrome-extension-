@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import pytest
-
-from conftest import MPD, CLEAR_SEGMENT
-from widepipe import parse_manifest, mux
+from widepipe.media_naming import container_is_playable, sniff_container
 from widepipe.muxer import MuxError
-from widepipe.media_naming import sniff_container, container_is_playable
+
+from conftest import MPD
+from widepipe import mux, parse_manifest
 
 
 def test_mpd_exposes_pssh_and_a_declared_licence_endpoint(mock):
@@ -28,8 +28,9 @@ def test_hls_without_endlist_is_marked_live():
 
 
 def test_a_live_dynamic_manifest_aborts_the_run(session, targets, tmp_path, monkeypatch):
-    from widepipe import run
     import widepipe.pipeline as pipeline
+
+    from widepipe import run
     original = pipeline.request
 
     def dynamic(method, url, headers=None, **kwargs):
@@ -44,17 +45,20 @@ def test_a_live_dynamic_manifest_aborts_the_run(session, targets, tmp_path, monk
     assert "unbounded stream" in result.reason
 
 
+def _box(kind: bytes, payload: int = 0) -> bytes:
+    """A box header that claims `payload` bytes of body, plus that body."""
+    return (8 + payload).to_bytes(4, "big") + kind + bytes(payload)
+
+
 def test_fragmented_mp4_without_init_is_refused_not_remuxed(tmp_path):
-    box = lambda kind, payload=0: (8 + payload).to_bytes(4, "big") + kind + bytes(payload)
-    fragment = box(b"styp") + box(b"moof", 16)
+    fragment = _box(b"styp") + _box(b"moof", 16)
     assert sniff_container(fragment) == "mp4-fragment"
     with pytest.raises(MuxError, match="no tfhd/moov"):
         mux([fragment], tmp_path / "broken.ts")
 
 
 def test_a_complete_mp4_is_playable_and_never_sent_to_a_remux(tmp_path):
-    box = lambda kind, payload=0: (8 + payload).to_bytes(4, "big") + kind + bytes(payload)
-    complete = box(b"ftyp") + box(b"moov", 16)
+    complete = _box(b"ftyp") + _box(b"moov", 16)
     assert sniff_container(complete) == "mp4"
     assert container_is_playable("mp4")
     out = mux([complete], tmp_path / "ok.mp4")
@@ -68,8 +72,9 @@ def test_mpegts_sync_is_recognised():
 
 
 def test_empty_body_never_produces_an_output_file(session, targets, tmp_path, monkeypatch):
-    from widepipe import run
     import widepipe.pipeline as pipeline
+
+    from widepipe import run
     original = pipeline.request
 
     def empty_segment(method, url, headers=None, **kwargs):

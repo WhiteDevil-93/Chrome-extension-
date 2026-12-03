@@ -6,7 +6,7 @@ import base64
 import struct
 from uuid import UUID
 
-from widepipe import extract_kids, pssh_from_mp4, pssh_from_mpd, pssh_from_hls, WIDEVINE_SYSTEM_ID
+from widepipe import WIDEVINE_SYSTEM_ID, extract_kids, pssh_from_hls, pssh_from_mp4
 
 KID = UUID("00112233-4455-6677-8899-aabbccddeeff")
 

@@ -15,10 +15,10 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-
-from widepipe import RedirectRefused, TargetDenied
 from widepipe._http import request
 from widepipe.targets import redirect_allower
+
+from widepipe import RedirectRefused, TargetDenied
 
 
 class _RedirectState:

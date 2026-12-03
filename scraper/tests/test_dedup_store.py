@@ -16,7 +16,15 @@ that pair.
 
 from __future__ import annotations
 
-from scraper.output import COMPLETE, FAILED, QUEUED, AcquisitionItem, DedupStore, item_entry
+from scraper.output import (
+    COMPLETE,
+    FAILED,
+    QUEUED,
+    AcquisitionItem,
+    DedupStore,
+    default_dedup_path,
+    item_entry,
+)
 
 URL = "http://127.0.0.1:8099/media/a.mp4"
 SIGNED = "http://127.0.0.1:8099/media/a.mp4?Signature=abc&Policy=p&Key-Pair-Id=k"
@@ -240,3 +248,20 @@ def test_a_listing_honours_its_limit_from_the_recent_end(tmp_path, clock):
             clock.advance(1)
         assert [row.path for row in index.rows(limit=2)] == ["4", "3"]
         assert index.rows(limit=0) == []
+
+
+def test_a_fresh_machine_gets_its_index_directory(tmp_path, monkeypatch):
+    """The index lives beside state, in a directory a first run has no right to expect.
+
+    ``default_dedup_path`` derives from the state path, so on a machine where
+    nothing has run yet both parents are missing. This is the same first-fetch
+    crash as the state file, one layer over: without the mkdir the very first
+    handoff dies on ``unable to open database file``.
+    """
+    monkeypatch.setenv("SCRAPER_STATE", str(tmp_path / "never" / "made" / "state.sqlite3"))
+    path = default_dedup_path()
+    assert not path.parent.exists()
+    with DedupStore(path, clock=lambda: 1_000.0) as index:
+        index.remember(URL, size=4096, path="library/a.mp4", status=COMPLETE)
+        assert index.known(URL) is not None
+    assert path.exists()

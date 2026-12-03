@@ -14,21 +14,12 @@ bumps don't require nuking state.
 
 from __future__ import annotations
 
-
-
 import json
-
 import sqlite3
-
 import threading
-
 import time
-
 from pathlib import Path
-
-from typing import Any, Optional
-
-
+from typing import Optional
 
 SCHEMA_V1 = """
 
@@ -438,15 +429,13 @@ class HubDB:
 
             return None
 
-        cols = [d[0] for d in self.conn.execute("SELECT * FROM jobs WHERE 0").description]
-
-        return dict(zip(cols, row))
+        # The cursor that fetched the row already knows the column names; a second
+        # probe query could drift from the first, so zip strict and fail loudly.
+        return dict(zip((d[0] for d in cur.description), row, strict=True))
 
 
 
     def list_jobs(self) -> list[dict]:
-
-        cols = ["jobId", "created_at", "updated_at", "lane", "priority", "namingHint", "source", "downloadRoot"]
 
         rows = self.conn.execute("SELECT jobId FROM jobs ORDER BY created_at ASC").fetchall()
 
@@ -542,9 +531,7 @@ class HubDB:
 
             return None
 
-        cols = [d[0] for d in self.conn.execute("SELECT * FROM items WHERE 0").description]
-
-        d = dict(zip(cols, row))
+        d = dict(zip((c[0] for c in cur.description), row, strict=True))
 
         if d.get("urls"):
 
@@ -720,13 +707,15 @@ class HubDB:
 
             ).fetchall()
 
+        # Both branches above are `SELECT *`, so the probe and the rows agree;
+        # strict turns that from an assumption into a check.
         cols = [d[0] for d in self.conn.execute("SELECT * FROM ledger WHERE 0").description]
 
         out = []
 
         for r in rows:
 
-            d = dict(zip(cols, r))
+            d = dict(zip(cols, r, strict=True))
 
             if d.get("detail"):
 

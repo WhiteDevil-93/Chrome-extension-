@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .media_naming import sniff_container, container_is_playable
+from .media_naming import container_is_playable, sniff_container
 
 
 class MuxError(RuntimeError):

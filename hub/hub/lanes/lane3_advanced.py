@@ -7,7 +7,7 @@ degrade to lane 2 (server-safe) — feature flag degrades, never hard-fails.
 from __future__ import annotations
 
 import subprocess
-from typing import Any, Optional
+from typing import Any
 
 from ..binaries import probe_binaries
 from .lane2_direct import _acked_from_bytes, _proxies_for

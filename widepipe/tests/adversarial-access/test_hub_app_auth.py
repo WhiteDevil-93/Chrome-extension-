@@ -10,7 +10,6 @@ All targets are loopback. All tokens/nonces are synthetic.
 
 from __future__ import annotations
 
-import json
 import socket
 import sys
 import threading
@@ -26,11 +25,11 @@ if str(HUB_ROOT) not in sys.path:
 httpx = pytest.importorskip("httpx")
 uvicorn = pytest.importorskip("uvicorn")
 
-from hub.db import HubDB                     # noqa: E402
-from hub.disk import DiskManager            # noqa: E402
-from hub.telemetry import Telemetry         # noqa: E402
-from hub.auth import AuthManager            # noqa: E402
-from hub.app import make_app                # noqa: E402
+from hub.app import make_app  # noqa: E402
+from hub.auth import AuthManager  # noqa: E402
+from hub.db import HubDB  # noqa: E402
+from hub.disk import DiskManager  # noqa: E402
+from hub.telemetry import Telemetry  # noqa: E402
 
 EXT_ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
 FOREIGN_ORIGIN = "https://unrelated.example"

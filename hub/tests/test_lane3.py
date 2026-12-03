@@ -5,10 +5,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-
 from hub.binaries import probe_binaries
-from hub.lanes import Lane3Advanced
 from hub.jobs import JobManager
+from hub.lanes import Lane3Advanced
 
 
 class DirectOrigin(BaseHTTPRequestHandler):

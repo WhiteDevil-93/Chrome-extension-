@@ -19,17 +19,15 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / 'native-host'))
 
 import widevine as w  # noqa: E402
-from cryptography.hazmat.primitives import hashes, padding  # noqa: E402
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes  # noqa: E402
+from cryptography.hazmat.primitives import hashes  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import padding as apadding  # noqa: E402
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes  # noqa: E402
 
 
 def wrap_key(enc_key, plain):
     """CMS-style ECB wrap: pad with a random IV block, no PKCS#7."""
     iv = secrets.token_bytes(16)
     data = plain + iv
-    padder = padding.PKCS7(128).padder()
-    padded = b'' * 0
     enc = Cipher(algorithms.AES(enc_key), modes.ECB()).encryptor()
     # CMS unwrap in the JS/Python side drops the last block, so pad to a block
     # boundary by hand rather than with PKCS#7 (which adds a whole block).

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import pytest
-
-from widepipe import TargetDenied, assert_allowed
-from widepipe._http import request, REQUEST_LOG
+from widepipe._http import REQUEST_LOG
 from widepipe.guardrails import GuardrailError, require_opt_in
+
 from conftest import VALID_COOKIE
+from widepipe import TargetDenied, assert_allowed
 
 
 def test_live_service_origin_is_refused_even_with_a_subscription(targets):

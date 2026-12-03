@@ -10,7 +10,7 @@ import asyncio
 import json
 import time
 from collections import deque
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator
 
 
 class Telemetry:

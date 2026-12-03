@@ -1,11 +1,9 @@
 """Per-item Tor-exit carrier: schema v1 -> v2 migration, the items row
 persisting the proxy, and the row value reaching lane 2's requests dict."""
 
-import os
 import sqlite3
-from pathlib import Path
 
-from hub.db import HubDB, SCHEMA_V1
+from hub.db import SCHEMA_V1, HubDB
 from hub.lanes.lane2_direct import _proxies_for
 
 

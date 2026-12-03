@@ -20,13 +20,13 @@ import http.client
 import urllib.error
 import urllib.request
 
-from .guardrails import redact
 from ._socks import (
     SocksError,
     SocksHTTPHandler,
     SocksHTTPSHandler,
     resolve_route,
 )
+from .guardrails import redact
 from .targets import RedirectRefused
 
 REQUEST_LOG: list[dict] = []

@@ -14,21 +14,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
 
-from ._http import request, clear_log
+from ._http import clear_log, request
 from .classify import classify_http
-from .decrypt import build_plan, MuxPlan, DecryptError
+from .decrypt import DecryptError, MuxPlan, build_plan
 from .guardrails import redact
 from .manifest import parse_manifest
 from .plugins import resolve
-from .seams import (
-    AcquireContext, Device, SignedMessage, NoDeviceConfigured,
-    NoLicenceClientConfigured, PluginError,
-)
 from .pssh import extract_kids
-from .seams import AcquireContext, Device, SignedMessage
+from .seams import (
+    AcquireContext,
+    Device,
+    NoDeviceConfigured,
+    NoLicenceClientConfigured,
+    PluginError,
+    SignedMessage,
+)
 from .session import Session, bootstrap_session
 from .targets import assert_allowed, load_targets, redirect_allower
-from .urls import render_licence_url, fetch_service_certificate, UrlError
+from .urls import UrlError, fetch_service_certificate, render_licence_url
 
 
 class AcquireError(RuntimeError):

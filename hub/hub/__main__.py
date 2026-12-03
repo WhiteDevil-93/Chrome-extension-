@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import secrets
 import sys
 import threading
 import time
@@ -21,12 +20,11 @@ from typing import Optional
 import uvicorn
 
 from . import __version__
-from .auth import AuthManager, new_token, new_nonce
+from .app import make_app
+from .auth import AuthManager, new_nonce, new_token
 from .db import HubDB
 from .disk import DiskManager
 from .telemetry import Telemetry
-from .jobs import JobManager
-from .app import make_app
 
 DEFAULT_PORT = 18789
 PORT_FALLBACK_RANGE = range(18789, 18796)
@@ -189,7 +187,6 @@ def main() -> None:
     # tray path — pystray on the main thread
     try:
         import pystray
-        from PIL import Image
 
         image = _make_icon_image()
 

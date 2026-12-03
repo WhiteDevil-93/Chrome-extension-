@@ -9,14 +9,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ._http import request, clear_log
+from ._http import clear_log, request
 from .classify import classify_http
 from .guardrails import redact
-from .licence import MockLicenceClient, LicenceError
+from .licence import LicenceError, MockLicenceClient
 from .manifest import parse_manifest
 from .muxer import mux
-from .session import Session, bootstrap_session, SessionError
-from .targets import assert_allowed, TargetDenied, redirect_allower
+from .session import Session, SessionError, bootstrap_session
+from .targets import TargetDenied, assert_allowed, redirect_allower
 
 
 @dataclass

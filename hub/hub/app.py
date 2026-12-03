@@ -7,32 +7,33 @@ Deviations flagged in the phase report.
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
-import secrets
 import threading
 import time
-import concurrent.futures
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 from urllib.parse import urlsplit
-from typing import Any, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import __version__
-from .auth import AuthManager, new_token, new_nonce
-from .jobs import JobManager
-from .telemetry import Telemetry
-from .disk import DiskManager, CHUNK_SIZE
+from .auth import AuthManager
 from .db import HubDB
-from .protocol import (
-    EnqueuePayload, LedgerEvent, LedgerStage, ChunkResumeRequest,
-    CommandPayload, ItemState, ErrorClass,
-)
+from .disk import DiskManager
+from .jobs import JobManager
 from .lanes import Lane1Page, Lane2Direct, Lane3Advanced
-from .protocol import ItemState, ErrorClass
+from .protocol import (
+    ChunkResumeRequest,
+    CommandPayload,
+    EnqueuePayload,
+    ErrorClass,
+    ItemState,
+    LedgerEvent,
+)
+from .telemetry import Telemetry
 
 START_TIME = time.time()
 
@@ -313,7 +314,7 @@ def make_app(
                 return _error_response(400, "bad-request", "complete-missing-item")
             try:
                 event = jobs.complete_item(payload.itemId)
-            except ValueError as e:
+            except ValueError:
                 return _error_response(409, "incomplete", "incomplete")
             if not event:
                 return _error_response(404, "not-found", "item-unknown")
@@ -422,8 +423,10 @@ def make_app(
             print(f"Worker: exception for {item_id}: {e}")
             try:
                 jobs.fail_item(item_id, ErrorClass.HUB_INTERNAL, f"{type(e).__name__}: {e}")
-            except:
-                pass
+            except Exception as fail_error:
+                # The item is already known-broken; a failure to record it must not
+                # take the worker with it, but it must not be silent either.
+                print(f"Worker: fail_item({item_id}) also failed: {fail_error}")
     
     def job_worker():
         """Worker pool that processes queued items concurrently."""
@@ -470,7 +473,6 @@ def make_app(
     # Hub web UI
     @app.get("/")
     async def ui_root():
-        from pathlib import Path
         ui_path = Path(__file__).parent / "ui" / "index.html"
         if ui_path.exists():
             from fastapi.responses import FileResponse

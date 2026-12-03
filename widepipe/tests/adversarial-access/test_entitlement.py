@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import pytest
-
-from widepipe import Session, bootstrap_session, run, SessionError
 from widepipe._http import REQUEST_LOG, clear_log
+
+from widepipe import Session, SessionError, bootstrap_session, run
 
 
 def test_missing_session_credential_is_refused_before_any_request(session, targets, tmp_path):

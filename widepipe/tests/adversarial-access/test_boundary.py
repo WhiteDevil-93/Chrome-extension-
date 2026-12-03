@@ -9,9 +9,10 @@ about redirect behaviour.
 
 from __future__ import annotations
 
-import tomllib
 from pathlib import Path
+
 import pytest
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE = ROOT / "widepipe"
@@ -114,10 +115,11 @@ def test_registered_plugin_refuses_without_the_opt_in():
 
 
 def test_cli_acquire_rejects_a_foreign_origin_before_any_seam():
-    from widepipe.__main__ import main
+    import contextlib
     import json
     from io import StringIO
-    import contextlib
+
+    from widepipe.__main__ import main
 
     out = StringIO()
     with contextlib.redirect_stdout(out):
@@ -134,15 +136,15 @@ def test_cli_acquire_rejects_a_foreign_origin_before_any_seam():
 def test_cli_acquire_surfaces_NoDeviceConfigured_at_the_seam(tmp_path, state):
     """A loopback mock gets past the allowlist and session gate, so the CLI
     reaches the provider seam and must report it as a distinct error."""
-    import http.server
-    import threading
-    import json
     import contextlib
+    import json
     from io import StringIO
+
+    from test_acquire import KID, _pssh_box
+    from widepipe.__main__ import main
+
     import conftest
     from conftest import VALID_COOKIE, start_server
-    from widepipe.__main__ import main
-    from test_acquire import _pssh_box, KID
 
     original_mpd = conftest.MPD
     conftest.MPD = _pssh_box(KID).decode()

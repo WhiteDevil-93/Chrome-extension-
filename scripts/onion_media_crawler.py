@@ -4,12 +4,11 @@ Onion Media Crawler — checks a list of .onion URLs for downloadable media.
 Uses the Tor SOCKS proxy (localhost:9050) to visit each site and detect media.
 """
 
-import sys
 import json
-import time
-import re
+import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
+
 import requests
 
 # Configuration
@@ -131,7 +130,7 @@ def main():
         urls = [line.strip() for line in f if line.strip()]
     
     print(f"Checking {len(urls)} onion URLs for media...")
-    print(f"Using Tor proxy at localhost:9050")
+    print("Using Tor proxy at localhost:9050")
     print()
     
     # Check URLs in parallel

@@ -15,15 +15,14 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from stub_plugins import STUB_KEY, STUB_KEY_2
+from widepipe.pssh import WIDEVINE_SYSTEM_ID
+from widepipe.seams import NoDeviceConfigured
+from widepipe.targets import TargetDenied
+from widepipe.urls import UrlError, render_licence_url
 
 from conftest import VALID_COOKIE
-from stub_plugins import StubCdmProvider, StubLicenceClient, STUB_KEY, STUB_KEY_2
 from widepipe import Session, acquire
-from widepipe.pssh import WIDEVINE_SYSTEM_ID
-from widepipe.seams import NoDeviceConfigured, NoLicenceClientConfigured, AcquireContext
-from widepipe.urls import render_licence_url
-from widepipe.urls import UrlError
-from widepipe.targets import TargetDenied
 
 KID = UUID("00112233-4455-6677-8899-aabbccddeeff")
 
@@ -59,8 +58,8 @@ def cfg(targets):
 @pytest.fixture
 def manifest_server(state, targets):
     """Loopback server serving a manifest with a real PSSH/KID."""
-    from conftest import start_server
     import conftest
+    from conftest import start_server
     original = conftest.MPD
     conftest.MPD = _pssh_box(KID).decode()
     # The handler reads conftest.MPD at request time via module global.

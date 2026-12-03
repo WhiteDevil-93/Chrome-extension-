@@ -61,7 +61,7 @@ def test_pair_rate_limit_exempt_after_pairing(tmp_hub, pair_token):
 
 def test_pair_rate_limit_on_unpaired(tmp_hub):
     # 11 /pair attempts in the window → last one is 429
-    for i in range(10):
+    for _ in range(10):
         r = tmp_hub.client.get("/pair?nonce=wrong")
         assert r.status_code == 403  # nonce mismatch, not rate-limit
     r = tmp_hub.client.get("/pair?nonce=wrong")

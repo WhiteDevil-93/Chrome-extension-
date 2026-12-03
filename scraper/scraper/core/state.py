@@ -21,6 +21,12 @@ from urllib.parse import urlsplit
 
 STATE_ENV_VAR = "SCRAPER_STATE"
 
+
+def ensure_parent(path: str | Path) -> None:
+    """Create a sqlite file's parent directory — ``connect()`` cannot do it itself."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS frontier (
     url      TEXT PRIMARY KEY,
@@ -63,6 +69,7 @@ class State:
     def __init__(self, path: str | Path, clock: Callable[[], float] = time.time) -> None:
         self.path = str(path)
         self.clock = clock
+        ensure_parent(self.path)
         self._db = sqlite3.connect(self.path)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")

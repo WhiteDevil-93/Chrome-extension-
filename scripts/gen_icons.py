@@ -2,7 +2,10 @@
 Creates 16x16, 48x48, and 128x128 solid-color square PNGs with a white down-arrow glyph.
 Uses only the standard library (struct + zlib) — no Pillow needed.
 """
-import struct, zlib, os
+import os
+import struct
+import zlib
+
 
 def make_png(path, size, bg_rgb=(102, 126, 234)):
     """Write a solid-color square PNG with a simple white down-arrow drawn on top."""

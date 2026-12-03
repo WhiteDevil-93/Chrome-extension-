@@ -1,22 +1,21 @@
 """Shared fixtures for hub tests."""
 
-import json
 import sys
 import threading
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 import uvicorn
-import httpx
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from hub.app import make_app
+from hub.auth import AuthManager
 from hub.db import HubDB
 from hub.disk import DiskManager
 from hub.telemetry import Telemetry
-from hub.auth import AuthManager
-from hub.app import make_app
 
 ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
 

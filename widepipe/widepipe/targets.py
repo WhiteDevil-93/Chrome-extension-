@@ -6,9 +6,10 @@ entry is a scope guardrail, never a grant of entitlement.
 from __future__ import annotations
 
 import os
-import tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import tomllib
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "targets.toml"
 

@@ -82,9 +82,9 @@ def test_dry_run_signs_with_real_device_and_returns_zero_keys(plugin):
 
 
 def test_live_exchange_refuses_through_mock_server_as_documented(plugin, monkeypatch):
-    from conftest import State, start_server
-
     from widepipe.targets import TargetDenied  # noqa: F401  (ensure import path sane)
+
+    from conftest import State, start_server
 
     state = State()
     server = start_server(state)

@@ -6,7 +6,6 @@ pushes the whole file in one request.
 """
 import os
 import re
-import time
 from urllib.parse import urljoin
 
 import requests

@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -164,7 +163,6 @@ def main() -> int:
         return 1
 
     # ---- .part still intact (no corruption)
-    item = None
     try:
         r = client2.post("/ledger-events", json={
             "ledgerId": "kill-check-1",

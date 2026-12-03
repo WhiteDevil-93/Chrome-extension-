@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ._http import request
-from .classify import classify_http, ENTITLEMENT_DENIED, RATE_LIMITED
+from .classify import ENTITLEMENT_DENIED, RATE_LIMITED, classify_http
 from .targets import assert_allowed, auth_required_for, redirect_allower
 
 

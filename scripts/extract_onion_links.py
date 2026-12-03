@@ -3,9 +3,9 @@
 Extract all .onion links from The Hidden Wiki through the Tor proxy.
 """
 
+
 import requests
 from bs4 import BeautifulSoup
-import re
 
 TOR_PROXY = {
     'http': 'socks5h://127.0.0.1:9050',

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from scraper.core.state import State
+from scraper.core.state import State, default_state_path
 
 
 def test_frontier_order_is_the_work_order(tmp_path):
@@ -77,6 +77,24 @@ def test_kv_ledger_round_trips_and_filters_by_prefix(tmp_path):
         assert state.kv_get("halt:cdn.test")["next"] == 60
         assert set(state.kv_all("halt:")) == {"halt:cdn.test"}
         assert len(state.kv_all()) == 2
+
+
+def test_a_state_file_creates_its_own_directory(tmp_path, monkeypatch):
+    """sqlite will not make a directory, so a first run must not need one made by hand.
+
+    This is the fresh-machine case: the default path points at
+    ``~/.scraper``, which does not exist until the first thing that opens state
+    makes it. Without the parent mkdir, ``connect`` raises
+    ``OperationalError: unable to open database file`` and the run dies before
+    it has fetched anything.
+    """
+    monkeypatch.setenv("SCRAPER_STATE", str(tmp_path / "never" / "made" / "state.sqlite3"))
+    path = default_state_path()
+    assert not path.parent.exists()
+    with State(path, clock=const_clock) as state:
+        assert state.push("http://127.0.0.1:9/a") is True
+        assert state.counts() == {"frontier": 1, "visited": 0}
+    assert path.exists()
 
 
 def const_clock() -> float:

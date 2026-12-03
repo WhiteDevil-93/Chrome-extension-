@@ -4,16 +4,23 @@ paths, CLI overrides, fail-closed behaviour, and conformance checking.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
+from stub_plugins import StubCdmProvider, StubLicenceClient
 
 from widepipe import (
-    CdmProvider, LicenceClient, NoDeviceConfigured, NoLicenceClientConfigured,
-    PluginError, discover, resolve, Device, SignedMessage, AcquireContext,
+    AcquireContext,
+    CdmProvider,
+    Device,
+    LicenceClient,
+    NoDeviceConfigured,
+    NoLicenceClientConfigured,
+    PluginError,
+    SignedMessage,
+    discover,
+    resolve,
 )
-from stub_plugins import StubCdmProvider, StubLicenceClient
 
 HERE = Path(__file__).resolve().parent
 
@@ -100,7 +107,7 @@ def test_absolute_local_path_is_refused(tmp_path):
 
 
 def test_cli_override_module_attribute_wins_over_entry_points():
-    override = f"stub_plugins:StubCdmProvider"
+    override = "stub_plugins:StubCdmProvider"
     obj = discover("provider", {"plugins": {}}, override,
                    entry_points=[FakeEntryPoint("other", StubLicenceClient())])
     assert isinstance(obj, CdmProvider)

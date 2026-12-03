@@ -359,8 +359,10 @@ class _TunnelledHTTPConnection(http.client.HTTPConnection):
     def connect(self):
         self.sock = open_tunnel(self._socks_route, self.host, self.port, self.timeout)
 
-    def request(self, method, url, body=None, headers={}, *, encode_chunked=False):
-        super().request(method, _origin_form(url), body, headers,
+    def request(self, method, url, body=None, headers=None, *, encode_chunked=False):
+        # `None` rather than `{}` as the default: a mutable default is shared between
+        # every call. The stdlib signature says `{}`, so normalise before forwarding.
+        super().request(method, _origin_form(url), body, headers if headers is not None else {},
                         encode_chunked=encode_chunked)
 
 
@@ -376,8 +378,8 @@ class _TunnelledHTTPSConnection(http.client.HTTPSConnection):
             sock.close()
             raise
 
-    def request(self, method, url, body=None, headers={}, *, encode_chunked=False):
-        super().request(method, _origin_form(url), body, headers,
+    def request(self, method, url, body=None, headers=None, *, encode_chunked=False):
+        super().request(method, _origin_form(url), body, headers if headers is not None else {},
                         encode_chunked=encode_chunked)
 
 

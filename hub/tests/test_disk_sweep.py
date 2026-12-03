@@ -2,7 +2,6 @@
 wreckage deleted, claimed stems untouched, failed-item parts kept for exactly
 one restart window, cancel prunes its part immediately."""
 
-from pathlib import Path
 
 from hub.disk import DiskManager
 

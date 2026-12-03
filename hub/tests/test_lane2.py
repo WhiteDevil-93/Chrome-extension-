@@ -100,8 +100,8 @@ def _setup_partial(tmp_hub, acked_bytes, marker):
 
 def test_range_reject_falls_back_to_part2(tmp_hub, pair_token, origin_server):
     """Origin that rejects Range → full re-fetch to .part2 → atomic swap."""
-    from hub.lanes import Lane2Direct
     from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
 
     body = b"x" * (3 * 1024 * 1024 + 7)
     url = origin_server(RangeRejectingOrigin, body)
@@ -126,8 +126,8 @@ def test_range_reject_falls_back_to_part2(tmp_hub, pair_token, origin_server):
 
 def test_range_honor_resumes_from_offset(tmp_hub, pair_token, origin_server):
     """Origin that honors Range → resume from acked offset."""
-    from hub.lanes import Lane2Direct
     from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
 
     body = b"y" * (2 * 1024 * 1024)
     url = origin_server(RangeHonoringOrigin, body)

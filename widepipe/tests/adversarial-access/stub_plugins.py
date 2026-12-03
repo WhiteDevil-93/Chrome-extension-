@@ -8,7 +8,10 @@ These prove the plugin path; they are not an implementation.
 from __future__ import annotations
 
 from widepipe.seams import (
-    AcquireContext, Device, NoDeviceConfigured, SignedMessage,
+    AcquireContext,
+    Device,
+    NoDeviceConfigured,
+    SignedMessage,
 )
 
 STUB_KEY = "00112233445566778899aabbccddeeff"

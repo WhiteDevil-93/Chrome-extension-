@@ -11,11 +11,13 @@ from dataclasses import fields
 from uuid import UUID
 
 from widepipe import (
-    Device, SignedMessage, AcquireContext, CdmProvider, LicenceClient,
-    build_plan, NoDeviceConfigured,
+    AcquireContext,
+    CdmProvider,
+    Device,
+    LicenceClient,
+    SignedMessage,
+    build_plan,
 )
-from widepipe.seams import PluginError
-
 
 KID_HEX = "00112233445566778899aabbccddeeff"
 KEY_HEX = "ffeeddccbbaa99887766554433221100"
@@ -44,8 +46,9 @@ def test_key_handoff_to_mux_plan_accepts_the_contract_shape():
 
 
 def test_a_malformed_key_shape_is_rejected_before_any_command_is_built():
-    from widepipe import DecryptError
     import pytest
+
+    from widepipe import DecryptError
     for bad in ([(KID_HEX,)], [(KID_HEX, "not-hex")], [("", KEY_HEX)]):
         with pytest.raises((DecryptError, ValueError, TypeError)):
             build_plan(bad, "in", "out")

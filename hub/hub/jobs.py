@@ -8,8 +8,8 @@ from __future__ import annotations
 import time
 from typing import Any, Optional
 
-from .disk import DiskManager, CHUNK_SIZE
-from .protocol import EnqueuePayload, LedgerEvent, ItemState, utc_now_iso
+from .disk import CHUNK_SIZE, DiskManager
+from .protocol import EnqueuePayload, ItemState, LedgerEvent, utc_now_iso
 
 TERMINAL = {ItemState.COMPLETE, ItemState.FAILED, ItemState.EXPIRED, ItemState.CANCELLED}
 

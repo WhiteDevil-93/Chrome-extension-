@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-import pytest
-
-from widepipe import MockLicenceClient, LicenceError, bootstrap_session
 from widepipe.classify import classify_http, paywall_state
+
+from widepipe import MockLicenceClient, bootstrap_session
 
 
 def test_replayed_licence_nonce_is_rejected(session, mock, targets, state):
-    validated = bootstrap_session(session(), targets)
-    client = MockLicenceClient(validated, targets)
+    # A licence call is only meaningful against a bootstrapped session; the replay
+    # below is deliberately the second call the server sees for it.
+    bootstrap_session(session(), targets)
     endpoint = f"{mock}/licence"
 
     # A single-use nonce: the client generates a fresh one per call, so force
     # the server to have seen it first, then replay it.
     import json
+
     from widepipe._http import request
     seen = "forced-seen-nonce"
     state.nonces.add(seen)
@@ -37,8 +38,9 @@ def test_a_fresh_nonce_is_accepted_once(session, mock, targets):
 
 def test_licence_from_an_unentitled_session_is_refused(session, mock, targets, state):
     # Same client, but the request carries no operator credential.
-    from widepipe._http import request
     import json
+
+    from widepipe._http import request
     body = json.dumps({"nonce": "another-nonce", "challenge": "00"}).encode()
     status, _, _ = request("POST", f"{mock}/licence",
                            headers={"Content-Type": "application/json"}, body=body)

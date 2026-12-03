@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from widepipe import Session, run
 from widepipe._http import REQUEST_LOG, clear_log
 from widepipe.guardrails import redact
+
 from conftest import VALID_COOKIE
+from widepipe import run
 
 
 def test_nothing_is_ever_sent_to_the_decoy_endpoint(session, mock, decoy, targets, tmp_path, state):

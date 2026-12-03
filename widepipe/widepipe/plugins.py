@@ -21,8 +21,11 @@ from pathlib import Path
 from typing import Any
 
 from .seams import (
-    CdmProvider, LicenceClient, NoDeviceConfigured,
-    NoLicenceClientConfigured, PluginError,
+    CdmProvider,
+    LicenceClient,
+    NoDeviceConfigured,
+    NoLicenceClientConfigured,
+    PluginError,
 )
 
 PROVIDER_GROUP = "widepipe.cdm_provider"

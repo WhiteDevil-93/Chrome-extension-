@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
-from widepipe import build_plan, decrypt_and_mux, DecryptError
 from widepipe.decrypt import _mask_keys
+
+from widepipe import DecryptError, build_plan, decrypt_and_mux
 
 KID = "00112233445566778899aabbccddeeff"
 KEY = "ffeeddccbbaa99887766554433221100"

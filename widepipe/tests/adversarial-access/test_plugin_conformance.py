@@ -24,8 +24,13 @@ from uuid import UUID
 import pytest
 
 from widepipe import (
-    CdmProvider, LicenceClient, Device, SignedMessage, AcquireContext,
-    NoDeviceConfigured, build_plan,
+    AcquireContext,
+    CdmProvider,
+    Device,
+    LicenceClient,
+    NoDeviceConfigured,
+    SignedMessage,
+    build_plan,
 )
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]  # widepipe/
@@ -134,7 +139,7 @@ def test_acquire_context_exposes_every_field_the_plugin_reads():
 
 
 def test_conformance_context_cannot_reach_a_live_service_origin():
-    from widepipe import assert_allowed, TargetDenied
+    from widepipe import TargetDenied, assert_allowed
     cfg = {"allow": {"loopback": ["127.0.0.1"]}, "deny": {"hosts": []},
            "dev": [], "plugins": {}}
     assert assert_allowed("http://127.0.0.1:9/licence", cfg)

@@ -56,3 +56,27 @@ Manual smoke:
 - [ ] Fresh profile: run the registration script, start Chrome with the CRX, host answers `ping`.
 - [ ] Load order is as printed: `dist/register-host.cmd` first, CRX second. The host manifest names the extension id; loading in the other order leaves `nativeMessaging` disconnected until a reload.
 - [ ] Unchanged version → one reload on install, no loop (marker rule).
+
+## Group 5 — `scraper/` and `widepipe/` coexisting
+
+Not a browser group: two Python packages in one repo, and the boundary between
+them. The rules live in `scraper/COEXIST.md`; the boxes below are the checks that
+are visible from this side of the repo.
+
+Automated: `scraper/tests/test_toolkit.py` (the seam and its named contract),
+`scraper/tests/test_transport_confinement.py` (no request leaves without passing
+the allowlist), `scraper/tests/test_manifest_handoff.py` (the emitted manifest
+parses with `widepipe.manifest.parse_manifest`; the sidecar carries a session
+hint, not credentials).
+
+Manual smoke:
+
+- [x] `python -m scraper doctor` names the widepipe it bound, its version, and
+      the transport, redaction and manifest-parser functions in use
+      (demonstrated 2026-12-03: `widepipe_version: 0.2.0`, sibling checkout).
+- [ ] `pip install -e ../widepipe` then `pip install -e .` from a clean venv; a
+      missing widepipe makes the scraper fail with `ToolkitMissing` naming the
+      absent name, not a bare `ModuleNotFoundError`.
+- [ ] `grep -rn "import scraper" widepipe/` is empty — the dependency points one
+      way, and a widepipe that imports the pipeline's own client has grown a
+      discovery lane.

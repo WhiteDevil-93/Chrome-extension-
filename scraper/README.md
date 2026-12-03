@@ -25,8 +25,8 @@ verbatim against live `doctor` output by
 ```text
 toolkit (widepipe)
   widepipe_version: 0.2.1
-  widepipe_file: <repo>\widepipe\widepipe\__init__.py
-  allowlist_default: <repo>\widepipe\targets.toml
+  widepipe_file: <repo>/widepipe/widepipe/__init__.py
+  allowlist_default: <repo>/widepipe/targets.toml
   transport: widepipe._http.request (redirect-confined)
   socks_route: none: direct only, so .onion origins are refused
   redaction: widepipe.guardrails.redact

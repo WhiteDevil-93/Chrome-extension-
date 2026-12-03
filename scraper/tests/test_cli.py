@@ -188,12 +188,22 @@ def test_run_resumes_from_the_state_file_unless_told_to_start_fresh(
 # -- the README's doctor sample is checked, not remembered -----------------
 
 
-def _toolkit_block(text: str) -> str:
-    """The ``toolkit (widepipe)`` block of a doctor report, verbatim."""
+def _toolkit_block(text: str, repo: Path | None = None) -> str:
+    """The ``toolkit (widepipe)`` block of a doctor report, verbatim.
+
+    Path separators only are normalised to ``/``, and with `repo` given the
+    checkout's own prefix becomes `<repo>`. The report prints whatever the host
+    filesystem uses; the README documents one portable rendering, so both sides
+    are brought to that rendering before they are compared. The separator pass
+    has to come first or the prefix it is asked to hide no longer matches.
+    """
     lines = text.splitlines()
     start = lines.index("toolkit (widepipe)")
-    block = [line for line in lines[start:] if line.startswith("  ")]
-    return chr(10).join(block)
+    block = chr(10).join(line for line in lines[start:] if line.startswith("  "))
+    block = block.replace("\\", "/")
+    if repo is not None:
+        block = block.replace(str(repo).replace("\\", "/"), "<repo>")
+    return block
 
 
 def test_the_readme_doctor_sample_is_the_real_toolkit_block():
@@ -204,7 +214,7 @@ def test_the_readme_doctor_sample_is_the_real_toolkit_block():
     """
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     repo = Path(__file__).resolve().parents[2]
-    live = _toolkit_block(cli.doctor_report()).replace(str(repo), "<repo>")
+    live = _toolkit_block(cli.doctor_report(), repo)
     assert live in readme
     assert "socks_route" in live
 

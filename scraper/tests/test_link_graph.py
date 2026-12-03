@@ -172,6 +172,32 @@ def test_a_resumed_crawl_asks_the_host_for_nothing_it_already_read(tmp_path,
     assert router.count() == after_first
 
 
+def test_a_seed_the_caller_holds_is_not_skipped_as_already_settled(
+    subscribed_cfg, tmp_path
+) -> None:
+    """The hole this closes: a resumed crawl stranded the links of its own seed.
+
+    ``frontier`` can be handed a body the caller already read *and* a state file
+    that says this seed was settled a moment ago — which is exactly the pair a
+    resumed run arrives with. "Do not read it again" is a rule about requests,
+    and the body in hand spent none, so the walk still starts from it.
+    """
+    seed = f"{GALLERY}/g"
+    docs = {seed: gallery(["/clip/1"]), f"{GALLERY}/clip/1": gallery(["/clip/2"])}
+    fetch = Recorder(docs)
+
+    with State(tmp_path / "state.sqlite3") as state:
+        state.mark_visited(seed, "run")
+        edges = LinkGraph(targets=subscribed_cfg, fetch=fetch).frontier(seed, docs[seed], state)
+
+    assert [(edge.url, edge.depth) for edge in edges] == [
+        (f"{GALLERY}/clip/1", 1),
+        (f"{GALLERY}/clip/2", 2),
+    ]
+    # the held seed cost no request, and the page at the cap is named, not read.
+    assert fetch.urls == [f"{GALLERY}/clip/1"]
+
+
 def test_extract_links_absolutizes_and_drops_fragments() -> None:
     found = extract_links(
         gallery(

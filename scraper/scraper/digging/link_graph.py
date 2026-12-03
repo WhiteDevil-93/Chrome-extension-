@@ -76,17 +76,17 @@ class LinkGraph:
         out: list[Edge] = []
         while queue and len(out) < self.max_pages:
             edge = queue.popleft()
-            if state is not None and state.is_visited(edge.url):
+            # A body the caller is already holding spent no budget, so "do not
+            # read it again" does not apply to it — otherwise a resumed seed,
+            # which the caller read a moment ago, would strand its own links.
+            held = seed_html is not None and edge.url == seed_url
+            if not held and state is not None and state.is_visited(edge.url):
                 if self.logbook is not None:
                     self.logbook.event("link-resumed", url=edge.url, reason="already-settled")
                 continue
             if edge.depth >= self.max_depth:
                 continue
-            body = (
-                seed_html
-                if (seed_html is not None and edge.url == seed_url)
-                else self._fetch_body(edge.url, state)
-            )
+            body = seed_html if held else self._fetch_body(edge.url, state)
             if body is None:
                 continue
             for href in extract_links(body, edge.url):

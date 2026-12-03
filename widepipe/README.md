@@ -47,6 +47,7 @@ widepipe/
     test_leak_decoy.py    zero requests to decoy, no raw creds in logs
     test_manifest_mux.py  live-stream refusal, fMP4 guard, empty body
     test_guardrails.py    header notice, no CDM path, no browser-profile read
+    test_socks_transport.py  SOCKS5 handshake, .onion routing, loopback never proxied
 ```
 
 ## What the harness asserts
@@ -65,6 +66,18 @@ widepipe/
 Add `[[dev]] host = "staging.internal.example"` to `targets.toml` and set
 `WIDEPIPE_ALLOW_DEV_TARGETS=1`. Do not add a live service origin. An allowlist
 entry is a scope guardrail, never a grant of entitlement.
+
+## Reaching a `.onion` origin
+
+A `.onion` name resolves only inside Tor, so set `WIDEPIPE_SOCKS_PROXY` to a SOCKS5
+endpoint — `socks5h://127.0.0.1:9150` for Tor Browser, `socks5h://127.0.0.1:9050` for a
+tor daemon. `socks5://` and `socks5h://` are both accepted and both always hand the
+hostname to the proxy (ATYP 0x03), so nothing resolves it locally. Every request log
+record gains a `via` key naming the route: `direct`, or the proxy's masked name.
+Loopback hosts are never proxied regardless of the variable. A `.onion` origin still
+needs its own allowlist entry and `WIDEPIPE_ALLOW_DEV_TARGETS=1` — the route is a
+transport, not a grant. TLS over the tunnel issues a real `CONNECT`; the handshake
+itself is not exercised end to end, as the suite has no certificate fixture.
 
 ## Deliberately absent
 

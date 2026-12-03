@@ -16,8 +16,12 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+# Front-of-path, not merely present: the editable install already lists ROOT, and
+# from the repo root the same-named directory there resolves as a namespace
+# package first, which leaves every name in it unimportable.
+if str(ROOT) in sys.path:
+    sys.path.remove(str(ROOT))
+sys.path.insert(0, str(ROOT))
 
 from widepipe import Session  # noqa: E402  (after sys.path fix)
 

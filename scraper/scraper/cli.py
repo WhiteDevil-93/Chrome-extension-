@@ -1,10 +1,10 @@
 """``scraper`` command line.
 
 The only command is ``doctor``: it prints the policy grant table, the
-governor's live budget state, and session-bank health, so an operator can see
-what the package is permitted to do, how much of each budget is left, and which
-sessions are loaded, and where the last enumeration stopped and why, before it
-does anything.
+governor's live budget state, session-bank health, and which widepipe toolkit
+the seam actually bound, so an operator can see what the package is permitted to
+do, how much of each budget is left, which sessions are loaded, and where the
+last enumeration stopped and why, before it does anything.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from .core.state import State, default_state_path
 from .core.targets import LOOPBACK, SUBSCRIBED, UNKNOWN, allowlist_path
 from .enumeration.halt import LEDGER_PREFIX
 from .session.bank import READER_LIBRARY, SessionBank, browser_cookie3_available
+from .toolkit import toolkit_report
 
 __all__ = ["main", "doctor_report"]
 
@@ -72,6 +73,10 @@ def doctor_report() -> str:
             reason = value.get("reason") or "?"
             position = value.get("position") or "unknown position"
             out.append(f"  {key}  {reason} at {position}")
+    out.append("")
+    out.append("toolkit (widepipe)")
+    for key, value in toolkit_report().items():
+        out.append(f"  {key}: {value}")
     out.append("")
     out.append(f"allowlist: {allowlist_path()}")
     return "\n".join(out)

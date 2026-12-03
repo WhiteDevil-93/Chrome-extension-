@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from widepipe.targets import (
+from ..toolkit import (
     DEFAULT_CONFIG,
     RedirectRefused,
     TargetDenied,

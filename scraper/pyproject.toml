@@ -3,10 +3,15 @@ name = "scraper"
 version = "0.1.0"
 description = "Media URL discovery engine: find, dig, and enumerate video URLs a site evidences"
 requires-python = ">=3.11"
-# Stdlib only. curl_cffi/playwright are operator-side posture tools this package
-# names but never imports; browser_cookie3 is an optional session source behind
-# an import seam (session/bank.py) that fails closed when absent.
-dependencies = []
+# widepipe is not optional: it owns the allowlist, log redaction and the
+# redirect-confined transport this package rides (scraper/toolkit.py binds it and
+# fails closed without it). In this repo it is the sibling checkout, so install it
+# from there — pip must not resolve the name from an index:
+#   pip install -e ../widepipe
+# curl_cffi/playwright stay operator-side: named but never imported.
+# browser_cookie3 is an optional session source behind an import seam
+# (session/bank.py) that fails closed when absent.
+dependencies = ["widepipe>=0.2"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

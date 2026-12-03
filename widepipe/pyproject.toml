@@ -15,6 +15,12 @@ dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+# The live device plugin (widepipe/plugins/live_device.py) is the one place the
+# "core ships no CDM" claim defers to, and it imports pywidevine inside its
+# functions so the core never needs it. An operator who opts in with
+# WIDEPIPE_ENABLE_LIVE_PATH=1 installs the extra; the floor is the release this
+# repo is developed and tested against.
+live = ["pywidevine>=1.9"]
 
 [project.scripts]
 widepipe = "widepipe.__main__:main"

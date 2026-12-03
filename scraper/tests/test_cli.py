@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from _servers import Response, Router, serve
 
@@ -181,3 +183,43 @@ def test_run_resumes_from_the_state_file_unless_told_to_start_fresh(
     # ...and the run after it settles against that same ledger again.
     assert third == 3
     assert srv.router.count("/watch") == 2
+
+
+# -- the README's doctor sample is checked, not remembered -----------------
+
+
+def _toolkit_block(text: str) -> str:
+    """The ``toolkit (widepipe)`` block of a doctor report, verbatim."""
+    lines = text.splitlines()
+    start = lines.index("toolkit (widepipe)")
+    block = [line for line in lines[start:] if line.startswith("  ")]
+    return chr(10).join(block)
+
+
+def test_the_readme_doctor_sample_is_the_real_toolkit_block():
+    """The rendered sample in README.md is today's output, line for line.
+
+    A path that no longer exists, a renamed redactor, or a version bump turns
+    this red: the README cannot drift from the command it documents.
+    """
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    repo = Path(__file__).resolve().parents[2]
+    live = _toolkit_block(cli.doctor_report()).replace(str(repo), "<repo>")
+    assert live in readme
+    assert "socks_route" in live
+
+
+def test_the_readme_route_line_matches_doctor_in_both_route_states(monkeypatch):
+    """Both halves of the documented route line are the command's own words."""
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    monkeypatch.delenv("WIDEPIPE_SOCKS_PROXY", raising=False)
+    direct = _toolkit_block(cli.doctor_report())
+    monkeypatch.setenv("WIDEPIPE_SOCKS_PROXY", "socks5h://127.0.0.1:9150")
+    routed = _toolkit_block(cli.doctor_report())
+
+    assert direct.count("socks_route") == routed.count("socks_route") == 1
+    direct_line = next(ln for ln in direct.splitlines() if "socks_route" in ln)
+    routed_line = next(ln for ln in routed.splitlines() if "socks_route" in ln)
+    assert direct_line != routed_line
+    assert direct_line in readme
+    assert routed_line in readme

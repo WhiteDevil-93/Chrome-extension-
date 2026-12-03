@@ -40,6 +40,27 @@ def test_dev_origin_requires_both_an_entry_and_the_opt_in(tmp_path, monkeypatch)
         == "https://staging.internal.example"
 
 
+def test_the_shipped_onion_origin_still_needs_the_opt_in(monkeypatch):
+    """An allowlist entry widens scope; it does not widen the network path."""
+    from widepipe.targets import auth_required_for, load_targets
+
+    onion = "retroprn6ypndxb5nt4fogmrlmxbv6ba72zee45mp3pror72fkhbpuyd.onion"
+    shipped = load_targets()
+    assert onion in {entry["host"] for entry in shipped["dev"]}
+    url = f"http://{onion}/channels/2-in-1-4some-1-2/"
+
+    monkeypatch.delenv("WIDEPIPE_ALLOW_DEV_TARGETS", raising=False)
+    with pytest.raises(TargetDenied, match="requires WIDEPIPE_ALLOW_DEV_TARGETS=1"):
+        assert_allowed(url, shipped)
+
+    monkeypatch.setenv("WIDEPIPE_ALLOW_DEV_TARGETS", "1")
+    assert assert_allowed(url, shipped) == f"http://{onion}"
+    # Public channel pages, no onion session in the bank — and the global
+    # fail-closed default for every other host is untouched.
+    assert auth_required_for(url, shipped) is False
+    assert auth_required_for("https://anything.example/x", shipped) is True
+
+
 def test_non_http_schemes_are_refused(targets):
     for url in ("file:///C:/keys/device.wvd", "javascript:alert(1)", "data:text/plain,x"):
         with pytest.raises(TargetDenied):

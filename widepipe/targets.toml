@@ -42,6 +42,16 @@ note = "operator-subscribed service origin; sex.com media host; guardrail, not e
 host = "faphouse.com"
 note = "operator-subscribed service origin; page origin; media CDN host not yet observed; guardrail, not entitlement"
 
+# Operator-added .onion origin. A .onion name is only reachable over the SOCKS5
+# route (WIDEPIPE_SOCKS_PROXY), so this entry widens the allowlist without
+# widening the network path: nothing here dials it directly. auth_required is
+# false because the channel pages are public and the session bank holds no
+# onion session — the same reasoning as the loopback entry above.
+[[dev]]
+host = "retroprn6ypndxb5nt4fogmrlmxbv6ba72zee45mp3pror72fkhbpuyd.onion"
+auth_required = false
+note = "operator-added onion origin; guardrail, not entitlement; reached only over the SOCKS5 route"
+
 [deny]
 hosts = []
 

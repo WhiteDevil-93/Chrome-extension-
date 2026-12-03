@@ -78,6 +78,7 @@ class ProbeResponse:
     body_len: int = 0
     content_type: str = ""
     retry_after: float | None = None
+    content_range: str = ""
 
 
 @dataclass(frozen=True)
@@ -248,7 +249,11 @@ def is_media_type(content_type: str) -> bool:
 
 
 def http_transport(
-    url: str, method: str, headers: list[tuple[str, str]], targets: dict | None = None
+    url: str,
+    method: str,
+    headers: list[tuple[str, str]],
+    targets: dict | None = None,
+    read_limit: int = PROBE_SIZE,
 ) -> ProbeResponse:
     """The default transport: widepipe's, so redirects cannot leave the allowlist.
 
@@ -268,7 +273,7 @@ def http_transport(
         headers=dict(headers),
         timeout=15.0,
         is_allowed=redirect_allower(targets),
-        read_limit=PROBE_SIZE,
+        read_limit=read_limit,
     )
     return ProbeResponse(
         status=int(status),
@@ -276,6 +281,7 @@ def http_transport(
         body_len=len(body),
         content_type=str(response_headers.get("Content-Type") or ""),
         retry_after=_header_number(response_headers, "Retry-After"),
+        content_range=str(response_headers.get("Content-Range") or ""),
     )
 
 

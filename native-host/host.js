@@ -281,9 +281,13 @@ const YTDLP_PATH = resolveTool('ABLIERATED_YTDLP_PATH', [
   'C:\\Users\\USERPC\\AppData\\Local\\Programs\\Python\\Python314\\Scripts\\yt-dlp.exe'
 ], 'yt-dlp');
 
+// POSIX distributions ship `python3`; a bare `python` is a Windows-ism (at best a
+// venv or Homebrew alias), so the fallback that works on this machine names a binary
+// that does not exist anywhere else, and the spawn fails at request time with
+// `spawn python ENOENT` — which is what the animated-raster GIF tests hit on Linux.
 const PYTHON_PATH = resolveTool('ABLIERATED_PYTHON_PATH', [
   'C:\\Python314\\python.exe'
-], 'python');
+], process.platform === 'win32' ? 'python' : 'python3');
 
 // The widepipe plan ends in mp4decrypt; without it a protected download stops at
 // the plan. Bento4 ships it as a standalone exe, so an absolute path is the whole

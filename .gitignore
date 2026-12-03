@@ -59,8 +59,10 @@ native-host/tool-paths.txt
 __pycache__/
 *.pyc
 
-# widepipe package scratch (editable-install and test-run artifacts)
+# Python package scratch (editable-install and test-run artifacts)
 widepipe/*.egg-info/
+hub/*.egg-info/
+scraper/*.egg-info/
 widepipe/**/__pycache__/
 widepipe/.pytest_cache/
 
@@ -71,6 +73,7 @@ widepipe/.pytest_cache/
 .tmp-probe/
 .tmp-porn/
 .tmp-tor/
+.tmp-tmpread/
 .pi/
 pi-session-*.html
 

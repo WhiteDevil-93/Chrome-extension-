@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from _servers import Response, Router, serve
 
 from scraper import cli
 from scraper.core.state import State
@@ -78,3 +79,86 @@ def test_a_state_file_with_no_halts_says_so(tmp_path, monkeypatch):
     out = cli.doctor_report()
     assert "last run" in out
     assert "no halts recorded" in out
+
+
+# -- scraper run ------------------------------------------------------------
+
+
+def _gallery_page() -> Response:
+    return Response(
+        200,
+        b'<html><body><video src="/media/a.mp4"></video></body></html>',
+        {"Content-Type": "text/html; charset=utf-8"},
+    )
+
+
+def test_run_emits_the_manifest_pair_the_pipeline_reads(tmp_path, monkeypatch, capsys):
+    """The whole product in one command: a seed in, a widepipe manifest out.
+
+    Without ``run`` the loop is only reachable from Python; this is the test that
+    the door, the writer, and the exit code are wired to each other.
+    """
+    monkeypatch.setenv("SCRAPER_STATE", str(tmp_path / "state.sqlite3"))
+    routes = {"/watch": _gallery_page()}
+    with serve(Router(routes=routes)) as srv:
+        seed = srv.url_for("/watch")
+        media = srv.url_for("/media/a.mp4")
+        code = cli.main(["run", seed, "--out", str(tmp_path / "out")])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "halt      finished" in out
+    assert "dom_dig" in out
+    name = cli.default_name(seed)
+    text = (tmp_path / "out" / f"{name}.m3u8").read_text(encoding="utf-8")
+    assert media in text
+    assert (tmp_path / "out" / f"{name}.sidecar.json").exists()
+
+
+def test_run_on_a_host_nobody_listed_exits_nonzero_and_asks_for_nothing(
+    tmp_path, monkeypatch, capsys
+):
+    """Fail-closed at the CLI, not just in the library: no file, no request, non-zero."""
+    state_path = tmp_path / "state.sqlite3"
+    monkeypatch.setenv("SCRAPER_STATE", str(state_path))
+
+    code = cli.main(
+        ["run", "https://host-the-operator-never-listed.example/watch", "--out",
+         str(tmp_path / "out")]
+    )
+
+    out = capsys.readouterr().out
+    assert code == 3
+    assert "no media evidenced" in out
+    assert "not-in-allowlist" in out
+    assert not (tmp_path / "out").exists()
+
+
+def test_run_resumes_from_the_state_file_unless_told_to_start_fresh(
+    tmp_path, monkeypatch, capsys
+):
+    """Crash = pause, from the command line too: the second run reads nothing."""
+    monkeypatch.setenv("SCRAPER_STATE", str(tmp_path / "state.sqlite3"))
+    routes = {"/watch": _gallery_page()}
+    with serve(Router(routes=routes)) as srv:
+        seed = srv.url_for("/watch")
+        out_dir = str(tmp_path / "out")
+        assert cli.main(["run", seed, "--out", out_dir]) == 0
+        capsys.readouterr()
+
+        again = cli.main(["run", seed, "--out", out_dir])
+        second = capsys.readouterr().out
+
+        fresh = cli.main(["run", seed, "--out", out_dir, "--fresh"])
+        capsys.readouterr()
+
+        third = cli.main(["run", seed, "--out", out_dir])
+
+    assert again == 3
+    assert "pages     0 read" in second
+    assert "seed already settled" in second
+    # --fresh ignores the ledger, so the page is read again...
+    assert fresh == 0
+    # ...and the run after it settles against that same ledger again.
+    assert third == 3
+    assert srv.router.count("/watch") == 2

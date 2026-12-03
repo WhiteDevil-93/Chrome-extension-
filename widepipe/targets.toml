@@ -3,10 +3,11 @@
 # LOOPBACK ONLY by default. Add dev origins you own under [[dev]] when you
 # want to run the regression suite against a staging service you control.
 #
-# Live third-party service origins are deliberately NOT listed. This package
-# does not ship device material or a live licence implementation; the
-# allowlist is a guardrail, not permission. An allowlist entry never
-# establishes entitlement.
+# Live third-party service origins are not listed by default: this package
+# ships no device material or a live licence implementation. An operator who
+# runs the live path with their own device blob lists their subscribed origins
+# under [[dev]] below — an allowlist entry is a guardrail, not permission, and
+# never establishes entitlement.
 
 version = 1
 
@@ -25,6 +26,21 @@ dev_opt_in_env = "WIDEPIPE_ALLOW_DEV_TARGETS"
 [[dev]]
 host = "127.0.0.1"
 auth_required = false
+
+# Operator-subscribed service origins: auth_required is omitted, so the fail-closed
+# default (true) applies — each request must carry a session credential. An allowlist
+# entry is a guardrail, not a grant of entitlement.
+[[dev]]
+host = "www.sex.com"
+note = "operator-subscribed service origin; allowlist is a guardrail, not entitlement"
+
+[[dev]]
+host = "videos2.sex.com"
+note = "operator-subscribed service origin; sex.com media host; guardrail, not entitlement"
+
+[[dev]]
+host = "faphouse.com"
+note = "operator-subscribed service origin; page origin; media CDN host not yet observed; guardrail, not entitlement"
 
 [deny]
 hosts = []

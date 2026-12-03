@@ -335,7 +335,7 @@ test('a listing crawls its cards even with the toggle off', async () => {
   await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
 
   expect(sent.some((m) => m.action === 'crawlCardsInTabs')).toBe(true);
-  expect(sent.find((m) => m.action === 'crawlCardsInTabs').max).toBe(20);
+  expect(sent.find((m) => m.action === 'crawlCardsInTabs').max).toBe(60);
   expect(sent.some((m) => m.action === 'scanLinks')).toBe(false);
   expect(queued.map((q) => q.url)).toContain('https://thumb.test/x/preview/big-720-one.mp4');
 });

@@ -17,6 +17,9 @@ let statusIndicator;
 const selectedMedia = new Map();
 const rowTicks = new Map();
 let currentPrimaryScope = 'single';
+// The active page's title (brand-stripped): the fallback name for detections
+// that carry no own title, so a saved file reads like the page it came from.
+let currentPageTitle = null;
 let pagePaywalled = false;
 let statusText;
 
@@ -614,12 +617,24 @@ document.addEventListener('DOMContentLoaded', async () => {
       const manyVideos = detectedVideos > 1;
       const listing = looksLikeListing(tab.url);
       let domLinks = [];
+      // Bulk only: give the feed a scroll pass so lazy items mount before the
+      // crawl or the scrape reads the page. The card crawl returns without ever
+      // reaching a later pass, so this is the only place it can happen. A single
+      // pick stays put, which is what stops it fighting the reader.
+      if (scope !== 'single' && !pageCannotBeScanned(tab)) {
+        const scrolled = await askTab(tab.id, { action: 'driveScroll' });
+        if (!scrolled) {
+          showStatus('Could not reach this page to scroll it - reload the tab once', true);
+        }
+      }
       if (scope !== 'single' && (kind === 'video' || kind === 'auto')) {
-        // Read the anchors the rendered page already committed to. A card page
-        // reports own=true so its related-video strip cannot become a crawl.
+        // Read the anchors the rendered page already committed to — after the
+        // scroll, because a lazy listing has committed almost none before it.
+        // A card page reports own=true so its related-video strip cannot
+        // become a crawl.
         const probe = await askTab(tab.id, { action: 'collectMediaLinks' });
         if (probe && !probe.own && Array.isArray(probe.links) && probe.links.length >= LISTING_DOM_FLOOR) {
-          domLinks = probe.links.slice(0, 20);
+          domLinks = probe.links.slice(0, 60);
         }
       }
       const crawlListing = scope !== 'single' && (listing || domLinks.length > 0);
@@ -627,7 +642,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const result = await chrome.runtime.sendMessage({
           action: 'crawlCardsInTabs',
           url: tab.url,
-          max: 20,
+          max: 60,
           links: domLinks
         });
         if (!result || !result.success) {
@@ -672,15 +687,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             ? 'Could not start yt-dlp - the local tools are not reachable (Settings & tools)'
             : 'Could not start yt-dlp for this page');
           return;
-        }
-      }
-
-      // Bulk only: give the feed a scroll pass so lazy items mount before the
-      // scrape. A single pick stays put, which is what stops it fighting the reader.
-      if (scope !== 'single' && !pageCannotBeScanned(tab)) {
-        const scrolled = await askTab(tab.id, { action: 'driveScroll' });
-        if (!scrolled) {
-          showStatus('Could not reach this page to scroll it - reload the tab once', true);
         }
       }
 
@@ -1814,23 +1820,35 @@ function applyPrimaryLabel(scope) {
 function createMediaEntry(item) {
   const entry = document.createElement('div');
   entry.className = 'detected-media-item';
-  entry.title = item.title ? `${item.title}\n${item.url}` : item.url;
+
+  // A detected asset that carries no own title is named after the page it came
+  // from: the file reads like the page, not like a bare URL.
+  const displayTitle = item.title
+    || currentPageTitle
+    || (item.synthetic && item.label
+      ? `${item.label}${item.size ? ` (${(item.size / (1024 * 1024)).toFixed(1)} MB)` : ''}`
+      : formatMediaLabel(item));
+  entry.title = item.title ? `${item.title}
+${item.url}` : displayTitle;
 
   if (item.thumbnail) {
     const thumb = document.createElement('img');
     thumb.className = 'detected-media-thumb';
     thumb.src = item.thumbnail;
+    thumb.alt = '';
     thumb.loading = 'lazy';
     entry.appendChild(thumb);
+  } else {
+    const placeholder = document.createElement('div');
+    placeholder.className = 'detected-media-thumb detected-media-thumb-empty';
+    placeholder.textContent = classifyMedia(item) === 'audio' ? '♪' : classifyMedia(item) === 'image' ? '▦' : '▶';
+    placeholder.setAttribute('aria-hidden', 'true');
+    entry.appendChild(placeholder);
   }
 
   const label = document.createElement('span');
   label.className = 'detected-media-label';
-  label.textContent = item.title
-    ? item.title
-    : item.synthetic && item.label
-      ? `${item.label}${item.size ? ` (${(item.size / (1024 * 1024)).toFixed(1)} MB)` : ''}`
-      : formatMediaLabel(item);
+  label.textContent = displayTitle;
 
   const actions = document.createElement('div');
   actions.className = 'detected-media-actions';
@@ -1839,9 +1857,9 @@ function createMediaEntry(item) {
   info.appendChild(label);
 
   const metaBits = [];
-  if (item.site) {
-    metaBits.push(item.site);
-  }
+  const kind = classifyMedia(item);
+  if (kind) metaBits.push(kind[0].toUpperCase() + kind.slice(1));
+  if (item.site) metaBits.push(item.site);
   if (Array.isArray(item.tags) && item.tags.length > 0) {
     metaBits.push(item.tags.slice(0, 3).join(', '));
   }
@@ -1866,11 +1884,7 @@ function createMediaEntry(item) {
     applyPrimaryLabel();
   });
   rowTicks.set(item.url, tick);
-  if (entry.insertBefore) {
-    entry.insertBefore(tick, entry.firstChild);
-  } else {
-    entry.appendChild(tick);
-  }
+  entry.insertBefore(tick, entry.firstChild);
 
   entry.appendChild(info);
   entry.appendChild(actions);
@@ -1887,52 +1901,72 @@ function createMediaEntry(item) {
   // a real queue must not start a second copy of the same asset.
   let retryForced = false;
 
-  const renderVariantButtons = (variants) => {
-    actions.innerHTML = '';
-    variants.forEach((variant) => {
-      const btn = document.createElement('button');
-      btn.className = 'action-btn variant-btn';
-      btn.textContent = variant.label;
-      btn.title = `${variant.label}${variant.bandwidth ? ` (${Math.round(variant.bandwidth / 1000)} kbps)` : ''}`;
-      btn.addEventListener('click', async () => {
-        const outcome = await queueMedia(variant.url, null, null, retryForced);
-        markQueued(queueOutcomeLabel(outcome, variant.label));
-        retryForced = Boolean(outcome && outcome.deduped);
-        await refreshDownloads();
-      });
-      actions.appendChild(btn);
-    });
+  const queueSelection = async (url, meta) => {
+    const outcome = url === item.url
+      ? await queueItem(item, currentPageTitle, null, retryForced, false)
+      : await queueMedia(url, currentPageTitle, meta, retryForced);
+    markQueued(queueOutcomeLabel(outcome));
+    retryForced = Boolean(outcome && outcome.deduped);
+    await refreshDownloads();
   };
 
-  const renderDownloadButton = () => {
+  const isHls = !item.synthetic && /.m3u8([?#]|$)/i.test(item.url);
+
+  const renderActions = (variants) => {
     actions.innerHTML = '';
+    // A resolution picker for adaptive streams: "Best" keeps the source playlist,
+    // any other option pins the rendition so the downloader picks exactly that.
+    if (variants && variants.length > 1) {
+      const select = document.createElement('select');
+      select.className = 'res-select';
+      select.setAttribute('aria-label', 'Resolution');
+      const best = document.createElement('option');
+      best.value = '';
+      best.textContent = 'Best';
+      select.appendChild(best);
+      for (const v of variants) {
+        const opt = document.createElement('option');
+        opt.value = v.url;
+        opt.textContent = v.height ? `${v.height}p` : v.label;
+        select.appendChild(opt);
+      }
+      actions.appendChild(select);
+
+      const downloadBtn = document.createElement('button');
+      downloadBtn.className = 'action-btn';
+      downloadBtn.textContent = 'Download';
+      downloadBtn.addEventListener('click', () => {
+        const chosen = select.value;
+        const variant = chosen ? variants.find((v) => v.url === chosen) : null;
+        queueSelection(chosen || item.url, variant ? { title: item.title || null, quality: variant.label, pageUrl: item.pageUrl || null, thumbnail: item.thumbnail || null } : null);
+        void 0;
+      });
+      actions.appendChild(downloadBtn);
+      return;
+    }
+
     const downloadBtn = document.createElement('button');
     downloadBtn.className = 'action-btn';
     downloadBtn.textContent = 'Download';
-    downloadBtn.addEventListener('click', async () => {
-      if (!item.synthetic && /\.m3u8([?#]|$)/i.test(item.url)) {
-        try {
-          const response = await chrome.runtime.sendMessage({
-            action: 'getHlsVariants',
-            url: item.url
-          });
-          if (response && response.success && response.variants.length > 1) {
-            renderVariantButtons(response.variants);
-            return;
-          }
-        } catch (error) {
-          console.warn('Variant lookup failed, downloading source playlist:', error);
-        }
-      }
-      const outcome = await queueItem(item, null, null, retryForced, false);
-      markQueued(queueOutcomeLabel(outcome));
-      retryForced = Boolean(outcome && outcome.deduped);
-      await refreshDownloads();
+    downloadBtn.addEventListener('click', () => {
+      queueSelection(item.url, null);
     });
     actions.appendChild(downloadBtn);
   };
 
-  renderDownloadButton();
+  if (isHls) {
+    renderActions(null); // paint the button immediately; variants hydrate below
+    chrome.runtime.sendMessage({ action: 'getHlsVariants', url: item.url })
+      .then((response) => {
+        if (!response || !response.success) return;
+        const variants = (response.variants || []).filter((v) => v && v.url);
+        if (variants.length > 1) renderActions(variants);
+      })
+      .catch(() => { /* keep the plain Download button */ });
+  } else {
+    renderActions(null);
+  }
+
   return entry;
 }
 
@@ -1973,6 +2007,12 @@ async function refreshDetectedMedia() {
         staleHint.textContent = '';
       }
       return;
+    }
+    currentPageTitle = stripSiteSuffix(tab.title, tab.url);
+    const pageTitleLine = document.getElementById('pageTitleLine');
+    if (pageTitleLine) {
+      pageTitleLine.textContent = currentPageTitle || tab.url || '';
+      pageTitleLine.hidden = !pageTitleLine.textContent;
     }
     const tabId = tab.id;
 

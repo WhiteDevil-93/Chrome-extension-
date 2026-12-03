@@ -6,6 +6,15 @@ file widepipe's own parser accepts plus a sidecar that says how to fetch each
 item under the session it was found with.
 """
 
+from .dedup_store import (
+    COMPLETE,
+    FAILED,
+    QUEUED,
+    DedupStore,
+    Entry,
+    default_dedup_path,
+    item_entry,
+)
 from .manifest_writer import (
     AcquisitionItem,
     Handoff,
@@ -17,9 +26,16 @@ from .manifest_writer import (
 )
 
 __all__ = [
+    "COMPLETE",
+    "FAILED",
+    "QUEUED",
     "AcquisitionItem",
+    "DedupStore",
+    "Entry",
+    "default_dedup_path",
     "Handoff",
     "ManifestWriter",
+    "item_entry",
     "render_hls",
     "render_mpd",
     "sidecar",

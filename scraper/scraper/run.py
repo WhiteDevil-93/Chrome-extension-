@@ -24,10 +24,19 @@ scope. The emit-time guard in :mod:`scraper.output` stays as the second rail.
 Enumeration (``enumeration/``) is not in this loop on purpose. Sweeping an
 address space is a decision an operator makes about a site, not something a
 crawl does to it on the way past.
+
+Three postures are bolted on at the accept step, because that is where a
+finding becomes something the acquisition pipeline will spend money on: hotlink
+headers on every item (:mod:`scraper.posture.referer_posture`), an optional
+:index:`dedup` index that waves away assets this machine already has, and an
+optional ladder that replaces an expired signed URL with the one the page prints
+now (:mod:`scraper.posture.sig_refresh`). The witness lane is reachable here too,
+but only when the operator hands over a browser.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +52,9 @@ from .detectors import DomDig, Finding, ManifestHunter, PlayerConfig, StateSpelu
 from .detectors.base import TechniqueRefused
 from .digging import LinkGraph, PaginationSolver, SitemapAndArchive
 from .digging._fetch import MAX_PAGE_BYTES, Fetch, PageResponse, page_fetch
-from .output import AcquisitionItem, Handoff, ManifestWriter
+from .output import AcquisitionItem, DedupStore, Handoff, ManifestWriter, item_entry
+from .posture import SignatureRefresh, is_expired, is_signed, with_posture
+from .posture.viewer_emulation import NO_BROWSER, NoBrowser, ViewerEmulation, browser_witness
 from .session.rider import SessionRider
 
 __all__ = [
@@ -71,6 +82,15 @@ class RunReport:
     findings: int = 0
     items: int = 0
     by_technique: dict[str, int] = field(default_factory=dict)
+    # Already in the dedup index with an artefact behind it, so not handed off
+    # again. Free: no budget spent, no manifest line written.
+    deduped: int = 0
+    # A signed URL whose token had expired and could not be replaced from its
+    # page. Held back rather than handed off: a manifest of 403s is a queue of
+    # retries nobody asked for.
+    stale_signed: int = 0
+    # Expired signed URLs the ladder replaced with the token the page prints now.
+    refreshed: int = 0
     halt: str = "finished"
     detail: str | None = None
 
@@ -81,6 +101,9 @@ class RunReport:
             "pages_read": self.pages_read,
             "pages_refused": self.pages_refused,
             "items": self.items,
+            "deduped": self.deduped,
+            "stale_signed": self.stale_signed,
+            "refreshed": self.refreshed,
             "halt": self.halt,
             "detail": self.detail,
         }
@@ -116,6 +139,10 @@ class DiscoveryRun:
         max_pagination: int = 12,
         max_oracle_pages: int = 10,
         use_oracles: bool = True,
+        dedup: DedupStore | None = None,
+        refresh_signatures: bool = False,
+        witness: object | None = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.targets = targets
         self.governor = governor or Governor()
@@ -139,8 +166,35 @@ class DiscoveryRun:
         self.max_pagination = max(0, int(max_pagination))
         self.max_oracle_pages = max(0, int(max_oracle_pages))
         self.use_oracles = bool(use_oracles)
+        self.dedup = dedup
+        # The ladder needs a clock of its own: "is this token expired?" is a
+        # question about a moment, and a run that answers it with a fresh
+        # time.time() per URL can disagree with itself.
+        self.clock = clock
         self.writer = ManifestWriter(targets)
         self._lanes: tuple[tuple[str, Lane], ...] = self._build_lanes()
+        # Off unless asked for. Both of these cost the run something the plain
+        # loop does not: the ladder re-reads the page that minted a dead token,
+        # and a witness runs a browser. Neither is a default for someone
+        # else's site.
+        self.signature_refresh: SignatureRefresh | None = None
+        if refresh_signatures:
+            self.signature_refresh = SignatureRefresh(
+                targets,
+                fetch=self._cached_fetch,
+                # No governor here: this run's door does the metering, because
+                # this run's door is also what keeps the page body it already read.
+                governor=None,
+                logbook=self.logbook,
+                clock=self.clock,
+                lanes=tuple(lane for _name, lane in self._lanes),
+            )
+        self.viewer: ViewerEmulation | None = None
+        if witness is not None:
+            # Wrapped so an operator's own listener — which yields response
+            # objects, or dicts, or bare URLs — arrives as Observed.
+            self.viewer = ViewerEmulation(targets, browser_witness(witness), self.logbook)
+            self._lanes = self._lanes + (("viewer_emulation", self._watch),)
         self._granted = 0
         self._read = 0
         self._refused = 0
@@ -180,6 +234,9 @@ class DiscoveryRun:
             findings=self._findings,
             items=len(accepted),
             by_technique=dict(counts),
+            deduped=len(self._dedup_hits),
+            stale_signed=len(self._held_back),
+            refreshed=len(self._rehashed),
             halt=self._halt or "finished",
             detail=self._detail,
         )
@@ -379,19 +436,100 @@ class DiscoveryRun:
         if not visible(finding.url, self.targets):
             self._refuse(finding.url, "media-not-in-allowlist")
             return
+        if self.dedup is not None and self.dedup.known(finding.url) is not None:
+            # An asset this machine already has, with bytes behind it. Checked
+            # before the counters and before the ladder: a known asset costs the
+            # run nothing at all, not even a signature check.
+            self._dedup_hits.add(finding.url)
+            self.logbook.event("media-refused", url=finding.url, reason="dedup-hit")
+            return
+        resigned = self._resign(finding, page_url)
+        if resigned is None:
+            # A set, not a counter: four lanes can name the same dead token, and
+            # the operator's question is how many assets were held back.
+            self._held_back.add(finding.url)
+            return
+        finding = resigned
         counts[finding.technique] = counts.get(finding.technique, 0) + 1
         session = None
-        headers: tuple[tuple[str, str], ...] = (("Referer", page_url),)
+        headers: tuple[tuple[str, str], ...] = ()
         if self.rider is not None:
             session = self.rider.session_for(finding.url)
             headers = tuple(self.rider.headers(finding.url, referer=page_url))
-        items[finding.url] = AcquisitionItem(
+        item = AcquisitionItem(
             url=finding.url,
             headers=headers,
             referer=page_url,
             session=session.host if session is not None else None,
             title=finding.title,
         )
+        # Hotlink posture, applied last so nothing here overwrites what the
+        # session chose: a media URL that plays in the player 403s at a fetch
+        # that names no page, and a CDN that lives off the page's origin wants
+        # the Origin header beside it.
+        item = with_posture(item)
+        if self.dedup is not None:
+            # Status "queued": the run describes what it handed off, not what it
+            # downloaded. Claiming "complete" here would be the index's favourite
+            # lie — one failed fetch and the asset is gone from every later run.
+            # The field list is the output package's, so "what the index keeps" is
+            # decided in one place and never includes a header.
+            self.dedup.remember(**item_entry(item))
+        items[finding.url] = item
+
+    def _resign(self, finding: Finding, page_url: str) -> Finding | None:
+        """Replace a dead token with the page's current one, or drop the URL.
+
+        None means "expired and nothing fresher": handing a stale token to the
+        acquisition pipeline is a promise the manifest cannot keep, and the
+        report says how many were held back rather than letting them queue up to
+        fail somewhere else.
+        """
+        ladder = self.signature_refresh
+        if (
+            ladder is None
+            or not is_signed(finding.url)
+            or not is_expired(finding.url, self.clock())
+        ):
+            return finding
+        result = ladder.refresh(finding.url, page_url)
+        if not result.refreshed:
+            return None
+        self._rehashed.add(result.stale_url)
+        return Finding(
+            url=result.url,
+            technique=finding.technique,
+            kind=finding.kind,
+            title=finding.title,
+            meta=finding.meta,
+        )
+
+    def _watch(self, _html: str, page_url: str) -> list[Finding]:
+        """The witness lane: what the page fetched, when a browser was supplied.
+
+        The document in hand is ignored on purpose — this lane does not read it.
+        A missing browser is logged and skipped rather than ending the walk, so
+        one lane's absence does not cost the run what the other four found.
+        """
+        assert self.viewer is not None
+        try:
+            return list(self.viewer.observe(page_url))
+        except NoBrowser:
+            self.logbook.event("lane-refused", url=page_url, technique="viewer_emulation",
+                               reason=NO_BROWSER)
+            return []
+
+    def _cached_fetch(self, url: str) -> PageResponse:
+        """The body this run already read, or one page through the door.
+
+        The ladder wants the page that minted the dead token, which in the
+        ordinary case is the page the run is standing in — so the read is free
+        and spends no second grant.
+        """
+        cached = self._bodies.get(url)
+        if cached is not None:
+            return PageResponse(200, cached)
+        return self._door(url)
 
     def _build_lanes(self) -> tuple[tuple[str, Lane], ...]:
         dom = DomDig(self.targets, self.logbook)
@@ -412,6 +550,9 @@ class DiscoveryRun:
         self._read = 0
         self._refused = 0
         self._findings = 0
+        self._dedup_hits: set[str] = set()
+        self._held_back: set[str] = set()
+        self._rehashed: set[str] = set()
         self._halt = None
         self._detail = None
         self._last_refusal: str | None = None

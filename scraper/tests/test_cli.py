@@ -39,6 +39,25 @@ def test_a_command_that_does_not_exist_exits_two():
     assert exit_code.value.code == 2
 
 
+def test_the_root_parser_still_hands_back_every_verb():
+    """Every verb parses, from a shared flag on one subcommand's leaves.
+
+    A loop that rebound the parser local while adding ``--index`` left the root
+    parser behind, which silently unhooked ``doctor`` while ``dedup`` worked. One
+    verb would have caught it; the list means the next one cannot hide.
+    """
+    parser = cli.build_parser()
+    assert parser.prog == "scraper"
+    for argv in (
+        ["doctor"],
+        ["run", "http://127.0.0.1:8099/watch"],
+        ["dedup", "list"],
+        ["dedup", "remember", "http://127.0.0.1:8099/media/a.mp4", "--size", "1"],
+        ["dedup", "forget", "http://127.0.0.1:8099/media/a.mp4"],
+    ):
+        assert parser.parse_args(argv) is not None
+
+
 def test_no_command_exits_two():
     with pytest.raises(SystemExit) as exit_code:
         cli.main([])

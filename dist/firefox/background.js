@@ -7821,6 +7821,11 @@ function recordMediaResponse(details) {
     contentType: (contentTypeHeader && contentTypeHeader.value) || null,
     size: contentLengthHeader ? parseInt(contentLengthHeader.value, 10) : (existing.size || null),
     contentDispositionName: contentDispositionName || existing.contentDispositionName || null,
+    // The DOM's poster frame and card label outrank a bare sniffer record:
+    // webRequest sees the same URL a moment later and must not erase them.
+    thumbnail: existing.thumbnail || null,
+    itemTitle: existing.itemTitle || null,
+    pageUrl: existing.pageUrl || null,
     timestamp: Date.now()
   });
 
@@ -10023,6 +10028,30 @@ function handleMessage(request, sender, sendResponse) {
           captureSiteAuth(detectedTabUrl, detectedTabUrl);
         }
 
+        // The DOM knows two things the sniffer never sees: the player's poster
+        // frame and the card's own label. Fold them into the sniffer's entry so
+        // the popup row gets a thumbnail and a real name before anything is
+        // queued. This runs whether or not auto-download is on.
+        const domInfo = request.mediaInfo || {};
+        if (tabId != null && /^https?:/i.test(domInfo.detectedUrl || '')) {
+          let domTabMedia = detectedMediaByTab.get(tabId);
+          if (!domTabMedia) {
+            domTabMedia = new Map();
+            detectedMediaByTab.set(tabId, domTabMedia);
+          }
+          const domPrior = domTabMedia.get(domInfo.detectedUrl) || {};
+          domTabMedia.set(domInfo.detectedUrl, {
+            ...domPrior,
+            url: domInfo.detectedUrl,
+            mimeType: domPrior.mimeType || domInfo.streamType || 'unknown',
+            thumbnail: domInfo.thumbnail || domPrior.thumbnail || null,
+            itemTitle: domInfo.itemTitle || domPrior.itemTitle || null,
+            pageUrl: domInfo.pageUrl || domPrior.pageUrl || detectedTabUrl || null,
+            timestamp: Date.now()
+          });
+          scheduleDetectedMediaPersist();
+        }
+
         if (settings.autoDownloadEnabled === false) {
           console.log('Auto-download disabled; not queuing download');
           respond({ success: true, downloadId: null });
@@ -10233,10 +10262,10 @@ function handleMessage(request, sender, sendResponse) {
           respond({ success: false, error: 'crawlCardsInTabs requires an HTTP(S) url' });
           break;
         }
-        const numericMax = Number(request.max === undefined ? 20 : request.max);
+        const numericMax = Number(request.max === undefined ? 60 : request.max);
         const max = Number.isFinite(numericMax)
-          ? Math.max(0, Math.min(20, Math.floor(numericMax)))
-          : 20;
+          ? Math.max(0, Math.min(60, Math.floor(numericMax)))
+          : 60;
         const job = {
           id: request.jobId || `cards-${Date.now()}-${Math.random().toString(36).slice(2)}`,
           cancelled: false,

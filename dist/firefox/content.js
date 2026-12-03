@@ -269,7 +269,20 @@ MediaDetector = class MediaDetector {
         metadata: this.itemMetadata(node),
         site: this.siteName(),
         tags: this.pageTags(),
-        thumbnail: (node.poster && /^https?:/i.test(node.poster)) ? node.poster : null,
+        // The poster is the card's thumbnail; sites set it relative
+        // (poster="thumb.jpg"), so resolve against the page before trusting it.
+        // On a <source>, the poster sits on the wrapping <video>.
+        thumbnail: (() => {
+          const posterHost = mediaTag === 'source'
+            ? (node.closest('video') || node.parentElement)
+            : node;
+          const poster = posterHost && posterHost.poster;
+          if (!poster) return null;
+          try {
+            const abs = new URL(poster, location.href).href;
+            return /^https?:/i.test(abs) ? abs : null;
+          } catch { return null; }
+        })(),
         pageUrl: location.href,
         mediaCount: document.querySelectorAll('video, audio').length,
         timestamp: Date.now()

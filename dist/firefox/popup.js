@@ -1702,6 +1702,9 @@ function queueMedia(url, title, meta, force) {
         tags: (meta && meta.tags) || null,
         pageUrl: (meta && meta.pageUrl) || null,
         thumbnail: (meta && meta.thumbnail) || null,
+        // A rendition the person picked by name: {quality} in the naming
+        // template, and the id the dedup registry keys on, both read it.
+        quality: (meta && meta.quality) || null,
         // force is the row's second click: the persistent index claims the asset, and
         // the person looking at the row wants the file fetched whatever that claim says.
         uniqueSuffix: !(meta && meta.title),
@@ -1823,7 +1826,7 @@ function createMediaEntry(item) {
 
   // A detected asset that carries no own title is named after the page it came
   // from: the file reads like the page, not like a bare URL.
-  const displayTitle = item.title
+  const displayTitle = item.title || item.itemTitle
     || currentPageTitle
     || (item.synthetic && item.label
       ? `${item.label}${item.size ? ` (${(item.size / (1024 * 1024)).toFixed(1)} MB)` : ''}`
@@ -1831,10 +1834,13 @@ function createMediaEntry(item) {
   entry.title = item.title ? `${item.title}
 ${item.url}` : displayTitle;
 
-  if (item.thumbnail) {
+  // The poster frame when the sniffer has one; a photo row previews itself.
+  const thumbSrc = item.thumbnail
+    || ((classifyMedia(item) === 'image' || classifyMedia(item) === 'gif') ? item.url : null);
+  if (thumbSrc) {
     const thumb = document.createElement('img');
     thumb.className = 'detected-media-thumb';
-    thumb.src = item.thumbnail;
+    thumb.src = thumbSrc;
     thumb.alt = '';
     thumb.loading = 'lazy';
     entry.appendChild(thumb);
@@ -1859,6 +1865,10 @@ ${item.url}` : displayTitle;
   const metaBits = [];
   const kind = classifyMedia(item);
   if (kind) metaBits.push(kind[0].toUpperCase() + kind.slice(1));
+  const size = Number(item.size) || 0;
+  // A playlist's few hundred bytes reads as "0 KB" and tells nobody anything;
+  // only real payload sizes belong on the card.
+  if (size >= 10240) metaBits.push(formatBytes(size));
   if (item.site) metaBits.push(item.site);
   if (Array.isArray(item.tags) && item.tags.length > 0) {
     metaBits.push(item.tags.slice(0, 3).join(', '));

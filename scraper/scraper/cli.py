@@ -135,6 +135,11 @@ def report_text(report: RunReport) -> str:
         f"pages     {report.pages_read} read, {report.pages_refused} refused",
         f"findings  {report.findings}",
     ]
+    if report.refusals:
+        breakdown = " ".join(
+            f"{reason}={count}" for reason, count in sorted(report.refusals.items())
+        )
+        out.insert(2, f"reasons   {breakdown}")
     if report.by_technique:
         width = max(len(name) for name in report.by_technique)
         for technique, count in sorted(report.by_technique.items()):

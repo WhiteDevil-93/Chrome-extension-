@@ -36,6 +36,7 @@ but only when the operator hands over a browser.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -69,6 +70,38 @@ __all__ = [
 HALT_REASONS = ("finished", "page-cap", "budget-exhausted", "seed-unreadable")
 RUN_LEDGER_PREFIX = "run:"
 
+# What a page says about itself when the status line lied. Soft 404s answer 200 —
+# the door has nothing to refuse — so the page's own announcement is the only
+# evidence there is. Kept to the two elements a site writes the human-facing
+# message into, and only the matched marker survives the check, never the body.
+SOFT_404_MARKERS = ("404", "not found", "no longer available")
+_MESSAGE_ELEMENTS = (
+    re.compile(r"<title[^>]*>(.*?)</title>", re.DOTALL),
+    re.compile(r"<h1[^>]*>(.*?)</h1>", re.DOTALL),
+)
+
+
+def soft_404_marker(body: bytes) -> str | None:
+    """The marker by which a 200 page announces itself missing, or None.
+
+    Only ``<title>`` and the first ``<h1>`` are read: those are where a site puts
+    the message a visitor is meant to see, while ordinary content is free to
+    mention a number or the phrase in passing. The cost of trusting the page's
+    own announcement is that a real page *titled* after 404 is refused too — the
+    reason the marker is named in the refusal rather than the page dropped
+    silently.
+    """
+    document = body.decode("utf-8", "replace").lower()
+    for pattern in _MESSAGE_ELEMENTS:
+        found = pattern.search(document)
+        if not found:
+            continue
+        text = re.sub(r"<[^>]+>", " ", found.group(1))
+        for marker in SOFT_404_MARKERS:
+            if marker in text:
+                return marker
+    return None
+
 Lane = Callable[[str, str], Iterable[Finding]]
 
 
@@ -79,6 +112,9 @@ class RunReport:
     seed: str
     pages_read: int = 0
     pages_refused: int = 0
+    # Refusals counted per reason, so "22 refused" can be answered with *why*
+    # without re-running the walk against someone's log retention.
+    refusals: dict[str, int] = field(default_factory=dict)
     findings: int = 0
     items: int = 0
     by_technique: dict[str, int] = field(default_factory=dict)
@@ -100,6 +136,7 @@ class RunReport:
             "seed": self.seed,
             "pages_read": self.pages_read,
             "pages_refused": self.pages_refused,
+            "refusals": dict(self.refusals),
             "items": self.items,
             "deduped": self.deduped,
             "stale_signed": self.stale_signed,
@@ -231,6 +268,7 @@ class DiscoveryRun:
             seed=seed_url,
             pages_read=self._read,
             pages_refused=self._refused,
+            refusals=dict(self._refusals),
             findings=self._findings,
             items=len(accepted),
             by_technique=dict(counts),
@@ -311,6 +349,14 @@ class DiscoveryRun:
         self._granted += 1
         response = self.fetch(url)
         if response.status == 200:
+            marker = soft_404_marker(response.body)
+            if marker is not None:
+                # The bytes grant is already spent — the read happened, and the
+                # run is honest about paying for it. What it does not get is the
+                # page counted as read, the body cached for the harvest, or a
+                # halt: one missing page is not a reason to stop a walk.
+                self._refuse(url, "soft-404")
+                return PageResponse(status=0)
             self._read += 1
             # A lane that already pulled a page through the door leaves the body
             # here, so the harvest reads it from the cache instead of spending a
@@ -331,9 +377,7 @@ class DiscoveryRun:
                 self.state.mark_visited(url, "run")
             return cached.decode("utf-8", "replace")
         if self.state is not None and self.state.is_visited(url):
-            self._refused += 1
-            self._last_refusal = "already-settled"
-            self.logbook.event("page-refused", url=url, reason="already-settled")
+            self._refuse(url, "already-settled")
             return None
         response = self._door(url)
         if response.status != 200:
@@ -556,12 +600,14 @@ class DiscoveryRun:
         self._halt = None
         self._detail = None
         self._last_refusal: str | None = None
+        self._refusals: dict[str, int] = {}
         self._settled: set[str] = set()
         self._bodies: dict[str, bytes] = {}
 
     def _refuse(self, url: str, reason: str) -> None:
         self._refused += 1
         self._last_refusal = reason
+        self._refusals[reason] = self._refusals.get(reason, 0) + 1
         self.logbook.event("page-refused", url=url, reason=reason)
 
     def _halt_run(self, reason: str, url: str, detail: str | None = None) -> None:

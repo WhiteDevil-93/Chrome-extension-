@@ -391,3 +391,65 @@ def test_a_resumed_run_reads_nothing_it_already_settled(targets_cfg, tmp_path):
     assert after_cold - after_warm <= 1
     assert srv.router.count("/index") == 1
     assert srv.router.count("/detail/1") == 1
+
+
+# -- the door: what a page that lies about itself costs --------------------
+
+
+def test_a_page_that_announces_itself_missing_is_not_read(targets_cfg):
+    """A soft 404 — status 200 over an error document — is refused, not read.
+
+    The site answers a dead channel path with 200 and a page whose own title
+    says "404 Page not found". Counted as a read, the run would call that page
+    settled, halt `finished`, and return nothing by luck; refused, it names the
+    marker in the halt so the operator knows the seed was never a gallery.
+    """
+    routes = {
+        "/channels/gone": Response(
+            200,
+            b"<html><head><title>404 Page not found</title></head>"
+            b"<body><h1>404 Error Page</h1>"
+            b'<video src="/media/a.mp4"></video></body></html>',
+            {"Content-Type": "text/html; charset=utf-8"},
+        )
+    }
+    with serve(Router(routes=routes)) as srv:
+        run = DiscoveryRun(targets_cfg, use_oracles=False, max_links=0)
+        result = run.discover(srv.url_for("/channels/gone"))
+
+    assert result.report.halt == "seed-unreadable"
+    assert "soft-404" in result.report.detail
+    assert result.report.pages_read == 0
+    assert result.report.refusals.get("soft-404") == 1
+    assert result.items == ()
+    # the rules file and the seed once each: a refusal is not retried.
+    assert srv.router.count() == 2
+
+
+def test_refusals_are_counted_per_reason_not_just_in_total(targets_cfg):
+    """The total says how many were refused; only the breakdown says which gate.
+
+    One page-cap halt and one off-allowlist clip in a single run: without the
+    per-reason ledger both are the same indistinguishable integer.
+    """
+    routes = {
+        "/index": Response(
+            200,
+            html_doc(
+                f'<video src="{UNLISTED}"></video>'
+                + "".join(f'<a href="/p/{n}">p</a>' for n in range(1, 7))
+            ),
+            {"Content-Type": "text/html; charset=utf-8"},
+        ),
+        **{f"/p/{n}": page((f"/media/{n}.mp4",)) for n in range(1, 7)},
+    }
+    with serve(Router(routes=routes)) as srv:
+        run = DiscoveryRun(
+            targets_cfg, use_oracles=False, max_links=20, max_pagination=0, max_pages=2
+        )
+        result = run.discover(srv.url_for("/index"))
+
+    refusals = result.report.refusals
+    assert refusals["page-cap"] >= 1
+    assert refusals["media-not-in-allowlist"] == 1
+    assert sum(refusals.values()) == result.report.pages_refused

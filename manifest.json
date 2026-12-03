@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Ablierated Media Downloader",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy48PlEg1Ke49yJ5Oj17mUXZAgL+RSSCLwRs6Av6QciL5tJ9GTBS4/krS4yJM0YTMX8AcZ2rUgDL15fHBMhNX4Q5atVMnhPPvnTJXCcO+fliE589S0mAFeqv66kS3PoP5uho7hyESL2VeitJGpv+WX59t902rab/+XwzzsGLPl3ApT0KqiOcKIJv2wbO8qiGm33O7ROx2Oc+ep+1nB6gdJn7p/DacduUIBG52QPYKF8ULGS6irztNdOZDCPFxTK7F+KYjd4Wz6bSXhsqCyXDNOKuO6tUqJVBv+pzjmTPQfYwdbcN6mcytY6LTlK2dhF5ThI56zvOJRyr1WePhBucyPQIDAQAB",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "description": "Advanced media download extension with ad blocking and intelligent stream detection",
   "icons": {
     "16": "icons/icon16.png",

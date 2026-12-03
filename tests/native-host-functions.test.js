@@ -598,11 +598,14 @@ describe('a finished download can be handed to a folder outside the browser', ()
     fs.writeFileSync(only, 'bytes');
     // Windows answers case-insensitively and mixes separators, which is why a
     // string compare would wrongly treat this pair as two files and move one onto
-    // the other.
+    // the other. POSIX filesystems do not alias case at all — there a case variant
+    // is a genuine second name — so the pair that denotes one file is the
+    // identical path on those platforms.
+    const twin = process.platform === 'win32' ? path.join(root, 'A.MP4') : only;
     await host.handleMoveFile({
       requestId: 'r-same',
       input: only,
-      output: path.join(root, 'A.MP4')
+      output: twin
     });
     expect(fs.existsSync(only)).toBe(true);
     expect(fs.statSync(only).size).toBe(5);

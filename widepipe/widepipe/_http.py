@@ -8,14 +8,25 @@ and it is refused when it leaves the allowlist just like any other URL.
 The allowlist itself is NOT imported here — the caller injects the predicate,
 which keeps this layer ignorant of toml loading and of which targets the
 operator configured.
+
+Every entry records where the request left from under "via": "direct" or the
+masked proxy identity, so a log line distinguishes a plain dial from one that
+travelled through a SOCKS5 route (see _socks).
 """
 
 from __future__ import annotations
 
+import http.client
 import urllib.error
 import urllib.request
 
 from .guardrails import redact
+from ._socks import (
+    SocksError,
+    SocksHTTPHandler,
+    SocksHTTPSHandler,
+    resolve_route,
+)
 from .targets import RedirectRefused
 
 REQUEST_LOG: list[dict] = []
@@ -61,7 +72,7 @@ class ConfiningRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def request(method: str, url: str, headers: dict | None = None,
             body: bytes | None = None, timeout: float = 5.0,
-            is_allowed=None, read_limit: int | None = None):
+            is_allowed=None, read_limit: int | None = None, *, via=None):
     """Return (status, headers_dict, body_bytes). HTTP errors are values, not
     exceptions: the classification ladder needs the status, not a traceback.
 
@@ -72,26 +83,53 @@ def request(method: str, url: str, headers: dict | None = None,
     response — a probe, a robots.txt — cannot afford to buffer whatever a host
     decides to send back, so the cap is applied here rather than trusting the
     server to honour a Range header. Omitted means read the whole body.
+
+    `via` overrides the SOCKS5 proxy taken from the environment. Routing is
+    resolved before the request is logged, so an unroutable destination leaves
+    the log empty — "refused" still means "nothing was sent".
     """
     if is_allowed is None:
         is_allowed = _refuse_all
+
+    try:
+        route_name, proxy = resolve_route(url, via)
+    except SocksError as error:
+        raise TransportError(f"transport failure for {redact(url)}: {error}") from error
 
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     REQUEST_LOG.append({
         "method": method,
         "url": redact(url),
         "headers": {k: redact(v) for k, v in (headers or {}).items()},
+        "via": route_name,
     })
 
-    handler = ConfiningRedirectHandler(is_allowed)
-    opener = urllib.request.build_opener(handler)
+    handlers = [ConfiningRedirectHandler(is_allowed)]
+    if proxy is not None:
+        # An empty ProxyHandler also suppresses urllib's own http_proxy reading,
+        # which would otherwise treat a SOCKS URL as an HTTP proxy.
+        handlers.extend([
+            urllib.request.ProxyHandler({}),
+            SocksHTTPHandler(proxy),
+            SocksHTTPSHandler(proxy),
+        ])
+    opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(req, timeout=timeout) as response:
             return response.status, dict(response.headers), _read(response, read_limit)
     except urllib.error.HTTPError as error:
         return error.code, dict(error.headers), _read(error, read_limit)
+    except SocksError as error:
+        raise TransportError(f"transport failure for {redact(url)}: {error}") from error
     except urllib.error.URLError as error:
         raise TransportError(f"transport failure for {redact(url)}: {error.reason}") from error
+    except TimeoutError as error:
+        raise TransportError(
+            f"transport failure for {redact(url)}: timed out after {timeout}s") from error
+    except http.client.HTTPException as error:
+        raise TransportError(
+            f"transport failure for {redact(url)}: response was not parseable "
+            f"HTTP ({type(error).__name__}: {error})") from error
 
 
 def _read(response, read_limit: int | None) -> bytes:

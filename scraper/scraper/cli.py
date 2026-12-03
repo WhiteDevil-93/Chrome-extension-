@@ -3,8 +3,8 @@
 The only command is ``doctor``: it prints the policy grant table, the
 governor's live budget state, and session-bank health, so an operator can see
 what the package is permitted to do, how much of each budget is left, and which
-sessions are loaded before it does anything. The last-run ledger joins this
-output when enumeration lands.
+sessions are loaded, and where the last enumeration stopped and why, before it
+does anything.
 """
 
 from __future__ import annotations
@@ -15,7 +15,9 @@ from collections.abc import Sequence
 
 from .core import budget as budget_mod
 from .core import policy
+from .core.state import State, default_state_path
 from .core.targets import LOOPBACK, SUBSCRIBED, UNKNOWN, allowlist_path
+from .enumeration.halt import LEDGER_PREFIX
 from .session.bank import READER_LIBRARY, SessionBank, browser_cookie3_available
 
 __all__ = ["main", "doctor_report"]
@@ -53,6 +55,23 @@ def doctor_report() -> str:
         out.append(
             f"  {row['host']}  {row['status']}  {row['source']}  cookies={row['cookie_count']}"
         )
+    out.append("")
+    out.append("last run")
+    state_path = default_state_path()
+    if not state_path.exists():
+        out.append(f"  no state file at {state_path}")
+    else:
+        with State(state_path) as state:
+            halts = sorted(
+                (key, value) for key, value in state.kv_all(LEDGER_PREFIX).items()
+                if isinstance(value, dict)
+            )
+        if not halts:
+            out.append("  no halts recorded")
+        for key, value in halts:
+            reason = value.get("reason") or "?"
+            position = value.get("position") or "unknown position"
+            out.append(f"  {key}  {reason} at {position}")
     out.append("")
     out.append(f"allowlist: {allowlist_path()}")
     return "\n".join(out)

@@ -11,12 +11,15 @@ stopped rather than from the top of the address space.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
+
+STATE_ENV_VAR = "SCRAPER_STATE"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS frontier (
@@ -164,6 +167,18 @@ class State:
             except (TypeError, ValueError):
                 out[key] = value
         return out
+
+
+def default_state_path() -> Path:
+    """Where state lives unless ``SCRAPER_STATE`` names another file.
+
+    Nothing is created here: only :class:`State` opens the file, so a read-only
+    question like ``doctor`` does not leave a state file behind.
+    """
+    override = os.environ.get(STATE_ENV_VAR)
+    if override:
+        return Path(override)
+    return Path.home() / ".scraper" / "state.sqlite3"
 
 
 def _host_of(url: str) -> str:

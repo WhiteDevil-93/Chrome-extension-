@@ -13,8 +13,8 @@ import socket
 import threading
 
 import pytest
-
 import widepipe._http as http_mod
+from widepipe._http import TransportError
 from widepipe._socks import (
     PROXY_VAR,
     ProxyRoute,
@@ -22,7 +22,6 @@ from widepipe._socks import (
     parse_proxy_url,
     resolve_route,
 )
-from widepipe._http import TransportError
 
 ONION = "synthgallery3fj2h4vqz2m6ynkbf.onion"
 ONION_URL = f"http://{ONION}/channels/2-in-1-4some-1-2/"
@@ -397,11 +396,12 @@ def test_https_scheme_also_routes_through_the_proxy(proxy):
     """The https handler is in the opener, not just the http one.
 
     The fake proxy answers plain HTTP and holds no certificate, so the TLS
-    handshake that follows CONNECT cannot complete and the call raises. That
-    is the honest limit of this fixture: what is proven here is that an
-    https:// onion is CONNECTed to port 443 through the proxy rather than
-    dialled directly. The TLS-over-tunnel handshake itself is NOT verified
-    end to end — there is no certificate fixture for it.
+    handshake that follows CONNECT cannot complete and the call raises. What
+    is proven here is that an https:// onion is CONNECTed to port 443 through
+    the proxy rather than dialled directly, and that a tunnel which cannot
+    produce a verified TLS session is a raised refusal rather than a hang.
+    The handshake that does complete — a certificate the client trusts, bytes
+    back through the tunnel — is in ``test_socks_tls.py``.
     """
     with pytest.raises(TransportError):
         http_mod.request("GET", f"https://{ONION}/", timeout=3.0, via=proxy.route)

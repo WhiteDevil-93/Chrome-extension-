@@ -99,7 +99,7 @@ The build applies these deltas, so the two targets cannot drift apart:
 The native host spawns `yt-dlp` as an ordinary OS process, which does not inherit the
 browser's proxy — left alone it would fetch media from your real IP while the browser sits
 on Tor. So the extension passes its Tor SOCKS address to the host on every request
-(`torSocks`, default `socks5h://127.0.0.1:9150`), and the host:
+(`torSocks`, default `socks5h://127.0.0.1:9050`; 9150 remains the fallback), and the host:
 
 1. checks the SOCKS endpoint answers before starting anything, and
 2. runs `yt-dlp --proxy <that address>` for both probe and download,

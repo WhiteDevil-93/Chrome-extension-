@@ -49,7 +49,9 @@ const DEFAULT_SETTINGS = {
   // differ only by Chrome's "(1)" counter.
   filenameTemplate: '%(title)s [%(id)s].%(ext)s',
   // Every yt-dlp call is routed here so the native host never fetches from the real IP.
-  torSocks: 'socks5h://127.0.0.1:9150',
+  // 9050 is the hosted daemon this machine runs (GoonVault starts it); Tor
+  // Browser's 9150 is the fallback in TOR_SOCKS_CANDIDATES when this one is down.
+  torSocks: 'socks5h://127.0.0.1:9050',
   // Tor proxy for non-browser byte paths (native host, hub lane-2).
   // When set, all external tool calls route through this SOCKS proxy.
   // Default null = off (use system proxy or direct).
@@ -420,8 +422,9 @@ fetchWithTimeout(chrome.runtime.getURL('tor-build.json'))
     torBuildCache = geckoEngine();
   });
 
-// The Tor SOCKS address is user-configurable: Tor Browser uses 9150, a standalone Tor
-// daemon usually 9050. Resolved once per worker, then reused.
+// The Tor SOCKS address is user-configurable. The default is the standalone daemon
+// (9050); Tor Browser's bundled 9150 stays ahead in the candidate scan so a machine
+// without the daemon still works. Resolved once per worker, then reused.
 let torSocksCache = null;
 
 const TOR_SOCKS_CANDIDATES = [

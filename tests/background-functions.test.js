@@ -2534,6 +2534,13 @@ describe('the download hub ships on', () => {
     expect(bg.DEFAULT_SETTINGS.useHub).toBe(true);
   });
 
+  test('the Tor default is the daemon on 9050, not Tor Browser\'s 9150', () => {
+    // 9050 is what this machine runs; the scan still tries 9150 first when it is
+    // down, so a Tor-Browser-only box keeps working. The native host already
+    // defaults to 9050 when the extension sends nothing.
+    expect(bg.DEFAULT_SETTINGS.torSocks).toBe('socks5h://127.0.0.1:9050');
+  });
+
   test('a profile still at the old off default is promoted', async () => {
     const tBg = loadBackground();
     const seen = {};

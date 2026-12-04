@@ -326,6 +326,12 @@ re-derives ledger stages from the cache — it renders the chain from the hub's 
   the media name space stays clean and the record does not die with the browser.
   Items routed through a proxy get one extra `Tor` leaf under their folder, so exit
   traffic never mixes into the clearnet run.
+- **Signed CDNs:** an item may carry a `cookies` object; both lanes send it.
+  sex.com's CloudFront variants 403 without a signed cookie while the master
+  answers, and the copies embedded in the page are stale — the extension sends
+  the browser jar's own values (`chrome.cookies.getAll` for the media URL).
+  Verified 2026-12-04: the player's request carries a different signature from
+  the payload, and that one downloads the full 1080p through the hub.
 - **Filename collision semantics:** hub-side deterministic disambiguation at `.part`
   creation — `<name>.ext`, `<name>(2).ext`, `<name>(3).ext`, … (first free counter).
   The terminal STATUS echoes the **final resolved name** (`finalName`), never the

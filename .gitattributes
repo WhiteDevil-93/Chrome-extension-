@@ -33,3 +33,11 @@
 *.ts binary
 *.woff binary
 *.woff2 binary
+
+# SQLite's sidecars are tracked (hub/hub.db-wal, hub/hub.db-shm) even though .gitignore
+# lists them, and the live journal keeps growing in the working tree — 1.9 MB became 4.1
+# since the last commit. The default text=auto runs the CRLF filter over them, which
+# leaves git diff empty but makes every status check re-read and re-smudge megabytes,
+# so a binary marker that survives those lines is what keeps `git status` cheap.
+hub/hub.db-wal binary
+hub/hub.db-shm binary

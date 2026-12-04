@@ -43,6 +43,8 @@ jobs:
       - name: Scraper suite
         working-directory: scraper
         run: |
+          # widepipe is a sibling package, not on an index: install it first.
+          python3 -m pip install --quiet -e ../widepipe
           python3 -m pip install --quiet -e ".[test]"
           python3 -m pytest -q
 

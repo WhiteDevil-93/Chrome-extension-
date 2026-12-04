@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 
+import fastapi
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -72,7 +73,18 @@ def make_app(
         if thread is not None:
             thread.join(timeout=5)
 
-    app = FastAPI(title="Ablierated Download Hub", version=__version__, lifespan=lifespan)
+    # FastAPI grew an OpenTelemetry hook in 0.164 whose log bridge calls its own
+    # `_logs.get_logger` with three positional args against a one-arg function, so
+    # every request 500s. Nothing here consumes OTel spans; switch the log bridge
+    # off where the flag exists and leave older releases alone.
+    fastapi_args = {"title": "Ablierated Download Hub", "version": __version__, "lifespan": lifespan}
+    try:
+        fastapi_version = tuple(int(part) for part in fastapi.__version__.split(".")[:2])
+    except ValueError:
+        fastapi_version = (0, 0)
+    if fastapi_version >= (0, 164):
+        fastapi_args["telemetry"] = {"logs": False}
+    app = FastAPI(**fastapi_args)
     app.state.worker_stop = worker_stop
     jobs = JobManager(db, disk, telemetry)
     port = config.get("port", 18789)

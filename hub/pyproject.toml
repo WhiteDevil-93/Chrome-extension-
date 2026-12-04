@@ -4,11 +4,7 @@ version = "0.1.0"
 description = "Local download hub for the Ablierated media downloader extension — receives chunks, writes to disk, serves telemetry"
 requires-python = ">=3.11"
 dependencies = [
-    # 0.165.x ships a telemetry ASGI hook that calls its own _logs.get_logger with
-    # three positional args while that function takes one: every request 500s
-    # ("TypeError: get_logger() takes 1 positional argument but 3 were given").
-    # 0.128 on this box is fine, so hold below the broken series.
-    "fastapi>=0.115,<0.165",
+    "fastapi>=0.115",
     "uvicorn>=0.30",
     "pydantic>=2.0",
     "pystray>=0.19.5",

@@ -27,11 +27,60 @@ TECHNIQUE = "state_spelunker"
 _STATE_PATTERNS = (
     re.compile(r"""<script[^>]+id=["']__NEXT_DATA__["'][^>]*>(.*?)</script>""",
                re.IGNORECASE | re.DOTALL),
-    re.compile(r"""window\.__NUXT__\s*=\s*(\{.*?\})\s*;?\s*(?:</script>|$)""",
-               re.IGNORECASE | re.DOTALL),
-    re.compile(r"""window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*;?\s*(?:</script>|$)""",
+    # __NUXT__ is assigned either directly (window.__NUXT__ = {...}) or as a member
+    # of its config object (window.__NUXT__.config = {...}), the shape Nuxt 3 emits —
+    # often both on one line (``__NUXT__={};__NUXT__.config={...}``). Match each
+    # assignment's opening brace and let _balanced recover the whole object, so an
+    # empty ``={}`` twin never shadows the populated ``.config={...}`` sibling.
+    re.compile(r"""window\.__NUXT__(?:\.config)?\s*=\s*(\{)""",
+               re.IGNORECASE),
+    re.compile(r"""(?:window\.)?__INITIAL_STATE__\s*=\s*(\{.*?\})\s*;?\s*(?:</script>|$)""",
                re.IGNORECASE | re.DOTALL),
 )
+
+# A JS object literal is not JSON: keys are bare (public:{apiBase:"/api"}). Quote
+# every unquoted key so json.loads can parse a framework's hydration blob. Only run
+# as a fallback after a direct parse failed, and never inside a string value.
+def _coerce_json(blob: str) -> str:
+    """Quote bare object keys in a JS-literal blob; leave string values untouched."""
+    out = []
+    in_string = False
+    escaped = False
+    n = len(blob)
+    i = 0
+    while i < n:
+        ch = blob[i]
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        # Outside a string: a bare identifier followed by ':' is an unquoted key.
+        if ch.isalpha() or ch in "_$":
+            j = i
+            while j < n and (blob[j].isalnum() or blob[j] in "_-$"):
+                j += 1
+            word = blob[i:j]
+            k = j
+            while k < n and blob[k] == " ":
+                k += 1
+            if k < n and blob[k] == ':':
+                out.append('"' + word + '"')
+                i = j
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 _TITLE_KEYS = ("title", "name", "label", "caption", "filename", "description")
 
@@ -51,9 +100,14 @@ class StateSpelunker:
             try:
                 data = json.loads(blob)
             except ValueError:
-                if self.logbook is not None:
-                    self.logbook.event("state-not-json", origin=origin, url=page_url)
-                continue
+                # A JS-literal blob (bare keys) is still the page's state; quote
+                # the keys and retry before giving up on it.
+                try:
+                    data = json.loads(_coerce_json(blob))
+                except ValueError:
+                    if self.logbook is not None:
+                        self.logbook.event("state-not-json", origin=origin, url=page_url)
+                    continue
             for url, title in self._walk(data, None):
                 if url in seen:
                     continue
@@ -67,13 +121,16 @@ class StateSpelunker:
     def _blobs(self, html: str):
         for pattern in _STATE_PATTERNS:
             for match in pattern.finditer(html):
-                blob = match.group(1)
-                # window.__NUXT__ is often a function call returning the object;
-                # keep only the outermost brace-balanced run.
-                start = blob.find("{")
-                if start < 0:
+                # Balance from the first opening brace inside the matched region,
+                # so both the ``\{`` capture (Nuxt) and the ``(.*?)`` captures
+                # (__NEXT_DATA__/__INITIAL_STATE__) recover the whole object.
+                offset = html.find("{", match.start(1), match.end(1) + 1)
+                if offset < 0:
                     continue
-                yield _balanced(blob, start), pattern.pattern
+                blob = _balanced(html, offset)
+                if len(blob) <= 2:  # an empty {} carries no state
+                    continue
+                yield blob, pattern.pattern
 
     def _walk(self, node: object, title: str | None):
         """Yield (url, nearest enclosing title) pairs from any nesting."""

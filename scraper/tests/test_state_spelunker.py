@@ -44,6 +44,17 @@ INITIAL = (
     + ";</script></html>"
 )
 
+# Nuxt 3 assigns an empty __NUXT__ then populates __NUXT__.config with a JS object
+# whose keys are bare (not JSON). The raw shape defeats json.loads and the empty
+# twin used to shadow the populated sibling; both must be survived so the media —
+# with its slashes escaped as \u002F inside the string value — is read with its title.
+NUXT_CONFIG = (
+    "<html><script>window.__NUXT__={};"
+    'window.__NUXT__.config={public:{player:{title:"Nuxt Cut",'
+    'hls:"http:\\u002F\\u002F127.0.0.1\\u002Fcdn\\u002Fnuxt\\u002Fclip.mp4"}}};'
+    "</script></html>"
+)
+
 
 def test_the_dom_sweep_is_blind_to_the_state_blob():
     assert DomDig(targets=make_targets()).dig(HTML, "http://127.0.0.1/watch/7") == []
@@ -72,6 +83,16 @@ def test_malformed_state_is_named_not_guessed():
     broken = '<script id="__NEXT_DATA__" type="application/json">{"props": {"x": '
     findings = StateSpelunker(targets=make_targets()).spelunk(broken, "http://127.0.0.1/a")
     assert findings == []
+
+
+def test_a_nuxt_config_blob_is_read_with_escaped_slashes_decoded():
+    # Premise: the raw text carries no clean URL (every slash is \u002F) and the
+    # keys are bare, so a plain json.loads over __NUXT__={}'s first match sees nothing.
+    assert "http://127.0.0.1/cdn/nuxt/clip.mp4" not in NUXT_CONFIG
+    findings = StateSpelunker(targets=make_targets()).spelunk(NUXT_CONFIG, "http://127.0.0.1/a")
+    by_url = {f.url: f for f in findings}
+    assert "http://127.0.0.1/cdn/nuxt/clip.mp4" in by_url
+    assert by_url["http://127.0.0.1/cdn/nuxt/clip.mp4"].title == "Nuxt Cut"
 
 
 def test_two_blobs_in_one_page_do_not_bleed_into_each_other():

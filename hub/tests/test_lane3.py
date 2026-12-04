@@ -104,6 +104,85 @@ def test_lane3_subprocess_writes_part(tmp_hub, pair_token, origin_server):
     assert _landed(tmp_hub, item) == len(body)
 
 
+def test_lane3_reports_progress_while_the_subprocess_runs(tmp_hub, pair_token, monkeypatch):
+    """A long yt-dlp run must tick bytesDone, not sit at 0 until it exits."""
+    from pathlib import Path
+
+    monkeypatch.setattr("hub.lanes.lane3_advanced.probe_binaries", lambda: {"yt-dlp": "yt-dlp"})
+    monkeypatch.setattr("hub.lanes.lane3_advanced.LANE3_POLL_SEC", 0.01)
+
+    class FakeYtDlp:
+        """Writes 1 KiB more per poll and exits after three of them."""
+
+        def __init__(self, cmd, **_kwargs):
+            self.part = Path(cmd[cmd.index("-o") + 1])
+            self.ticks = 0
+            self.returncode = None
+
+        def poll(self):
+            if self.ticks >= 3:
+                self.returncode = 0
+                return 0
+            self.ticks += 1
+            with open(self.part, "ab") as handle:
+                handle.write(b"x" * 1024)
+            return None
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    monkeypatch.setattr("hub.lanes.lane3_advanced.subprocess.Popen", FakeYtDlp)
+
+    _enqueue(tmp_hub, "https://lane3.invalid/video.mp4")
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane3 = Lane3Advanced(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    progress = []
+    result = lane3.fetch_item(
+        tmp_hub.db.get_item("item-lane3"), on_progress=lambda _id, done: progress.append(done)
+    )
+
+    assert progress, "the run reported no progress at all"
+    assert progress == sorted(progress), f"progress went backwards: {progress}"
+    assert result["bytesDone"] == 3 * 1024
+    assert progress[-1] == 3 * 1024
+
+
+def test_lane3_kills_a_subprocess_that_overruns_the_budget(tmp_hub, pair_token, monkeypatch):
+    """The 3600 s ceiling still ends in a classified failure, not a held worker."""
+    monkeypatch.setattr("hub.lanes.lane3_advanced.probe_binaries", lambda: {"yt-dlp": "yt-dlp"})
+    monkeypatch.setattr("hub.lanes.lane3_advanced.LANE3_TIMEOUT_SEC", 0.05)
+    monkeypatch.setattr("hub.lanes.lane3_advanced.LANE3_POLL_SEC", 0.01)
+
+    class NeverEnds:
+        returncode = None
+
+        def __init__(self, cmd, **_kwargs):
+            self.killed = False
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return None
+
+        def kill(self):
+            self.killed = True
+
+    monkeypatch.setattr("hub.lanes.lane3_advanced.subprocess.Popen", NeverEnds)
+
+    _enqueue(tmp_hub, "https://lane3.invalid/slow.mp4")
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane3 = Lane3Advanced(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    result = lane3.fetch_item(tmp_hub.db.get_item("item-lane3"))
+
+    assert result == {"error": "hub-offline", "code": "yt-dlp-timeout"}
+
+
 def test_lane3_degrades_without_yt_dlp(tmp_hub, pair_token, monkeypatch):
     """No yt-dlp on PATH → degrade status, no download attempted."""
     monkeypatch.setattr("hub.lanes.lane3_advanced.probe_binaries", lambda: {})

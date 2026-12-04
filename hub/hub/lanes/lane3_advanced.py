@@ -7,12 +7,33 @@ degrade to lane 2 (server-safe) — feature flag degrades, never hard-fails.
 from __future__ import annotations
 
 import subprocess
+import tempfile
+import time
+from pathlib import Path
 from typing import Any
 
 from ..binaries import probe_binaries
 from .lane2_direct import _acked_from_bytes, _proxies_for
 
 LANE3_TIMEOUT_SEC = 3600
+# yt-dlp reports progress on a stream the hub is not reading, so the part file
+# is sampled instead. Two seconds is finer than any UI tick and cheap to ignore.
+LANE3_POLL_SEC = 2
+
+
+def _landed_bytes(part_path: Path) -> int:
+    """Bytes on disk for this item: main part plus not-yet-merged fragments."""
+    total = 0
+    try:
+        total += part_path.stat().st_size
+    except OSError:
+        pass
+    for extra in part_path.parent.glob(part_path.name + ".*"):
+        try:
+            total += extra.stat().st_size
+        except OSError:
+            continue
+    return total
 
 
 class Lane3Advanced:
@@ -25,6 +46,34 @@ class Lane3Advanced:
 
     def available(self) -> bool:
         return bool(probe_binaries().get("yt-dlp"))
+
+    def _run(self, cmd, part_path: Path, item_id: str, on_progress):
+        """Run yt-dlp, sampling the part file while it works.
+
+        Returns ``(returncode, output, timed_out)``. Output is captured to a
+        temporary file rather than a pipe: over an hour yt-dlp can out-talk a
+        pipe buffer, and the hub only polls.
+        """
+        peak = 0
+        with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
+            proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, text=True)
+            deadline = time.monotonic() + LANE3_TIMEOUT_SEC
+            while proc.poll() is None:
+                if time.monotonic() >= deadline:
+                    proc.kill()
+                    proc.wait()
+                    return None, "", True
+                landed = _landed_bytes(part_path)
+                # Fragments are deleted when they are merged, so the count is
+                # reported as a peak and never goes backwards.
+                if landed > peak:
+                    peak = landed
+                    if on_progress:
+                        on_progress(item_id, peak)
+                time.sleep(LANE3_POLL_SEC)
+            proc.wait()
+            log.seek(0)
+            return proc.returncode, log.read(), False
 
     def fetch_item(self, item: dict, on_progress=None) -> dict:
         """Subprocess yt-dlp into the item's .part; else degrade status."""
@@ -44,28 +93,26 @@ class Lane3Advanced:
         # Same exit-block rule as lane 2: a 403/429 from Cloudflare names the exit,
         # not the URL. One direct retry, recorded on the item.
         attempts = [(proxies, False)] + ([(None, True)] if proxies else [])
-        proc = None
         for attempt_proxies, direct in attempts:
             cmd = list(base_cmd)
             if attempt_proxies:
                 cmd += ["--proxy", attempt_proxies["https"]]
             cmd += ["-o", str(part_path), item["url"]]
             try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=LANE3_TIMEOUT_SEC)
-            except subprocess.TimeoutExpired:
-                return {"error": "hub-offline", "code": "yt-dlp-timeout"}
+                code, output, timed_out = self._run(cmd, part_path, item_id, on_progress)
             except OSError as e:
                 return {"error": "hub-offline", "code": type(e).__name__}
-            if proc.returncode == 0:
+            if timed_out:
+                return {"error": "hub-offline", "code": "yt-dlp-timeout"}
+            if code == 0:
                 if direct:
                     self.jobs.db.update_item(item_id, proxyBypassed=1)
                 break
-            output = f"{proc.stderr or ''}{proc.stdout or ''}"
             if direct or not any(str(s) in output for s in (403, 429, 503)):
                 break
 
-        if proc.returncode != 0:
-            return {"error": "hub-offline", "code": f"yt-dlp-exit-{proc.returncode}"}
+        if code != 0:
+            return {"error": "hub-offline", "code": f"yt-dlp-exit-{code}"}
 
         # yt-dlp appends the container suffix to a template without one, and a
         # merged HLS/DASH download lands as `<part>.<ext>` while its fragments

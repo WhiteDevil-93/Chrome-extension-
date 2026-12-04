@@ -91,6 +91,7 @@ const EXPORT_NAMES = [
   'joinNativePath',
   'relocateDownload',
   'pickDownloadFolder',
+  'hubDownloadRoot',
   'SCRAPE_ALL_TABS_BUDGET_MS',
   'STALE_INDEX_ENTRY_MS',
   'rememberDownloadKey',
@@ -1343,6 +1344,22 @@ describe('storage subdirectory guard', () => {
 });
 
 describe('absolute delivery through the native host', () => {
+  // Answers the host's `libraryTarget` probe from a fake port, the same way the
+  // relocation test below does. Overriding the function through the vm context
+  // looked sufficient but silently reverted once the whole file ran: the
+  // declaration is a lexical binding, not a context property.
+  function hostSaysLibraryRoot(scoped, libraryPath) {
+    scoped.chrome.runtime.connectNative = () => ({
+      onMessage: { addListener: (fn) => { scoped._hostReply = fn; } },
+      onDisconnect: { addListener: () => {} },
+      postMessage: (message) => {
+        scoped._hostReply(libraryPath === null
+          ? { ...message, success: false }
+          : { ...message, success: true, path: libraryPath });
+      }
+    });
+  }
+
   test('a drive-rooted location is a destination, not a mirror folder', () => {
     expect(bg.absoluteDownloadTarget('C:\\Media\\Video')).toBe('C:\\Media\\Video');
     expect(bg.absoluteDownloadTarget('C:/Media/Video/')).toBe('C:/Media/Video');
@@ -1376,6 +1393,27 @@ describe('absolute delivery through the native host', () => {
       customLocationPath: 'Media/Video'
     });
     expect(await scoped.pickDownloadFolder()).toEqual({ mode: 'subdir', sub: 'Media/Video' });
+  });
+
+  test('a file target inside the library root becomes a hub placement folder', async () => {
+    const scoped = loadBackground();
+    hostSaysLibraryRoot(scoped, '\\\\10.254.46.1\\A\\Downloads');
+    expect(await scoped.hubDownloadRoot('\\\\10.254.46.1\\A\\Downloads\\Sex.com\\clip.mp4'))
+      .toBe('Sex.com');
+  });
+
+  test('the root itself and targets outside it place nothing', async () => {
+    const scoped = loadBackground();
+    hostSaysLibraryRoot(scoped, 'A:\\Downloads');
+    expect(await scoped.hubDownloadRoot('A:\\Downloads')).toBe(null);
+    expect(await scoped.hubDownloadRoot('D:\\Elsewhere\\clip')).toBe(null);
+    expect(await scoped.hubDownloadRoot(null)).toBe(null);
+  });
+
+  test('no library target means no placement rather than a guess', async () => {
+    const scoped = loadBackground();
+    hostSaysLibraryRoot(scoped, null);
+    expect(await scoped.hubDownloadRoot('A:\\Downloads\\Sex.com')).toBe(null);
   });
 
   test('the finished file is relocated through the host and the new path is reported', async () => {
@@ -4848,13 +4886,27 @@ describe('Hub events land on the download record they belong to', () => {
   test('a complete event closes the record the popup reads', async () => {
     const { bg, sent } = loadWithMessages();
     await bg.handleHubStatusUpdate({
-      type: 'status', jobId: 'job-2', itemId: 'item-d-9', state: 'complete', bytesDone: 4096
+      type: 'status', jobId: 'job-2', itemId: 'item-d-9', state: 'complete', bytesDone: 4096,
+      finalPath: 'A:\\Downloads\\Sex.com\\clip.mp4'
     });
     const record = sent.find((message) => message.action === '__record');
     expect(record.downloadId).toBe('d-9');
     expect(record.patch.status).toBe('complete');
+    // The row names the folder the hub itself wrote to; without this it showed
+    // no location and "show in folder" had nothing to open.
+    expect(record.patch.savedPath).toBe('A:\\Downloads\\Sex.com\\clip.mp4');
     const done = sent.find((message) => message.action === 'downloadComplete');
     expect(done.downloadId).toBe('d-9');
+    expect(done.savedPath).toBe('A:\\Downloads\\Sex.com\\clip.mp4');
+  });
+
+  test('a completion the hub reported without a path stays pathless rather than guessed', async () => {
+    const { bg, sent } = loadWithMessages();
+    await bg.handleHubStatusUpdate({
+      type: 'status', jobId: 'job-2b', itemId: 'item-d-11', state: 'complete', bytesDone: 1
+    });
+    const record = sent.find((message) => message.action === '__record');
+    expect(record.patch.savedPath).toBe(null);
   });
 
   test('an expired item fails the record instead of leaving it queued', async () => {

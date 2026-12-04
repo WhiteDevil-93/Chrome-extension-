@@ -87,7 +87,11 @@ def _walk_ports(start: int = DEFAULT_PORT) -> int:
                 return port
             except OSError:
                 continue
-    return start  # fallback — last resort
+    # Every port in the range is taken: starting anyway would race for a port the
+    # walk already know is busy, and uvicorn's own bind failure is the confusing
+    # shape of that.
+    lo, hi = PORT_FALLBACK_RANGE[0], PORT_FALLBACK_RANGE[-1]
+    raise SystemExit(f"[hub] no free port in {lo}-{hi}; stop the other hub or free one")
 
 
 def _make_icon_image():

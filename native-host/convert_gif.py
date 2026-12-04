@@ -5,8 +5,8 @@ from PIL import Image, ImageSequence
 
 
 def main():
-    input_path, output_path = sys.argv[1:3]
     try:
+        input_path, output_path = sys.argv[1:3]
         with Image.open(input_path) as image:
             durations = []
             frames = []

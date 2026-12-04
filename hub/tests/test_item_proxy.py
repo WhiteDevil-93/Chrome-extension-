@@ -78,9 +78,11 @@ def test_create_item_persists_proxy(tmp_path):
 def test_env_fallback_still_applies(monkeypatch):
     """An item with no proxy of its own still routes through the hub-wide exit."""
     monkeypatch.setenv("ABL_HUB_SOCKS_PROXY", "127.0.0.1:9123")
+    # A bare host is normalized to socks5h (resolve the target through the proxy),
+    # which is what an .onion name needs — a plain socks5:// would not resolve it.
     assert _proxies_for({"url": "https://example.invalid/a.mp4"}) == {
-        "http": "socks5://127.0.0.1:9123",
-        "https": "socks5://127.0.0.1:9123",
+        "http": "socks5h://127.0.0.1:9123",
+        "https": "socks5h://127.0.0.1:9123",
     }
     # the item's own exit wins over the hub-wide one
     assert _proxies_for({

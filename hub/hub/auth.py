@@ -90,7 +90,9 @@ class AuthManager:
 
     def check_nonce(self, value: Optional[str]) -> bool:
         """One-shot: match + burn + rotate. Returns True only on match."""
-        if value and value == self.nonce:
+        import hmac
+
+        if value and hmac.compare_digest(value, self.nonce):
             self.nonce = new_nonce()
             return True
         # rotate on every attempt — a captured nonce is valid for one handshake

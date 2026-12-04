@@ -1,8 +1,8 @@
-"""SQLite persistence â€” schema, migrations, WAL mode.
+"""SQLite persistence — schema, migrations, WAL mode.
 
 
 
-Design doc: hub-design.md Â§7b. One job = one row, one item = one row.
+Design doc: hub-design.md §7b. One job = one row, one item = one row.
 
 WAL mode + busy_timeout=20000. The timeout is generous because a second hub
 process (the Tor lane) shares this file, so a write can wait behind another
@@ -164,6 +164,14 @@ ALTER TABLE items ADD COLUMN cookies TEXT;
 SCHEMA_V5 = """
 
 ALTER TABLE items ADD COLUMN metadata TEXT;
+
+"""
+
+# v6: item priority. The reprioritize command wrote retryAttempt because there was
+# nowhere else to put it, and the pump served rows in insertion order regardless.
+SCHEMA_V6 = """
+
+ALTER TABLE items ADD COLUMN priority INTEGER DEFAULT 50;
 
 """
 
@@ -439,6 +447,32 @@ class HubDB:
 
             self.conn.commit()
 
+        if current < 6:
+
+            for stmt in SCHEMA_V6.split(";"):
+
+                stmt = stmt.strip()
+
+                if stmt:
+
+                    try:
+
+                        cur.execute(stmt)
+
+                    except sqlite3.OperationalError:
+
+                        pass  # ALTER on a DB that already carries the column
+
+            cur.execute(
+
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (6, ?)",
+
+                (_utcnow_iso(),),
+
+            )
+
+            self.conn.commit()
+
 
 
     # ------------------------------------------------------------- jobs
@@ -447,7 +481,7 @@ class HubDB:
 
     def create_job(self, job: dict) -> bool:
 
-        """First-writer wins â€” returns True if created, False if it existed."""
+        """First-writer wins — returns True if created, False if it existed."""
 
         try:
 
@@ -539,9 +573,9 @@ class HubDB:
 
                 " errorClass, errorCode, retryAttempt, partPath, checksum, finalName, ackedChunks, proxy,"
 
-                " cookies, metadata, created_at, updated_at)"
+                " cookies, metadata, priority, created_at, updated_at)"
 
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 
                 (
 
@@ -580,6 +614,8 @@ class HubDB:
                     json.dumps(item.get("cookies")) if item.get("cookies") else None,
 
                     json.dumps(item.get("metadata")) if item.get("metadata") else None,
+
+                    item.get("priority", 50),
 
                     item["created_at"],
 
@@ -695,7 +731,7 @@ class HubDB:
 
             "retryAttempt", "partPath", "checksum", "finalName", "ackedChunks",
 
-            "proxyBypassed",
+            "proxyBypassed", "priority",
 
             "updated_at",
 
@@ -735,7 +771,7 @@ class HubDB:
 
     def insert_ledger_event(self, ev: dict) -> bool:
 
-        """Idempotent on (ledgerId, stage) â€” duplicate is a no-op.
+        """Idempotent on (ledgerId, stage) — duplicate is a no-op.
 
         Also dedupes by (jobId, itemId, stage, ts) with last-writer-wins."""
 

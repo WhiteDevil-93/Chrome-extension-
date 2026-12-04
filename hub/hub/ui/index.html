@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Ablierated Hub</title>
     <style>
+        .token-bar { display: flex; gap: .5rem; align-items: center; margin: 0 0 1rem; font-size: .85rem; }
+        .token-bar[hidden] { display: none; }
+        .token-bar input { flex: 1; padding: .4rem .5rem; border-radius: 6px; border: 1px solid #333; background: #15151c; color: inherit; }
+        .token-bar button { padding: .4rem .7rem; border-radius: 6px; border: 0; cursor: pointer; }
+        #tokenState { opacity: .75; }
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #1a1a2e; color: #eee; padding: 20px; }
         .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
@@ -38,6 +43,13 @@
         <div id="hubStatus" class="status offline">Connecting...</div>
     </div>
     
+    <div id="tokenBar" class="token-bar" hidden>
+        <label for="tokenInput">Hub token</label>
+        <input id="tokenInput" type="password" autocomplete="off" spellcheck="false" placeholder="paste the token from hub/config.json">
+        <button id="tokenSave" type="button">Use token</button>
+        <span id="tokenState"></span>
+    </div>
+
     <div class="stats">
         <div class="stat-card">
             <div id="statQueued" class="value">0</div>
@@ -67,6 +79,29 @@
     <script>
         const HUB_URL = window.location.origin;
         let eventSource = null;
+        // The shell is public, the data is not: /api/jobs and /events need the
+        // token. It arrives in the page URL once, after that from localStorage.
+        let token = new URLSearchParams(window.location.search).get('token')
+            || localStorage.getItem('hubToken') || '';
+
+        function authQuery() {
+            return token ? `?token=${encodeURIComponent(token)}` : '';
+        }
+
+        function showTokenBar(message) {
+            document.getElementById('tokenBar').hidden = false;
+            document.getElementById('tokenState').textContent = message || '';
+        }
+
+        function saveToken() {
+            const value = document.getElementById('tokenInput').value.trim();
+            if (!value) return;
+            token = value;
+            localStorage.setItem('hubToken', value);
+            document.getElementById('tokenBar').hidden = true;
+            connectEvents();
+            refreshJobs();
+        }
 
         function updateStatus(online) {
             const el = document.getElementById('hubStatus');
@@ -121,7 +156,7 @@
                 eventSource.close();
             }
 
-            eventSource = new EventSource(`${HUB_URL}/events`);
+            eventSource = new EventSource(`${HUB_URL}/events${authQuery()}`);
             eventSource.onopen = () => updateStatus(true);
             eventSource.onerror = () => updateStatus(false);
             eventSource.onmessage = (event) => {
@@ -138,7 +173,12 @@
 
         async function refreshJobs() {
             try {
-                const response = await fetch(`${HUB_URL}/api/jobs`);
+                const response = await fetch(`${HUB_URL}/api/jobs${authQuery()}`);
+                if (response.status === 401 || response.status === 403) {
+                    showTokenBar('token required');
+                    updateStatus(false);
+                    return;
+                }
                 if (response.ok) {
                     const jobs = await response.json();
                     renderJobs(jobs);
@@ -159,6 +199,12 @@
                 console.error('Failed to refresh jobs:', e);
             }
         }
+
+        document.getElementById('tokenSave').addEventListener('click', saveToken);
+        document.getElementById('tokenInput').addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') saveToken();
+        });
+        if (!token) showTokenBar('paste the token to see the queue');
 
         // Initial load
         connectEvents();

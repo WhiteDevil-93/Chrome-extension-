@@ -44,9 +44,9 @@ def _browser_get(url, headers=None, timeout=20):
     bs4) impersonates Chrome; without it, plain requests preserves old behavior."""
     try:
         from curl_cffi import requests as _cffi
-        kwargs = {"impersonate": "chrome", "timeout": timeout}
-        if headers:
-            kwargs["headers"] = headers
+        # Same headers either way: without them curl_cffi falls back to its own
+        # default UA, which disagreed with the requests lane below.
+        kwargs = {"impersonate": "chrome", "timeout": timeout, "headers": headers or HEADERS}
         return _cffi.get(url, **kwargs)
     except ImportError:
         return requests.get(url, headers=headers or HEADERS, timeout=timeout)
@@ -211,8 +211,9 @@ def extract_media_urls(url, cookie_header=None):
     # inline JSON with escaped slashes: "src":"https:\/\/media...\/*.mp4?token=..."
     streams |= {m.replace("\\/", "/") for m in re.findall(
         r"https?:\\?/\\?/[^\s\"'<>]+\.mp4(?:\?[^\s\"'<>]*)?", response.text)}
-    # Strip the escaped-slash duplicates of URLs already found verbatim.
-    streams = {u for u in streams if u.replace("\\/", "/") != u} | streams
+    # Drop the escaped-slash duplicates: the same URL found verbatim is the only
+    # form worth queueing, and the set above already holds it unescaped.
+    streams = {u.replace("\\/", "/") for u in streams}
 
     images = {img["src"] for img in soup.find_all("img", src=True)
               if img["src"].startswith("http")}

@@ -1,0 +1,143 @@
+"""Things the audit found answering 200 to anyone on loopback, or 500 to a mistake."""
+
+
+import httpx
+from hub.jobs import JobManager
+from hub.lanes.lane2_direct import _browser_headers
+
+
+def _raw_client(tmp_hub):
+    return httpx.Client(base_url=f"http://127.0.0.1:{tmp_hub.port}", timeout=10.0)
+
+
+def test_jobs_api_is_not_readable_without_the_token(tmp_hub, pair_token):
+    """/ is a static shell; the rows carry every URL and filename in the queue."""
+    anonymous = _raw_client(tmp_hub)
+    assert anonymous.get("/api/jobs").status_code == 403
+    assert tmp_hub.client.get("/api/jobs").status_code == 200
+    anonymous.close()
+
+
+def test_the_shell_stays_public(tmp_hub, pair_token):
+    anonymous = _raw_client(tmp_hub)
+    assert anonymous.get("/").status_code == 200
+    anonymous.close()
+
+
+def test_the_events_stream_takes_the_query_token(tmp_hub, pair_token):
+    # EventSource cannot set headers; this is the only path the UI has.
+    anonymous = _raw_client(tmp_hub)
+    with anonymous.stream("GET", f"/events?token={pair_token}") as response:
+        assert response.status_code == 200
+    anonymous.close()
+
+
+def _enqueue(tmp_hub, item_id="item-h", **fields):
+    item = {"itemId": item_id, "url": "https://cdn.test/clip.mp4", "namingHint": "clip"}
+    item.update(fields)
+    response = tmp_hub.client.post("/enqueue", json={
+        "jobId": f"job-{item_id}", "items": [item], "source": "extension",
+    })
+    assert response.status_code == 200
+
+
+def test_a_negative_chunk_index_is_a_client_error_not_a_500(tmp_hub, pair_token):
+    _enqueue(tmp_hub)
+    response = tmp_hub.client.post("/chunk/item-h/-1", content=b"x")
+    assert response.status_code == 400
+    assert response.json()["code"] == "negative-chunk-index"
+
+
+def test_a_chunk_body_is_capped(tmp_hub, pair_token, monkeypatch):
+    _enqueue(tmp_hub)
+    monkeypatch.setattr("hub.app.MAX_CHUNK_BYTES", 16)
+    response = tmp_hub.client.post("/chunk/item-h/0", content=b"y" * 32)
+    assert response.status_code == 413
+
+
+def test_reprioritize_writes_the_item_priority(tmp_hub, pair_token):
+    _enqueue(tmp_hub, priority=50)
+    response = tmp_hub.client.post("/command", json={
+        "type": "reprioritize", "itemId": "item-h", "priority": 5,
+    })
+    assert response.status_code == 200
+    assert tmp_hub.db.get_item("item-h")["priority"] == 5
+
+
+def test_fail_item_releases_the_name_and_drops_the_part(tmp_hub, pair_token):
+    _enqueue(tmp_hub, item_id="item-fail")
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    item = tmp_hub.db.get_item("item-fail")
+    part = tmp_hub.disk.part_path(item["finalName"])
+    part.write_bytes(b"partial")
+    jobs.reserved.add(item["finalName"])
+
+    jobs.fail_item("item-fail", "hub-offline", "http-403")
+
+    assert not part.exists()
+    assert item["finalName"] not in jobs.reserved
+
+
+def test_a_scrape_request_carries_the_item_cookies(tmp_hub, pair_token):
+    headers = _browser_headers({"cookies": {"a": "1"}, "referer": "https://site.test/p"})
+    assert headers["Cookie"] == "a=1"
+    assert headers["Referer"] == "https://site.test/p"
+
+
+def test_a_signed_url_is_a_stream_not_a_page(tmp_hub, pair_token, monkeypatch):
+    """A ?query suffix must not turn an mp4 into something to scrape."""
+    from hub.lanes import lane2_direct
+
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        text = ""
+
+        def iter_content(self, chunk_size):
+            return iter([b"z" * 1024])
+
+        def close(self):
+            pass
+
+        def raise_for_status(self):
+            pass
+
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        return FakeResponse()
+
+    monkeypatch.setattr(lane2_direct.requests, "get", fake_get)
+    _enqueue(tmp_hub, item_id="item-signed", url="https://cdn.test/v.mp4?X-Amz-Signature=abc")
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane = lane2_direct.Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    lane.fetch_item(tmp_hub.db.get_item("item-signed"))
+
+    assert calls == ["https://cdn.test/v.mp4?X-Amz-Signature=abc"]
+
+
+def test_the_port_walk_refuses_a_full_range(monkeypatch):
+    from hub import __main__ as main
+
+    monkeypatch.setattr(main, "PORT_FALLBACK_RANGE", (1, 2, 3))
+    # _walk_ports imports socket inside the function, so patch the stdlib.
+    monkeypatch.setattr("socket.socket", lambda *a, **k: _BusySocket())
+    try:
+        main._walk_ports()
+    except SystemExit as exc:
+        assert "no free port" in str(exc)
+    else:
+        raise AssertionError("busy range did not raise")
+
+
+class _BusySocket:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def bind(self, address):
+        raise OSError("in use")

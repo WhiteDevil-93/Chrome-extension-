@@ -60,6 +60,7 @@ class JobManager:
                 "proxy": it.proxy,
                 "cookies": it.cookies,
                 "metadata": it.metadata,
+                "priority": it.priority,
                 "lane": it.laneTag.value,
                 "status": "queued",
                 "bytesDone": 0,
@@ -228,6 +229,10 @@ class JobManager:
         item = self.db.get_item(itemId)
         if not item:
             return {}
+        # Same release as cancel: a failed name must be free for the retry, and
+        # its .part is wreckage unless keep_failed_parts kept it.
+        self.disk.delete_part(item["finalName"], subdir=self.item_subdir(item))
+        self.reserved.discard(item["finalName"])
         self.db.update_item(itemId, status="failed", errorClass=errorClass, errorCode=errorCode)
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState.FAILED)

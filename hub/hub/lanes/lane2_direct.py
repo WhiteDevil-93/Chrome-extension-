@@ -6,7 +6,7 @@ pushes the whole file in one request.
 """
 import os
 import re
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -56,12 +56,19 @@ class Lane2Direct:
         # If URL looks like a video page, scrape it for the actual stream URL.
         # Mirrors lib/media-kinds.js KIND_CONTAINERS: outside this set the url
         # is a page to scrape rather than a stream to fetch.
-        if not url.endswith((
+        # The path, not the whole URL: a signed CDN URL ends in a query string
+        # (?X-Amz-Signature=…, ?exp=…), and testing the raw URL classified every
+        # one of them as a page — which then streamed the whole video into memory
+        # as text and regexed it.
+        if not urlsplit(url).path.lower().endswith((
             '.mp4', '.webm', '.m3u8', '.mkv', '.mov', '.m4v', '.avi', '.flv',
             '.wmv', '.m2ts', '.mts', '.ts', '.mpd', '.mp3', '.m4a', '.wav', '.flac'
         )):
+            # The scrape is a request too: a Tor-routed item that scrapes direct
+            # leaks the home address for that hop.
             try:
-                resp = requests.get(url, timeout=30, headers=_browser_headers(item))
+                resp = requests.get(
+                    url, timeout=30, headers=_browser_headers(item), proxies=_proxies_for(item))
                 if resp.status_code == 200:
                     stream_url = extract_video_url(resp.text, url)
                     if stream_url:
@@ -183,5 +190,5 @@ def _proxies_for(item):
     if not raw:
         return None
     raw = raw.strip()
-    url = raw if raw.startswith(("socks5://", "socks5h://")) else f"socks5://{raw}"
+    url = raw if raw.startswith(("socks5://", "socks5h://")) else f"socks5h://{raw}"
     return {"http": url, "https": url}

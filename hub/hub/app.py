@@ -36,6 +36,11 @@ from .protocol import (
 )
 from .telemetry import Telemetry
 
+# 4 MiB: the extension sends 1 MiB chunks, so anything past this is a wrong client
+# and not a big file. Without a cap request.body() buffers whatever it is given.
+MAX_CHUNK_BYTES = 4 * 1024 * 1024
+
+
 START_TIME = time.time()
 
 
@@ -253,9 +258,15 @@ def make_app(
         err = _check_auth(request)
         if err:
             return err
+        # A negative index passes FastAPI's int parsing and then f.seek() raises
+        # ValueError inside the disk layer, answering 500 for a client mistake.
+        if index < 0:
+            return _error_response(400, "bad-request", "negative-chunk-index")
         data = await request.body()
         if not data:
             return _error_response(400, "bad-request", "empty-chunk")
+        if len(data) > MAX_CHUNK_BYTES:
+            return _error_response(413, "bad-request", "chunk-too-large")
 
         item = jobs.get_item(itemId)
         if not item:
@@ -350,7 +361,7 @@ def make_app(
             item = jobs.get_item(payload.itemId)
             if not item:
                 return _error_response(404, "not-found", "item-unknown")
-            jobs.db.update_item(payload.itemId, retryAttempt=payload.priority)  # placeholder; priority lives on job
+            jobs.db.update_item(payload.itemId, priority=payload.priority)
             return JSONResponse(status_code=200, content={"itemId": payload.itemId, "priority": payload.priority})
 
         return _error_response(400, "bad-request", "unknown-command")
@@ -450,7 +461,12 @@ def make_app(
             try:
                 # Submit new queued items
                 all_items = jobs.db.list_items()
-                queued = [item for item in all_items if item.get("status") == "queued"]
+                # Higher priority first, then oldest: a reprioritize is only real
+                # if the pump honours it, and ties must stay fair.
+                queued = sorted(
+                    (item for item in all_items if item.get("status") == "queued"),
+                    key=lambda item: (-int(item.get("priority") or 50), item.get("created_at") or ""),
+                )
 
                 for item in queued:
                     if item["itemId"] not in futures:
@@ -493,7 +509,12 @@ def make_app(
 
     # Jobs API for UI
     @app.get("/api/jobs")
-    async def api_jobs():
+    async def api_jobs(request: Request):
+        # The shell at "/" is static and public; the rows are not. Anything that
+        # can reach loopback otherwise learns every URL and filename in the queue.
+        err = _check_auth(request)
+        if err:
+            return err
         items = jobs.db.list_items()
         result = []
         for item in items:

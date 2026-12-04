@@ -314,9 +314,12 @@ re-derives ledger stages from the cache — it renders the chain from the hub's 
   gets no CORS pass, so it cannot read any response.
 - **Path-traversal armor:** hub accepts **only** sanitized filenames
   (`[A-Za-z0-9._\- ]` + unicode, no path separators, no `..`) and a **designated
-  download-root dir** (from `hub/config.json`, default
-  `%USERPROFILE%\Downloads\Ablierated`). Zero absolute-path intake — the extension
+  download-root dir** — `hub/config.json` `root_dir` when set, else the folder named
+  in `native-host/library-target.txt` (what the operator actually chose), else
+  `%USERPROFILE%\Downloads\Ablierated`. Zero absolute-path intake — the extension
   never sends a path, only `namingHint` + `downloadRoot` (a *relative* name under the root).
+  Items routed through a proxy get one extra `Tor` leaf under their folder, so exit
+  traffic never mixes into the clearnet run.
 - **Filename collision semantics:** hub-side deterministic disambiguation at `.part`
   creation — `<name>.ext`, `<name>(2).ext`, `<name>(3).ext`, … (first free counter).
   The terminal STATUS echoes the **final resolved name** (`finalName`), never the

@@ -35,6 +35,7 @@ RESULT_FILES = [
     "media_sites_titles.json",
     "onion_media_results.json",
     "all_onion_results.json",
+    "darkweb_pug_results.json",
 ]
 
 

@@ -38,6 +38,14 @@ jobs:
       - name: Test
         run: npm test
 
+      # The scraper package had no CI at all — the newest code in the tree was the
+      # only code nothing ran. It has its own pyproject and test command.
+      - name: Scraper suite
+        working-directory: scraper
+        run: |
+          python3 -m pip install --quiet -e ".[test]"
+          python3 -m pytest -q
+
       # The build is what a user installs. Running it also proves the Gecko
       # manifest still derives from the Chrome one.
       - name: Build the Tor/Firefox package

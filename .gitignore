@@ -74,11 +74,21 @@ widepipe/.pytest_cache/
 .tmp-porn/
 .tmp-tor/
 .tmp-tmpread/
+.tmp-pmv*
+.tmpA
 .pi/
 pi-session-*.html
 
+# Onion batch probe results kept local-only (folded into scripts/onion_services.py seed)
+scripts/darkweb_pug_results.json
+
+# Ad-hoc scratch copies and probes from sessions
+.tmp-*
+.tmpA
+
 # Hub runtime state (live token in config.json; SQLite WAL/SHM sidecars).
-# The tracked default is hub/hub/config.json; see hub/config.json.example.
+# Only the runtime file counts; hub/hub/config.json was a stale tracked twin
+# with a live token in history. Use hub/config.json.example as the template.
 hub/config.json
 hub/hub.db-wal
 hub/hub.db-shm

@@ -330,7 +330,14 @@ async function handleHubStatusUpdate(data) {
   if (!downloadId) return;
   if (data.state === 'complete') {
     await settleHubDownload(downloadId, {
-      patch: { status: 'complete', completedAt: Date.now(), size: data.bytesDone || null },
+      patch: {
+        status: 'complete',
+        completedAt: Date.now(),
+        size: data.bytesDone || null,
+        // The hub's own absolute landing path: without it the row names no
+        // folder and "show in folder" has nothing to open.
+        savedPath: data.finalPath || null
+      },
       status: 'complete',
       receipt: { size: data.bytesDone || null, path: data.finalPath || null }
     });
@@ -338,6 +345,7 @@ async function handleHubStatusUpdate(data) {
       action: 'downloadComplete',
       downloadId,
       size: data.bytesDone,
+      savedPath: data.finalPath || null,
       hubJobId: data.jobId
     });
   } else if (data.state === 'failed' || data.state === 'expired' || data.state === 'cancelled') {
@@ -13654,6 +13662,7 @@ if (typeof module !== 'undefined' && module.exports) {
 //
 // Extracted for scripts/build-background.mjs. Edit here, then rebuild.
 
+
 const HUB_DEFAULT_URL = 'http://127.0.0.1:18821';
 
 // The hub prefers 18821 and walks 18789-18795 when a port is taken, and any of
@@ -14000,16 +14009,15 @@ async function hubLinkPeek(url) {
 }
 
 // Placement intent for the hub protocol (downloadRoot is relative, never
-// absolute): when the task carries an absolute target inside the library
-// share, tell the hub the folder under its root so the file lands there
-// directly instead of being moved there after the fact. hostLibraryTarget is
+// absolute): when a target inside the library share is given, return the folder
+// under the library root so the hub writes there directly. hostLibraryTarget is
 // background-side, so the typeof guard keeps this module testable standalone.
-async function hubDownloadRoot(downloadTask) {
-  const target = downloadTask.absoluteTarget;
-  if (!target || typeof hostLibraryTarget !== 'function') return null;
+async function hubDownloadRoot(absoluteTarget) {
+  const target = absoluteTarget;
+  if (!target || typeof globalThis.hostLibraryTarget !== 'function') return null;
   let root = null;
   try {
-    root = await hostLibraryTarget();
+    root = await globalThis.hostLibraryTarget();
   } catch (error) {
     return null;
   }
@@ -14057,8 +14065,18 @@ async function hubEnqueue(downloadTask) {
     item.proxy = settings.torProxy;
   }
 
-  // Placement intent, if the task knows one (folder under the library root).
-  const downloadRoot = await hubDownloadRoot(downloadTask);
+  // Placement intent: the folder this task would use in the browser lane, as a
+  // path relative to the library root. pickDownloadFolder already decides where
+  // a file goes, so the hub must not decide it a second time — otherwise every
+  // hub item lands flat in the hub root, which is where the last 8 GB went.
+  // 'move' with no deeper target means the root itself, i.e. no subfolder.
+  // Both helpers are background-side, hence the globalThis lookups.
+  const folder = typeof globalThis.pickDownloadFolder === 'function'
+    ? await globalThis.pickDownloadFolder()
+    : null;
+  const downloadRoot = folder && folder.mode === 'subdir'
+    ? folder.sub
+    : await hubDownloadRoot(downloadTask.absoluteTarget || (folder && folder.absolute) || null);
 
   try {
     let response = await hubPostEnqueue(session, jobId, item, downloadRoot);

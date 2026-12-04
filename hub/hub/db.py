@@ -4,7 +4,9 @@
 
 Design doc: hub-design.md Â§7b. One job = one row, one item = one row.
 
-WAL mode + busy_timeout=5000. Migrations via schema_version table so schema
+WAL mode + busy_timeout=20000. The timeout is generous because a second hub
+process (the Tor lane) shares this file, so a write can wait behind another
+process rather than only another thread. Migrations via schema_version table so schema
 
 bumps don't require nuking state.
 
@@ -147,6 +149,24 @@ ALTER TABLE items ADD COLUMN proxyBypassed INTEGER DEFAULT 0;
 
 """
 
+# v4: the cookies that unlock the URL. CloudFront-signed CDNs refuse every
+# segment without a signed cookie (sex.com answers the master, then 403s each
+# variant with "Missing Key-Pair-Id"), and the server-side lanes hold no jar.
+SCHEMA_V4 = """
+
+ALTER TABLE items ADD COLUMN cookies TEXT;
+
+"""
+
+# v5: the scraped record (title sources, page, site) so the hub can write the
+# sidecar the native host writes for browser downloads. Without it a hub file
+# lands as an opaque blob named after its URL.
+SCHEMA_V5 = """
+
+ALTER TABLE items ADD COLUMN metadata TEXT;
+
+"""
+
 
 
 TERMINAL_STATUSES = ("complete", "failed", "expired", "cancelled")
@@ -234,7 +254,7 @@ class HubDB:
 
         self.conn.execute("PRAGMA journal_mode=WAL")
 
-        self.conn.execute("PRAGMA busy_timeout=5000")
+        self.conn.execute("PRAGMA busy_timeout=20000")
 
         self.conn.execute("PRAGMA foreign_keys=ON")
 
@@ -367,6 +387,58 @@ class HubDB:
 
             self.conn.commit()
 
+        if current < 4:
+
+            for stmt in SCHEMA_V4.split(";"):
+
+                stmt = stmt.strip()
+
+                if stmt:
+
+                    try:
+
+                        cur.execute(stmt)
+
+                    except sqlite3.OperationalError:
+
+                        pass  # ALTER on a DB that already carries the column
+
+            cur.execute(
+
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (4, ?)",
+
+                (_utcnow_iso(),),
+
+            )
+
+            self.conn.commit()
+
+        if current < 5:
+
+            for stmt in SCHEMA_V5.split(";"):
+
+                stmt = stmt.strip()
+
+                if stmt:
+
+                    try:
+
+                        cur.execute(stmt)
+
+                    except sqlite3.OperationalError:
+
+                        pass  # ALTER on a DB that already carries the column
+
+            cur.execute(
+
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (5, ?)",
+
+                (_utcnow_iso(),),
+
+            )
+
+            self.conn.commit()
+
 
 
     # ------------------------------------------------------------- jobs
@@ -467,7 +539,9 @@ class HubDB:
 
                 " errorClass, errorCode, retryAttempt, partPath, checksum, finalName, ackedChunks, proxy,"
 
-                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " cookies, metadata, created_at, updated_at)"
+
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 
                 (
 
@@ -502,6 +576,10 @@ class HubDB:
                     json.dumps(item.get("ackedChunks", [])),
 
                     item.get("proxy"),
+
+                    json.dumps(item.get("cookies")) if item.get("cookies") else None,
+
+                    json.dumps(item.get("metadata")) if item.get("metadata") else None,
 
                     item["created_at"],
 
@@ -542,6 +620,18 @@ class HubDB:
             except Exception:
 
                 pass
+
+        if d.get("metadata"):
+            try:
+                d["metadata"] = json.loads(d["metadata"])
+            except Exception:
+                d["metadata"] = None
+
+        if d.get("cookies"):
+            try:
+                d["cookies"] = json.loads(d["cookies"])
+            except Exception:
+                d["cookies"] = None
 
         if d.get("ackedChunks"):
 

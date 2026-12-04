@@ -152,12 +152,28 @@ def _acked_from_bytes(total):
     ]
 
 
+def _cookie_header(item):
+    """Sizeable Cookie header from the item's own jar, or None.
+
+    CloudFront-signed CDNs (sex.com) answer the master and then 403 every variant
+    with "Missing Key-Pair-Id" unless the signed cookies ride along.
+    """
+    jar = item.get("cookies") or {}
+    if not isinstance(jar, dict) or not jar:
+        return None
+    pairs = [f"{name}={value}" for name, value in list(jar.items())[:40] if name]
+    return "; ".join(pairs) or None
+
+
 def _browser_headers(item):
     """Dress a server-side fetch as the browser that found the URL."""
     headers = {"User-Agent": BROWSER_UA}
     referer = item.get("referer")
     if referer:
         headers["Referer"] = referer
+    cookie = _cookie_header(item)
+    if cookie:
+        headers["Cookie"] = cookie
     return headers
 
 

@@ -58,6 +58,8 @@ class JobManager:
                 "url": it.url,
                 "urls": it.urls,
                 "proxy": it.proxy,
+                "cookies": it.cookies,
+                "metadata": it.metadata,
                 "lane": it.laneTag.value,
                 "status": "queued",
                 "bytesDone": 0,
@@ -192,6 +194,7 @@ class JobManager:
         if bytes_total > 0 and bytes_done < bytes_total:
             raise ValueError(f"incomplete: bytesDone {bytes_done} < bytesTotal {bytes_total}")
         final_path = self.disk.rename_part(finalName, bytes_total, subdir=self.item_subdir(item))
+        self.disk.write_metadata(item.get("metadata"), final_path)
         checksum = self.disk.sha256_file(final_path)
         self.reserved.discard(finalName)  # release reservation on complete
         self.db.update_item(

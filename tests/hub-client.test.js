@@ -177,6 +177,97 @@ describe('hub client authenticates both lanes', () => {
     expect(JSON.parse(enqueue.init.body).items[0].laneTag).toBe('server-safe');
   });
 
+  test('the media host\'s cookies ride along, so a signed CDN can answer', async () => {
+    const calls = [];
+    const hub = hubHandler(calls);
+    const chromeStub = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    const asked = [];
+    chromeStub.cookies = {
+      getAll: async (query) => {
+        asked.push(query.url);
+        return [
+          { name: 'CloudFront-Key-Pair-Id', value: 'K2' },
+          { name: 'CloudFront-Signature', value: 'sig' }
+        ];
+      }
+    };
+    global.chrome = chromeStub;
+    global.fetch = hub;
+
+    const { hubEnqueue } = loadClient();
+    await hubEnqueue({
+      id: 'c1',
+      url: 'https://videos2.sex.com/1045825/video.m3u8',
+      filename: 'video.m3u8',
+      pageUrl: 'https://www.sex.com/en/videos/1045825'
+    });
+
+    expect(asked).toEqual(['https://videos2.sex.com/1045825/video.m3u8']);
+    const enqueue = calls.find((call) => call.path.startsWith('/enqueue'));
+    expect(JSON.parse(enqueue.init.body).items[0].cookies).toEqual({
+      'CloudFront-Key-Pair-Id': 'K2',
+      'CloudFront-Signature': 'sig'
+    });
+  });
+
+  test('a host with no cookies sends none rather than an empty jar', async () => {
+    const calls = [];
+    const hub = hubHandler(calls);
+    const chromeStub = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    chromeStub.cookies = { getAll: async () => [] };
+    global.chrome = chromeStub;
+    global.fetch = hub;
+
+    const { hubEnqueue } = loadClient();
+    await hubEnqueue({ id: 'c2', url: 'https://cdn.example.test/clip.mp4', filename: 'clip.mp4' });
+
+    const enqueue = calls.find((call) => call.path.startsWith('/enqueue'));
+    expect(JSON.parse(enqueue.init.body).items[0].cookies).toBeUndefined();
+  });
+
+  test('the composed title names the file, not the URL leaf', async () => {
+    const calls = [];
+    const hub = hubHandler(calls);
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    global.fetch = hub;
+
+    const { hubEnqueue } = loadClient();
+    await hubEnqueue({
+      id: 'n1',
+      url: 'https://videos2.sex.com/1045825/video.m3u8',
+      filename: 'video.m3u8',
+      title: 'Presley elise - scene [1045825].mp4',
+      pageUrl: 'https://www.sex.com/en/videos/1045825',
+      site: 'sex.com',
+      metadata: { figcaption: 'Presley elise' }
+    });
+
+    const enqueue = calls.find((call) => call.path.startsWith('/enqueue'));
+    const item = JSON.parse(enqueue.init.body).items[0];
+    expect(item.namingHint).toBe('Presley elise - scene [1045825].mp4');
+    expect(item.metadata).toEqual({
+      figcaption: 'Presley elise',
+      title: 'Presley elise - scene [1045825].mp4',
+      pageUrl: 'https://www.sex.com/en/videos/1045825',
+      site: 'sex.com'
+    });
+  });
+
+  test('an item with neither metadata nor title still sends a bare naming hint', async () => {
+    const calls = [];
+    const hub = hubHandler(calls);
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    global.fetch = hub;
+
+    const { hubEnqueue } = loadClient();
+    await hubEnqueue({ id: 'n2', url: 'https://cdn.example.test/clip.mp4', filename: 'clip.mp4' });
+
+    const enqueue = calls.find((call) => call.path.startsWith('/enqueue'));
+    const item = JSON.parse(enqueue.init.body).items[0];
+    expect(item.namingHint).toBe('clip.mp4');
+    expect(item.metadata).toBeUndefined();
+  });
+
   test('the event stream is opened with ?token= because EventSource cannot send headers', async () => {
     const calls = [];
     const hub = hubHandler(calls);

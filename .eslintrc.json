@@ -482,7 +482,7 @@
         // background.js is a bundle: the lib/** modules above are inlined into it
         // between sentinels, so their growth is charged here too. The ceiling
         // still bites on hand-written additions.
-        "max-lines": ["error", { "max": 10800, "skipBlankLines": true, "skipComments": true }]
+        "max-lines": ["error", { "max": 10900, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

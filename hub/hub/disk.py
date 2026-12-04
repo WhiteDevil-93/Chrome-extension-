@@ -7,7 +7,9 @@ and §H3 §3c (.part is the in-flight artifact; renamed on complete).
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -221,3 +223,26 @@ class DiskManager:
             for chunk in iter(lambda: f.read(1024 * 1024), b""):
                 h.update(chunk)
         return "sha256:" + h.hexdigest()
+
+
+    def write_metadata(self, metadata: Optional[dict], final_path: Path) -> Optional[Path]:
+        """Write the sidecar for a finished file, in the native host's shape.
+
+        The hub fetches the bytes itself, so nothing downstream knows the title,
+        the page or the site; without this the library holds an opaque blob and
+        the scraped record dies with the browser. ``.metadata/<stem>.json`` keeps
+        it next to the file and out of the media name space.
+        """
+        if not metadata or not isinstance(metadata, dict):
+            return None
+        meta_dir = final_path.parent / ".metadata"
+        try:
+            meta_dir.mkdir(parents=True, exist_ok=True)
+            record = dict(metadata)
+            record["savedPath"] = str(final_path)
+            record["savedAt"] = datetime.now(timezone.utc).isoformat()
+            sidecar = meta_dir / (final_path.stem + ".json")
+            sidecar.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+            return sidecar
+        except OSError:
+            return None

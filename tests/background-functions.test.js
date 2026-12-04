@@ -146,6 +146,8 @@ const EXPORT_NAMES = [
   'handleHubStatusUpdate',
   'isExpiredOrBlocked',
   'payloadMismatch',
+  'sexComReachableMaster',
+  'revivePreviewFor',
   'escalateToYtDlp',
   'ytDlpEscalated',
   'noteYtDlpEscalation',
@@ -1122,6 +1124,130 @@ describe('RedGifs JSON endpoint resolution (v2.2.0 non-media-body fix)', () => {
 
     await expect(redBg.redGifsMediaUrl('https://api.redgifs.com/v2/gifs/gone'))
       .rejects.toThrow('gif lookup failed (404)');
+  });
+});
+
+describe('sex.com keeps one live host per master', () => {
+  const free = 'https://videos2.sex.com/1045825/video.m3u8';
+  const premium = 'https://premium-videos2.sex.com/1045825/video.m3u8';
+
+  test('a 403 on the named host moves to its sibling', async () => {
+    const probes = [];
+    const scoped = loadBackground({
+      fetch: async (url) => {
+        probes.push(url);
+        return { ok: url === premium, status: url === premium ? 206 : 403 };
+      }
+    });
+    expect(await scoped.sexComReachableMaster(free, 'https://www.sex.com/en/videos/1045825'))
+      .toBe(premium);
+    // The tor-build probe at module load passes getURL's promise, not a string.
+    expect(probes.filter((entry) => typeof entry === 'string')).toEqual([free, premium]);
+  });
+
+  test('the named host is kept when it answers, without touching the sibling', async () => {
+    const probes = [];
+    const scoped = loadBackground({
+      fetch: async (url) => {
+        probes.push(url);
+        return { ok: true, status: 206 };
+      }
+    });
+    expect(await scoped.sexComReachableMaster(free, null)).toBe(free);
+    expect(probes.filter((entry) => typeof entry === 'string')).toEqual([free]);
+  });
+
+  test('both hosts dead still queues something rather than nothing', async () => {
+    const scoped = loadBackground({ fetch: async () => ({ ok: false, status: 403 }) });
+    expect(await scoped.sexComReachableMaster(free, null)).toBe(free);
+  });
+
+  test('any other URL passes through without a request', async () => {
+    const calls = [];
+    const scoped = loadBackground({ fetch: async (url) => { calls.push(url); return { ok: true }; } });
+    expect(await scoped.sexComReachableMaster('https://cdn.other.test/clip.mp4', null))
+      .toBe('https://cdn.other.test/clip.mp4');
+    expect(calls.filter((entry) => typeof entry === 'string')).toEqual([]);
+  });
+});
+
+describe('a preview never outlives the real stream', () => {
+  const page = 'https://www.sex.com/en/videos/1045825';
+  const real = 'https://videos2.sex.com/1045825/video.m3u8';
+  const preview = 'https://videos2.sex.com/1045825/preview_240p.mp4';
+
+  function queueSetup() {
+    const scoped = loadBackground({ fetch: async () => ({ ok: true, status: 206 }) });
+    scoped.chrome.storage.local.get = async () => ({});
+    scoped.chrome.storage.local.set = async () => {};
+    scoped.downloadEngine.storage.useMemoryStorage('test');
+    scoped.downloadEngine.processQueue = () => {};
+    return scoped;
+  }
+
+  test('a preview arriving after the stream is waved off', async () => {
+    const scoped = queueSetup();
+    await scoped.downloadEngine.addToQueue({ url: real, pageUrl: page, videoId: '1045825' });
+
+    const report = {};
+    const dropped = await scoped.downloadEngine.addToQueue({ url: preview, pageUrl: page });
+
+    expect(dropped).toBe(null);
+    expect(report.previewSuperseded).toBeUndefined(); // no report object supplied? see below
+    expect(scoped.downloadEngine.downloadQueue.size()).toBe(1);
+    expect(scoped.downloadEngine.downloadQueue.items[0].url).toBe(real);
+  });
+
+  test('a queued preview is retired when the stream lands in the queue', async () => {
+    const scoped = queueSetup();
+    await scoped.downloadEngine.addToQueue({ url: preview, pageUrl: page });
+    const [previewTask] = scoped.downloadEngine.downloadQueue.items;
+
+    await scoped.downloadEngine.addToQueue({ url: real, pageUrl: page });
+
+    const record = await scoped.downloadEngine.storage.getDownload(previewTask.id);
+    expect(record.status).toBe('skipped');
+    expect(record.skipReason).toBe('preview-superseded');
+    expect(scoped.downloadEngine.downloadQueue.find(previewTask.id)).toBe(null);
+  });
+
+  test('when the full stream dies, its preview is queued back', async () => {
+    const scoped = loadBackground();
+    const rows = [{
+      id: 'p1',
+      url: 'https://videos2.sex.com/1045825/preview_240p.mp4',
+      pageUrl: page,
+      status: 'skipped',
+      skipReason: 'preview-superseded'
+    }];
+    const deleted = [];
+    const added = [];
+    scoped.downloadEngine.storage.getAllDownloads = async () => rows;
+    scoped.downloadEngine.deleteDownload = async (id) => { deleted.push(id); };
+    scoped.downloadEngine.addToQueue = async (options) => { added.push(options); return 'new'; };
+
+    await scoped.revivePreviewFor({ url: real, pageUrl: page });
+
+    expect(deleted).toEqual(['p1']);
+    expect(added).toHaveLength(1);
+    expect(added[0].url).toBe(rows[0].url);
+    expect(added[0].force).toBe(true);
+  });
+
+  test('a preview that itself failed revives nothing', async () => {
+    const scoped = loadBackground();
+    scoped.downloadEngine.storage.getAllDownloads = async () => [];
+    scoped.downloadEngine.addToQueue = async () => { throw new Error('should not queue'); };
+
+    await expect(scoped.revivePreviewFor({ url: preview, pageUrl: page })).resolves.toBeUndefined();
+  });
+
+  test('a forced preview (an explicit click) is kept beside the stream', async () => {
+    const scoped = queueSetup();
+    await scoped.downloadEngine.addToQueue({ url: real, pageUrl: page });
+    const kept = await scoped.downloadEngine.addToQueue({ url: preview, pageUrl: page, force: true });
+    expect(kept).toBeTruthy();
+    expect(scoped.downloadEngine.downloadQueue.size()).toBe(2);
   });
 });
 

@@ -318,6 +318,12 @@ re-derives ledger stages from the cache — it renders the chain from the hub's 
   in `native-host/library-target.txt` (what the operator actually chose), else
   `%USERPROFILE%\Downloads\Ablierated`. Zero absolute-path intake — the extension
   never sends a path, only `namingHint` + `downloadRoot` (a *relative* name under the root).
+  `namingHint` is the composed title, never the URL leaf: a manifest leaf is
+  `video.m3u8` or `master`, identical for every video on the site.
+- **Record sidecar:** an item may carry the scraped `metadata` object (title
+  sources, page, site). On completion the hub writes it to `.metadata/<stem>.json`
+  beside the file, the same shape the native host writes for a browser download;
+  the media name space stays clean and the record does not die with the browser.
   Items routed through a proxy get one extra `Tor` leaf under their folder, so exit
   traffic never mixes into the clearnet run.
 - **Filename collision semantics:** hub-side deterministic disambiguation at `.part`

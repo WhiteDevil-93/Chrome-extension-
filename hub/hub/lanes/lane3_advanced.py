@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ..binaries import probe_binaries
-from .lane2_direct import _acked_from_bytes, _proxies_for
+from .lane2_direct import _acked_from_bytes, _cookie_header, _proxies_for
 
 LANE3_TIMEOUT_SEC = 3600
 # yt-dlp reports progress on a stream the hub is not reading, so the part file
@@ -89,6 +89,9 @@ class Lane3Advanced:
         base_cmd = [yt_dlp, "--no-playlist", "--force-overwrite"]
         if item.get("referer"):
             base_cmd += ["--referer", item["referer"]]
+        cookie = _cookie_header(item)
+        if cookie:
+            base_cmd += ["--add-header", f"Cookie: {cookie}"]
         proxies = _proxies_for(item)
         # Same exit-block rule as lane 2: a 403/429 from Cloudflare names the exit,
         # not the URL. One direct retry, recorded on the item.

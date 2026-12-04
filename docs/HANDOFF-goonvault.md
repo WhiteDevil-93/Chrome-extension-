@@ -65,11 +65,34 @@ The user does not want per-site tuning. Extrapolate the pmvhaven data points int
 - **listing detection** must be structural (a page whose repeated same-origin links share a counter / many card-shaped anchors), not a hardcoded path list.
 - **media extraction from fetched pages** must decode JS-config blobs (unicode escapes `\u002F`, and unquoted-key `{…}` config objects) so client-side manifests become real URLs on their true host.
 
-### Decided fixes (to implement, each general + tested)
-| # | Fix | Where | General rule it encodes |
-|---|---|---|---|
-| A | structural listing detection (replace hardcoded path list) | `isListingPageUrl` bg:2374 | "many same-origin anchors that share a paging counter or card grammar ⇒ this is a listing" |
-| B | decode escaped JS-config media | detectors: manifest_hunter `\uXXXX` decode; state_spelunker accept unquoted-key `{…}` blobs | "a manifest hidden inside a JS/JSON config string is still a manifest once decoded" |
+### What was actually done (this turn)
+**B — DONE & committed (`4cac3a5`).** The two Python detector fixes, generalized from pmvhaven:
+- `manifest_hunter` now scans an **escape-decoded copy** of the page text so a manifest
+  spelled with `\u002F` slashes reassembles onto its **real CDN host**; a literal-backslash
+  fragment is dropped (a real URL never has one) instead of glued onto the page origin.
+- `state_spelunker` matches `window.__NUXT__.config=` (Nuxt 3's shape, distinct from
+  `__NUXT__={}`), balances each assignment's braces on its own (so an empty twin no longer
+  shadows the populated sibling), and **quotes bare JS-object keys** on a parse-fail retry.
+- Both keep failing closed. Tests pin the discrimination; live proof: seeding a pmvhaven
+  card page now queues `…ovh.net/videos/THUGGIES….mp4/1080p.m3u8` (was 2 PNGs). Suite 393 passed, ruff clean.
+
+**A — NOT needed; already structural.** Re-traced: the popup's card-crawl gate is
+`crawlListing = scope!=='single' && (looksLikeListing(url) || domLinks.length>0)` (popup.js:640),
+and `domLinks` come from a **DOM probe** (`collectMediaLinks`, floor 6, media-path shapes only).
+On pmvhaven home the anchors `/video/<slug>` PASS `isMediaForPath` (30 matches) and `isVideoPageUrl`
+(30 matches), so crawlListing is already true and tabs DO open. The hardcoded `isListingPageUrl`
+path list is only a maxLinks hint, not the gate. So "This page" following links is NOT blocked by
+listing detection.
+
+### Honest state on the popup symptom (not yet reproduced headlessly)
+The screenshot (68 detected, "This page", include-linked checked, nothing downloaded) points at the
+card pages' media being **client-side Nuxt**. In a live rendered tab the player mounts an HLS source
+the extension's MutationObserver detects (content.js:342 `.m3u8`). Two possible causes remain,
+neither confirmed without the browser:
+1. tabs open but the player needs a click/scroll before it mounts (mount-timing), or
+2. the opened card tabs' media is harvested but queued under a host/session that drops them.
+Next step should be to reproduce in the live Suite tab (open pmvhaven home, scope=tab, include-linked)
+and read what crawlCardsInTabs actually queues — then fix the confirmed cause, not guess.
 
 ### Open before continuing (user will direct)
 - Implement A and/or B, then re-run live on pmvhaven to prove "Download this page → include linked pages" queues the real HLS streams (not 2 PNGs).

@@ -65,6 +65,27 @@ def _coerce_json(blob: str) -> str:
             out.append(ch)
             i += 1
             continue
+        # A single-quoted value is a JS string, not JSON: rewrite it as a
+        # double-quoted one (escaping any inner quote) so the blob can parse.
+        # Left alone, the colon inside a value like 'a:b' was read as a key
+        # separator and every single-quoted blob failed json.loads.
+        if ch == "'":
+            out.append('"')
+            i += 1
+            while i < n:
+                inner = blob[i]
+                if inner == "\\" and i + 1 < n:
+                    nxt = blob[i + 1]
+                    out.append("'" if nxt == "'" else inner + nxt)
+                    i += 2
+                    continue
+                if inner == "'":
+                    out.append('"')
+                    i += 1
+                    break
+                out.append('\\"' if inner == '"' else inner)
+                i += 1
+            continue
         # Outside a string: a bare identifier followed by ':' is an unquoted key.
         if ch.isalpha() or ch in "_$":
             j = i

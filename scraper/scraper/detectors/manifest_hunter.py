@@ -27,6 +27,8 @@ _MANIFEST_IN_TEXT = re.compile(
 # Two string literals joined by +: fold them, iterate, fold again.
 _CONCAT = re.compile(r"""(['"])((?:[^'"\\]|\\.)*)\1\s*\+\s*(['"])((?:[^'"\\]|\\.)*)\3""")
 _MAX_FOLDS = 12
+# A whole \uXXXX / \xXX token: text the decode pass was supposed to handle.
+_ESCAPE_TOKEN = re.compile(r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}")
 
 # A framework that serializes its player config as JSON escapes the slashes inside
 # a URL (``videos\u002F…\u002F1080p.m3u8``). The raw text still has the extension,
@@ -59,11 +61,16 @@ class ManifestHunter:
         seen: set[str] = set()
         findings: list[Finding] = []
         for candidate in self._candidates(text):
-            # A real URL never contains a literal backslash; an escaped fragment we
-            # failed to decode (or the raw twin of a decoded one) is noise, so drop it
-            # rather than absolutize a \u002F-laced path against the page origin.
+            # A real URL never carries a literal backslash. Text still full of
+            # \uXXXX escapes is the undecoded twin (the decoded pass covers it);
+            # a lone backslash from a \u005c in the source is a path separator
+            # and is worth keeping rather than dropping.
             if "\\" in candidate:
-                continue
+                if _ESCAPE_TOKEN.search(candidate):
+                    continue
+                candidate = candidate.replace("\\", "/")
+                if "\\" in candidate:
+                    continue
             absolute = absolutize(page_url, candidate)
             if absolute is None or media_kind(absolute) != KIND_MANIFEST:
                 continue

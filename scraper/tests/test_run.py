@@ -453,3 +453,28 @@ def test_refusals_are_counted_per_reason_not_just_in_total(targets_cfg):
     assert refusals["page-cap"] >= 1
     assert refusals["media-not-in-allowlist"] == 1
     assert sum(refusals.values()) == result.report.pages_refused
+
+
+def test_a_handed_seed_body_costs_no_request_and_settles_the_second_time(targets_cfg, tmp_path):
+    """That body is already paid for: cache it, mark the visit, spend nothing."""
+    routes = {"/index": page(("/media/0.mp4",)), "/api/x": page(("/media/1.mp4",))}
+    body = page(("/media/9.mp4",)).body
+    with serve(Router(routes=routes)) as srv:
+        state = State(tmp_path / "frontier.sqlite3")
+        first = DiscoveryRun(targets_cfg, state=state, use_oracles=False, max_links=0)
+        result = first.discover(srv.url_for("/index"), seed_html=body.decode())
+
+        # pages_read counts door reads: the seed was handed over, so it is 0.
+        assert result.report.pages_read == 0
+        assert [item.url for item in result.items] == [srv.url_for("/media/9.mp4")]
+        assert srv.router.count("/index") == 0
+        # The seeded body is in the run's own cache: a second oracle for the same
+        # page costs nothing rather than a grant.
+        assert first._bodies.get(srv.url_for("/index")) is not None
+        assert state.is_visited(srv.url_for("/index"))
+
+        # And a resumed run handed the same body settles instead of re-harvesting.
+        again = DiscoveryRun(targets_cfg, state=state, use_oracles=False, max_links=0)
+        settled = again.discover(srv.url_for("/index"), seed_html=body.decode())
+        assert settled.report.halt == "finished"
+        assert settled.report.pages_read == 0

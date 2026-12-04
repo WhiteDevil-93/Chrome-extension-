@@ -110,3 +110,14 @@ def test_two_blobs_in_one_page_do_not_bleed_into_each_other():
         "http://127.0.0.1/one.mp4",
         "http://127.0.0.1/two.mp3",
     }
+
+
+def test_a_single_quoted_state_blob_is_read_too():
+    # JS literals use single quotes; the colon inside 'a:b' used to be taken for a
+    # key separator, so every one of these blobs died in json.loads.
+    html = (
+        "<html><body><script>window.__NUXT__={name: 'a:b', "
+        "url: 'https://cdn.test/x.m3u8'};</script></body></html>"
+    )
+    findings = StateSpelunker(targets=make_targets()).spelunk(html, "http://127.0.0.1/watch/9")
+    assert any("https://cdn.test/x.m3u8" == f.url for f in findings)

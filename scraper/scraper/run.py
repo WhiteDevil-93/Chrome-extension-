@@ -274,7 +274,20 @@ class DiscoveryRun:
         items: dict[str, AcquisitionItem] = {}
         counts: dict[str, int] = {}
 
-        seed_page = seed_html if seed_html is not None else self._read_page(seed_url)
+        if seed_html is not None:
+            # The caller already holds this body: cache it so a later oracle for
+            # the same page costs nothing, and record the visit so a resumed run
+            # settles instead of re-harvesting what it has already done.
+            self._bodies[seed_url] = seed_html.encode("utf-8")
+            if self.state is not None and self.state.is_visited(seed_url):
+                self._refuse(seed_url, "already-settled")
+                seed_page = None
+            else:
+                if self.state is not None:
+                    self.state.mark_visited(seed_url, "run")
+                seed_page = seed_html
+        else:
+            seed_page = self._read_page(seed_url)
         if seed_page is None:
             if self._last_refusal == "already-settled":
                 # Nothing left to do is a finished run, not a broken one.

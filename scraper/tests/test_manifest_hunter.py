@@ -76,3 +76,11 @@ def test_an_escaped_manifest_decodes_to_its_real_host():
     assert "https://cdn.test/videos/show_1.mp4/master.m3u8" in urls
     # And no \u002F-laced noise survives onto the page origin as a fake candidate.
     assert all("\\" not in u for u in urls)
+
+
+def test_a_u005c_in_a_query_is_kept_not_dropped():
+    # \u005c decodes to a literal backslash, which the old whole-candidate filter
+    # then threw away. It is a legal-ish separator, not noise.
+    blob = '<script>var cfg = {"src": "https://cdn.test/a/b.m3u8\u005c?token=1"};</script>'
+    findings = ManifestHunter(targets=make_targets()).hunt(blob, "http://127.0.0.1/watch/9")
+    assert any("cdn.test/a/b.m3u8" in f.url for f in findings)

@@ -26,6 +26,8 @@ from .db import HubDB
 from .disk import DiskManager
 from .telemetry import Telemetry
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
 DEFAULT_PORT = 18789
 PORT_FALLBACK_RANGE = range(18789, 18796)
 
@@ -60,7 +62,18 @@ def save_config(path: Path, cfg: dict) -> None:
 
 
 def _default_root() -> str:
-    return str(Path.home() / "Downloads" / "Ablierated")
+    """Where finished files go when the config names no root.
+
+    The extension's library target is the folder the operator actually watches,
+    and the native host writes it to ``native-host/library-target.txt``. Falling
+    back to ``~/Downloads/Ablierated`` while the extension targets another drive
+    is how 8 GB landed where nobody looked. A configured root_dir still wins.
+    """
+    try:
+        target = (REPO_ROOT / "native-host" / "library-target.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        target = ""
+    return target or str(Path.home() / "Downloads" / "Ablierated")
 
 
 def _walk_ports(start: int = DEFAULT_PORT) -> int:

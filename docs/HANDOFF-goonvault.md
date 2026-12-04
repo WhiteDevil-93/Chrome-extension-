@@ -91,8 +91,24 @@ the extension's MutationObserver detects (content.js:342 `.m3u8`). Two possible 
 neither confirmed without the browser:
 1. tabs open but the player needs a click/scroll before it mounts (mount-timing), or
 2. the opened card tabs' media is harvested but queued under a host/session that drops them.
-Next step should be to reproduce in the live Suite tab (open pmvhaven home, scope=tab, include-linked)
-and read what crawlCardsInTabs actually queues — then fix the confirmed cause, not guess.
+### Live reproduction attempt (this turn) — outcome
+Drove chrome-devtools: opened pmvhaven home with the extension's service worker present. Confirmed
+headlessly and cleanly:
+- Home DOM: **30 `/video/<slug>` card links, 0 `<video>` elements** (cards are detail pages).
+- A raw `fetch` of a card page returns the HLS only as a `\u002F`-escaped Nuxt-config string —
+  **no clean m3u8 until decoded** (matches the B1 fix; the extension's own DOM sniffer needs the
+  player to *mount* an HLS source after JS runs, which a no-JS fetch never triggers).
+- The devtools-opened tab reported `window.__ablieratedContentLoaded === false` — the extension's
+  content script did not run there, so its runtime detection can't be observed via this harness.
+- Driving background.js message actions (`scanLinks`, even a trivial `sendMessage`) from evaluate_script
+  **timed out at 60s** (the heavy Nuxt page + ad iframes wedge the tab; close_page also timed out).
+
+So the headless harness cannot observe the popup's crawl result here. What IS established: card media is
+client-side, escaped, and needs a rendered+age-verified tab to mount. The two general causes remain
+(a) player mount-timing/age-gate before HLS mounts in an opened card tab, (b) fetched-card scrape lacking
+the decode fix. To confirm which, reproduce in the **live Suite tab** (not devtools new_page): open pmvhaven
+home, verify age-gate entered, set scope=This page + include-linked, press Download this page, and read the
+queue — then fix that specific cause.
 
 ### Open before continuing (user will direct)
 - Implement A and/or B, then re-run live on pmvhaven to prove "Download this page → include linked pages" queues the real HLS streams (not 2 PNGs).

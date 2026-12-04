@@ -267,3 +267,59 @@ def test_a_witness_that_never_returns_observed_media_costs_nothing(targets_cfg):
 
     assert [item.url for item in result.items] == [srv.url_for("/media/a.mp4")]
     assert result.report.halt == "finished"
+
+
+# -- rate discipline (the bypass that auto-engages) -------------------------
+
+
+def test_a_429_off_one_page_holds_the_next_page_on_that_host_off_unsent(targets_cfg):
+    """Rate discipline is always on: a 429 stops the *next* same-host page before it
+    is even fetched, so the run pays for nothing the origin already refused.
+    """
+    logbook = Logbook()
+    seed_html = b'<a href="/two">t</a><a href="/three">t</a>'
+    asked: list[str] = []
+
+    def fetch(url: str) -> PageResponse:
+        if url.endswith("/robots.txt"):
+            return PageResponse(200, b"User-agent: *\nAllow: /\n")
+        asked.append(url)
+        # The first content page answers with a rate-limit stop sign; the rest
+        # would answer 200 if they were ever sent.
+        if url.endswith("/two"):
+            return PageResponse(429)
+        return PageResponse(200, b"<html></html>")
+
+    with serve(Router(routes={})) as srv:
+        run = DiscoveryRun(targets_cfg, use_oracles=False, logbook=logbook, fetch=fetch)
+        result = run.discover(srv.url_for("/seed"), seed_html=seed_html.decode())
+
+    # /two was fetched (it raised the 429); /three never was — refused unsent under
+    # the host's own stop sign. robots is a separate metered read, not a page.
+    assert any(u.endswith("/two") for u in asked)
+    assert not any(u.endswith("/three") for u in asked)
+    assert result.report.refusals.get("rate-limit", 0) >= 1
+
+
+def test_a_5xx_backs_off_with_the_capped_curve_not_a_silent_retry(targets_cfg):
+    """A dead server (503) records a backoff wait, so the host is held off too."""
+    logbook = Logbook()
+    asked: list[str] = []
+
+    def fetch(url: str) -> PageResponse:
+        if url.endswith("/robots.txt"):
+            return PageResponse(200, b"User-agent: *\nAllow: /\n")
+        asked.append(url)
+        if url.endswith("/boom"):
+            return PageResponse(503)
+        return PageResponse(200, b"<html></html>")
+
+    seed_html = b'<a href="/boom">t</a><a href="/after">t</a>'
+    with serve(Router(routes={})) as srv:
+        run = DiscoveryRun(targets_cfg, use_oracles=False, logbook=logbook, fetch=fetch)
+        result = run.discover(srv.url_for("/seed"), seed_html=seed_html.decode())
+
+    assert any(u.endswith("/boom") for u in asked)
+    # The 5xx put the host under a backoff window, so /after is refused unsent.
+    assert not any(u.endswith("/after") for u in asked)
+    assert result.report.refusals.get("rate-limit", 0) >= 1

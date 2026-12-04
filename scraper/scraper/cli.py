@@ -21,6 +21,7 @@ and where an entry that turned out to be wrong is forgotten.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from collections.abc import Sequence
@@ -163,6 +164,22 @@ def default_name(seed_url: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", label).strip("-.") or "seed"
 
 
+def _read_api_records(path: str | None) -> list[object] | None:
+    """Load a recorded-requests file, or None when the flag was not given.
+
+    Accepts a JSON array of {url, method?, referer?} objects or bare URL strings;
+    a bad file is a loud error, not a silent empty replay.
+    """
+    if path is None:
+        return None
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, list):
+        msg = f"{path}: expected a JSON array of recorded requests"
+        raise SystemExit(msg)
+    return data
+
+
 def run_command(args: argparse.Namespace) -> int:
     """Discover from one seed and write the manifest pair the pipeline reads."""
     targets = load_targets(args.targets) if args.targets else None
@@ -177,6 +194,8 @@ def run_command(args: argparse.Namespace) -> int:
             max_pages=args.max_pages,
             dedup=dedup,
             refresh_signatures=args.refresh_signatures,
+            scroll=args.scroll,
+            api_records=_read_api_records(args.api_records),
         )
         result = run.discover(args.url)
         print(report_text(result.report))
@@ -284,6 +303,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument(
         "--targets", default=None, help="path to a targets.toml allowlist override"
+    )
+    run_parser.add_argument(
+        "--scroll",
+        action="store_true",
+        help="drive same-host load-more feeds the seed prints (opt-in)",
+    )
+    run_parser.add_argument(
+        "--api-records",
+        default=None,
+        metavar="FILE",
+        help="JSON array of recorded GETs to replay ({url,method?,referer?} or bare URLs)",
     )
 
     dedup_parser = sub.add_parser(

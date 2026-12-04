@@ -50,11 +50,15 @@ from .core.robots import Robots
 from .core.state import State
 from .core.targets import visible
 from .detectors import DomDig, Finding, ManifestHunter, PlayerConfig, StateSpelunker
+from .detectors.api_reflector import ApiReflector, RecordedRequest
 from .detectors.base import TechniqueRefused
-from .digging import LinkGraph, PaginationSolver, SitemapAndArchive
+from .digging import LinkGraph, PaginationSolver, ScrollDriver, SitemapAndArchive
 from .digging._fetch import MAX_PAGE_BYTES, Fetch, PageResponse, page_fetch
+from .digging.link_graph import extract_links
+from .digging.scroll_driver import ScrollOutcome
 from .output import AcquisitionItem, DedupStore, Handoff, ManifestWriter, item_entry
 from .posture import SignatureRefresh, is_expired, is_signed, with_posture
+from .posture.range_discipline import RATE_LIMITED, Pacer
 from .posture.viewer_emulation import NO_BROWSER, NoBrowser, ViewerEmulation, browser_witness
 from .session.rider import SessionRider
 
@@ -176,8 +180,10 @@ class DiscoveryRun:
         max_pagination: int = 12,
         max_oracle_pages: int = 10,
         use_oracles: bool = True,
+        scroll: bool = False,
         dedup: DedupStore | None = None,
         refresh_signatures: bool = False,
+        api_records: Iterable[object] | None = None,
         witness: object | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -203,6 +209,10 @@ class DiscoveryRun:
         self.max_pagination = max(0, int(max_pagination))
         self.max_oracle_pages = max(0, int(max_oracle_pages))
         self.use_oracles = bool(use_oracles)
+        # Scroll is opt-in like the ladder and the witness: driving a load-more
+        # feed spends pages on an operator's guess about the site's paging, which
+        # a crawl should not make silently for someone else's gallery.
+        self.scroll = bool(scroll)
         self.dedup = dedup
         # The ladder needs a clock of its own: "is this token expired?" is a
         # question about a moment, and a run that answers it with a fresh
@@ -214,6 +224,18 @@ class DiscoveryRun:
         # loop does not: the ladder re-reads the page that minted a dead token,
         # and a witness runs a browser. Neither is a default for someone
         # else's site.
+        # Rate discipline is always on, like the governor: a host that answers
+        # 429 or 5xx gets its socket slowed before the walk pays for another page,
+        # because hammering a rate-limited origin until it answers spends grants
+        # the origin already refused. No opt-in flag — slowing down is never wrong.
+        self.pacer = Pacer(logbook=self.logbook, clock=self.clock)
+        self._rate_waits: dict[str, float] = {}
+        # Replay-the-page's-own-APIs lane, present only when the operator hands
+        # over recorded GETs (a CDP recorder's output). Like the witness it needs
+        # traffic the server never saw, so it is not a default for a bare crawl.
+        self.api_records: tuple[RecordedRequest, ...] = (
+            tuple(self._as_record(r) for r in api_records) if api_records is not None else ()
+        )
         self.signature_refresh: SignatureRefresh | None = None
         if refresh_signatures:
             self.signature_refresh = SignatureRefresh(
@@ -261,6 +283,8 @@ class DiscoveryRun:
                 self._halt_run("seed-unreadable", seed_url, self._last_refusal)
         else:
             self._harvest(seed_url, seed_page, items, counts)
+            if self.api_records:
+                self._reflect_api(seed_url, items, counts)
             self._dig(seed_url, seed_page, items, counts)
 
         accepted = tuple(items.values())
@@ -276,7 +300,11 @@ class DiscoveryRun:
             stale_signed=len(self._held_back),
             refreshed=len(self._rehashed),
             halt=self._halt or "finished",
-            detail=self._detail,
+            detail=(
+                f"rate-waits={self._rate_waits}"
+                if self._rate_waits
+                else self._detail
+            ),
         )
         if self.state is not None:
             self.state.kv_set(f"{RUN_LEDGER_PREFIX}{_host(seed_url)}", report.ledger())
@@ -339,6 +367,14 @@ class DiscoveryRun:
             self._halt_run("page-cap", url)
             return PageResponse(status=0)
         host = (urlsplit(url).hostname or "").lower()
+        # Rate discipline first, before the grant is spent: a host still under its
+        # own stop sign is refused unsent, so a rate-limited origin costs the run
+        # nothing until the wait has actually elapsed.
+        if not self.pacer.ready(host):
+            wait = self.pacer.seconds_left(host)
+            self._rate_waits[host] = max(self._rate_waits.get(host, 0.0), round(wait, 3))
+            self._refuse(url, RATE_LIMITED)
+            return PageResponse(status=0)
         try:
             self.governor.acquire(host, budget_mod.PAGE)
             self.governor.acquire(host, budget_mod.BYTES, cost=MAX_PAGE_BYTES)
@@ -348,6 +384,18 @@ class DiscoveryRun:
             return PageResponse(status=0)
         self._granted += 1
         response = self.fetch(url)
+        # Record the stop sign the origin just raised, so the *next* page off this
+        # host pays it. A 429 is the host naming a rate limit; a 5xx is its server
+        # giving up, answered with our own capped backoff curve.
+        if response.status == 429:
+            self._rate_waits[host] = max(
+                self._rate_waits.get(host, 0.0), round(self.pacer.block(host, self.pacer.base), 3)
+            )
+        elif response.status in (500, 502, 503, 504):
+            self._rate_waits[host] = max(
+                self._rate_waits.get(host, 0.0),
+                round(self.pacer.backoff(host, attempt=2, reason=f"http-{response.status}"), 3),
+            )
         if response.status == 200:
             marker = soft_404_marker(response.body)
             if marker is not None:
@@ -445,6 +493,69 @@ class DiscoveryRun:
                 if html is None:
                     continue
                 self._harvest(edge.url, html, items, counts)
+
+        # Scroll driver: opt-in. Drive the same-host links the seed printed as
+        # load-more feeds; each stops on its own named reason (idle/dead/cursorless).
+        if self.scroll:
+            for feed_url in _scroll_feeds(seed_page, seed_url):
+                outcome = self._drive_scroll(feed_url)
+                if outcome is None:
+                    continue
+                for item_url in outcome.items:
+                    finding = Finding(
+                        url=item_url,
+                        technique="scroll_driver",
+                        kind=None,
+                        title=None,
+                        meta={},
+                    )
+                    self._accept(finding, feed_url, items, counts)
+
+    def _drive_scroll(self, feed_url: str) -> ScrollOutcome | None:
+        """One load-more feed through the driver, or None if it refused outright."""
+        driver = ScrollDriver(
+            self.targets,
+            None,
+            self._door,
+            self.logbook,
+        )
+        try:
+            body = self._bodies.get(feed_url)
+            return driver.drive(
+                feed_url,
+                seed_body=body.decode("utf-8", "replace") if body is not None else None,
+            )
+        except TechniqueRefused as refusal:
+            self.logbook.event(
+                "lane-refused", url=feed_url, technique="scroll_driver",
+                reason=refusal.decision.reason,
+            )
+            return None
+
+    def _reflect_api(
+        self,
+        page_url: str,
+        items: dict[str, AcquisitionItem],
+        counts: dict[str, int],
+    ) -> None:
+        """Replay the page's recorded GETs once; accept whatever media came back."""
+        reflector = ApiReflector(
+            targets=self.targets,
+            rider=self.rider,
+            governor=None,
+            transport=None,
+            logbook=self.logbook,
+        )
+        try:
+            findings = reflector.reflect(self.api_records, page_url)
+        except TechniqueRefused as refusal:
+            self.logbook.event(
+                "lane-refused", url=page_url, technique="api_reflector",
+                reason=refusal.decision.reason,
+            )
+            return
+        for finding in findings:
+            self._accept(finding, page_url, items, counts)
 
     def _harvest(
         self,
@@ -575,6 +686,19 @@ class DiscoveryRun:
             return PageResponse(200, cached)
         return self._door(url)
 
+    def _as_record(self, record: object) -> RecordedRequest:
+        """Coerce an operator's recorded request (dict or object) to RecordedRequest."""
+        if isinstance(record, RecordedRequest):
+            return record
+        if isinstance(record, dict):
+            return RecordedRequest(
+                url=str(record["url"]),
+                method=str(record.get("method", "GET")),
+                referer=record.get("referer"),
+            )
+        # A bare URL string is the common operator shorthand.
+        return RecordedRequest(url=str(record))
+
     def _build_lanes(self) -> tuple[tuple[str, Lane], ...]:
         dom = DomDig(self.targets, self.logbook)
         hunter = ManifestHunter(self.targets, self.logbook)
@@ -619,3 +743,24 @@ class DiscoveryRun:
 
 def _host(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
+
+
+def _scroll_feeds(html: str, base_url: str, limit: int = 3) -> tuple[str, ...]:
+    """Same-host links the seed printed, as candidate load-more feeds.
+
+    A gallery's paging button is a same-origin link whose siblings differ only in
+    a counter (?page=2, ?offset=40). The driver names that grammar itself from the
+    exemplars it finds, so this lane only has to hand it plausible seeds: distinct
+    same-host links, in document order. Off-allowlist and cross-host links are
+    dropped here so the driver only ever sees addresses the run already permits;
+    the allowlist guard runs again inside the driver before any byte is sent.
+    """
+    seed_host = _host(base_url)
+    seen: set[str] = set()
+    feeds: list[str] = []
+    for link in extract_links(html, base_url):
+        if link in seen or _host(link) != seed_host:
+            continue
+        seen.add(link)
+        feeds.append(link)
+    return tuple(feeds[:limit])

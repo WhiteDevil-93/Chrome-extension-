@@ -295,6 +295,30 @@ function hubDownloadId(data) {
 // expired after the staleness window (inviting re-downloads), and a successful
 // download left its failure-memory marker standing. Safe to call from the event
 // stream: only opened from initialize(), after downloadEngine exists.
+// A preview kept aside by the queue rule is the fallback when the full stream
+// dies: signing, a paywall, a dead rendition. Re-queue it rather than leaving the
+// row failed with nothing on disk, and drop the skipped row so it cannot dedupe
+// the revival away.
+async function revivePreviewFor(record) {
+  if (!record || PREVIEW_URL_PATTERN.test(record.url || '')) return;
+  const ownerId = (deriveVideoId(record.url, record.pageUrl) || {}).id;
+  if (!ownerId) return;
+  const rows = await downloadEngine.storage.getAllDownloads().catch(() => []);
+  const preview = rows.find((row) => row && row.status === 'skipped' &&
+    row.skipReason === 'preview-superseded' &&
+    PREVIEW_URL_PATTERN.test(row.url || '') &&
+    (deriveVideoId(row.url, row.pageUrl) || {}).id === ownerId);
+  if (!preview) return;
+  await downloadEngine.deleteDownload(preview.id).catch(() => {});
+  await downloadEngine.addToQueue({
+    url: preview.url,
+    pageUrl: preview.pageUrl,
+    title: preview.title || null,
+    force: true
+  }).catch(() => null);
+  console.log('Full stream failed; preview re-queued for', shortKey(record.url));
+}
+
 async function settleHubDownload(downloadId, { patch, status, reason, receipt }) {
   if (!downloadId) return;
   let record = null;
@@ -322,6 +346,9 @@ async function settleHubDownload(downloadId, { patch, status, reason, receipt })
   if (record.pageUrl && (record.canonicalKey || record.url)) {
     recordRunOutcome(record.pageUrl, record.canonicalKey || keys[0], status, reason || null, record.url);
     noteRunSettled(record.pageUrl);
+  }
+  if (status === 'failed') {
+    await revivePreviewFor(record);
   }
 }
 
@@ -1967,6 +1994,39 @@ function previewOwnerUrl(mediaUrl, pageUrl) {
   }
   return id ? `${origin}/videos/${id}` : '';
 }
+
+// sex.com serves the same master from two hosts and only one answers per video:
+// the plain host 403s on some ids, the premium- one on others, and the page
+// names whichever is live for that video. Nothing is signed, so probing costs
+// two ranged GETs and saves the yt-dlp exits that came from queueing the dead
+// one blind. Any other URL passes through untouched.
+const SEXCOM_MASTER_URL = /^https?:\/\/videos2\.sex\.com\/([^/]+)\/(video[^/]*)\.m3u8(?:\?[^#]*)?$/i;
+
+async function sexComReachableMaster(url, referer) {
+  const current = String(url || '');
+  if (!SEXCOM_MASTER_URL.test(current)) {
+    return current;
+  }
+  const other = current.replace('://videos2.', '://premium-videos2.');
+  const answers = async (candidate) => {
+    try {
+      const response = await fetchWithTimeout(candidate, {
+        method: 'GET',
+        headers: {
+          Range: 'bytes=0-0',
+          ...(referer ? { Referer: referer } : {})
+        }
+      }, 8000);
+      return Boolean(response && (response.ok || response.status === 206 || response.status === 200));
+    } catch (error) {
+      return false;
+    }
+  };
+  if (await answers(current)) {
+    return current;
+  }
+  return (await answers(other)) ? other : current;
+}
 // A synthesized last-resort title (`item_1`, `item_1 [hash]`) must never beat
 // an explicit filename from the caller. Without this, a URL with no metadata is
 // saved as "item_1 [34736999].mp4" even though the caller passed a real name.
@@ -2694,7 +2754,9 @@ if (typeof module !== 'undefined' && module.exports) {
     planHttpMode,
     isLivePlaylist,
     isDashLive,
-    pickSubtitleRendition
+    pickSubtitleRendition,
+    sexComReachableMaster,
+    SEXCOM_MASTER_URL
   };
 }
 // <<< lib/media-naming.js <<<
@@ -4756,6 +4818,15 @@ class DownloadEngine {
       }
       downloadOptions = unwrapped;
     }
+    // sex.com keeps two hosts for one master and only one answers per video; the
+    // page names the live one. Probe here, the single funnel, so every caller
+    // benefits and the canonical key is built from the URL that will be fetched.
+    if (SEXCOM_MASTER_URL.test(downloadOptions.url || '')) {
+      downloadOptions = {
+        ...downloadOptions,
+        url: await sexComReachableMaster(downloadOptions.url, downloadOptions.pageUrl)
+      };
+    }
     const primaryUrl = downloadOptions.url ||
       (downloadOptions.urls && downloadOptions.urls.length > 0 ? downloadOptions.urls[0] : '');
 
@@ -4778,6 +4849,33 @@ class DownloadEngine {
         ? `${videoId}-${shortUrlHash(primaryUrl)}`
         : videoId);
     const assetKey = assetRegistryKey(deriveSiteName(downloadOptions.pageUrl || primaryUrl), assetIdentity);
+
+    // A card carries a hover preview beside the real stream, and both reach the
+    // queue: the preview from the listing, the stream from the owner page. A
+    // preview is a fallback, so drop it whenever the same film (same id in the
+    // URL directory) is already queued, running or landed. An explicit click or
+    // retry is `force` and keeps its preview.
+    const isPreviewUrl = PREVIEW_URL_PATTERN.test(primaryUrl);
+    const ownerMediaId = (deriveVideoId(primaryUrl, downloadOptions.pageUrl) || {}).id || null;
+    if (isPreviewUrl && !downloadOptions.force) {
+      const live = await this.storage.getAllDownloads().catch(() => []);
+      const real = live.find((row) => row && !PREVIEW_URL_PATTERN.test(row.url || '') &&
+        ['pending', 'downloading', 'complete'].includes(row.status) &&
+        (ownerMediaId
+          ? (deriveVideoId(row.url, row.pageUrl) || {}).id === ownerMediaId
+          : (row.pageUrl && row.pageUrl === downloadOptions.pageUrl)));
+      if (real) {
+        console.log('Queue skip: preview of an asset already queued', shortKey(canonicalKey));
+        logNativeEvent('queue-skip', {
+          reason: 'preview-superseded',
+          key: shortKey(canonicalKey)
+        });
+        if (report) {
+          report.previewSuperseded = true;
+        }
+        return null;
+      }
+    }
 
     // A page scan drags a site's logos, badges and icons into the queue beside the
     // real media, and the sniffer cannot tell those from album art by container.
@@ -5009,6 +5107,26 @@ class DownloadEngine {
     // this line a queued item still reads 'rendered' and a stalled queue would
     // look like a page nobody pursued.
     funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: canonicalKey || downloadTask.url, kind: downloadTask.kind }, 'queued', null);
+    // The real stream can arrive after its preview (listing card first, owner
+    // page second). Retire any preview of the same film that has not started;
+    // one already running is a second of small bytes and finishes on its own.
+    if (!isPreviewUrl && ownerMediaId) {
+      const waiting = await this.storage.getAllDownloads().catch(() => []);
+      for (const row of waiting) {
+        if (!row || row.id === downloadId || row.status !== 'pending' ||
+            !PREVIEW_URL_PATTERN.test(row.url || '')) {
+          continue;
+        }
+        if ((deriveVideoId(row.url, row.pageUrl) || {}).id !== ownerMediaId) {
+          continue;
+        }
+        await this.updateDownloadIgnoreMissing(row.id, {
+          status: 'skipped',
+          skipReason: 'preview-superseded'
+        }).catch(() => {});
+        this.downloadQueue.remove(row.id);
+      }
+    }
     Promise.resolve(this.processQueue()).catch(() => {});
     return downloadId;
   }
@@ -8113,7 +8231,7 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
 // matched: that is the full video at lower quality, not a clip.
 // Site icons/favicons are not media content � filter them out.
 const SITE_ICON_PATTERN = /\/icons?\/|\/favicon\.|\/site\.(webp|png|jpe?g|ico|svg|webm|mp4)|\/static\/.*\.(webp|png|jpe?g|ico|svg|webm|mp4)$/i;
-const PREVIEW_URL_PATTERN = /(preview|trailer|teaser|sample|promo|thumb|poster|sprite|heatmap|[._-]tr\d{2,4}(?![\d]))/i;
+const PREVIEW_URL_PATTERN = /(preview|trailer|teaser|sample|promo|thumb|poster|sprite|heatmap|[._-]tr\d{2,4}(?![\d])|\/pv\/)/i;
 // Site manifests and config files are never media content.
 const MANIFEST_URL_PATTERN = /manifest\.webmanifest|site\.manifest|app\.manifest/i;
 
@@ -14032,6 +14150,24 @@ async function hubDownloadRoot(absoluteTarget) {
   return rel.length ? rel : null;
 }
 
+// Cookies the page already holds for the media host. A CloudFront-signed CDN
+// answers the master and then 403s every variant with "Missing Key-Pair-Id"
+// unless its signed cookies ride along, and the hub holds no jar of its own.
+async function mediaCookiesFor(url) {
+  if (!chrome.cookies || !chrome.cookies.getAll) return null;
+  try {
+    const list = await chrome.cookies.getAll({ url });
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const jar = {};
+    for (const cookie of list.slice(0, 40)) {
+      if (cookie && cookie.name) jar[cookie.name] = cookie.value;
+    }
+    return Object.keys(jar).length > 0 ? jar : null;
+  } catch (error) {
+    return null;
+  }
+}
+
 // A manifest is not a file: only the advanced lane's binaries can resolve it into
 // one. Everything else stays server-safe, and the hub promotes on its own evidence.
 function hubLaneTagFor(downloadTask) {
@@ -14055,7 +14191,9 @@ async function hubEnqueue(downloadTask) {
     itemId: `item-${downloadTask.id}`,
     url: downloadTask.url,
     urls: downloadTask.urls,
-    namingHint: downloadTask.filename,
+    // The composed name, not the URL leaf: a manifest is otherwise "master",
+    // and a numbered rendition "720p", for every video on the site.
+    namingHint: downloadTask.title || downloadTask.filename,
     referer: downloadTask.pageUrl,
     pageUrl: downloadTask.pageUrl,
     laneTag: hubLaneTagFor(downloadTask)
@@ -14063,6 +14201,20 @@ async function hubEnqueue(downloadTask) {
   // Where the hub should route the fetch when it is not the browser doing it
   if (settings.torProxy) {
     item.proxy = settings.torProxy;
+  }
+  const cookies = await mediaCookiesFor(downloadTask.url);
+  if (cookies) {
+    item.cookies = cookies;
+  }
+  // The scraped record travels too, so the hub can write the same `.metadata`
+  // sidecar the native host writes for a browser download instead of leaving an
+  // opaque blob behind.
+  const metadata = Object.assign({}, downloadTask.metadata || {});
+  if (downloadTask.title) metadata.title = downloadTask.title;
+  if (downloadTask.pageUrl) metadata.pageUrl = downloadTask.pageUrl;
+  if (downloadTask.site) metadata.site = downloadTask.site;
+  if (Object.keys(metadata).length > 0) {
+    item.metadata = metadata;
   }
 
   // Placement intent: the folder this task would use in the browser lane, as a

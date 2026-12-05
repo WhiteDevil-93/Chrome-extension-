@@ -247,7 +247,7 @@ Gecko as a classic script. Modules are edited in place and compiled in by
 glue. It may not gain new subsystems. New lanes, engines, parsers and protocols
 go in a dedicated `lib/` module with its own test file; funnels and telemetry are
 glue and stay where the glue lives. `max-lines` in `.eslintrc.json` is a backstop
-(8500 counted lines), not the contract — and it counts the inlined copies, so a
+(6000 counted lines for `lib/`, 11000 for this file), not the contract — and it counts the inlined copies, so a
 file that shrinks hand-written code can still grow on disk. The number that says
 anything about orchestration debt is the hand-written region, not the total.
 
@@ -474,10 +474,11 @@ unattributable to key material as-is. The fixture is exercised instead:
 both blobs build a challenge and parse_license() accepts the 391-byte
 synthetic licence, and the CLI `getkeys` path passes for both — a pipeline
 proof, not key material.
-The docker-compose fixture (`fixtures/docker-compose.yml`) remains a spec;
-it has not been spun up. The fixture README carries the two-part verdict:
-local fixture green, cwip 50-50 refusal unresolved, keydump parked until
-c-minus is actually decided by a fresh .wvd.
+The docker-compose fixture (`fixtures/docker-compose.yml`) is a spec that CI
+brings up and probes — the Fixture smoke test in `ci.yml` builds it — but the
+full local stack behind it has not been run end to end. The fixture README
+carries the two-part verdict: local fixture green, cwip 50-50 refusal
+unresolved, keydump parked until c-minus is actually decided by a fresh .wvd.
 
 Device blobs are inert: a PEM key and a protobuf `ClientIdentification`, no
 executable content. The certificates in both tested blobs have public keys that

@@ -2132,5 +2132,8 @@ module.exports = {
   handleLogEvent,
   remuxUnplayable,
   writeCookieJar,
-  removeCookieJar
+  removeCookieJar,
+  // M-83: exported so the confinement tests can pin the primitive directly
+  // instead of inferring it from handler refusals.
+  confinePath
 };

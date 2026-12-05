@@ -27,6 +27,11 @@ function fixture() {
 }
 
 const data = fixture();
+// M-79: a silent skip reads as a pass in CI output. The reason reaches the
+// report once, here, instead of four tests swallowing it.
+if (data.skip) {
+  console.warn('widevine fixture skipped:', data.skip);
+}
 test('a PKCS#1 device key wraps to a parseable PKCS#8', () => {
   if (data.skip) return;
   const device = lib.parseDevice(lib.base64ToBytes(data.deviceBlob));

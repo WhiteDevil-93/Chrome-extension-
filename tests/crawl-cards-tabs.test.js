@@ -8,6 +8,14 @@ const { webcrypto } = require('node:crypto');
 const ROOT = path.resolve(__dirname, '..');
 const LISTING = 'https://site.test/videos/vr';
 
+// M-78: an answer-everything Proxy lets an unstubbed collaborator pass a test
+// by returning something plausible. These method names are the ones where a
+// silent answer hides a wiring bug, so they must be explicitly stubbed; every
+// other name keeps answering as before.
+const MUST_STUB = new Set([
+  'download', 'sendMessage', 'executeScript', 'insertCSS', 'getURL', 'fetch'
+]);
+
 function deepStub(name) {
   const cache = deepStub.cache;
   if (cache.has(name)) {
@@ -20,6 +28,11 @@ function deepStub(name) {
       }
       if (Object.prototype.hasOwnProperty.call(target, key)) {
         return target[key];
+      }
+      if (typeof key === 'string' && MUST_STUB.has(key)) {
+        throw new Error(
+          `unstubbed collaborator ${name}.${key}: stub it explicitly so the test ` +
+          'fails when the wiring is wrong (M-78)');
       }
       return typeof key === 'string' ? deepStub(`${name}.${key}`) : undefined;
     },
@@ -52,6 +65,11 @@ function setup(options = {}) {
   const detected = options.detected || {};
   const fallback = options.fallback || {};
   const chrome = deepStub(`crawl-chrome-${Math.random()}`);
+  // M-78: getURL is a wiring surface — an answer-everything stub would hand
+  // back a nested stub where the worker expects a string URL.
+  const runtimeStub = chrome.runtime;
+  runtimeStub.getURL = (p) => 'chrome-extension://test/' + String(p).replace(/^\/+/, '');
+  runtimeStub.getManifest = () => ({ version: '0.0.0', permissions: [] });
   const created = [];
   const removed = [];
   const wakes = [];

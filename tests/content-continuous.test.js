@@ -393,7 +393,7 @@ test('wakeForSniff starts a player muted and reports it', async () => {
 });
 
 
-function runWakeMessage(media, control = null) {
+function runWakeMessage(media, control = null, docOverrides = null) {
   let listener = null;
   const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
   const sandbox = {
@@ -404,7 +404,16 @@ function runWakeMessage(media, control = null) {
       title: 'page',
       body: { scrollHeight: 800 },
       addEventListener: () => {},
-      querySelector: () => control,
+      // M-75: the fake document answers the play-control selector with the
+      // control and nothing else — an answer-everything querySelector would
+      // also answer the commerce gate, and the gate would decline every wake.
+      querySelector: (selector) => {
+        if (docOverrides) {
+          const overridden = docOverrides(selector);
+          if (overridden !== undefined) return overridden;
+        }
+        return /play|poster/i.test(String(selector)) ? control : null;
+      },
       querySelectorAll: (selector) => selector === 'video, audio' ? media : []
     },
     location: { href: 'https://a.test/', hostname: 'a.test', pathname: '/' },
@@ -460,6 +469,22 @@ test('wakeForSniff clicks a known play control when no media element exists', as
 
   expect(clicks).toBe(1);
   expect(answer).toEqual({ success: true, started: 1 });
+});
+
+test('wakeForSniff declines a page that is selling something (M-75)', async () => {
+  let clicks = 0;
+  const control = { click: () => { clicks += 1; } };
+  const dialog = { open: true };
+
+  const answer = await runWakeMessage([], control, (selector) => {
+    if (/dialog\[open\]/i.test(String(selector))) return dialog;
+    return undefined;
+  });
+
+  expect(clicks).toBe(0);
+  expect(answer).toEqual({
+    success: true, started: 0, skipped: 'commerce-or-dialog'
+  });
 });
 
 test('isMediaForPath accepts the RedGIFs /gifs/<slug> card shape', () => {

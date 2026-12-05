@@ -21,7 +21,9 @@ from .seams import AcquireContext, SignedMessage
 from .session import ValidatedSession
 from .targets import assert_allowed, redirect_allower
 
-CANNED_KEY = "00112233445566778899aabbccddeeff"
+# M-82: named as what it is. This is a fixture constant for the mock signed
+# message below, not key material; the old name read like a leaked key.
+FIXTURE_CANNED_KEY = "00112233445566778899aabbccddeeff"
 
 
 class LicenceError(RuntimeError):
@@ -54,7 +56,7 @@ class MockLicenceClient:
             raise LicenceError("empty challenge")
         return SignedMessage(
             payload=b"synthetic-signed-message",
-            keys=((kid.hex, CANNED_KEY),),
+            keys=((kid.hex, FIXTURE_CANNED_KEY),),
             label="mock-signed-message",
         )
 

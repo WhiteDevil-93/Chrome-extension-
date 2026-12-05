@@ -36,6 +36,7 @@ MediaDetector = class MediaDetector {
     this.scrollDriveActive = false;
     this.inlineSeen = new Set();
     this.inlineCount = 0;
+    this.inlineBytes = 0;
     // Quiet-period settle: the last time the DOM grew media-bearing nodes. The
     // settle heuristic waits for this to go quiet before re-running the tap.
     this.lastMediaBearingMutationAt = Date.now();
@@ -673,6 +674,10 @@ MediaDetector = class MediaDetector {
   // content on any site; the background applies the user's auto-download setting
   // and saves the data directly, avoiding a second in-memory media fetch.
   inlineDataDownload(root = document) {
+    // M-76: total byte ceiling for inline data: harvests. The per-item count
+    // cap (300) and the per-item floor (15000 chars) bound how many, never how
+    // much. Function-scoped: a second injection re-runs this file in one context.
+    const MAX_INLINE_BYTES = 32 * 1024 * 1024;
     const channel = (location.href.match(/[?&]channel=([^&]+)/) || [null, ''])[1];
     const pathSlug = location.pathname.split('/').filter(Boolean).join('-');
     const sourceName = channel || `${location.hostname}${pathSlug ? `-${pathSlug}` : ''}`;
@@ -694,6 +699,12 @@ MediaDetector = class MediaDetector {
         continue;
       }
       this.inlineSeen.add(key);
+      // M-76: 300 items is a count cap; the bytes behind them were not capped.
+      // A page of arbitrary-size data URIs would buffer and post without bound.
+      if (this.inlineBytes + src.length > MAX_INLINE_BYTES) {
+        continue;
+      }
+      this.inlineBytes += src.length;
       const subtype = mimeMatch[2].toLowerCase();
       const ext = ({ jpeg: 'jpg', jpe: 'jpg', mpeg: 'mp3', quicktime: 'mov' })[subtype] || subtype;
       this.inlineCount++;
@@ -773,6 +784,18 @@ const bootstrapDetection = () => {
     } else if (request.action === 'wakeForSniff') {
       // The listener stays synchronous; this branch answers later.
       void (async () => {
+
+        // M-75: a page that is selling something is not a page to wake. An open
+        // dialog or a purchase/subscribe affordance means the click would land
+        // in commerce, so the sniff declines instead of clicking.
+        const commerceSelector = 'dialog[open], [class*="purchase" i], [class*="paywall" i], ' +
+          '[class*="subscribe" i], [class*="buy-button" i], ' +
+          '[aria-label*="purchase" i], [aria-label*="subscribe" i], [aria-label*="buy" i]';
+        if (document.querySelector(commerceSelector)) {
+          logDiagnostic('card-click-skipped', { reason: 'commerce-or-dialog' });
+          sendResponse({ success: true, started: 0, skipped: 'commerce-or-dialog' });
+          return;
+        }
 
         // A player that has not started has fetched nothing, so there is nothing to
         // sniff. Muted playback is allowed without a user gesture, so start it and
@@ -916,7 +939,14 @@ const bootstrapDetection = () => {
         // read the figure caption, JSON-LD and __NEXT_DATA__ sources, not just
         // the nearest attribute. Content-Disposition is not here; the sniffer
         // carries that one.
-        const metadata = this.itemMetadata(img);
+        // M-74: this listener is an arrow function, so top-level `this` is
+        // window — which has no itemMetadata and threw before sendResponse.
+        // The instance lives in the closure.
+        if (!mediaDetector) {
+          mediaDetector = new MediaDetector();
+          mediaDetector.init();
+        }
+        const metadata = mediaDetector.itemMetadata(img);
         metadata.alt = label || metadata.alt || null;
         if (!urls.has(src) || (!urls.get(src) && label)) {
           urls.set(src, { url: src, alt: label || null, metadata });

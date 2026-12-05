@@ -110,9 +110,13 @@ async function main() {
   let previous = null;
   for (;;) {
     const current = snapshot();
+    // M-79: a one-way diff never noticed a deleted file, so a suite whose test
+    // disappeared never re-ran. The union is the whole truth: a key present on
+    // only one side is a change.
     const changed = previous === null
       ? null
-      : Object.keys(current).filter((key) => previous[key] !== current[key]);
+      : Array.from(new Set([...Object.keys(current), ...Object.keys(previous)]))
+          .filter((key) => previous[key] !== current[key]);
     if (previous === null || changed.length > 0) {
       if (previous !== null) {
         console.log(`watch-tests: change detected (${changed.length} file${changed.length === 1 ? '' : 's'}): ${changed.slice(0, 6).join(', ')}`);

@@ -17,7 +17,6 @@ const widepipeHub = document.getElementById('widepipeHub');
 
 let pendingWidepipe = null;
 let acquireJobId = null;
-let lastRender = 0;
 let renderQueued = false;
 
 function showToast(text) {
@@ -77,7 +76,6 @@ function rowFor(download) {
 }
 
 async function render() {
-  lastRender = Date.now();
   const response = await send('getActiveDownloads');
   const downloads = (response && Array.isArray(response.downloads)) ? response.downloads : [];
   downloadList.textContent = '';
@@ -99,7 +97,10 @@ function scheduleRender() {
   renderQueued = true;
   setTimeout(() => {
     renderQueued = false;
-    if (Date.now() - lastRender > 400) render();
+    // M-77: the staleness check dropped a change that landed inside the window —
+    // a render was owed and never owed again. The timer is the debt; when it
+    // fires, the panel renders.
+    render();
   }, 400);
 }
 
@@ -252,7 +253,10 @@ chrome.storage.onChanged.addListener((changes) => {
 // the same way the popup does.
 const beat = () => { send('popupVisible'); };
 beat();
-setInterval(beat, 5000);
+const beatTimer = setInterval(beat, 5000);
+// M-77: the panel is a visible surface like any other: when it goes away, the
+// heartbeat goes with it.
+window.addEventListener('pagehide', () => clearInterval(beatTimer), { once: true });
 
 consumeLinkParam()
   .then(() => refreshWidepipeCard())

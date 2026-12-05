@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -121,8 +122,6 @@ def _default_root() -> str:
 
 def _walk_ports(start: int = DEFAULT_PORT) -> int:
     """Walk 18789..18795, return the first free port."""
-    import socket
-
     for port in PORT_FALLBACK_RANGE:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             try:
@@ -175,7 +174,8 @@ def main() -> None:
     parser.add_argument("--no-tray", action="store_true",
                         help="Run headless (no tray icon)")
     parser.add_argument("--port", type=int, default=None,
-                        help="Preferred port (default: 18789, walk 18790-18795)")
+                        help="Port to bind (default: walk 18789-18795 for a free one; "
+                             "an explicit port is bind-probed like the walk)")
     parser.add_argument("--version", action="store_true", help="Print version and exit")
     args = parser.parse_args()
 
@@ -196,6 +196,15 @@ def main() -> None:
 
     # port: explicit flag wins; else recorded port; else walk
     if args.port:
+        # M-85: an explicit port is not exempt from the probe. The walk was the
+        # only path that tested a socket, so --port on a busy port reached
+        # uvicorn's bind failure — the confusing shape of a known problem.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", args.port))
+            except OSError:
+                raise SystemExit(
+                    f"[hub] port {args.port} is busy; free it or pass another") from None
         port = args.port
     elif cfg.get("port") in PORT_FALLBACK_RANGE:
         port = cfg["port"]

@@ -3,8 +3,34 @@
 
 import json
 import re
+from pathlib import Path
 
-data = json.load(open('scripts/all_onion_results.json'))
+# M-108: the results file lives beside this script, not wherever the shell
+# happens to stand; a context manager owns the handle; the schema is checked
+# before a single record is indexed.
+RESULTS = Path(__file__).resolve().parent / "all_onion_results.json"
+
+
+def load_results(path=RESULTS):
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, list):
+        raise SystemExit("all_onion_results.json must be a JSON array of records")
+    sites = []
+    for index, record in enumerate(data):
+        if not isinstance(record, dict):
+            raise SystemExit(f"record {index} is not an object")
+        for field in ("url", "media_urls"):
+            if field not in record:
+                raise SystemExit(f"record {index} is missing \"{field}\"")
+        record.setdefault("title", "")
+        record["media_urls"] = [str(url) for url in record["media_urls"]]
+        record.setdefault("media_count", len(record["media_urls"]))
+        sites.append(record)
+    return sites
+
+
+data = load_results()
 media_sites = [r for r in data if r['media_count'] > 0]
 
 # Porn keywords

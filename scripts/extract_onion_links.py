@@ -4,13 +4,23 @@ Extract all .onion links from The Hidden Wiki through the Tor proxy.
 """
 
 
+import os
+import sys
+from pathlib import Path
+
 import requests
 from bs4 import BeautifulSoup
 
+# M-62/M-109: the SOCKS endpoint is an environment fact, not a constant.
+_TOR_PROXY_URL = os.environ.get("ABLIERATED_TOR_PROXY", "socks5h://127.0.0.1:9050")
 TOR_PROXY = {
-    'http': 'socks5h://127.0.0.1:9050',
-    'https': 'socks5h://127.0.0.1:9050'
+    'http': _TOR_PROXY_URL,
+    'https': _TOR_PROXY_URL
 }
+
+# M-109: the output lives beside this script, not at a CWD-relative path that
+# silently fails outside the repo root and silently overwrites on re-entry.
+LINKS_OUT = Path(__file__).resolve().parent / "hidden_wiki_links.txt"
 
 def extract_onion_links(url):
     """Extract all .onion links from a URL."""
@@ -52,12 +62,16 @@ def main():
     
     print(f"Found {len(links)} .onion links")
     
-    # Write to file
-    with open('scripts/hidden_wiki_links.txt', 'w') as f:
+    # M-109: refuse to overwrite a previous crawl silently.
+    if LINKS_OUT.exists() and "--force" not in sys.argv:
+        print(f"{LINKS_OUT} already exists; pass --force to overwrite")
+        return 1
+    with open(LINKS_OUT, 'w', encoding='utf-8') as f:
         for link in sorted(links):
             f.write(link + '\n')
-    
-    print("Links written to scripts/hidden_wiki_links.txt")
+
+    print(f"Links written to {LINKS_OUT}")
+    return 0
 
 if __name__ == '__main__':
     main()

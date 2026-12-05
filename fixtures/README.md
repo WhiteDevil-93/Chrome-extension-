@@ -43,7 +43,9 @@ python fixtures/static_server.py --port 14434     # manifest + gate (repo root;
 - **No tripwires hit** on this boot (the handoff's three known ones — bind
   address, key-mount UID/permission, WORKDIR/COPY drift — did not fire;
   the bind is `0.0.0.0:14431` in the Dockerfile CMD and the keys mount is RO
-  from `../keys`).
+  from `../keys`). The in-container bind is the container's own netns; the
+  host-side socket is published on `127.0.0.1` only (M-88), so nothing here
+  listens on the LAN.
 - Four-cell matrix (target `http://127.0.0.1:14435/no_auth`) — all green:
   - Cell 1 (community blob) / Cell 2 (sony blob): plugin live exchange →
     200, `parse_license` clean, 1 CONTENT key, 32-hex kid/key pairs, kid

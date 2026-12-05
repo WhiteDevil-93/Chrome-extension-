@@ -753,6 +753,13 @@ class HubDB:
 
                 continue
 
+            # M-113: `allowed` is literal today, so the f-string is safe today;
+            # the moment a caller-derived fragment joins the set the statement
+            # is injection. Pin the shape: a column name that is not a bare
+            # identifier never reaches the SQL.
+            if not str(k).isidentifier():
+                continue
+
             sets.append(f"{k}=?")
 
             vals.append(json.dumps(v) if k == "ackedChunks" else v)

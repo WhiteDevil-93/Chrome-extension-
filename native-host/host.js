@@ -1016,6 +1016,10 @@ async function handleDecrypt(message) {
     return;
   }
 
+  // mp4decrypt has no file/stdin option for keys: --key on the command line is
+  // the only way to pass them, so the key material is visible to any process
+  // listing the process table. This is a tool limitation, not a choice — the
+  // alternative is a wrapper that still carries the keys on its own command line.
   const args = [];
   for (const pair of pairs) {
     args.push('--key', pair);

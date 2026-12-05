@@ -47,7 +47,21 @@ def tmp_hub(tmp_path):
     server = uvicorn.Server(uvicorn_config)
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
-    time.sleep(1.2)
+    # M-117: a fixed sleep is a flake generator and a suite-time tax. Poll the
+    # listening socket until the server accepts, bounded so a dead startup
+    # fails the test loudly instead of hanging.
+    deadline = time.time() + 10.0
+    while True:
+        with socket.socket() as probe:
+            probe.settimeout(0.25)
+            try:
+                probe.connect(("127.0.0.1", port))
+                break
+            except OSError:
+                if time.time() > deadline:
+                    raise RuntimeError(
+                        f"hub test server did not start on port {port}") from None
+                time.sleep(0.05)
 
     client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=10.0)
     client.headers["origin"] = ORIGIN

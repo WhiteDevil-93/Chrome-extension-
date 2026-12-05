@@ -58,7 +58,7 @@ def test_execution_uses_a_runner_and_cleans_up_the_temp_dir(tmp_path, monkeypatc
     calls = []
     seen_dirs = []
 
-    def fake_run(argv, check=False, capture_output=False):
+    def fake_run(argv, check=False, capture_output=False, shell=False):
         calls.append(argv)
         for part in argv:
             if "widepipe-" in str(part):
@@ -78,7 +78,7 @@ def test_execution_uses_a_runner_and_cleans_up_the_temp_dir(tmp_path, monkeypatc
 
 
 def test_a_failing_subprocess_raises_and_still_cleans_up(tmp_path, monkeypatch):
-    def fake_run(argv, check=False, capture_output=False):
+    def fake_run(argv, check=False, capture_output=False, shell=False):
         class Done:
             returncode = 1
         return Done()

@@ -95,19 +95,26 @@ class State:
     ) -> bool:
         """Queue a URL. False when it is already settled or already queued."""
         now = self.clock()
-        settled = self._db.execute("SELECT 1 FROM visited WHERE url = ?", (url,)).fetchone()
-        if settled:
-            return False
-        known = self._db.execute("SELECT 1 FROM frontier WHERE url = ?", (url,)).fetchone()
-        if known:
-            return False
         due = now if due_at is None else due_at
-        self._db.execute(
-            "INSERT INTO frontier (url, host, depth, parent, due_at, added_at)"
-            " VALUES (?,?,?,?,?,?)",
-            (url, host or _host_of(url), int(depth), parent, due, now),
-        )
-        self._db.commit()
+        # M-91: the fast-path SELECTs are not the guarantee — the write lock and
+        # the PRIMARY KEY are. Inside one transaction the insert takes the write
+        # lock, so mark_visited (also one transaction) cannot slip a settle in
+        # between check and insert; the visited recheck after the insert closes
+        # the other half, and the PK closes the double-queue.
+        with self._db:
+            try:
+                self._db.execute(
+                    "INSERT INTO frontier (url, host, depth, parent, due_at, added_at)"
+                    " VALUES (?,?,?,?,?,?)",
+                    (url, host or _host_of(url), int(depth), parent, due, now),
+                )
+            except sqlite3.IntegrityError:
+                return False
+            settled = self._db.execute(
+                "SELECT 1 FROM visited WHERE url = ?", (url,)).fetchone()
+            if settled:
+                self._db.execute("DELETE FROM frontier WHERE url = ?", (url,))
+                return False
         return True
 
     def pending(self, limit: int = 100, host: str | None = None) -> list[Queued]:

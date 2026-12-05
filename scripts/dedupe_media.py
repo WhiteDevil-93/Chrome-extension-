@@ -209,7 +209,14 @@ def apply_plan(root: str, deletions: list[dict], renames: list[dict],
         path = os.path.join(root, entry["delete"])
         try:
             if trash:
-                os.replace(path, os.path.join(trash, entry["delete"]))
+                # M-87/M-111: the trash move is a replace onto a fresh name; the
+                # trash dir is created per run, so a collision means the same
+                # duplicate was already trashed — skip, do not clobber.
+                dest = os.path.join(trash, entry["delete"])
+                if os.path.exists(dest):
+                    errors.append(f"delete {entry['delete']}: trash already holds it")
+                    continue
+                os.replace(path, dest)
             else:
                 os.remove(path)
             removed += 1
@@ -220,24 +227,38 @@ def apply_plan(root: str, deletions: list[dict], renames: list[dict],
     renamed = 0
     for entry in renames:
         target = os.path.join(root, entry["new"])
-        if os.path.exists(target):
-            errors.append(f"rename {entry['old']}: target exists ({entry['new']})")
-            continue
+        source = os.path.join(root, entry["old"])
+        # M-111: exists-then-rename races, and POSIX rename overwrites in silence.
+        # Reserve the target exclusively: rename to a unique scratch name, then
+        # link it into place — link fails when the target exists, and the source
+        # goes back untouched.
+        scratch = f"{target}.dedupe-{os.getpid()}"
         try:
-            os.rename(os.path.join(root, entry["old"]), target)
-            renamed += 1
+            os.rename(source, scratch)
         except OSError as error:
             errors.append(f"rename {entry['old']}: {error}")
+            continue
+        try:
+            os.link(scratch, target)
+        except OSError:
+            os.replace(scratch, source)
+            errors.append(f"rename {entry['old']}: target exists ({entry['new']})")
+            continue
+        os.unlink(scratch)
+        renamed += 1
     return removed, freed, renamed, errors
 
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Content-addressed dedupe + re-extension for a media folder.")
-    parser.add_argument("root", nargs="?", default="D:/DWhelper",
-                        help="folder to process (default: D:/DWhelper)")
+    parser.add_argument("root",
+                        help="folder to process")
     parser.add_argument("--apply", action="store_true",
                         help="delete and rename for real; default is a dry run")
+    parser.add_argument("--permanent", action="store_true",
+                        help="with --apply, unlink duplicates instead of moving them "
+                             "to <root>/.dedupe-trash (M-87: the trash is the default)")
     parser.add_argument("--no-relabel", action="store_true",
                         help="skip fixing extensions that lie about the container")
     parser.add_argument("--min-size", type=int, default=1,
@@ -245,8 +266,9 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--json", metavar="PATH",
                         help="write the full plan to this file for review")
     parser.add_argument("--trash", metavar="DIR",
-                        help="move duplicates here instead of unlinking them "
-                             "(reversible; required for a first run on real data)")
+                        help="move duplicates here instead of unlinking them; "
+                             "default <root>/.dedupe-trash (M-87: unlinking is "
+                             "only what --permanent asks for)")
     parser.add_argument("--keep-suffixes", action="store_true",
                         help='do not strip a " (n)" suffix from surviving originals')
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -304,13 +326,18 @@ def main(argv: Iterable[str] | None = None) -> int:
         print("\nnothing to do")
         return 0
 
+    # M-87: a default --apply that unlinks permanently is how a dry-run tool
+    # eats a library. The trash is the default; --permanent is the ask.
+    trash_dir = (os.path.abspath(args.trash) if args.trash else
+                 (None if args.permanent else
+                  os.path.join(os.path.abspath(root), ".dedupe-trash")))
     removed, freed_bytes, renamed, errors = apply_plan(
-        root, deletions, renames, os.path.abspath(args.trash) if args.trash else None)
-    verb = "moved to trash" if args.trash else "removed"
+        root, deletions, renames, trash_dir)
+    verb = "moved to trash" if trash_dir else "removed"
     print(f"\n{verb:<13} {removed} files ({freed_bytes / 1024 ** 3:.2f} GB)")
     print(f"renamed       {renamed}")
-    if args.trash:
-        print(f"trash         {os.path.abspath(args.trash)}")
+    if trash_dir:
+        print(f"trash         {trash_dir}")
     for error in errors:
         print(f"  error: {error}", file=sys.stderr)
     return 1 if errors else 0

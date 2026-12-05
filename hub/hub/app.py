@@ -427,7 +427,8 @@ def make_app(
         async def _bounded_stream():
             nonlocal open_event_streams
             try:
-                async for chunk in telemetry.event_stream(snapshot):
+                async for chunk in telemetry.event_stream(
+                    snapshot, disconnected=request.is_disconnected):
                     yield chunk
             finally:
                 open_event_streams -= 1

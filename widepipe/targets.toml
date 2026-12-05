@@ -64,8 +64,13 @@ hosts = []
 [plugins]
 provider_entry_point = ""
 licence_client_entry_point = ""
-provider_path = "plugins/live_device.py"
-licence_client_path = "plugins/live_device.py"
+# M-95: empty by default. The live path shipped pre-registered, so a bare
+# acquire reached it and the only thing between it and a running exchange was
+# one env var. Empty makes registration opt-in: the operator points at it via
+# WIDEPIPE_ENABLE_LIVE_PATH plus these paths (or the CLI), and a bare run
+# refuses with the fail-closed message instead of probing a device.
+provider_path = ""
+licence_client_path = ""
 # Bare-name CLI alias: --provider live / --licence-client live resolves to the
 # local path above (same module, same file). See docs/extending.md.
 live = "plugins/live_device.py"

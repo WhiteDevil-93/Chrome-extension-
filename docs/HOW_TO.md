@@ -72,8 +72,8 @@ Chain: inline `lib/**` into `background.js` → regenerate `dist/firefox` + Tor 
 lint → full Jest suite. Expected tail:
 
 ```
-Test Suites: 24 passed, 24 total
-Tests:       632 passed, 632 total
+Test Suites: 32 passed, 32 total
+Tests:       769 passed, 769 total
 ```
 
 Hub tests are separate:
@@ -271,7 +271,7 @@ backups, and copies remain. The status line says so explicitly.
 
 Include:
 
-1. Extension version (`chrome.runtime.getManifest().version`, currently `2.5.0`) and browser/version.
+1. Extension version (`chrome.runtime.getManifest().version`, currently `2.5.5`) and browser/version.
 2. The URL shape (host and path pattern), **not** the signed query string.
 3. The terminal reason / drop class from the popup row.
 4. The escalation steps attempted (page re-harvest, DOM witness, yt-dlp, hub).
@@ -313,8 +313,8 @@ escalation). None of it mints entitlement, and a device blob is not a subscripti
 
 ## Verification status of this guide
 
-Grounded in: 24 Jest suites / 632 tests, 28 hub pytest tests, lint-clean build at
-2.5.0, and live CDP checks against a running hub on 18821.
+Grounded in: 32 Jest suites / 769 tests, 74 hub pytest tests, lint-clean build at
+2.5.5, and live CDP checks against a running hub on 18821.
 
 **Not verified here:** a live logged-in X profile harvest, a real Firefox/Tor install,
 and any real-service DRM exchange. Those need your environment and authorization.

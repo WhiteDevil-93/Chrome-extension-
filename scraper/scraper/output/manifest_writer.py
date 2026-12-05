@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -38,6 +39,14 @@ HLS_ENDLIST = "#EXT-X-ENDLIST"
 # so this is metadata that survives a round trip without being mistaken for media.
 META_PREFIX = "#AB-DOWNLOAD"
 MIN_TARGET_DURATION = 1
+
+_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _safe_name(name: str) -> str:
+    """M-93: a basename from any caller string, in cli.default_name's charset."""
+    cleaned = _SAFE_NAME_RE.sub("-", str(name)).strip("-.")
+    return cleaned or "manifest"
 
 # Headers that are credentials rather than request shape. The manifest names the
 # session to ride; it does not copy the session out of the bank.
@@ -243,6 +252,10 @@ class ManifestWriter:
         built = self.build(items, fmt=fmt, live=live)
         where = Path(directory)
         where.mkdir(parents=True, exist_ok=True)
+        # M-93: write/write_pair are public and `name` arrives from callers that
+        # may not have thought about separators — cli.default_name sanitises,
+        # the API did not. Same character set, applied here too.
+        name = _safe_name(name)
         manifest_path = where / f"{name}{self.FILE_SUFFIXES[built.format]}"
         sidecar_path = where / f"{name}.sidecar.json"
         # M-51: the pair lands atomically — each file via temp+rename, sidecar

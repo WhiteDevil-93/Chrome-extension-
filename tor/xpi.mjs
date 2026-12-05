@@ -31,6 +31,12 @@ function collect(dir, prefix, out) {
   for (const item of items) {
     const full = path.join(dir, item.name);
     const name = prefix ? `${prefix}/${item.name}` : item.name;
+    if (item.isSymbolicLink()) {
+      // M-89: a symlinked entry reads through to whatever the link points at.
+      // An archive is a statement about these bytes, not about a path.
+      console.warn(`xpi: skipping symlink ${name}`);
+      continue;
+    }
     if (item.isDirectory()) collect(full, name, out);
     else out.push({ full, name });
   }
@@ -38,6 +44,29 @@ function collect(dir, prefix, out) {
 }
 
 export function packXpi(srcDir, outXpi) {
+  // M-89: verify the archive is an extension before packing one. A missing or
+  // malformed manifest at the root produces an xpi nothing will install, and
+  // the failure is cheaper here than in a store review.
+  const manifestPath = path.join(srcDir, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error(`xpi: ${srcDir} has no manifest.json at the archive root`);
+  }
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  for (const field of ['name', 'version', 'manifest_version']) {
+    if (manifest[field] === undefined) {
+      throw new Error(`xpi: manifest.json is missing "${field}"`);
+    }
+  }
+  const background = manifest.background || {};
+  const scripts = [
+    ...(Array.isArray(background.scripts) ? background.scripts : []),
+    ...(background.service_worker ? [background.service_worker] : [])
+  ];
+  for (const script of scripts) {
+    if (!fs.existsSync(path.join(srcDir, script))) {
+      throw new Error(`xpi: manifest names ${script} but it is not in ${srcDir}`);
+    }
+  }
   const entries = collect(srcDir, '', []);
   const locals = [];
   const centrals = [];

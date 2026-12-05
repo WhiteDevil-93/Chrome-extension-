@@ -66,7 +66,7 @@ def test_lane2_sends_the_cookie_header(tmp_hub, pair_token, origin_server):  # n
     assert "CloudFront-Key-Pair-Id=K2" in (CookieEcho.seen[0] or "")
 
 
-def test_lane3_passes_the_jar_as_a_header(tmp_hub, pair_token, monkeypatch):
+def test_lane3_passes_the_jar_as_a_cookie_file(tmp_hub, pair_token, monkeypatch):
     seen = {}
 
     class FakeProc:
@@ -74,6 +74,10 @@ def test_lane3_passes_the_jar_as_a_header(tmp_hub, pair_token, monkeypatch):
 
         def __init__(self, cmd, **_kwargs):
             seen["cmd"] = cmd
+            if "--cookies" in cmd:
+                path = cmd[cmd.index("--cookies") + 1]
+                with open(path, encoding="utf-8") as f:
+                    seen["cookies"] = f.read()
 
         def poll(self):
             return 0
@@ -93,8 +97,11 @@ def test_lane3_passes_the_jar_as_a_header(tmp_hub, pair_token, monkeypatch):
     lane.fetch_item(tmp_hub.db.get_item("item-cookie"))
 
     cmd = seen["cmd"]
-    header = cmd[cmd.index("--add-header") + 1]
-    assert header == "Cookie: a=1; b=2"
+    # The jar rides in a temp file, not on the command line: a process table
+    # lists the command, so the cookies must not be there.
+    assert "--add-header" not in cmd
+    assert "--cookies" in cmd
+    assert "a\t1" in seen["cookies"] and "b\t2" in seen["cookies"]
 
 
 # origin_server is imported for re-export; keep linters from calling it unused.

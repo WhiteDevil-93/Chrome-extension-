@@ -181,5 +181,10 @@ def acquire(*, manifest_url: str, session: Session, targets: dict | None = None,
         # distinct error, not a download that quietly failed.
         raise
     except Exception as error:
+        # M-104: fold only ordinary failures. A MemoryError or RecursionError
+        # is the machine talking, not the job failing; a reason field that says
+        # "MemoryError" is a misdiagnosis with a redacted stamp on it.
+        if isinstance(error, (MemoryError, RecursionError, SystemError)):
+            raise
         result.reason = redact(f"{type(error).__name__}: {error}")
     return result

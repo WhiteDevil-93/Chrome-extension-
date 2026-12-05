@@ -17,6 +17,7 @@ travelled through a SOCKS5 route (see _socks).
 from __future__ import annotations
 
 import http.client
+import threading
 import urllib.error
 import urllib.request
 
@@ -30,6 +31,9 @@ from .guardrails import redact
 from .targets import RedirectRefused
 
 REQUEST_LOG: list[dict] = []
+# M-102: the ring is module state touched from every transport call; the lock
+# makes append-and-trim one atomic step instead of a race on the slice.
+_REQUEST_LOG_LOCK = threading.Lock()
 # M-64: the request log is a ring, not a lake — an unbounded list of redacted
 # rows is still an unbounded write per fetch.
 REQUEST_LOG_CAP = 500
@@ -100,14 +104,15 @@ def request(method: str, url: str, headers: dict | None = None,
         raise TransportError(f"transport failure for {redact(url)}: {error}") from error
 
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
-    REQUEST_LOG.append({
-        "method": method,
-        "url": redact(url),
-        "headers": {k: redact(v) for k, v in (headers or {}).items()},
-        "via": route_name,
-    })
-    if len(REQUEST_LOG) > REQUEST_LOG_CAP:
-        del REQUEST_LOG[:len(REQUEST_LOG) - REQUEST_LOG_CAP]
+    with _REQUEST_LOG_LOCK:
+        REQUEST_LOG.append({
+            "method": method,
+            "url": redact(url),
+            "headers": {k: redact(v) for k, v in (headers or {}).items()},
+            "via": route_name,
+        })
+        if len(REQUEST_LOG) > REQUEST_LOG_CAP:
+            del REQUEST_LOG[:len(REQUEST_LOG) - REQUEST_LOG_CAP]
 
     handlers = [ConfiningRedirectHandler(is_allowed)]
     if proxy is not None:
@@ -144,4 +149,5 @@ def _read(response, read_limit: int | None) -> bytes:
 
 
 def clear_log() -> None:
-    REQUEST_LOG.clear()
+    with _REQUEST_LOG_LOCK:
+        REQUEST_LOG.clear()

@@ -115,7 +115,15 @@ def make_handler(state: State, decoy=False):
             return self._send(404, b'{"error":"unknown"}')
 
         def do_POST(self):
-            length = int(self.headers.get("Content-Length", "0") or 0)
+            # M-97: a missing or malformed Content-Length is not a zero-length
+            # body; it is a broken client. Defaulting to 0 read the POST as an
+            # empty challenge and answered with the licence endpoint's empty-
+            # body verdict instead of the transport's.
+            raw_length = self.headers.get("Content-Length")
+            if raw_length is None or not raw_length.strip().isdigit():
+                self._send(411, b'{"error":"length-required"}')
+                return
+            length = int(raw_length)
             body = self.rfile.read(length) if length else b""
             if decoy:
                 self._record(body)

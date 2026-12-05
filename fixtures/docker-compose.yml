@@ -20,7 +20,10 @@ services:
       context: ..
       dockerfile: fixtures/Dockerfile
     ports:
-      - "14435:14431"
+      # M-88: published on loopback only. The in-container bind stays 0.0.0.0
+      # (the container's own netns), but the host-side socket is the fixture's
+      # blast radius and the fixture has no reason to listen on the LAN.
+      - "127.0.0.1:14435:14431"
     volumes:
       # The blob is a credential: mount read-only, never baked into the image.
       # The fixture reads community-android-generic-L3.wvd from this mount.

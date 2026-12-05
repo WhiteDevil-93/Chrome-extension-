@@ -72,15 +72,23 @@ def build_plan(keys: list[tuple[str, str]], encrypted: str, output: str,
         kid_hex = kid.replace("-", "")
         if len(kid_hex) != 32 or any(c not in "0123456789abcdefABCDEF" for c in kid_hex):
             raise DecryptError("KID is not 16-byte hex; refusing to build a command line")
+    # M-100: a direct build_plan used to drop clear.mp4 at a fixed name in the
+    # system temp dir — predictable, colliding, and world-readable on a shared
+    # box. Each call gets its own directory; decrypt_and_mux still supplies a
+    # TemporaryDirectory it owns and cleans.
+    work = Path(workdir) if workdir else Path(tempfile.mkdtemp(prefix="widepipe-clear-"))
+    clear_path = work / "clear.mp4"
     decrypt_argv = ["mp4decrypt"]
     for kid, key in keys:
         decrypt_argv += ["--key", f"{kid.replace('-', '')}:{key}"]
-    decrypt_argv += ["--show-progress", encrypted, str(Path(workdir or tempfile.gettempdir()) / "clear.mp4")]
-    mux_argv = ["ffmpeg", "-y", "-i", str(Path(workdir or tempfile.gettempdir()) / "clear.mp4"),
+    decrypt_argv += ["--show-progress", encrypted, str(clear_path)]
+    mux_argv = ["ffmpeg", "-y", "-i", str(clear_path),
                 "-c", "copy", output]
     return MuxPlan(dry_run=True, key_count=len(keys), decrypt_argv=decrypt_argv,
-                   mux_argv=mux_argv, workdir=workdir,
-                   notes=["keys are never logged", "intermediates live in a TemporaryDirectory"])
+                   mux_argv=mux_argv, workdir=str(work),
+                   notes=["keys are never logged",
+                          "intermediates live in a per-call workdir; "
+                          "the caller removes it when the plan is done"])
 
 
 def decrypt_and_mux(keys: list[tuple[str, str]], encrypted: str, output: str,
@@ -103,8 +111,25 @@ def decrypt_and_mux(keys: list[tuple[str, str]], encrypted: str, output: str,
                 raise DecryptError(f"{binary} not found on PATH; refusing a partial run")
         run = runner or subprocess.run
         for argv in (plan.decrypt_argv, plan.mux_argv):
-            completed = run(argv, check=False, capture_output=True)
+            # M-101: shell=False is the default; stating it keeps a future
+            # refactor from quietly turning an argv list into a shell string.
+            completed = run(argv, check=False, capture_output=True, shell=False)
             code = getattr(completed, "returncode", 0)
             if code != 0:
-                raise DecryptError(f"{Path(argv[0]).name} exited with {code}")
+                # M-103: a failing mp4decrypt said nothing about why when the
+                # child's stderr was thrown away. The tail is tool output about
+                # the file; keys ride on argv, so the tail is redacted for hex
+                # runs of key length before it reaches a log line.
+                tail = _stderr_tail(completed)
+                raise DecryptError(
+                    f"{Path(argv[0]).name} exited with {code}"
+                    + (f": {tail}" if tail else ""))
         return plan
+
+
+def _stderr_tail(completed) -> str:
+    raw = getattr(completed, "stderr", b"") or b""
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    lines = [line.strip() for line in str(raw).splitlines() if line.strip()]
+    return redact(" | ".join(lines[-3:])[:400])

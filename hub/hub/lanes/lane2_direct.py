@@ -31,6 +31,11 @@ class BodyTooLarge(Exception):
 
 def extract_video_url(page_html, page_url):
     """Extract video stream URL from page HTML."""
+    # M-114: the fetch boundary caps the body before it gets here; the regex
+    # sees whatever it is handed. Belt and braces for a future caller that
+    # passes a whole body.
+    if len(page_html) > SCRAPE_HTML_CAP_BYTES:
+        page_html = page_html[:SCRAPE_HTML_CAP_BYTES]
     # Look for stream manifests (mirrors lib/media-kinds.js KIND_CONTAINERS.video)
     m3u8_matches = re.findall(r'src=["\']([^"\']+\.(?:m3u8|ism|mss|m4s|mpd)[^"\']*)["\']', page_html, re.IGNORECASE)
     if m3u8_matches:

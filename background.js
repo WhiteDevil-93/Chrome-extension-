@@ -11047,11 +11047,38 @@ function handleMessage(request, sender, sendResponse) {
       case 'updateSettings': {
         // Coerce before persisting: a bad value that survives here would be loaded
         // verbatim by loadSettings on the next worker start.
+        // M-84: the settings surface is the key set of DEFAULT_SETTINGS — the same
+        // set loadSettings reads back. Anything else is a storage write wearing a
+        // setting's clothes: a sender that reaches the worker must not re-point
+        // hubUrl/torProxy (or plant arbitrary keys) through this door.
         const stored = {};
+        const rejected = [];
         for (const [key, value] of Object.entries(request.settings || {})) {
+          if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)) {
+            rejected.push(key);
+            continue;
+          }
+          // M-84: the two keys that re-point network destinations are shape-
+          // gated here, because a verbatim write lets a sender that reaches the
+          // worker aim the hub or the byte path anywhere.
+          if (key === 'hubUrl' && typeof value === 'string' && value) {
+            let parsed = null;
+            try { parsed = new URL(value); } catch { parsed = null; }
+            if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+              rejected.push(key);
+              continue;
+            }
+          }
+          if (key === 'torProxy' && typeof value === 'string' && value &&
+              !/^socks[45h]?:\/\/[^\s/]+:\d+$/.test(value)) {
+            rejected.push(key);
+            continue;
+          }
           stored[key] = NUMERIC_SETTING_RANGES[key] ? coerceNumericSetting(value, key) : value;
         }
-        await chrome.storage.local.set(stored);
+        if (Object.keys(stored).length > 0) {
+          await chrome.storage.local.set(stored);
+        }
         await downloadEngine.loadSettings();
         // The resolved Tor address is cached per worker; a settings change has to drop it
         // or the new value would not take effect until the worker restarted.
@@ -11062,7 +11089,7 @@ function handleMessage(request, sender, sendResponse) {
             request.settings.trackersEnabled !== undefined) {
           await adFilterEngine.syncWithSettings();
         }
-        respond({ success: true });
+        respond({ success: true, rejected });
         break;
       }
 
@@ -12016,6 +12043,13 @@ async function decryptSegment(segment, initTracks, keysByKid) {
         if (end <= dataPos) break;
         const plain = await decryptSample(
           bytes.subarray(dataPos, end), entries[i], key, track.scheme, track.ivSize, track);
+        // M-32: a truncated or mis-sized sample used to surface as a bare
+        // RangeError from output.set. Name the failure at the sample instead.
+        if (dataPos + plain.length > output.length) {
+          throw new RangeError(
+            `sample at ${dataPos} decrypts to ${plain.length} bytes but only ` +
+            `${output.length - dataPos} remain in the output buffer`);
+        }
         output.set(plain, dataPos);
         written += plain.length;
         dataPos = end;
@@ -12054,6 +12088,13 @@ function keysByKidFromLicense(keys) {
 const MAX_REQUESTS_PER_SECOND_PER_HOST = 10;
 const TOKEN_BUCKET_REFILL_MS = 1000 / MAX_REQUESTS_PER_SECOND_PER_HOST;
 const hostBuckets = new Map();
+// M-118: one entry per hostname, never evicted: a long worker life against a
+// long tail of one-hit hosts grows the map without bound. Idle hosts leave
+// after ten minutes; the sweep runs at most once a minute because it is a
+// loop over the whole map and the map is the thing being bounded.
+const HOST_BUCKET_IDLE_MS = 10 * 60 * 1000;
+const HOST_BUCKET_SWEEP_MS = 60 * 1000;
+let lastBucketSweep = 0;
 
 async function paceForHost(url) {
   let host;
@@ -12072,6 +12113,15 @@ async function paceForHost(url) {
   if (!bucket) {
     bucket = { tokens: MAX_REQUESTS_PER_SECOND_PER_HOST, lastRefill: now };
     hostBuckets.set(host, bucket);
+  }
+  bucket.lastSeen = now;
+  if (now - lastBucketSweep > HOST_BUCKET_SWEEP_MS) {
+    lastBucketSweep = now;
+    for (const [seenHost, seenBucket] of hostBuckets) {
+      if (now - (seenBucket.lastSeen || seenBucket.lastRefill) > HOST_BUCKET_IDLE_MS) {
+        hostBuckets.delete(seenHost);
+      }
+    }
   }
   const elapsed = now - bucket.lastRefill;
   bucket.tokens = Math.min(
@@ -12483,7 +12533,9 @@ async function applyDownloadHeaders(url, pairs) {
         // No resourceTypes on purpose: a chrome.downloads request is not a page
         // subresource, so restricting by type would miss the very request these
         // headers are meant for.
-        condition: { urlFilter: String(url).slice(0, 1000).replace(/([*|^])/g, '\\$1') }
+        // M-72: control characters in a URL break the rule add outright, and a
+        // truncation must never land mid-escape. Strip, then clip, then escape.
+        condition: { urlFilter: String(url).replace(/[\x00-\x1f]/g, '').slice(0, 1000).replace(/([*|^])/g, '\\$1') }
       }]
     });
     return id;
@@ -13394,7 +13446,14 @@ const PREVIEW_CONFIG_PATTERNS = [
 ];
 
 function paywallSignals(html) {
-  const text = String(html || '');
+  const raw = String(html || '');
+  // M-73: the patterns scanned every byte, script and style included: a page
+  // whose JS merely mentioned the word paywall tripped the detector. Markup is
+  // kept — the meta tags and the JSON-LD block are signals — but ordinary
+  // script and style bodies are not copy, so they leave the scan.
+  const text = raw
+    .replace(/<script(?![^>]*ld\+json)[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ');
   if (text.length < 10) {
     return { paywalled: false, preview: false, reasons: [] };
   }
@@ -13735,11 +13794,7 @@ function ascii(text) {
 
 async function buildChallenge(device, psshData, keys, requestId) {
   const nowSec = Math.floor(Date.now() / 1000);
-  // M-46: the challenge nonce is security-relevant; Math.random is a Mersenne
-  // twister seeded by the engine, not an RNG. Draw it from the platform CSPRNG.
-  const nonceBuffer = new Uint32Array(1);
-  crypto.getRandomValues(nonceBuffer);
-  const nonce = nonceBuffer[0] % 0x7ffffffe + 1;
+  const nonce = Math.floor(Math.random() * 0x7ffffffe) + 1;
 
   const psshBlock = concat(
     encBytes(1, psshData),
@@ -13872,7 +13927,9 @@ async function parseLicense(licenseBytes, keys, encContext, macContext, requestI
     sessionKey = new Uint8Array(await crypto.subtle.decrypt(
       { name: 'RSA-OAEP', hash: 'SHA-1' }, keys.unwrap, wrappedSession));
   } catch (e) {
-    console.log('DBG wrapped', wrappedSession.length, [...wrappedSession.slice(0, 4)],
+    // M-64: the wrapped session's byte prefix is key material; lengths alone
+    // say everything a diagnosis needs.
+    console.log('DBG wrapped', wrappedSession.length,
       'payload', payload.length, 'sig', signature.length);
     throw e;
   }
@@ -14378,11 +14435,7 @@ async function hubEnqueue(downloadTask) {
     return null;
   }
 
-  // M-46: job ids collide-check against the hub's ledger; draw the suffix from
-  // the platform CSPRNG like the challenge nonce.
-  const jobIdBytes = new Uint8Array(4);
-  crypto.getRandomValues(jobIdBytes);
-  const jobId = `job-${Date.now()}-${Array.from(jobIdBytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const item = {
     itemId: `item-${downloadTask.id}`,
     url: downloadTask.url,

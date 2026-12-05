@@ -141,8 +141,14 @@ class Telemetry:
         if q in self._subscribers:
             self._subscribers.remove(q)
 
-    async def event_stream(self, snapshot: dict) -> AsyncIterator[str]:
-        """SSE generator — yields the snapshot then every emitted delta."""
+    async def event_stream(self, snapshot: dict, disconnected=None) -> AsyncIterator[str]:
+        """SSE generator — yields the snapshot then every emitted delta.
+
+        M-86: `disconnected` is the request's is_disconnected() callable. A dead
+        client surfaces at the next yield; a stalled one — alive, accepting,
+        never reading — is caught at the keepalive tick, so an idle connection
+        holds its queue for at most one keepalive interval instead of forever.
+        """
         q = self.subscribe()
         try:
             yield self._sse("snapshot", snapshot)
@@ -150,8 +156,12 @@ class Telemetry:
                 try:
                     event = await asyncio.wait_for(q.get(), timeout=SSE_KEEPALIVE_S)
                 except asyncio.TimeoutError:
+                    if disconnected is not None and await disconnected():
+                        break
                     yield ": keepalive\n\n"
                     continue
+                if disconnected is not None and await disconnected():
+                    break
                 yield self._sse(event.get("type", "status"), event)
         finally:
             self.unsubscribe(q)

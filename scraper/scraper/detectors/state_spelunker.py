@@ -89,7 +89,7 @@ def _coerce_json(blob: str) -> str:
         # Outside a string: a bare identifier followed by ':' is an unquoted key.
         if ch.isalpha() or ch in "_$":
             j = i
-            while j < n and (blob[j].isalnum() or blob[j] in "_-$"):
+            while j < n and (blob[j].isalnum() or blob[j] in "_$"):
                 j += 1
             word = blob[i:j]
             k = j

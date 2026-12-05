@@ -61,16 +61,17 @@ class ManifestHunter:
         seen: set[str] = set()
         findings: list[Finding] = []
         for candidate in self._candidates(text):
-            # A real URL never carries a literal backslash. Text still full of
-            # \uXXXX escapes is the undecoded twin (the decoded pass covers it);
-            # a lone backslash from a \u005c in the source is a path separator
-            # and is worth keeping rather than dropping.
+            # A real URL never carries a literal backslash in the path. Text
+            # still full of \uXXXX escapes is the undecoded twin (the decoded pass
+            # covers it); a lone backslash from a \u005c in the source is a path
+            # separator and is worth keeping rather than dropping. A backslash in
+            # the query is a literal query character and is kept as-is.
             if "\\" in candidate:
                 if _ESCAPE_TOKEN.search(candidate):
                     continue
-                candidate = candidate.replace("\\", "/")
-                if "\\" in candidate:
-                    continue
+                path_part, sep, query_part = candidate.partition("?")
+                path_part = path_part.replace("\\", "/")
+                candidate = path_part + sep + query_part
             absolute = absolutize(page_url, candidate)
             if absolute is None or media_kind(absolute) != KIND_MANIFEST:
                 continue

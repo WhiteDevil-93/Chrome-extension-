@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -72,9 +72,12 @@ class ItemInput(BaseModel):
     urls: Optional[list[str]] = None
     namingHint: Optional[str] = None
     referer: Optional[str] = None
-    cookies: Optional[dict[str, Any]] = None
-    metadata: Optional[dict[str, Any]] = None
-    headers: Optional[dict[str, str]] = None
+    # M-116: these dicts ride the wire, get persisted, and become headers. An
+    # unbounded dict is an unbounded header block and an unbounded row; the
+    # ceilings are above every real client and below a weaponised enqueue.
+    cookies: Optional[dict[str, Any]] = Field(default=None, max_length=64)
+    metadata: Optional[dict[str, Any]] = Field(default=None, max_length=64)
+    headers: Optional[dict[str, str]] = Field(default=None, max_length=32)
     proxy: Optional[str] = None  # per-item Tor exit ("host:port" or socks5:// URL); ABL_HUB_SOCKS_PROXY is the fallback
     laneTag: Lane = Lane.SERVER_SAFE
     ttlEstimate: Optional[int] = None
@@ -136,7 +139,10 @@ class CommandPayload(BaseModel):
     """Commands — H3 §3e. `complete` is a hub-side completion signal
     (deviation, flagged — not in the design's list)."""
 
-    type: str  # pause | resume | cancel | reprioritize | complete
+    # M-115: the five verbs are the contract; a free string reached the 400 at
+    # app.py only after parsing. The Literal is the same refusal one layer
+    # earlier, with the schema naming what it accepts.
+    type: Literal["pause", "resume", "cancel", "reprioritize", "complete"]
     jobId: Optional[str] = None
     itemId: Optional[str] = None
     priority: Optional[int] = None

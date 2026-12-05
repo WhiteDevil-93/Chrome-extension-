@@ -170,10 +170,32 @@ class Logbook:
         file_path = Path(self.path)
         if not file_path.exists():
             return []
-        raw = file_path.read_text(encoding="utf-8").splitlines()
-        lines = [line for line in raw if line.strip()]
+        # M-92: the tail is the last n lines; reading the whole ledger to slice
+        # the last ten is a whole-file read on every doctor call. Walk back from
+        # the end in chunks until more lines than asked for are held.
+        want = max(0, int(n)) + 1
+        blocks: list[bytes] = []
+        pos = file_path.stat().st_size
+        seen = 0
+        step = 64 * 1024
+        with open(file_path, "rb") as handle:
+            while pos > 0 and seen <= want:
+                read_back = min(step, pos)
+                pos -= read_back
+                handle.seek(pos)
+                block = handle.read(read_back)
+                blocks.append(block)
+                seen += block.count(b"\n")
+        if not blocks:
+            return []
+        text = b"".join(reversed(blocks)).decode("utf-8", "replace")
+        lines = [line for line in text.splitlines() if line.strip()]
+        if pos > 0 and lines:
+            # Bytes remain before the kept region: the first line of the joined
+            # text is cut mid-line and is not a record.
+            lines = lines[1:]
         out: list[dict[str, object]] = []
-        for line in lines[-max(0, int(n)) :]:
+        for line in lines[-max(0, int(n)):]:  # noqa: keep the ask exact
             try:
                 parsed = json.loads(line)
             except ValueError:

@@ -8,7 +8,10 @@
 // Edit the module file, then run: node scripts/build-background.mjs
 // background.js outside the sentinels stays the hand-written source.
 
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -110,8 +113,99 @@ for (const line of base.split('\n')) {
   }
 }
 
-// Syntax-check before writing, so a broken module cannot brick the extension.
-new Function(base.replace(/^import .*$/gm, ''));
+// M-110: the old check stripped imports with /^import .*$/gm — a multi-line
+// import survived it and a line beginning "import " inside a template literal
+// was eaten. The stripper below is a scanner: quotes, comments and template
+// literals are tracked, so a keyword only counts where a statement can start.
+// The result is then checked by node's own parser (--check), not new Function.
+function stripImportStatements(source) {
+  const out = [];
+  let i = 0;
+  const n = source.length;
+  const isIdChar = (c) => /[A-Za-z0-9_$]/.test(c);
+  while (i < n) {
+    const c = source[i];
+    if (c === '/' && source[i + 1] === '/') {
+      const end = source.indexOf('\n', i);
+      const stop = end === -1 ? n : end;
+      out.push(source.slice(i, stop));
+      i = stop;
+      continue;
+    }
+    if (c === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2);
+      const stop = end === -1 ? n : end + 2;
+      out.push(source.slice(i, stop));
+      i = stop;
+      continue;
+    }
+    if (c === '\'' || c === '"' || c === '`') {
+      const stop = skipString(source, i);
+      out.push(source.slice(i, stop));
+      i = stop;
+      continue;
+    }
+    // Statement start: at the beginning of a line, with only whitespace before.
+    if (c === 'i' && (i === 0 || /\s/.test(source[i - 1])) && /^import\b/.test(source.slice(i, i + 7)) && (i + 6 >= n || !isIdChar(source[i + 6]))) {
+      const stop = scanImportEnd(source, i);
+      i = stop;
+      continue;
+    }
+    out.push(c);
+    i += 1;
+  }
+  return out.join('');
+}
+
+function skipString(source, i) {
+  const quote = source[i];
+  let j = i + 1;
+  while (j < source.length) {
+    if (source[j] === '\\') { j += 2; continue; }
+    if (source[j] === quote) { return j + 1; }
+    j += 1;
+  }
+  return source.length;
+}
+
+function scanImportEnd(source, i) {
+  // Consume through the source string after `from`, or the bare string of a
+  // side-effect import, or the closing semicolon; newlines inside the statement
+  // are part of it.
+  let j = i + 6;
+  while (j < source.length) {
+    const c = source[j];
+    if (c === '\'' || c === '"' || c === '`') {
+      const stop = skipString(source, j);
+      // A source string closes the statement unless it is still mid-clause
+      // (e.g. `import x from` not yet reached): only treat it as the source
+      // when what precedes it (on this statement) contains the word from.
+      const head = source.slice(i, j);
+      if (/\bfrom\b/.test(head) || head.trim() === 'import') {
+        j = stop;
+        while (j < source.length && /[ \t]/.test(source[j])) { j += 1; }
+        if (source[j] === ';') { j += 1; }
+        return j;
+      }
+      j = stop;
+      continue;
+    }
+    j += 1;
+  }
+  return source.length;
+}
+
+{
+  const stripped = stripImportStatements(base);
+  const probeDir = mkdtempSync(path.join(tmpdir(), 'abl-bgcheck-'));
+  const probe = path.join(probeDir, 'background.cjs');
+  writeFileSync(probe, stripped);
+  const check = spawnSync(process.execPath, ['--check', probe], { encoding: 'utf8' });
+  rmSync(probeDir, { recursive: true, force: true });
+  if (check.status !== 0) {
+    throw new Error(`background.js fails node --check after import stripping:\n${check.stderr}`);
+  }
+}
 
 await writeFile(BASE, base, 'utf8');
 console.log(`inlined ${MODULES.length} module file(s) into background.js (${base.length} bytes)`);

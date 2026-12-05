@@ -146,5 +146,7 @@ class Governor:
     @staticmethod
     def _trim(lane: deque[tuple[float, float]], now: float, window: float) -> None:
         cutoff = now - window
-        while lane and lane[0][0] <= cutoff:
+        # M-94: strict. A spend exactly one window old has aged out of the
+        # window; <= made the effective window one epsilon wider than the policy.
+        while lane and lane[0][0] < cutoff:
             lane.popleft()

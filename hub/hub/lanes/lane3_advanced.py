@@ -11,14 +11,35 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..binaries import probe_binaries
-from .lane2_direct import _acked_from_bytes, _cookie_header, _proxies_for
+from .lane2_direct import _acked_from_bytes, _proxies_for
 
 LANE3_TIMEOUT_SEC = 3600
 # yt-dlp reports progress on a stream the hub is not reading, so the part file
 # is sampled instead. Two seconds is finer than any UI tick and cheap to ignore.
 LANE3_POLL_SEC = 2
+
+
+def _write_cookie_file(jar: dict, url: str, directory: Path) -> Path:
+    """Write the jar as a Netscape cookie file so yt-dlp can read it with
+    ``--cookies`` — the session cookies then live in a 0600 temp file instead of
+    the command line, which is readable by any process listing the process table.
+    The jar is the item's own cookies, captured for this URL, so the domain is
+    the URL's host."""
+    host = urlsplit(url).netloc.split(":")[0]
+    path = directory / "cookies.txt"
+    pairs = [(name, value) for name, value in list(jar.items())[:40] if name]
+    lines = ["# Netscape HTTP Cookie File"]
+    for name, value in pairs:
+        lines.append(f".{host}\tTRUE\t/\tFALSE\t0\t{name}\t{value}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+    return path
 
 
 def _landed_bytes(part_path: Path) -> int:
@@ -89,30 +110,38 @@ class Lane3Advanced:
         base_cmd = [yt_dlp, "--no-playlist", "--force-overwrite"]
         if item.get("referer"):
             base_cmd += ["--referer", item["referer"]]
-        cookie = _cookie_header(item)
-        if cookie:
-            base_cmd += ["--add-header", f"Cookie: {cookie}"]
         proxies = _proxies_for(item)
         # Same exit-block rule as lane 2: a 403/429 from Cloudflare names the exit,
         # not the URL. One direct retry, recorded on the item.
         attempts = [(proxies, False)] + ([(None, True)] if proxies else [])
-        for attempt_proxies, direct in attempts:
-            cmd = list(base_cmd)
-            if attempt_proxies:
-                cmd += ["--proxy", attempt_proxies["https"]]
-            cmd += ["-o", str(part_path), item["url"]]
-            try:
-                code, output, timed_out = self._run(cmd, part_path, item_id, on_progress)
-            except OSError as e:
-                return {"error": "hub-offline", "code": type(e).__name__}
-            if timed_out:
-                return {"error": "hub-offline", "code": "yt-dlp-timeout"}
-            if code == 0:
-                if direct:
-                    self.jobs.db.update_item(item_id, proxyBypassed=1)
-                break
-            if direct or not any(str(s) in output for s in (403, 429, 503)):
-                break
+        code = None
+        # The jar rides in a temp file with 0600 perms, not on the command line:
+        # a command line is readable by any process listing the process table.
+        cookie_dir = tempfile.TemporaryDirectory(prefix="abl-cookies-")
+        try:
+            jar = item.get("cookies") or {}
+            if isinstance(jar, dict) and jar:
+                cookie_file = _write_cookie_file(jar, item["url"], Path(cookie_dir.name))
+                base_cmd += ["--cookies", str(cookie_file)]
+            for attempt_proxies, direct in attempts:
+                cmd = list(base_cmd)
+                if attempt_proxies:
+                    cmd += ["--proxy", attempt_proxies["https"]]
+                cmd += ["-o", str(part_path), item["url"]]
+                try:
+                    code, output, timed_out = self._run(cmd, part_path, item_id, on_progress)
+                except OSError as e:
+                    return {"error": "hub-offline", "code": type(e).__name__}
+                if timed_out:
+                    return {"error": "hub-offline", "code": "yt-dlp-timeout"}
+                if code == 0:
+                    if direct:
+                        self.jobs.db.update_item(item_id, proxyBypassed=1)
+                    break
+                if direct or not any(str(s) in output for s in (403, 429, 503)):
+                    break
+        finally:
+            cookie_dir.cleanup()
 
         if code != 0:
             return {"error": "hub-offline", "code": f"yt-dlp-exit-{code}"}

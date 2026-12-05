@@ -10,7 +10,7 @@ import json
 import os
 import re
 import sys
-from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit, urlunsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -38,7 +38,7 @@ def soup_of(html):
     return soup
 
 
-def _browser_get(url, headers=None, timeout=20):
+def _browser_get(url, headers=None, timeout=20, allow_redirects=True):
     """Cloudflare checks TLS fingerprints: a bare requests client gets 403
     where a Chrome handshake passes. curl_cffi (optional pip install beside
     bs4) impersonates Chrome; without it, plain requests preserves old behavior."""
@@ -46,10 +46,41 @@ def _browser_get(url, headers=None, timeout=20):
         from curl_cffi import requests as _cffi
         # Same headers either way: without them curl_cffi falls back to its own
         # default UA, which disagreed with the requests lane below.
-        kwargs = {"impersonate": "chrome", "timeout": timeout, "headers": headers or HEADERS}
+        kwargs = {"impersonate": "chrome", "timeout": timeout,
+                  "headers": headers or HEADERS, "allow_redirects": allow_redirects}
         return _cffi.get(url, **kwargs)
     except ImportError:
-        return requests.get(url, headers=headers or HEADERS, timeout=timeout)
+        return requests.get(url, headers=headers or HEADERS, timeout=timeout,
+                            allow_redirects=allow_redirects)
+
+
+def _origin_of(url):
+    split = urlsplit(url)
+    return f"{split.scheme}://{split.netloc}"
+
+
+def _fetch_with_credentials(url, headers, timeout):
+    """Follow redirects by hand so a credential rides only while the origin
+    holds. M-33: an explicit Cookie/Authorization header survives requests'
+    redirect chain, so without this a page redirecting to a third origin leaks
+    the caller's jar (or the item's) to whoever that origin is."""
+    original = _origin_of(url)
+    current = url
+    response = None
+    for _ in range(6):
+        hop_headers = dict(headers)
+        if response is not None and _origin_of(current) != original:
+            hop_headers.pop("Cookie", None)
+            hop_headers.pop("Authorization", None)
+        response = _browser_get(current, hop_headers, timeout, allow_redirects=False)
+        if response.status_code in (301, 302, 303, 307, 308):
+            location = response.headers.get("Location") if response.headers else None
+            if not location:
+                return response
+            current = urljoin(current, location)
+            continue
+        return response
+    return response
 
 
 def text_from(soup, source):
@@ -116,7 +147,7 @@ def try_rss(url):
 
 def try_archive_today(url):
     response = requests.get(
-        f"https://archive.ph/last/{url}", headers=HEADERS, timeout=15
+        "https://archive.ph/last/" + quote(url, safe=""), headers=HEADERS, timeout=15
     )
     if response.status_code == 200:
         soup = soup_of(response.text)
@@ -131,8 +162,11 @@ def try_archive_today(url):
 
 
 def try_wayback(url):
+    # M-33: the archive lanes are third parties; the target URL is quoted so a
+    # crafted URL cannot inject query parameters into their API, and the lane
+    # is https so the URL does not cross the wire in the clear.
     availability = requests.get(
-        f"http://archive.org/wayback/available?url={url}", timeout=15
+        "https://archive.org/wayback/available?url=" + quote(url, safe=""), timeout=15
     ).json()
     closest = (availability.get("archived_snapshots") or {}).get("closest")
     if not closest:
@@ -183,7 +217,7 @@ def extract_media_urls(url, cookie_header=None):
     headers = dict(HEADERS)
     if cookie_header:
         headers["Cookie"] = cookie_header
-    response = _browser_get(url, headers=headers, timeout=20)
+    response = _fetch_with_credentials(url, headers, 20)
     if response.status_code != 200:
         return None
     soup = BeautifulSoup(response.text, "html.parser")
@@ -298,7 +332,9 @@ def try_wayback_media(url):
     if not snapshots:
         try:
             # Memento aggregator: snapshots from live, gem, archive.today...
-            memo = requests.get("http://timetravel.mementoweb.org/timeline/json/" + url, timeout=15)
+            memo = requests.get(
+                "https://timetravel.mementoweb.org/timeline/json/" + quote(url, safe=""),
+                timeout=15)
             memento = memo.json()
             for block in (memento.get(api) for api in memento):
                 for pair in (isinstance(block, dict) and block.get("memento") or []):
@@ -562,8 +598,9 @@ def site_specific(url, cookie_header=None):
     if "hypnotube.com" in host:
         return _hypnotube(url, cookie_header)
     # Raw parser (not soup_of): site extractors need inline script text intact.
-    soup = BeautifulSoup(_browser_get(url, headers=headers if cookie_header else None,
-                                      timeout=20).text, "html.parser")
+    soup = BeautifulSoup(
+        _fetch_with_credentials(url, headers if cookie_header else dict(HEADERS), 20).text,
+        "html.parser")
 
     found = {}
     if "faphouse.com" in host:

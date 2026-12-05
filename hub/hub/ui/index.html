@@ -130,13 +130,19 @@
 
             let html = '';
             for (const job of jobs.slice(0, 20)) {
-                const statusClass = job.status || 'unknown';
+                // M-39: status is server-supplied text interpolated into a class
+                // attribute and a text node. escapeHtml covers < & > but not
+                // quotes, so the class gets a token-safe strip and the text node
+                // gets the escaped form.
+                const statusRaw = job.status || 'unknown';
+                const statusClass = escapeHtml(statusRaw).replace(/[^a-zA-Z0-9_-]/g, '');
+                const statusText = escapeHtml(statusRaw);
                 const progress = job.progress || 0;
                 html += `
                     <div class="job">
                         <div class="job-info">
                             <div class="job-url">${escapeHtml(job.url || 'Unknown')}</div>
-                            <div class="job-status ${statusClass}">${statusClass} ${progress > 0 ? `(${progress}%)` : ''}</div>
+                            <div class="job-status ${statusClass}">${statusText} ${progress > 0 ? `(${progress}%)` : ''}</div>
                         </div>
                         ${progress > 0 && progress < 100 ? `<div class="progress-bar"><div class="progress-fill" style="width: ${progress}%"></div></div>` : ''}
                     </div>

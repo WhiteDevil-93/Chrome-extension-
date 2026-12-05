@@ -526,6 +526,13 @@ async function decryptSegment(segment, initTracks, keysByKid) {
         if (end <= dataPos) break;
         const plain = await decryptSample(
           bytes.subarray(dataPos, end), entries[i], key, track.scheme, track.ivSize, track);
+        // M-32: a truncated or mis-sized sample used to surface as a bare
+        // RangeError from output.set. Name the failure at the sample instead.
+        if (dataPos + plain.length > output.length) {
+          throw new RangeError(
+            `sample at ${dataPos} decrypts to ${plain.length} bytes but only ` +
+            `${output.length - dataPos} remain in the output buffer`);
+        }
         output.set(plain, dataPos);
         written += plain.length;
         dataPos = end;

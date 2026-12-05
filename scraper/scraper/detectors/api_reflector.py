@@ -19,6 +19,7 @@ not a guess, it is the site's own traffic pattern. The lanes' hard edges:
 from __future__ import annotations
 
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -68,6 +69,10 @@ class ApiReflector:
         findings: list[Finding] = []
         seen: set[str] = set()
         for record in records:
+            # M-34: the technique register is per record, not per page. guard()
+            # already runs per record; require() used to run once for page_url,
+            # so a record the allowlist waved through never entered the book.
+            require(record.url, TECHNIQUE, self.targets, self.logbook)
             guard(record.url, self.targets)
             if record.method.upper() != "GET":
                 if self.logbook is not None:
@@ -142,16 +147,47 @@ def _kind_from_content_type(content_type: str) -> str | None:
     return None
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """M-34: bare urlopen follows redirects carrying the Cookie/Referer the
+    rider attached, so a 302 to any host received the session. Returning None
+    from redirect_request stops the chain and hands the 3xx back as final."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _origin_of(url: str) -> str:
+    split = urllib.parse.urlsplit(url)
+    return f"{split.scheme}://{split.netloc}"
+
+
 def _urllib_transport(url: str, headers: tuple[tuple[str, str], ...]) -> ReflectResponse:
-    request = urllib.request.Request(url, headers=dict(headers))
-    try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            return ReflectResponse(
-                status=int(response.status),
-                content_type=str(response.headers.get("Content-Type") or ""),
-                body=response.read(512 * 1024),
-            )
-    except urllib.error.HTTPError as error:
-        return ReflectResponse(status=int(error.code))
-    except (urllib.error.URLError, OSError, TimeoutError):
-        return ReflectResponse(status=0)
+    opener = urllib.request.build_opener(_NoRedirect())
+    original = _origin_of(url)
+    current = url
+    for _ in range(6):
+        # The credential rides only while the origin holds; a cross-origin hop
+        # travels anonymous, the same contract the page lane keeps.
+        hop_headers = dict(headers)
+        if _origin_of(current) != original:
+            hop_headers.pop("Cookie", None)
+            hop_headers.pop("Referer", None)
+        request = urllib.request.Request(current, headers=hop_headers)
+        try:
+            with opener.open(request, timeout=15) as response:
+                return ReflectResponse(
+                    status=int(response.status),
+                    content_type=str(response.headers.get("Content-Type") or ""),
+                    body=response.read(512 * 1024),
+                )
+        except urllib.error.HTTPError as error:
+            code = int(error.code)
+            if code in (301, 302, 303, 307, 308) and error.headers:
+                location = error.headers.get("Location")
+                if location:
+                    current = urllib.parse.urljoin(current, location)
+                    continue
+            return ReflectResponse(status=code)
+        except (urllib.error.URLError, OSError, TimeoutError):
+            return ReflectResponse(status=0)
+    return ReflectResponse(status=0)

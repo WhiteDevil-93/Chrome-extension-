@@ -13694,7 +13694,11 @@ function ascii(text) {
 
 async function buildChallenge(device, psshData, keys, requestId) {
   const nowSec = Math.floor(Date.now() / 1000);
-  const nonce = Math.floor(Math.random() * 0x7ffffffe) + 1;
+  // M-46: the challenge nonce is security-relevant; Math.random is a Mersenne
+  // twister seeded by the engine, not an RNG. Draw it from the platform CSPRNG.
+  const nonceBuffer = new Uint32Array(1);
+  crypto.getRandomValues(nonceBuffer);
+  const nonce = nonceBuffer[0] % 0x7ffffffe + 1;
 
   const psshBlock = concat(
     encBytes(1, psshData),
@@ -14333,7 +14337,11 @@ async function hubEnqueue(downloadTask) {
     return null;
   }
 
-  const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  // M-46: job ids collide-check against the hub's ledger; draw the suffix from
+  // the platform CSPRNG like the challenge nonce.
+  const jobIdBytes = new Uint8Array(4);
+  crypto.getRandomValues(jobIdBytes);
+  const jobId = `job-${Date.now()}-${Array.from(jobIdBytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
   const item = {
     itemId: `item-${downloadTask.id}`,
     url: downloadTask.url,

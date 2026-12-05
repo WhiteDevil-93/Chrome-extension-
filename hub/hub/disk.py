@@ -61,11 +61,16 @@ class DiskManager:
         """Placement directory for a relative downloadRoot (H3 §3a: the
         protocol forbids absolute roots, so this clamps — each segment goes
         through the filename sanitizer, separators are consumed by splitting,
-        and a leading '/' or drive prefix simply yields empty segments)."""
+        and a leading '/' or drive prefix is normalised away before either)."""
         if not subdir:
             return self.root
+        # M-42: normalise before sanitising. A leading '/' or a drive prefix
+        # used to yield empty segments, so '/x' landed in 'x' while the empty
+        # segments disagreed about where 'x' went; normalising makes the two
+        # spellings of the same relative root agree.
+        cleaned = re.sub(r"^[A-Za-z]:", "", str(subdir).replace("\\", "/")).lstrip("/")
         segments = []
-        for raw in str(subdir).replace("\\", "/").split("/"):
+        for raw in cleaned.split("/"):
             seg = sanitize_filename(raw, fallback="")
             if seg:
                 segments.append(seg)

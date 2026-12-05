@@ -98,8 +98,10 @@ def save_config(path: Path, cfg: dict) -> None:
     path.write_text(json.dumps(on_disk, indent=2), encoding="utf-8")
     try:
         os.chmod(path, 0o600)
-    except Exception:
-        pass
+    except Exception as e:
+        # M-41: a chmod that fails leaves the config world-readable; say so
+        # instead of swallowing it, the way the keychain write already does.
+        print(f"hub: could not restrict config permissions: {e}", file=sys.stderr)
 
 
 def _default_root() -> str:
@@ -147,16 +149,19 @@ def _make_icon_image():
 
 
 def _start_server(app, port: int, no_tray: bool, icon_state: list):
-    """uvicorn in a daemon thread; returns the server."""
+    """uvicorn in a daemon thread; returns (server_handles, thread) so a quit
+    can ask the server to exit instead of killing the process mid-flush."""
+    servers: list = []
 
     def run():
         config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
         server = uvicorn.Server(config)
+        servers.append(server)
         server.run()
 
     t = threading.Thread(target=run, daemon=True, name="uvicorn")
     t.start()
-    return t
+    return servers, t
 
 
 def main() -> None:
@@ -253,7 +258,11 @@ def main() -> None:
         def quit_action(icon, item):
             state["running"] = False
             icon.stop()
-            os._exit(0)
+            # M-41: os._exit skipped uvicorn's shutdown and every buffered
+            # flush. Ask the server to exit, let icon.run() return, and let the
+            # interpreter finish normally below.
+            for server in servers:
+                server.should_exit = True
 
         def show_nonce(icon, item):
             icon.title = f"Ablierated Hub — nonce: {auth.current_nonce()}"
@@ -270,11 +279,12 @@ def main() -> None:
             menu=menu,
         )
 
-        _start_server(app, port, False, [])
+        servers, server_thread = _start_server(app, port, False, [])
 
         print(f"[hub] starting on 127.0.0.1:{port} — root: {cfg['root_dir']}")
         print(f"[hub] nonce: {auth.current_nonce()}")
         icon.run()
+        server_thread.join(timeout=5)
 
     except ImportError:
         print("[hub] pystray unavailable — falling back to headless", file=sys.stderr)

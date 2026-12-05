@@ -95,3 +95,8 @@ hub/hub.db-shm
 dist/pack/
 keys/extension-key.pem
 
+
+# Operator-private: recovered URLs and onion service lists live here and are
+# never tracked (M-02/M-62). The files sit in the worktree, untracked.
+docs/recovered-urls-*
+scripts/onion_*.txt

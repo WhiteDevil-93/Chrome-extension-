@@ -34,10 +34,9 @@
 *.woff binary
 *.woff2 binary
 
-# SQLite's sidecars are tracked (hub/hub.db-wal, hub/hub.db-shm) even though .gitignore
-# lists them, and the live journal keeps growing in the working tree — 1.9 MB became 4.1
-# since the last commit. The default text=auto runs the CRLF filter over them, which
-# leaves git diff empty but makes every status check re-read and re-smudge megabytes,
-# so a binary marker that survives those lines is what keeps `git status` cheap.
+# SQLite's sidecars (hub/hub.db-wal, hub/hub.db-shm) were untracked by 57e2b6d and
+# are gitignored; the binary markers below stay so that any stray copy in a working
+# tree keeps `git status` cheap instead of running the CRLF filter over megabytes
+# of live journal.
 hub/hub.db-wal binary
 hub/hub.db-shm binary

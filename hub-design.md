@@ -290,6 +290,8 @@ re-derives ledger stages from the cache — it renders the chain from the hub's 
 
 - **Bind loopback only — both stacks: `127.0.0.1` and `[::1]`** (dual-stack loopback;
   the hub listens on both, never `0.0.0.0`, never `*`). No LAN exposure.
+  *(Stale in place: amendment **A1** below supersedes the dual-stack half — the
+  shipped server binds `127.0.0.1` only.)*
 - **Shared-secret handshake token** generated at hub install
   (`hub/config.json`, `token = secrets.token_urlsafe(32)`, 0600 perms). Stored in the
   extension's `chrome.storage.local` as `hubToken` (plaintext — it's local, low-stakes,

@@ -12018,15 +12018,21 @@ function failureMemoryEntry(canonicalKey) {
 // One full re-scrape cycle per page per session: after that the item is
 // terminal-failed with 'unrecoverable-403'. A re-scrape is a re-harvest through
 // the owning tab, not a re-request of the same string. runPageKey is funnel
-// glue and stays in background.js; this module references it as a bare identifier
-// (the inlined scope resolves it).
+// glue and stays in background.js: inside the inlined bundle scope the bare
+// identifier resolves there; outside the bundle (a Node require) it does not
+// exist, so derive the same key locally instead of raising a ReferenceError.
+function reScrapePageKey(pageUrl) {
+  if (typeof runPageKey === 'function') return runPageKey(pageUrl);
+  return String(pageUrl || '').trim() || '(no page)';
+}
+
 function notePageReScrape(pageUrl) {
-  const key = runPageKey(pageUrl);
+  const key = reScrapePageKey(pageUrl);
   reScrapeCycles.set(key, (reScrapeCycles.get(key) || 0) + 1);
 }
 
 function pageReScrapeExhausted(pageUrl) {
-  const key = runPageKey(pageUrl);
+  const key = reScrapePageKey(pageUrl);
   return (reScrapeCycles.get(key) || 0) >= 1;
 }
 
@@ -12095,15 +12101,26 @@ if (typeof module !== 'undefined' && module.exports) {
 // Only in-flight counts as unfinished. Render-side outcomes are 'notPursued':
 // nothing is still running for them, and calling them unfinished was what let a
 // page of filtered thumbnails read as a stalled run.
+// Bridge to lib/drop-classes.js: Node require()s the sibling file; the bundles
+// inline drop-classes.js first, so the inlined scope resolves the global. Read
+// through a function so a regenerated block can never land before its
+// declarations (same pattern as lib/media-naming.js).
+function dropClasses() {
+  if (typeof module !== 'undefined' && module.exports) {
+    return require('./drop-classes.js').DROP_CLASSES;
+  }
+  return DROP_CLASSES;
+}
+
 const FUNNEL_TERMINAL_STAGES = new Set(['complete', 'failed', 'skipped', 'cancelled']);
 const FUNNEL_RENDER_STAGES = new Set([
   'rendered',
   'filtered',
   'alreadyKnown',
-  DROP_CLASSES.SITE_ART,
+  dropClasses().SITE_ART,
   'rejected',
   'dedupe',
-  DROP_CLASSES.SIGNATURE_EXPIRED
+  dropClasses().SIGNATURE_EXPIRED
 ]);
 
 function funnelStageClass(stage) {

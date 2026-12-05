@@ -2186,7 +2186,9 @@ function applyTickRow(downloadId, state) {
   if (!downloadList || !state) {
     return false;
   }
-  const item = downloadList.querySelector(`.download-item[data-id="${downloadId}"]`);
+  // CSS.escape: a quote in a download id would otherwise end the attribute
+  // selector early and throw a DOMException inside the tick flush.
+  const item = downloadList.querySelector(`.download-item[data-id="${CSS.escape(String(downloadId))}"]`);
   if (!item) {
     return false;
   }

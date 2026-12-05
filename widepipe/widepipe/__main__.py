@@ -12,6 +12,18 @@ from .seams import NoDeviceConfigured, NoLicenceClientConfigured, PluginError
 from .targets import load_targets
 
 
+def _read_cookie_file(path: str | None) -> str:
+    """Read the cookie file with a context manager; raise OSError on a bad path.
+
+    Callers turn that into the JSON error shape the native host's last-line
+    parse expects -- a bare ``open()`` traceback is neither.
+    """
+    if not path:
+        return ""
+    with open(path, encoding="utf-8") as fh:
+        return fh.read().strip()
+
+
 def _parse_headers(items):
     """'Name: value' pairs; the '=' spelling is tolerated like widevine.py."""
     headers = {}
@@ -67,7 +79,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.command == "run":
-        cookie = open(args.cookie_file, encoding="utf-8").read().strip() if args.cookie_file else ""
+        try:
+            cookie = _read_cookie_file(args.cookie_file)
+        except OSError as e:
+            # The native host parses the last stdout line as JSON; a traceback
+            # here reads as an unparseable result, so report the failure in shape.
+            print(json.dumps({"ok": False, "reason": f"cookie file unreadable: {e}"}))
+            return 1
         result = run(session=Session(origin=args.origin, cookie_header=cookie,
                                      entitled=bool(cookie)), output_path=args.output)
         print(json.dumps(result.as_log(), indent=2))
@@ -75,7 +93,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # A browser-driven call supplies the page's headers; a shell call supplies
     # a cookie file. The caller runs the command, so entitlement is asserted.
-    cookie = open(args.cookie_file, encoding="utf-8").read().strip() if args.cookie_file else ""
+    try:
+        cookie = _read_cookie_file(args.cookie_file)
+    except OSError as e:
+        print(json.dumps({"ok": False, "reason": f"cookie file unreadable: {e}"}))
+        return 1
     headers = _parse_headers(args.header)
     if cookie:
         headers.setdefault("Cookie", cookie)

@@ -469,6 +469,10 @@ def make_app(
                 )
 
                 for item in queued:
+                    # A quit between the listing above and this loop must not
+                    # dispatch a full batch behind the stop event.
+                    if worker_stop.is_set():
+                        break
                     if item["itemId"] not in futures:
                         future = executor.submit(process_item, item)
                         futures[item["itemId"]] = future

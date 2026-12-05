@@ -32,9 +32,37 @@ DEFAULT_PORT = 18789
 PORT_FALLBACK_RANGE = range(18789, 18796)
 
 
+# The shared-secret token lives in the OS credential store (Windows Credential
+# Manager via keyring), never in config.json. Precedence at startup:
+# ABLIERATED_HUB_TOKEN (CI, one-off runs) > keychain > a token still sitting in
+# config.json (migrated in once, then gone from the file) > fresh generation.
+HUB_TOKEN_SERVICE = "ablierated-hub"
+HUB_TOKEN_ACCOUNT = "token"
+
+
+def _keychain_get() -> Optional[str]:
+    try:
+        import keyring
+        return keyring.get_password(HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT)
+    except Exception as e:
+        print(f"hub: keychain read failed: {e}", file=sys.stderr)
+        return None
+
+
+def _keychain_set(token: str) -> bool:
+    try:
+        import keyring
+        keyring.set_password(HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, token)
+        return True
+    except Exception as e:
+        print(f"hub: keychain write failed: {e}", file=sys.stderr)
+        return False
+
+
 def load_config(path: Path, root_dir: Optional[str] = None) -> dict:
-    """Load or create hub/config.json. Token + nonce are generated on first
-    run; port is the winner recorded at startup."""
+    """Load or create hub/config.json. The token comes from the OS credential
+    store, never from this file; nonce and port are recorded here. Port is
+    the winner recorded at startup."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         try:
@@ -44,7 +72,18 @@ def load_config(path: Path, root_dir: Optional[str] = None) -> dict:
     else:
         cfg = {}
 
-    cfg.setdefault("token", new_token())
+    env_token = os.environ.get("ABLIERATED_HUB_TOKEN", "")
+    disk_token = cfg.pop("token", None)
+    token = env_token or _keychain_get() or disk_token or new_token()
+    if not env_token and _keychain_get() != token:
+        # Migrate a disk token in, or remember a generated one. A failed write
+        # is loud but not fatal: the token still works for this process.
+        if not _keychain_set(token):
+            print("hub: WARNING: the token is not in the credential store and "
+                  "is not written to config.json; after a restart it will be "
+                  "regenerated and every paired client must re-pair.",
+                  file=sys.stderr)
+    cfg["token"] = token
     cfg.setdefault("nonce", new_nonce())
     cfg.setdefault("paired_origin", None)
     cfg.setdefault("root_dir", root_dir or _default_root())
@@ -54,7 +93,9 @@ def load_config(path: Path, root_dir: Optional[str] = None) -> dict:
 
 
 def save_config(path: Path, cfg: dict) -> None:
-    path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    # The token rides in cfg for the process's life but never touches disk.
+    on_disk = {k: v for k, v in cfg.items() if k != "token"}
+    path.write_text(json.dumps(on_disk, indent=2), encoding="utf-8")
     try:
         os.chmod(path, 0o600)
     except Exception:

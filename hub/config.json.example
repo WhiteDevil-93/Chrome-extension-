@@ -1,5 +1,5 @@
 {
-  "token": "REPLACE-with-64-char-hub-token",
+  "_token": "the shared-secret token is NOT in this file — it lives in the OS credential store (keyring service 'ablierated-hub', account 'token'); the hub migrates a token found here into the store on first start and drops it from the file",
   "nonce": "REPLACE-with-pairing-nonce",
   "paired_origin": "chrome-extension://REPLACE-with-32-char-extension-id/",
   "root_dir": "C:\Users\YOU\Downloads\Ablierated",

@@ -5,6 +5,14 @@ on:
     branches: ['**']
   pull_request:
 
+# M-63: least-privilege token and one run per ref; a superseded push cancels.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest

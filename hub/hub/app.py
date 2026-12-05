@@ -181,11 +181,10 @@ def make_app(
             return _error_response(429, "rate-limited", "pair-rate-limited")
         nonce = request.query_params.get("nonce")
         if not auth.check_nonce(nonce):
-            # Return the current nonce so the client can retry
-            return JSONResponse(
-                status_code=403,
-                content={"error": "unauthorized", "code": "bad-nonce", "nonce": auth.current_nonce()}
-            )
+            # M-09: the nonce is not echoed back. A bad nonce is the operator's
+            # to fix — the tray tooltip carries the current one — not a retry
+            # token for whoever asked.
+            return _error_response(403, "unauthorized", "bad-nonce")
         auth.record_paired_origin(origin)
         config["paired_origin"] = auth.paired_origin
         config["nonce"] = auth.current_nonce()
@@ -262,11 +261,17 @@ def make_app(
         # ValueError inside the disk layer, answering 500 for a client mistake.
         if index < 0:
             return _error_response(400, "bad-request", "negative-chunk-index")
-        data = await request.body()
+        # M-43: stream behind the cap. request.body() buffers the whole body
+        # before its length is ever compared, so an oversized upload was already
+        # in memory by the time it was rejected.
+        data = bytearray()
+        async for piece in request.stream():
+            data.extend(piece)
+            if len(data) > MAX_CHUNK_BYTES:
+                return _error_response(413, "bad-request", "chunk-too-large")
+        data = bytes(data)
         if not data:
             return _error_response(400, "bad-request", "empty-chunk")
-        if len(data) > MAX_CHUNK_BYTES:
-            return _error_response(413, "bad-request", "chunk-too-large")
 
         item = jobs.get_item(itemId)
         if not item:

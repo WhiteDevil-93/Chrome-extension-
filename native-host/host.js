@@ -119,7 +119,12 @@ const MEDIA_EXTENSIONS = MEDIA_KINDS.MEDIA_EXTENSIONS;
 function torSocksUrl(message) {
   const fromMessage = message && typeof message.torSocks === 'string' ? message.torSocks.trim() : '';
   if (fromMessage) {
-    return fromMessage;
+    // M-25: the proxy goes into yt-dlp's argv; only a proxy-shaped URL passes.
+    if (/^(socks5|socks5h|socks4|http|https):\/\//i.test(fromMessage)) {
+      return fromMessage;
+    }
+    logDiag('proxy-rejected', `torSocks is not a proxy url: ${fromMessage.slice(0, 100)}`);
+    return null;
   }
   const fromEnv = (process.env.ABLIERATED_TOR_SOCKS || '').trim();
   return fromEnv || DEFAULT_TOR_SOCKS;
@@ -595,6 +600,17 @@ async function handleRemux(message) {
     sendMessage({ requestId: message.requestId, success: false, error: 'remux requires input and output' });
     return;
   }
+  const remuxInput = confinePath(message.input, 'remux input');
+  const remuxOutput = confinePath(message.output, 'remux output');
+  if (!remuxInput.ok || !remuxOutput.ok) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: remuxInput.ok ? remuxOutput.error : remuxInput.error
+    });
+    return;
+  }
+  message = { ...message, input: remuxInput.resolved, output: remuxOutput.resolved };
 
   const args = [
     '-y',
@@ -653,6 +669,17 @@ async function handleConvertGif(message) {
     sendMessage({ requestId: message.requestId, success: false, error: 'convertGif requires a WebP/PNG input and GIF output' });
     return;
   }
+  const gifInput = confinePath(message.input, 'convertGif input');
+  const gifOutput = confinePath(message.output, 'convertGif output');
+  if (!gifInput.ok || !gifOutput.ok) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: gifInput.ok ? gifOutput.error : gifInput.error
+    });
+    return;
+  }
+  message = { ...message, input: gifInput.resolved, output: gifOutput.resolved };
 
   const output = availableOutputPath(message.output);
   const { code, stdout, stderr } = await runProcess(PYTHON_PATH, [
@@ -699,6 +726,53 @@ async function handleConvertGif(message) {
   });
 }
 
+// M-24: one confinement primitive, applied at every filesystem entry point.
+// Roots come from ABLIERATED_HOST_ROOTS (the platform path-list); while it is
+// unset the legacy unrestricted behaviour is kept and logged once, so an
+// operator upgrade cannot brick a running install. realpath resolves symlinks,
+// so a link inside a root cannot point outside it.
+const HOST_ROOTS = (process.env.ABLIERATED_HOST_ROOTS || '')
+  .split(path.delimiter)
+  .map((entry) => entry.trim())
+  .filter(Boolean)
+  .map((root) => path.resolve(root));
+const foldCase = process.platform === 'win32' ? (value) => value.toLowerCase() : (value) => value;
+let rootsWarned = false;
+
+function confinePath(candidate, what) {
+  const target = String(candidate || '');
+  if (!target || !path.isAbsolute(target)) {
+    return { ok: false, error: `${what} requires an absolute path` };
+  }
+  const abs = path.resolve(target);
+  if (HOST_ROOTS.length === 0) {
+    if (!rootsWarned) {
+      rootsWarned = true;
+      logDiag('roots-unconfigured', 'ABLIERATED_HOST_ROOTS is unset; path confinement is off');
+    }
+    return { ok: true, resolved: abs };
+  }
+  let real = abs;
+  try {
+    real = fs.realpathSync(abs);
+  } catch (error) {
+    // Missing file: confine the resolved parent instead, so a write target is
+    // still judged by the directory that will receive it.
+    try {
+      real = path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs));
+    } catch (parentError) {
+      real = abs;
+    }
+  }
+  const within = (root) => foldCase(real) === foldCase(root)
+    || foldCase(real).startsWith(foldCase(root) + path.sep);
+  if (HOST_ROOTS.some(within)) {
+    return { ok: true, resolved: real };
+  }
+  logDiag('path-denied', `${what}: ${abs} outside configured roots`);
+  return { ok: false, error: `${what}: path outside configured roots: ${abs}` };
+}
+
 // Both engines confine chrome.downloads.download to the browser's own download folder,
 // and neither can relocate a finished file: Chrome 157's own downloads schema lists
 // removeFile (which deletes) and has no moveDownload at all. So an indexer's watch folder,
@@ -712,18 +786,18 @@ async function handleConvertGif(message) {
 // handleLibraryTarget uses for "no configured target is writable" - the worker has
 // to be able to tell "the file is not there" from "this machine has no host".
 function handleStatFile(message) {
-  const target = String(message.path || '');
-  if (!target || !path.isAbsolute(target)) {
+  const confined = confinePath(message.path, 'statFile');
+  if (!confined.ok) {
     sendMessage({
       requestId: message.requestId,
       success: false,
-      error: 'statFile requires an absolute path'
+      error: confined.error
     });
     return;
   }
 
   try {
-    const stats = fs.statSync(target);
+    const stats = fs.statSync(confined.resolved);
     sendMessage({
       requestId: message.requestId,
       success: true,
@@ -745,16 +819,18 @@ function handleStatFile(message) {
 }
 
 async function handleMoveFile(message) {
-  const source = String(message.input || '');
-  const destination = String(message.output || '');
-  if (!source || !destination || !path.isAbsolute(source) || !path.isAbsolute(destination)) {
+  const sourceConfined = confinePath(message.input, 'moveFile input');
+  const destinationConfined = confinePath(message.output, 'moveFile output');
+  if (!sourceConfined.ok || !destinationConfined.ok) {
     sendMessage({
       requestId: message.requestId,
       success: false,
-      error: 'moveFile requires absolute input and output paths'
+      error: sourceConfined.ok ? destinationConfined.error : sourceConfined.error
     });
     return;
   }
+  const source = sourceConfined.resolved;
+  const destination = destinationConfined.resolved;
 
   if (sameFile(source, destination)) {
     const sidecar = writeSidecar(destination, message.metadata);
@@ -873,6 +949,17 @@ async function handleDecrypt(message) {
     sendMessage({ requestId: message.requestId, success: false, error: 'decrypt requires input and output' });
     return;
   }
+  const inputConfined = confinePath(message.input, 'decrypt input');
+  const outputConfined = confinePath(message.output, 'decrypt output');
+  if (!inputConfined.ok || !outputConfined.ok) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: inputConfined.ok ? outputConfined.error : inputConfined.error
+    });
+    return;
+  }
+  message = { ...message, input: inputConfined.resolved, output: outputConfined.resolved };
   const pairs = (Array.isArray(message.keys) ? message.keys : [])
     .filter((entry) => entry && entry.kid && entry.key)
     .map((entry) => `${String(entry.kid).replace(/-/g, '')}:${entry.key}`);
@@ -937,11 +1024,27 @@ async function handleDecrypt(message) {
 }
 
 async function handleMux(message) {
-  const inputs = Array.isArray(message.inputs) ? message.inputs.filter(Boolean) : null;
-  if (!inputs || inputs.length < 2 || !inputs[0] || !inputs[1] || !message.output) {
+  const rawInputs = Array.isArray(message.inputs) ? message.inputs.filter(Boolean) : null;
+  if (!rawInputs || rawInputs.length < 2 || !rawInputs[0] || !rawInputs[1] || !message.output) {
     sendMessage({ requestId: message.requestId, success: false, error: 'mux requires two inputs and an output' });
     return;
   }
+  const confinedInputs = [];
+  for (const rawInput of rawInputs.slice(0, 2)) {
+    const confinedInput = confinePath(rawInput, 'mux input');
+    if (!confinedInput.ok) {
+      sendMessage({ requestId: message.requestId, success: false, error: confinedInput.error });
+      return;
+    }
+    confinedInputs.push(confinedInput.resolved);
+  }
+  const muxOutput = confinePath(message.output, 'mux output');
+  if (!muxOutput.ok) {
+    sendMessage({ requestId: message.requestId, success: false, error: muxOutput.error });
+    return;
+  }
+  const inputs = confinedInputs;
+  message = { ...message, inputs, output: muxOutput.resolved };
 
   const args = ['-y', '-loglevel', 'error'];
   // `-y` truncates the output file before ffmpeg has finished reading its inputs,
@@ -1028,8 +1131,10 @@ async function handleProbe(message) {
   if (message.playlist === false) {
     args.push('--no-playlist');
   }
-  if (message.cookiesBrowser) {
+  if (message.cookiesBrowser && /^\**[A-Za-z0-9_-]+(:[A-Za-z0-9._ -]+)?$/.test(String(message.cookiesBrowser))) {
     args.push('--cookies-from-browser', message.cookiesBrowser);
+  } else if (message.cookiesBrowser) {
+    logDiag('cookies-browser-rejected', String(message.cookiesBrowser).slice(0, 100));
   }
   args.push(message.url);
 
@@ -1304,6 +1409,11 @@ async function handleDownload(message) {
   // AV1 that older players reject). Sorting applies within whatever -f allows.
   args.push('-S', 'vcodec:h264,res,acodec:aac');
   if (message.format) {
+    // M-25: the format string reaches yt-dlp's argv; a leading dash is an option.
+    if (/^-/.test(String(message.format))) {
+      progress({ state: 'failed', success: false, error: 'format must not start with "-"' });
+      return;
+    }
     args.push('-f', message.format);
   } else {
     // Best quality only, skip previews/trailers
@@ -1311,9 +1421,11 @@ async function handleDownload(message) {
     args.push('--reject-title', 'preview|trailer|teaser|sample|promo|thumb|poster');
     args.push('--merge-output-format', 'mp4');
   }
-  if (message.cookiesBrowser) {
+  if (message.cookiesBrowser && /^\**[A-Za-z0-9_-]+(:[A-Za-z0-9._ -]+)?$/.test(String(message.cookiesBrowser))) {
     // Reuse the browser's session cookies so yt-dlp can reach paywalled/member streams.
     args.push('--cookies-from-browser', message.cookiesBrowser);
+  } else if (message.cookiesBrowser) {
+    logDiag('cookies-browser-rejected', String(message.cookiesBrowser).slice(0, 100));
   }
   let cookieJarPath = null;
   if (message.cookieHeader) {
@@ -1325,9 +1437,15 @@ async function handleDownload(message) {
     if (cookieJarPath) {
       args.push('--cookies', cookieJarPath);
     } else {
-      // Header cannot be expressed as a jar: keep the session working and
-      // accept the argv exposure rather than fail the download.
-      args.push('--add-header', `Cookie:${message.cookieHeader}`);
+      // M-06: fail closed. The jar is the delivery; when it cannot be written
+      // the session is not put into argv, where any local process listing can
+      // read it. The download fails loudly instead of leaking the jar.
+      progress({
+        state: 'failed',
+        success: false,
+        error: 'cookie header could not be written to a jar; refusing argv exposure'
+      });
+      return;
     }
   }
 
@@ -1506,7 +1624,18 @@ async function handleCancel(message) {
 
 // Runs bypass.py for one URL; its stdout is a JSON payload {source, text}.
 async function handleFetchArticle(message) {
-  const args = [BYPASS_SCRIPT, message.url];
+  // M-25: the same http(s) guard handleDownload applies, before the URL is
+  // pushed into a child's argv.
+  const articleUrl = String(message.url || '');
+  if (!/^https?:\/\//i.test(articleUrl)) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: 'fetchArticle requires an http(s) url'
+    });
+    return;
+  }
+  const args = [BYPASS_SCRIPT, articleUrl];
   if (message.mode === 'media') {
     args.push('media');
   }

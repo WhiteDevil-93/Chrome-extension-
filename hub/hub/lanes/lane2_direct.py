@@ -18,6 +18,17 @@ BROWSER_UA = "Mozilla/5.0"
 BLOCKED_BY_EXIT = (403, 429, 503)
 
 
+# M-17/M-114: ceilings for what the wire can hand the worker. The scrape is a
+# regex over text — it reads the first two megabytes, not the whole body — and
+# a media stream past the cap is refused instead of filling the disk.
+LANE2_MAX_BODY_BYTES = 8 * 1024 * 1024 * 1024
+SCRAPE_HTML_CAP_BYTES = 2 * 1024 * 1024
+
+
+class BodyTooLarge(Exception):
+    pass
+
+
 def extract_video_url(page_html, page_url):
     """Extract video stream URL from page HTML."""
     # Look for stream manifests (mirrors lib/media-kinds.js KIND_CONTAINERS.video)
@@ -70,10 +81,20 @@ class Lane2Direct:
                 resp = requests.get(
                     url, timeout=30, headers=_browser_headers(item), proxies=_proxies_for(item))
                 if resp.status_code == 200:
-                    stream_url = extract_video_url(resp.text, url)
+                    # M-114: the regexes run over the first cap bytes, and the
+                    # response is closed either way.
+                    body = bytearray()
+                    for piece in resp.iter_content(64 * 1024):
+                        body.extend(piece)
+                        if len(body) >= SCRAPE_HTML_CAP_BYTES:
+                            break
+                    resp.close()
+                    stream_url = extract_video_url(body.decode("utf-8", "replace"), url)
                     if stream_url:
                         print(f"Worker: scraped stream URL from {url[:50]}...")
                         url = stream_url
+                else:
+                    resp.close()
             except Exception as e:
                 print(f"Worker: page scrape failed for {url[:50]}...: {e}")
 
@@ -92,8 +113,17 @@ class Lane2Direct:
         attempts = [(proxies, False)] + ([(None, True)] if proxies else [])
         resp = None
         for attempt_proxies, direct in attempts:
+            attempt_headers = headers
+            if direct:
+                # M-31: the direct hop is not the exit the session was captured
+                # for. The jar rides only through the proxy; the classified
+                # retry carries no session credential.
+                attempt_headers = {
+                    k: v for k, v in headers.items()
+                    if k.lower() not in ("cookie", "authorization", "x-api-key")
+                }
             try:
-                resp = requests.get(url, headers=headers, stream=True, timeout=60, proxies=attempt_proxies)
+                resp = requests.get(url, headers=attempt_headers, stream=True, timeout=60, proxies=attempt_proxies)
             except Exception as e:
                 return {"error": "hub-offline", "code": type(e).__name__}
             if resp.status_code in BLOCKED_BY_EXIT and not direct:
@@ -112,21 +142,34 @@ class Lane2Direct:
         if range_rejected:
             # Origin rejected Range — full re-fetch to .part2, atomic swap
             part2 = part_path.with_suffix(part_path.suffix + "2")
-            with open(part2, "wb") as f:
-                for chunk in resp.iter_content(CHUNK_SIZE):
-                    if chunk:
-                        f.write(chunk)
-                        if on_progress:
-                            on_progress(item_id, f.tell())
+            try:
+                with open(part2, "wb") as f:
+                    for chunk in resp.iter_content(CHUNK_SIZE):
+                        if chunk:
+                            f.write(chunk)
+                            if f.tell() > LANE2_MAX_BODY_BYTES:
+                                raise BodyTooLarge()
+                            if on_progress:
+                                on_progress(item_id, f.tell())
+            except BodyTooLarge:
+                resp.close()
+                part2.unlink(missing_ok=True)
+                return {"error": "hub-offline", "code": "body-too-large"}
             resp.close()
             self.disk.atomic_swap_part2(final_name, part2, subdir)
         else:
-            with open(part_path, "ab" if resume_offset > 0 else "wb") as f:
-                for chunk in resp.iter_content(CHUNK_SIZE):
-                    if chunk:
-                        f.write(chunk)
-                        if on_progress:
-                            on_progress(item_id, f.tell())
+            try:
+                with open(part_path, "ab" if resume_offset > 0 else "wb") as f:
+                    for chunk in resp.iter_content(CHUNK_SIZE):
+                        if chunk:
+                            f.write(chunk)
+                            if f.tell() > LANE2_MAX_BODY_BYTES:
+                                raise BodyTooLarge()
+                            if on_progress:
+                                on_progress(item_id, f.tell())
+            except BodyTooLarge:
+                resp.close()
+                return {"error": "hub-offline", "code": "body-too-large"}
             resp.close()
 
         total_now = part_path.stat().st_size

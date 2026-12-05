@@ -142,7 +142,9 @@ def test_pair_nonce_is_single_use_and_rate_limited(live_hub):
         replay = c.post(f"/pair?nonce={NONCE}")
         assert replay.status_code == 403
         assert replay.json()["code"] == "bad-nonce"
-        assert "nonce" in replay.json()
+        # M-09: a bad nonce is not a retry token. The current nonce is never
+        # echoed back to the caller; the operator reads it from the tray.
+        assert "nonce" not in replay.json()
 
 
 def test_pair_rate_limit_is_reachable_without_breaking_token_traffic(live_hub):

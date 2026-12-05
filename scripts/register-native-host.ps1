@@ -23,10 +23,21 @@ param(
 
     [string]$PythonPath,
 
+    [string]$Roots,
+
     [switch]$AsUNC
 )
 
 $ErrorActionPreference = 'Stop'
+
+# M-24: the native host's path confinement reads its roots from this user
+# environment variable. Default is the operator's Downloads folder plus the
+# temp dir (the pipeline's scratch); pass -Roots for a library share or
+# another layout. Without it the host logs once and runs unrestricted.
+if (-not $Roots) {
+    $Roots = "$env:USERPROFILE\Downloads;$env:TEMP"
+}
+[Environment]::SetEnvironmentVariable('ABLIERATED_HOST_ROOTS', $Roots, 'User')
 
 function Convert-MappedDriveToUNC {
     param([string]$Path)
@@ -73,7 +84,9 @@ if ($AsUNC) {
 }
 
 if ($ExtensionId -notmatch '^[a-p]{32}$') {
-    Write-Warning "Extension ID '$ExtensionId' does not look like a Chrome extension ID (32 chars a-p)."
+    # M-58: a malformed id registers a host no extension will ever reach.
+    # Refuse instead of warning.
+    throw "Extension ID '$ExtensionId' does not look like a Chrome extension ID (32 chars a-p)."
 }
 
 # Read-modify-write: the same manifest is shared with the Firefox script and may
@@ -91,8 +104,9 @@ if (Test-Path -LiteralPath $hostManifestPath) {
     }
 }
 
-$origins = @($existing['allowed_origins']) + "chrome-extension://$ExtensionId/"
-$origins = @($origins | Where-Object { $_ } | Select-Object -Unique)
+# M-58: replace, not accumulate. The old union kept every stale extension id
+# alive forever; the manifest carries exactly this id.
+$origins = @("chrome-extension://$ExtensionId/")
 
 $hostManifest = [ordered]@{
     path             = $batPath

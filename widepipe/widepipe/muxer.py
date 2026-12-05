@@ -12,6 +12,10 @@ from pathlib import Path
 
 from .media_naming import container_is_playable, sniff_container
 
+# M-17: ceiling for the joined output. Segments come off the wire; the write is
+# bounded and the overflow is named instead of filling the disk.
+MUX_MAX_OUTPUT_BYTES = 8 * 1024 * 1024 * 1024
+
 
 class MuxError(RuntimeError):
     pass
@@ -39,5 +43,10 @@ def mux(segments: list[bytes], out_path: str | Path,
             raise MuxError(f"segment {index} is not a playable container: {container}")
     target = Path(out_path)
     target.parent.mkdir(parents=True, exist_ok=True)
+    # M-17: a ceiling on the joined size. The segments came off the wire; an
+    # unbounded join is an unbounded write with no counter to notice it.
+    total = sum(len(segment) for segment in segments)
+    if total > MUX_MAX_OUTPUT_BYTES:
+        raise MuxError(f"muxed output {total} bytes exceeds {MUX_MAX_OUTPUT_BYTES}")
     target.write_bytes(b"".join(segments))
     return target

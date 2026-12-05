@@ -586,7 +586,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function runMatrix(button) {
     const kind = primaryKind;
     const scope = primaryScope;
-    const includePreviewsInput = document.getElementById('includePreviews');
+    // M-70: the includePreviews control has no markup in popup.html.
     button.disabled = true;
     try {
       const tab = await activePageTab();
@@ -770,7 +770,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         byPage.get(key).push(item);
       }
-      const includePreviews = (typeof includePreviewsInput !== 'undefined' && includePreviewsInput) ? includePreviewsInput.checked : false;
+      // M-70: with no includePreviews markup, previews stay excluded.
+      const includePreviews = false;
       const narrowed = [];
       for (const group of byPage.values()) {
         const realHere = group.some((item) =>
@@ -1164,22 +1165,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const primaryButton = document.getElementById('downloadPrimary');
   if (primaryButton) {
-    const selectAllButton = document.getElementById('selectAll');
-    if (selectAllButton && selectAllButton.dataset.wired !== 'true') {
-      selectAllButton.dataset.wired = 'true';
-      selectAllButton.addEventListener('click', () => {
-        const allOn = rowTicks.size > 0 && selectedMedia.size >= rowTicks.size;
-        selectedMedia.clear();
-        for (const [url, tick] of rowTicks) {
-          tick.setAttribute('aria-checked', allOn ? 'false' : 'true');
-          if (!allOn) {
-            selectedMedia.set(url, { url });
-          }
-        }
-        selectAllButton.textContent = allOn ? 'Select all' : 'Clear selection';
-        applyPrimaryLabel(primaryScope);
-      });
-    }
+    // M-70: the selectAll control has no markup in popup.html; the primary
+    // button stands alone and the selection wiring is dead weight.
 
     primaryButton.addEventListener('click', () => {
       if (primaryButton.disabled) {
@@ -1837,7 +1824,10 @@ ${item.url}` : displayTitle;
   // The poster frame when the sniffer has one; a photo row previews itself.
   const thumbSrc = item.thumbnail
     || ((classifyMedia(item) === 'image' || classifyMedia(item) === 'gif') ? item.url : null);
-  if (thumbSrc) {
+  // M-66: only http(s) poster frames. A page-controlled scheme (data:, file:,
+  // javascript:) is not fetched from the extension origin.
+  const thumbOk = thumbSrc && /^https?:\/\//i.test(String(thumbSrc));
+  if (thumbOk) {
     const thumb = document.createElement('img');
     thumb.className = 'detected-media-thumb';
     thumb.src = thumbSrc;
@@ -2057,10 +2047,6 @@ async function refreshDetectedMedia() {
     }
     applyPrimaryLabel();
 
-    const selectAll = document.getElementById('selectAll');
-    if (selectAll) {
-      selectAll.hidden = media.length === 0;
-    }
     if (media.length === 0) {
       detectedMediaList.innerHTML = '<p class="no-downloads">Nothing detected on this page. Players that stream through blob/MSE hide the video from detection — use Get under Video → Single for those.</p>';
       return;
@@ -2078,7 +2064,7 @@ let downloadFilter = 'all';
 
 const DOWNLOAD_FILTERS = {
   all: () => true,
-  active: d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session',
+  active: d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session' || d.status === 'hub-queued',
   done: d => d.status === 'complete',
   failed: d => d.status === 'failed' || d.status === 'cancelled'
 };
@@ -2328,7 +2314,7 @@ function renderDownloads(downloads) {
   const groups = [
     {
       title: 'In progress',
-      rows: list.filter(d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session')
+      rows: list.filter(d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session' || d.status === 'hub-queued')
     },
     {
       title: 'Recently finished',
@@ -2699,7 +2685,9 @@ async function pauseAllDownloads() {
 
 async function resumeAllDownloads() {
   const downloads = await getActiveDownloads();
-  for (const download of downloads.filter(item => item.status === 'paused')) {
+  // M-69: the button predicate counts awaiting-session as resumable; the sweep
+  // has to agree with it or the label lies.
+  for (const download of downloads.filter(item => item.status === 'paused' || item.status === 'awaiting-session')) {
     await handleDownloadAction('resume', download.id);
   }
   await refreshDownloads();

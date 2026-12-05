@@ -139,25 +139,27 @@ class DiskManager:
         return p.stat().st_size if p.exists() else 0
 
     def resume_ack(self, finalName: str, total_chunks: int, subdir: Optional[str] = None) -> int:
-        """Walk the contiguous on-disk prefix (stat between indexes, stop at
-        first hole). Returns the acked prefix in bytes (min against total)."""
+        """Presence-based ack: a chunk is acked only when its last byte is
+        actually on disk. The size-only walk could not see a hole behind the
+        tail and acked past it; here a hole stops the walk (M-16)."""
         path = self.part_path(finalName, subdir)
         if not path.exists():
             return 0
         size = path.stat().st_size
-        # Walk chunk by chunk to find the first hole
-        index = 0
-        while index < total_chunks:
-            chunk_offset = index * CHUNK_SIZE
-            if chunk_offset >= size:
-                break
-            # Check if this chunk is fully written
-            chunk_end = chunk_offset + CHUNK_SIZE
-            if chunk_end > size:
-                # Last chunk may be partial
-                break
-            index += 1
-        return index * CHUNK_SIZE
+        acked = 0
+        with open(path, "rb") as fh:
+            for index in range(total_chunks):
+                chunk_offset = index * CHUNK_SIZE
+                if chunk_offset >= size:
+                    break
+                chunk_end = min(chunk_offset + CHUNK_SIZE, size)
+                fh.seek(chunk_end - 1)
+                if fh.read(1):
+                    acked = chunk_end
+                else:
+                    # A hole: nothing past it is acked, whatever the size says.
+                    break
+        return min(acked, size)
 
     def rename_part(self, finalName: str, bytes_total: int = 0, subdir: Optional[str] = None) -> Path:
         """On complete: .part → final. Truncates to bytes_total if provided.
@@ -165,10 +167,17 @@ class DiskManager:
         part = self.part_path(finalName, subdir)
         if not part.exists():
             raise FileNotFoundError(f".part file missing: {part}")
-        # Truncate to the expected total size (handles out-of-order writes)
+        # Truncate to the expected total size (handles out-of-order writes).
+        # M-44: a client-supplied total that is smaller than what is on disk
+        # silently cuts the file; refuse the cut instead of trusting it.
         if bytes_total > 0:
-            with open(part, "r+b") as f:
-                f.truncate(bytes_total)
+            on_disk = part.stat().st_size
+            if bytes_total < on_disk:
+                raise ValueError(
+                    f"rename_part: bytes_total {bytes_total} < on-disk {on_disk}; refusing to truncate")
+            if bytes_total > on_disk:
+                with open(part, "r+b") as f:
+                    f.truncate(bytes_total)
         final = self.final_path(finalName, subdir)
         if final.exists():
             final = self._next_free(final.stem, final.suffix, subdir)

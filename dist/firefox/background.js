@@ -1128,6 +1128,10 @@ async function indexEntryIsStale(entry) {
   }
 }
 
+// M-130: the data-URL fallback gate. One V8 string plus a ~1.33x btoa inflate;
+// 128 MB stays under the practical string ceiling.
+const DATA_URL_MAX_BYTES = 128 * 1024 * 1024;
+
 async function blobToDataUrl(blob) {
   const buffer = await blob.arrayBuffer();
   const bytes = new Uint8Array(buffer);
@@ -3299,6 +3303,21 @@ async function requestWidevineKeys(psshBase64, licenseUrl, manifestUrl, headers,
   if ((!device && !deviceB64) || !license) {
     return { keys: [], reason: 'no device blob or licence URL configured' };
   }
+  // M-22: a manifest- or player-declared destination carries the device
+  // challenge with the page's credentials; it is trusted only when it shares
+  // the page's origin. The operator's explicit setting is always allowed.
+  if (license !== (settings.widevineLicenseUrl || '').trim() && pageUrl) {
+    let licenseOrigin = null;
+    let pageOrigin = null;
+    try { licenseOrigin = new URL(license).origin; } catch (error) { licenseOrigin = null; }
+    try { pageOrigin = new URL(pageUrl).origin; } catch (error) { pageOrigin = null; }
+    if (licenseOrigin && pageOrigin && licenseOrigin !== pageOrigin) {
+      return {
+        keys: [],
+        reason: `licence URL origin ${licenseOrigin} does not match the page origin ${pageOrigin}`
+      };
+    }
+  }
   const webOnly = isTorBuild() || (geckoEngine() && !device);
   try {
     // The licence POST is made from the native host, which has no browser
@@ -4087,7 +4106,10 @@ class DownloadStorage {
           runtimeHasObjectUrl = false;
         }
       }
-      if (!runtimeHasObjectUrl && blob.size < 500 * 1024 * 1024) {
+      // M-130: blobToDataUrl concatenates into one V8 string and btoa inflates
+      // it ~1.33x; 128 MB stays under the practical string ceiling, 500 MB does
+      // not. Past the gate the caller gets the named refusal below.
+      if (!runtimeHasObjectUrl && blob.size < DATA_URL_MAX_BYTES) {
         downloadUrl = await blobToDataUrl(blob);
       } else if (!runtimeHasObjectUrl) {
         throw new Error('File is too large for data-URL download and object URLs are unavailable. This typically means the extension is running in a Firefox event page configuration that lacks URL.createObjectURL. Try downloading through Chrome or a newer Firefox version.');
@@ -5237,12 +5259,18 @@ class DownloadEngine {
             hosts: Array.from(this.hostActive.keys()).join(',').slice(0, 200)
           });
         }
-        if (!this.queueDrainScheduled && this.idleDrains < QUEUE_STALL_DRAINS * 20) {
+        if (!this.queueDrainScheduled) {
           this.queueDrainScheduled = true;
+          // M-132: past the stall cap, keep a slow re-arm instead of stopping
+          // outright — a host-capped queue with no completions must not stall
+          // for good once a slot frees elsewhere.
+          const drainDelay = this.idleDrains < QUEUE_STALL_DRAINS * 20
+            ? QUEUE_DRAIN_MS
+            : QUEUE_DRAIN_MS * 20;
           setTimeout(() => {
             this.queueDrainScheduled = false;
             Promise.resolve(this.processQueue()).catch(() => {});
-          }, QUEUE_DRAIN_MS);
+          }, drainDelay);
         }
       } else {
         this.idleDrains = 0;
@@ -9938,6 +9966,14 @@ function handleMessage(request, sender, sendResponse) {
     }
   };
 
+  // M-10: only this extension's own contexts drive the worker. A foreign
+  // sender.id (another extension that shares a connectable surface) gets
+  // nothing — no tab inference, no storage credentials, no injection.
+  if (sender && sender.id && sender.id !== chrome.runtime.id) {
+    respond({ success: false, error: 'unauthorized sender' });
+    return;
+  }
+
   (async () => {
     switch (request.action) {
       case 'downloadProgress':
@@ -12944,6 +12980,10 @@ const SITE_AUTH_MAX = 12;
 // 'include') carries the session instead and only headers the jar cannot
 // supply (Authorization, x-api-key) keep riding from the capture.
 const SITE_AUTH_COOKIE_TTL_MS = 10 * 60 * 1000;
+// M-03: captured Authorization/x-api-key headers used to ride forever. They
+// are session credentials too: one hour, then the live jar carries the session
+// and the stale capture is dropped.
+const SITE_AUTH_HEADER_TTL_MS = 60 * 60 * 1000;
 const lastAuthHeader = new Map();
 
 async function getSiteAuthMap() {
@@ -13147,9 +13187,17 @@ async function authHeadersFor(url) {
         Date.now() - (entry.capturedAt || 0) < SITE_AUTH_COOKIE_TTL_MS) {
       headers.Cookie = entry.cookieHeader;
     }
-    if (entry.authHeader) {
-      const name = entry.authHeader.slice(0, entry.authHeader.indexOf(':'));
-      headers[name] = entry.authHeader.slice(name.length + 1).trim();
+    if (entry.authHeader &&
+        Date.now() - (entry.capturedAt || 0) < SITE_AUTH_HEADER_TTL_MS) {
+      // M-03: a colon-less value once produced a header whose name was the
+      // whole string and an empty value. No colon, no header.
+      const at = entry.authHeader.indexOf(':');
+      if (at > 0) {
+        const name = entry.authHeader.slice(0, at).trim();
+        if (name) {
+          headers[name] = entry.authHeader.slice(at + 1).trim();
+        }
+      }
     }
     return headers;
   } catch (error) {
@@ -13162,6 +13210,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     SITE_AUTH_MAX,
     SITE_AUTH_COOKIE_TTL_MS,
+    SITE_AUTH_HEADER_TTL_MS,
     lastAuthHeader,
     getSiteAuthMap,
     saveSiteAuth,
@@ -13863,10 +13912,22 @@ function hubCandidates(settings) {
 }
 
 async function hubTokenFromPair(hubUrl) {
+  // M-09: the hub no longer echoes the nonce on a bad-nonce, so the client
+  // cannot bootstrap from an echo. The operator reads the current nonce from
+  // the hub's tray tooltip and enters it under Download hub in options; the
+  // stored nonce is what the handshake spends.
+  const { hubNonce } = await chrome.storage.local.get(['hubNonce']);
+  const nonce = String(hubNonce || '').trim();
+  if (!nonce) {
+    throw new Error('pairing needs the hub nonce: read it from the hub tray tooltip and enter it under Download hub in options');
+  }
   // POST, not GET: a browser extension's cross-site GET fetch carries no
   // Origin header (verified against a live service worker), and the hub's
   // front-runner guard requires one. Cross-site POSTs do carry it.
-  const probe = await fetch(`${hubUrl}/pair?nonce=probe`, { method: 'POST', signal: hubTimeoutSignal() });
+  const probe = await fetch(`${hubUrl}/pair?nonce=${encodeURIComponent(nonce)}`, {
+    method: 'POST',
+    signal: hubTimeoutSignal()
+  });
   const probeBody = await readHubJson(probe);
   if (probe.status === 200) {
     if (!probeBody || !probeBody.token) {
@@ -13874,22 +13935,12 @@ async function hubTokenFromPair(hubUrl) {
     }
     return probeBody.token;
   }
-  if (probe.status === 403 && probeBody && probeBody.nonce) {
-    // The hub answers a bad nonce with the current one; the retry spends it.
-  } else {
-    // Every other status is its own fact. Collapsing a 429 into "not accepting
-    // pairing" is how a rate limit became indistinguishable from a dead port.
-    throw new Error(`pairing refused (HTTP ${probe.status}${probeBody && probeBody.code ? ` ${probeBody.code}` : ''})`);
-  }
-  const response = await fetch(`${hubUrl}/pair?nonce=${encodeURIComponent(probeBody.nonce)}`, {
-    method: 'POST',
-    signal: hubTimeoutSignal()
-  });
-  const body = await readHubJson(response);
-  if (!response.ok || !body || !body.token) {
-    throw new Error(`pairing refused (HTTP ${response.status}${body && body.code ? ` ${body.code}` : ''})`);
-  }
-  return body.token;
+  // Every other status is its own fact. Collapsing a 429 into "not accepting
+  // pairing" is how a rate limit became indistinguishable from a dead port.
+  // A bad nonce is the operator's to fix: the tray shows the current one.
+  throw new Error(probe.status === 403 && probeBody && probeBody.code === 'bad-nonce'
+    ? 'pairing nonce rejected — read the current nonce from the hub tray tooltip and re-enter it in options'
+    : `pairing refused (HTTP ${probe.status}${probeBody && probeBody.code ? ` ${probeBody.code}` : ''})`);
 }
 
 async function hubHealth(hubUrl, token) {

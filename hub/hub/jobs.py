@@ -195,14 +195,23 @@ class JobManager:
         if bytes_total > 0 and bytes_done < bytes_total:
             raise ValueError(f"incomplete: bytesDone {bytes_done} < bytesTotal {bytes_total}")
         final_path = self.disk.rename_part(finalName, bytes_total, subdir=self.item_subdir(item))
+        # M-37: rename_part may have landed on a free variant because the
+        # claimed name was taken. Write the name that actually landed back,
+        # or the ledger and a later resume disagree with the disk.
+        resolved_name = final_path.name
         self.disk.write_metadata(item.get("metadata"), final_path)
         checksum = self.disk.sha256_file(final_path)
         self.reserved.discard(finalName)  # release reservation on complete
+        writeback = {}
+        if resolved_name != finalName:
+            self.reserved.add(resolved_name)
+            writeback["finalName"] = resolved_name
         self.db.update_item(
             itemId,
             status="complete",
             checksum=checksum,
             bytesDone=bytes_done,
+            **writeback,
         )
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState.COMPLETE)

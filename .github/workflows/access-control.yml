@@ -9,6 +9,14 @@ on:
     branches: ['**']
   pull_request:
 
+# M-63: least-privilege token and one run per ref.
+permissions:
+  contents: read
+
+concurrency:
+  group: access-control-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   access-control:
     runs-on: ubuntu-latest

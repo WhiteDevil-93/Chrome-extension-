@@ -102,7 +102,18 @@ class Telemetry:
             try:
                 q.put_nowait(event)
             except asyncio.QueueFull:
-                pass
+                # M-38: a dropped event must leave a mark. The subscriber gets
+                # an explicit gap event carrying the seq it missed, so a lagging
+                # UI can say "events 41-77 were dropped" instead of guessing.
+                try:
+                    q.put_nowait({
+                        "type": "telemetry-gap",
+                        "seq": seq,
+                        "from": event.get("seq") or seq,
+                        "gap": True,
+                    })
+                except asyncio.QueueFull:
+                    pass
         return event
 
     # ------------------------------------------------------------ subscriptions

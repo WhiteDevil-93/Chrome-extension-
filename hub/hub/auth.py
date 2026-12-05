@@ -19,7 +19,12 @@ import time
 from collections import deque
 from typing import Optional
 
-_ORIGIN_RE = re.compile(r"^chrome-extension://[a-p]{32}/?$")
+# M-09: the Gecko build pairs too — moz-extension:// UUIDs are extension
+# origins like any other. Chrome keeps the [a-p]{32} form.
+_ORIGIN_RE = re.compile(
+    r"^(?:chrome-extension://[a-p]{32}"
+    r"|moz-extension://[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/?$"
+)
 
 
 def canonical_origin(origin: Optional[str]) -> Optional[str]:
@@ -65,6 +70,8 @@ class AuthManager:
     # ------------------------------------------------------------ origin
 
     def is_chrome_extension_origin(self, origin: Optional[str]) -> bool:
+        """An extension origin on either engine: chrome-extension://[a-p]{32}
+        or moz-extension:// UUID (M-09 — the Gecko build pairs too)."""
         return bool(origin) and bool(_ORIGIN_RE.match(origin))
 
     def check_origin(self, origin: Optional[str]) -> bool:

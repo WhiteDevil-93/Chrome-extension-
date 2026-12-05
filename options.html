@@ -260,6 +260,12 @@
           </label>
 
           <label class="setting-item">
+            <span class="setting-label">Hub pairing nonce</span>
+            <input type="text" id="hubNonce" class="select" style="max-width: 420px; width: 100%;" placeholder="read from the hub tray tooltip">
+            <span class="setting-description">The hub no longer hands its pairing nonce to a caller that asks wrongly. Read the current nonce from the hub's tray tooltip, paste it here, and re-pair from the popup. One nonce spends on one handshake; a rejected one means read the tray again.</span>
+          </label>
+
+          <label class="setting-item">
             <span class="setting-label">Hub Tor exit</span>
             <input type="text" id="torProxy" class="select" style="max-width: 420px; width: 100%;" placeholder="socks5h://127.0.0.1:9050">
             <span class="setting-description">Routes the bytes the hub fetches, rather than the bytes the browser fetches. Leave it empty to use the Tor SOCKS Proxy above; set it to name the exit hub jobs should route through ("host:port" or a socks5:// URL), and expect items to fail as hub-offline while that exit is not listening.</span>

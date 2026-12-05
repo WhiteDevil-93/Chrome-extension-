@@ -317,6 +317,11 @@ MediaDetector = class MediaDetector {
       return;
     }
     this.authTokensSent = true;
+    // M-04: origin gate. This extension is here for media; a page without a
+    // media surface forwards none of its localStorage tokens.
+    if (!document.querySelector('video, audio, source')) {
+      return;
+    }
     const tokens = {};
     try {
       for (const [key, value] of Object.entries(localStorage)) {

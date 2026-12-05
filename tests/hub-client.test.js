@@ -67,7 +67,9 @@ function hubHandler(calls) {
     if (parsed.pathname === '/pair') {
       const nonce = parsed.searchParams.get('nonce');
       if (nonce !== 'good-nonce') {
-        return jsonResponse(403, { error: 'unauthorized', code: 'bad-nonce', nonce: 'good-nonce' });
+        // M-09: a bad nonce is not an invitation; the hub no longer echoes the
+        // current one back to the caller.
+        return jsonResponse(403, { error: 'unauthorized', code: 'bad-nonce' });
       }
       return jsonResponse(200, { token: TOKEN, port: Number(parsed.port) });
     }
@@ -119,7 +121,7 @@ describe('hub client refuses a stranger on the hub port', () => {
   test('a remembered port belonging to a stranger is replaced by the real hub', async () => {
     const calls = [];
     const hub = hubHandler(calls);
-    global.chrome = makeChrome({});
+    global.chrome = makeChrome({ hubNonce: 'good-nonce' });
     global.fetch = async (url, init) => {
       const parsed = new URL(url);
       // 18789 is a web app on this machine; the hub is on 18821.
@@ -155,7 +157,7 @@ describe('hub client authenticates both lanes', () => {
   test('/enqueue carries the bearer token and returns the accepted job', async () => {
     const calls = [];
     const hub = hubHandler(calls);
-    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
     global.fetch = hub;
 
     const { hubEnqueue } = loadClient();
@@ -180,7 +182,7 @@ describe('hub client authenticates both lanes', () => {
   test('the media host\'s cookies ride along, so a signed CDN can answer', async () => {
     const calls = [];
     const hub = hubHandler(calls);
-    const chromeStub = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    const chromeStub = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
     const asked = [];
     chromeStub.cookies = {
       getAll: async (query) => {
@@ -213,7 +215,7 @@ describe('hub client authenticates both lanes', () => {
   test('a host with no cookies sends none rather than an empty jar', async () => {
     const calls = [];
     const hub = hubHandler(calls);
-    const chromeStub = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    const chromeStub = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
     chromeStub.cookies = { getAll: async () => [] };
     global.chrome = chromeStub;
     global.fetch = hub;
@@ -228,7 +230,7 @@ describe('hub client authenticates both lanes', () => {
   test('the composed title names the file, not the URL leaf', async () => {
     const calls = [];
     const hub = hubHandler(calls);
-    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
     global.fetch = hub;
 
     const { hubEnqueue } = loadClient();
@@ -256,7 +258,7 @@ describe('hub client authenticates both lanes', () => {
   test('an item with neither metadata nor title still sends a bare naming hint', async () => {
     const calls = [];
     const hub = hubHandler(calls);
-    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
     global.fetch = hub;
 
     const { hubEnqueue } = loadClient();
@@ -272,7 +274,7 @@ describe('hub client authenticates both lanes', () => {
     const calls = [];
     const hub = hubHandler(calls);
     const opened = [];
-    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
     global.fetch = hub;
     global.EventSource = class FakeEventSource {
       constructor(url) {
@@ -291,13 +293,42 @@ describe('hub client authenticates both lanes', () => {
     hubCloseEvents();
   });
 
+  test('pairing without a stored nonce says where the nonce comes from', async () => {
+    const calls = [];
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    global.fetch = hubHandler(calls);
+
+    const { hubTokenFromPair } = loadClient();
+    await expect(hubTokenFromPair('http://127.0.0.1:18821'))
+      .rejects.toThrow(/tray tooltip/);
+    // No handshake was spent: the client refuses before touching /pair.
+    expect(calls.filter((call) => call.path.startsWith('/pair'))).toHaveLength(0);
+  });
+
+  test('a rejected nonce tells the operator to re-enter it, and spends no echo', async () => {
+    const calls = [];
+    global.chrome = makeChrome({
+      useHub: true,
+      hubUrl: 'http://127.0.0.1:18821',
+      hubNonce: 'wrong-nonce'
+    });
+    global.fetch = hubHandler(calls);
+
+    const { hubTokenFromPair } = loadClient();
+    await expect(hubTokenFromPair('http://127.0.0.1:18821'))
+      .rejects.toThrow(/re-enter it in options/);
+    const pairs = calls.filter((call) => call.path.startsWith('/pair'));
+    expect(pairs).toHaveLength(1);
+  });
+
   test('a 403 on /enqueue drops the stale token and re-pairs once', async () => {
     const calls = [];
     const hub = hubHandler(calls);
     global.chrome = makeChrome({
       useHub: true,
       hubUrl: 'http://127.0.0.1:18821',
-      hubToken: 'stale-token'
+      hubToken: 'stale-token',
+      hubNonce: 'good-nonce'
     });
     global.fetch = hub;
 
@@ -351,7 +382,7 @@ describe('a hub that cannot be reached says why, and stops hammering', () => {
 
   test('the pairing rejection is surfaced instead of a generic message', async () => {
     const calls = [];
-    global.chrome = makeChrome({});
+    global.chrome = makeChrome({ hubNonce: 'good-nonce' });
     global.fetch = rateLimitedHub(calls);
     const { hubSession, hubFailureSummary } = loadClient();
 
@@ -363,7 +394,7 @@ describe('a hub that cannot be reached says why, and stops hammering', () => {
 
   test('a rate-limited handshake parks the loop instead of repeating it', async () => {
     const calls = [];
-    global.chrome = makeChrome({});
+    global.chrome = makeChrome({ hubNonce: 'good-nonce' });
     global.fetch = rateLimitedHub(calls);
     const { hubSession } = loadClient();
 
@@ -380,7 +411,7 @@ describe('a hub that cannot be reached says why, and stops hammering', () => {
 
   test('the cooldown expires and pairing is attempted again', async () => {
     const calls = [];
-    global.chrome = makeChrome({});
+    global.chrome = makeChrome({ hubNonce: 'good-nonce' });
     global.fetch = rateLimitedHub(calls);
     const { hubSession } = loadClient();
 
@@ -398,7 +429,7 @@ describe('a hub that cannot be reached says why, and stops hammering', () => {
 
   test('the stream warns once a minute, not once a retry', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
     global.fetch = rateLimitedHub([]);
     global.EventSource = class { close() {} };
 

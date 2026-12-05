@@ -23,7 +23,8 @@ const TEXT_SETTINGS = [
   'customLocationPath',
   'namingTemplate',
   'widevineDevice',
-  'widevineLicenseUrl'
+  'widevineLicenseUrl',
+  'hubNonce'
 ];
 
 const SLIDER_SETTINGS = [
@@ -63,7 +64,10 @@ const DEFAULTS = {
   torSocks: 'socks5h://127.0.0.1:9150',
   torProxy: '',
   widevineDevice: '',
-  widevineLicenseUrl: ''
+  widevineLicenseUrl: '',
+  // M-09: the pairing nonce the operator read from the hub tray. The hub no
+  // longer echoes it to a caller; the client spends what is stored here.
+  hubNonce: ''
 };
 
 // The blob is stored as bytes, not a path: Gecko has no host to read one, and

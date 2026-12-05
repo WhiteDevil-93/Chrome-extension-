@@ -96,10 +96,6 @@ function main() {
   }
 
   fs.rmSync(STAGE, { recursive: true, force: true });
-  // Defensive: a key written here by an older layout must never ride in the CRX.
-  for (const entry of fs.existsSync(STAGE) ? fs.readdirSync(STAGE) : []) {
-    if (entry.endsWith('.pem')) fs.rmSync(path.join(STAGE, entry));
-  }
   fs.mkdirSync(STAGE, { recursive: true });
   for (const rel of COPY) {
     fs.mkdirSync(path.dirname(path.join(STAGE, rel)), { recursive: true });
@@ -107,6 +103,13 @@ function main() {
   }
   for (const dir of COPY_DIRS) {
     fs.cpSync(path.join(ROOT, dir), path.join(STAGE, dir), { recursive: true });
+  }
+  // M-57: a live assertion in place of the dead sweep (rmSync made the old
+  // existsSync guard always false): nothing key-shaped rides in the CRX.
+  for (const entry of fs.readdirSync(STAGE)) {
+    if (entry.endsWith('.pem')) {
+      fail(`staged key material would ride in the CRX: ${entry}`);
+    }
   }
 
   // A throwaway profile keeps a running Chrome from absorbing the pack flags
@@ -138,6 +141,15 @@ function main() {
 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
   const extensionId = extensionIdFromKey(manifest.key);
+  // M-57: the registrar writes register-host.cmd from this id, so the signing
+  // key and manifest.key must agree or the CRX id never matches the host.
+  if (fs.existsSync(keyPath)) {
+    const signingId = extensionIdFromKey(fs.readFileSync(keyPath, 'utf8'));
+    if (signingId !== extensionId) {
+      fail(`manifest.key derives ${extensionId} but ${keyPath} derives ${signingId}; ` +
+        'the CRX id and the registrar would disagree');
+    }
+  }
   fs.copyFileSync(producedCrx, CRX);
 
   const registerScript = path.join(ROOT, 'dist', 'register-host.cmd');

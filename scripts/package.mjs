@@ -74,6 +74,52 @@ export function extensionIdFromKey(base64Key) {
   return id;
 }
 
+// The unpacked artifact: the staged folder, zipped for distribution and loaded
+// with chrome://extensions → Load unpacked. The id is manifest.key's either
+// way, so the registrar script is the same one the CRX path writes.
+function stageAndZip(extensionId) {
+  fs.rmSync(STAGE, { recursive: true, force: true });
+  fs.mkdirSync(STAGE, { recursive: true });
+  for (const rel of COPY) {
+    fs.mkdirSync(path.dirname(path.join(STAGE, rel)), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, rel), path.join(STAGE, rel));
+  }
+  for (const dir of COPY_DIRS) {
+    fs.cpSync(path.join(ROOT, dir), path.join(STAGE, dir), { recursive: true });
+  }
+  for (const entry of fs.readdirSync(STAGE)) {
+    if (entry.endsWith('.pem')) {
+      fail(`staged key material would ride in the zip: ${entry}`);
+    }
+  }
+  const zip = path.join(ROOT, 'dist', 'ablierated-media-downloader-unpacked.zip');
+  fs.mkdirSync(path.dirname(zip), { recursive: true });
+  fs.rmSync(zip, { force: true });
+  execFileSync('powershell', ['-NoProfile', '-Command',
+    `Compress-Archive -Path '${STAGE.replace(/'/g, "''")}\\*' -DestinationPath '${zip}' -Force`],
+  { stdio: 'inherit' });
+  writeRegisterScript(extensionId);
+  console.log('');
+  console.log('Packed (unpacked zip; no private half of manifest.key on disk).');
+  console.log(`  zip:   ${zip}`);
+  console.log(`  id:    ${extensionId}`);
+  console.log(`  register: ${path.join(ROOT, 'dist', 'register-host.cmd')}`);
+  console.log('');
+  console.log('Load order: run register-host.cmd FIRST, then unpack the zip and');
+  console.log('Load unpacked from chrome://extensions. Supply the private half of');
+  console.log('manifest.key beside it and the CRX path revives on the next pack.');
+  console.log('');
+}
+
+function writeRegisterScript(extensionId) {
+  const registerScript = path.join(ROOT, 'dist', 'register-host.cmd');
+  fs.writeFileSync(registerScript,
+    '@echo off\r\n' +
+    'rem Registers the Ablierated native host for this extension id, then load the build.\r\n' +
+    `powershell -ExecutionPolicy Bypass -File "${path.join(ROOT, 'scripts', 'register-native-host.ps1')}" -ExtensionId ${extensionId}\r\n`);
+  return registerScript;
+}
+
 function main() {
   const keyArg = process.argv.indexOf('--key');
   const keyPath = keyArg >= 0 && process.argv[keyArg + 1] ? path.resolve(process.argv[keyArg + 1]) : PEM;
@@ -89,6 +135,28 @@ function main() {
     process.exit(1);
   }
   console.log(`world=${git(['rev-parse', '--short', 'HEAD'])} dirty=${dirty ? 'yes (--allow-dirty)' : 'no'}`);
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+  const extensionId = extensionIdFromKey(manifest.key);
+
+  // §9 gate 1, resolved by retirement: the id source is manifest.json's key and
+  // nothing else. A CRX can only be signed with the private half of that key;
+  // when no such half exists on disk, the consistently-signed CRX is not
+  // producible and packing one with a generated key recreates the very fork
+  // this gate found. So: no pem (or a matching pem) → stage and zip for
+  // Load-unpacked; a pem whose public half matches → the CRX path below.
+  const signingId = fs.existsSync(keyPath)
+    ? extensionIdFromKey(fs.readFileSync(keyPath, 'utf8'))
+    : null;
+  if (signingId && signingId !== extensionId) {
+    fail(`manifest.key derives ${extensionId} but ${keyPath} derives ${signingId}; ` +
+      'the CRX id and the registrar would disagree. Supply the private half of '
+      + 'manifest.key, or delete the pem and pack the unpacked zip.');
+  }
+  if (!signingId) {
+    stageAndZip(extensionId);
+    return;
+  }
 
   const chrome = CHROME_CANDIDATES.find((candidate) => fs.existsSync(candidate));
   if (!chrome) {
@@ -139,24 +207,12 @@ function main() {
     fs.renameSync(producedPem, keyPath);
   }
 
-  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
-  const extensionId = extensionIdFromKey(manifest.key);
   // M-57: the registrar writes register-host.cmd from this id, so the signing
-  // key and manifest.key must agree or the CRX id never matches the host.
-  if (fs.existsSync(keyPath)) {
-    const signingId = extensionIdFromKey(fs.readFileSync(keyPath, 'utf8'));
-    if (signingId !== extensionId) {
-      fail(`manifest.key derives ${extensionId} but ${keyPath} derives ${signingId}; ` +
-        'the CRX id and the registrar would disagree');
-    }
-  }
+  // key and manifest.key must agree or the CRX id never matches the host. The
+  // agreement is asserted above, before Chrome runs; by here it holds.
   fs.copyFileSync(producedCrx, CRX);
 
-  const registerScript = path.join(ROOT, 'dist', 'register-host.cmd');
-  fs.writeFileSync(registerScript,
-    '@echo off\r\n' +
-    'rem Registers the Ablierated native host for this extension id, then load the CRX.\r\n' +
-    `powershell -ExecutionPolicy Bypass -File "${path.join(ROOT, 'scripts', 'register-native-host.ps1')}" -ExtensionId ${extensionId}\r\n`);
+  const registerScript = writeRegisterScript(extensionId);
 
   console.log('');
   console.log('Packed.');

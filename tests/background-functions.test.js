@@ -5512,3 +5512,80 @@ describe('one X post with five renditions yields one download', () => {
     expect(listed[0].url).toContain('720x1090');
   });
 });
+
+describe('legacy widevine blob migration (M-05 remainder)', () => {
+  function storageSeeded(initial) {
+    const store = { ...initial };
+    const local = {
+      get: async (keys) => {
+        if (typeof keys === 'string') {
+          return keys in store ? { [keys]: store[keys] } : {};
+        }
+        const out = {};
+        for (const key of keys) {
+          if (key in store) out[key] = store[key];
+        }
+        return out;
+      },
+      set: async (obj) => { Object.assign(store, obj); },
+      remove: async (keys) => {
+        for (const key of [].concat(keys)) delete store[key];
+      }
+    };
+    return { store, local };
+  }
+
+  test('a status read moves a legacy storage blob into worker memory', async () => {
+    const seeded = storageSeeded({ widevineDeviceB64: 'V1ZEAgIDAASo'.repeat(4) });
+    const bg = loadBackground();
+    bg.chrome.storage.local = seeded.local;
+    const answer = await new Promise((resolve) => {
+      bg.handleMessage({ action: 'widevineDeviceFingerprint' }, null, resolve);
+    });
+    expect(answer.inMemory).toBe(true);
+    expect(seeded.store.widevineDeviceB64).toBeUndefined();
+    expect(seeded.store.widevineDeviceFingerprint).toContain('migrated from storage');
+  });
+
+  test('a worker that already holds the blob in memory leaves storage alone', async () => {
+    const seeded = storageSeeded({});
+    const bg = loadBackground();
+    bg.chrome.storage.local = seeded.local;
+    await new Promise((resolve) => {
+      bg.handleMessage({ action: 'widevineDeviceImport', bytes: 'V1ZEAgIDAASo', fingerprint: 'fp' }, null, resolve);
+    });
+    const answer = await new Promise((resolve) => {
+      bg.handleMessage({ action: 'widevineDeviceFingerprint' }, null, resolve);
+    });
+    expect(answer.inMemory).toBe(true);
+    expect(answer.fingerprint).toBe('fp');
+    expect(seeded.store.widevineDeviceB64).toBeUndefined();
+  });
+});
+
+describe('rate-limit backoff schedules its own re-pass (M-20)', () => {
+  test('backOffHost arms a timer that re-passes the queue at window expiry', async () => {
+    const timers = manualTimers();
+    const bg = loadBackground({ setTimeoutFn: timers });
+    const engine = bg.downloadEngine;
+    let passes = 0;
+    engine.processQueue = async () => { passes += 1; };
+    engine.backOffHost('cdn.test', 5000);
+    expect(engine.rateLimitedUntil['cdn.test']).toBeGreaterThan(Date.now());
+    expect(timers.size()).toBe(1);
+    await timers.flush();
+    expect(passes).toBe(1);
+  });
+
+  test('a host-capped pass ends instead of spinning or dropping rows', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    const task = { id: 'cap-1', url: 'https://cdn.test/a.mp4', status: 'queued', kind: 'video' };
+    engine.downloadQueue.enqueue(task);
+    engine.hostActive.set('cdn.test', MAX_PER_HOST_CONCURRENCY_STUB());
+    function MAX_PER_HOST_CONCURRENCY_STUB() { return 99; }
+    await engine.processQueue();
+    expect(engine.downloadQueue.size()).toBe(1);
+    expect(engine.activeDownloads.size).toBe(0);
+  });
+});

@@ -8,7 +8,11 @@ rem dedicated share, so neither machine depends on the whole C: share
 rem M-55: READ, not FULL. The consumer of this share is the other machine on
 rem the LAN picking up the single copy; nothing in the tree writes through it.
 rem An operator whose consumer really writes changes this one line on purpose.
-net share %SHARENAME%="%SHARED%" /GRANT:Everyone,READ >nul 2>&1
+rem M-55 (principal): Authenticated Users, not Everyone. The consumer holds an
+rem account on the sharing machine and signs on to the share; an anonymous
+rem guest gets nothing. If the consumer really is anonymous (guest logon, no
+rem account), this is the one line to widen, on purpose: /GRANT:Everyone,READ.
+net share %SHARENAME%="%SHARED%" /GRANT:"*S-1-5-11",READ >nul 2>&1
 if errorlevel 1 echo NOTE: could not create the share - run this as administrator.
 
 if exist P:\ablierated-media-downloader\ (

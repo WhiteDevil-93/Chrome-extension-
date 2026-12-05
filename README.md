@@ -56,9 +56,15 @@ A Chrome MV3 extension that sniffs and downloads web media through chunked, HLS,
    - Enable "Developer mode"
    - Click "Load unpacked"
    - Select `dist/pack/extension`, **not the repository root** — the root carries
-     `keys/extension-key.pem`, `tools/wvdump/out/*/private_key.pem` and scratch PEMs,
-     and Chrome warns about each one. The staged folder is built from the runtime
+     `keys/*.wvd`, `tools/wvdump/out/*/private_key.pem` and scratch PEMs, and
+     Chrome warns about each one. The staged folder is built from the runtime
      list only and ships no keys.
+   - The id source is `manifest.json`'s `key`, nothing else. §9 gate 1 retired
+     `keys/extension-key.pem`: no private half of `manifest.key` exists on disk,
+     so no CRX can be signed consistently with the id the registrar writes.
+     `node scripts/package.mjs` therefore stages and zips for Load-unpacked;
+     supply the private half beside it and the CRX path revives on the next
+     pack, with the mismatch assertion guarding the fork.
 
    **Firefox:**
    - The Chrome-format manifest in the repository root will not load in Gecko

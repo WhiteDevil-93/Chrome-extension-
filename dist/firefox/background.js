@@ -4101,6 +4101,12 @@ class DownloadStorage {
   // download went.
   async resolveSavedPath(chromeDownloadId, timeoutMs = 120000) {
     const deadline = Date.now() + timeoutMs;
+    // M-20: the slot rides this poll, so a stalled transfer must not hold it
+    // for the whole byte-scaled cap. Three seconds at the same byte count is a
+    // stalled transfer, not a slow one — a real transfer moves bytes between
+    // half-second polls at every rate saveDeadlineForBytes budgets for.
+    let lastBytes = -1;
+    let stillBytes = 0;
     while (Date.now() < deadline) {
       try {
         const results = await chrome.downloads.search({ id: chromeDownloadId });
@@ -4112,6 +4118,16 @@ class DownloadStorage {
           if (item.state === 'interrupted') {
             return null;
           }
+          const bytes = Number(item.bytesReceived);
+          if (Number.isFinite(bytes) && bytes === lastBytes) {
+            stillBytes += 1;
+            if (stillBytes >= 6) {
+              return item.absolutePath || item.filename || null;
+            }
+          } else {
+            stillBytes = 0;
+          }
+          lastBytes = bytes;
         }
       } catch (error) {
         return null;
@@ -5353,19 +5369,41 @@ class DownloadEngine {
     }
   }
 
+  // M-20: the window's expiry is the only event that un-blocks a 429'd host,
+  // so the backoff schedules the pass that re-dispatches the host's rows.
+  // Without the timer the rows wait on unrelated traffic, and a quiet install
+  // strands them past the window.
+  backOffHost(host, retryAfterMs) {
+    this.rateLimitedUntil[host] = Date.now() + retryAfterMs;
+    console.log(`Rate-limited by ${host}, backing off ${retryAfterMs}ms`);
+    setTimeout(() => {
+      Promise.resolve(this.processQueue()).catch(() => {});
+    }, retryAfterMs + 50);
+  }
+
   async processQueue() {
     // Bounded by the queue length at entry: a paused task is put straight back, and
     // an all-paused queue must not spin in here forever.
     // Counted so the drain net below can tell a queue that keeps spinning with
     // nobody making progress from one that is genuinely dispatching.
     let dispatched = 0;
-    let passes = this.downloadQueue.size();
-    while (passes-- > 0 && this.downloadQueue.size() > 0 &&
+    // M-20: a re-enqueue for host capacity, rate-limit or a parked session is
+    // not progress, and the old pass counter charged it anyway — a host-blocked
+    // queue spent its whole pass budget standing still and returned without
+    // dispatching. Budget is now dispatches plus queue-shrink events, with an
+    // idle-round breaker so a fully blocked queue ends the pass instead of
+    // spinning through it.
+    const queueAtPassStart = this.downloadQueue.size();
+    let idle = 0;
+    let considered = 0;
+    while (idle <= queueAtPassStart + 1 && considered <= queueAtPassStart * 3 + 8 &&
+           this.downloadQueue.size() > 0 &&
            this.activeDownloads.size < this.concurrentDownloads) {
       const downloadTask = this.downloadQueue.dequeue();
       if (!downloadTask) {
         break;
       }
+      considered++;
       // A second dispatch of an owned id would double-count the host slot and
       // race two writers into one file.
       if (this.activeDownloads.has(downloadTask.id)) {
@@ -5373,6 +5411,7 @@ class DownloadEngine {
       }
       if (downloadTask.status === 'paused') {
         this.downloadQueue.enqueue(downloadTask);
+        idle++;
         continue;
       }
       const host = this.hostKeyFor(downloadTask);
@@ -5380,6 +5419,7 @@ class DownloadEngine {
         // The browser's own per-origin cap is not the thing to rely on; a host at
         // capacity waits for a slot instead of queueing inside the browser.
         this.downloadQueue.enqueue(downloadTask);
+        idle++;
         continue;
       }
       // Rate-limit backoff: if this host was recently 429'd, wait until the
@@ -5387,6 +5427,7 @@ class DownloadEngine {
       if (this.rateLimitedUntil && this.rateLimitedUntil[host] &&
           Date.now() < this.rateLimitedUntil[host]) {
         this.downloadQueue.enqueue(downloadTask);
+        idle++;
         continue;
       }
       // R4: a session-gated host is probed before dispatch. A dead session
@@ -5404,8 +5445,10 @@ class DownloadEngine {
         this.downloadQueue.enqueue(downloadTask);
         // Persist the state so the popup (which reads the records) shows it.
         await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'awaiting-session', reason: 'awaiting-session' }).catch(() => {});
+        idle++;
         continue;
       }
+      idle = 0;
       downloadTask.slotHeld = true;
       this.hostActive.set(host, (this.hostActive.get(host) || 0) + 1);
       this.startDownload(downloadTask).catch(async (error) => {
@@ -5775,9 +5818,7 @@ class DownloadEngine {
       if (isRateLimited(error)) {
         const host = hostFor(downloadTask.url);
         if (host) {
-          const retryAfter = error.retryAfterMs || 5000;
-          this.rateLimitedUntil[host] = Date.now() + retryAfter;
-          console.log(`Rate-limited by ${host}, backing off ${retryAfter}ms`);
+          this.backOffHost(host, error.retryAfterMs || 5000);
         }
         // Re-queue for later retry
         downloadTask.status = 'queued';
@@ -11185,6 +11226,22 @@ function handleMessage(request, sender, sendResponse) {
         break;
       }
       case 'widevineDeviceFingerprint': {
+        // M-05 remainder: a legacy blob sitting in storage must not wait for
+        // the next download to leave it. A status read migrates it first, so
+        // the bytes are out of storage the moment the operator looks.
+        if (!widevineDeviceMemory) {
+          await takeWidevineDeviceBlob();
+        }
+        if (widevineDeviceMemory) {
+          const have = await chrome.storage.local
+            .get('widevineDeviceFingerprint').catch(() => ({}));
+          if (!have.widevineDeviceFingerprint) {
+            await chrome.storage.local.set({
+              widevineDeviceFingerprint:
+                `Device blob migrated from storage (${widevineDeviceMemory.length} chars).`
+            }).catch(() => {});
+          }
+        }
         const stored = await chrome.storage.local
           .get('widevineDeviceFingerprint').catch(() => ({}));
         respond({

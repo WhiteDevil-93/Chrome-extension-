@@ -156,7 +156,17 @@ async function consumeLinkParam() {
   if (inner.startsWith('acquire?')) inner = inner.slice('acquire?'.length);
   const url = new URLSearchParams(inner).get('url');
   if (!url) return;
-  await chrome.storage.local.set({ pendingWidepipeUrl: url, pendingWidepipePage: url });
+  // M-12: ?link= arrives from whoever opened the sidepanel, so it is parsed
+  // here, not trusted: an absolute http(s) URL or nothing. javascript:/data:/
+  // file: die at the gate; the host is whatever http host the product is for.
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (error) {
+    return;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+  await chrome.storage.local.set({ pendingWidepipeUrl: parsed.href, pendingWidepipePage: parsed.href });
   history.replaceState(null, '', location.pathname);
 }
 
@@ -209,16 +219,7 @@ if (widepipeButton) {
   widepipeButton.addEventListener('click', startAcquire);
 }
 if (widepipeHub) {
-  widepipeHub.addEventListener('click', async () => {
-    if (!pendingWidepipe) return;
-    await send('download', {
-      downloadOptions: { url: pendingWidepipe.url, pageUrl: pendingWidepipe.pageUrl },
-      tabId: null
-    });
-    showToast('Queued');
-  });
-}
-if (widepipeHub) {
+  // M-12: one listener. Two identical registrations queued every click twice.
   widepipeHub.addEventListener('click', async () => {
     if (!pendingWidepipe) return;
     await send('download', {

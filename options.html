@@ -272,6 +272,14 @@
           </label>
         </div>
 
+        <div class="setting-group">
+          <label class="setting-item">
+            <input type="checkbox" id="ablDebugToggle">
+            <span class="setting-label">Worker inspection mirror</span>
+            <span class="setting-description">Exposes the service worker's internals on <code>self.__abl</code> for DevTools and CDP inspection. Off by default (M-11); turn it on only while debugging — the mirror lives for that worker's life, not beyond it.</span>
+          </label>
+        </div>
+
         <h3 class="subsection-title">Storage &amp; performance</h3>
         <div class="setting-group">
           <label class="setting-item">

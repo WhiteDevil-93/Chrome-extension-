@@ -2902,7 +2902,8 @@ describe('the version on disk becomes the version that runs', () => {
     const source = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
     expect(source).toContain("logNativeEvent('worker-start'");
     // A Tor/Gecko build has no native host, so the stamp must be inside the guard.
-    expect(source).toMatch(/if \(!isTorBuild\(\)\) \{[\s\S]{0,160}logNativeEvent\('worker-start'/);
+    // M-21: the gate awaits the settled marker, not the first-call cache.
+    expect(source).toMatch(/if \(!\(await torBuildReady\(\)\)\) \{[\s\S]{0,160}logNativeEvent\('worker-start'/);
     // The marker key is what makes the restart idempotent; a rename would break the loop
     // guard silently, in a path that only fires once per version.
     expect(source).toContain("'selfReloadVersion'");

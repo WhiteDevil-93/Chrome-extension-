@@ -371,7 +371,9 @@
         // background.js is a bundle: the lib/** modules above are inlined into it
         // between sentinels, so their growth is charged here too. The ceiling
         // still bites on hand-written additions.
-        "max-lines": ["error", { "max": 10900, "skipBlankLines": true, "skipComments": true }]
+        // Reset to 11000 after the M-11/M-13 glue landed; the cap family drift
+        // (this, the 6000 lib cap, the README figure) is M-80 and stays open.
+        "max-lines": ["error", { "max": 11000, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

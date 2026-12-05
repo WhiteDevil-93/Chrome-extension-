@@ -12,7 +12,8 @@ const CHECKBOX_SETTING_MAP = {
   saveToGoogleDrive: 'saveToGoogleDrive',
   useYtDlp: 'useYtDlp',
   useHub: 'useHub',
-  autoLibraryToggle: 'autoLibraryTarget'
+  autoLibraryToggle: 'autoLibraryTarget',
+  ablDebugToggle: 'ablDebug'
 };
 
 const TEXT_SETTINGS = [
@@ -67,7 +68,9 @@ const DEFAULTS = {
   widevineLicenseUrl: '',
   // M-09: the pairing nonce the operator read from the hub tray. The hub no
   // longer echoes it to a caller; the client spends what is stored here.
-  hubNonce: ''
+  hubNonce: '',
+  // M-11: the self.__abl inspection mirror is off in shipped builds.
+  ablDebug: false
 };
 
 // The blob is stored as bytes, not a path: Gecko has no host to read one, and

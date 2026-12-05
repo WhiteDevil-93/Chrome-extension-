@@ -121,6 +121,17 @@ function isTorBuild() {
   return torBuildCache;
 }
 
+// M-21: tor-build.json lands asynchronously, so the first synchronous
+// isTorBuild() call can cache the gecko-only guess before the marker exists.
+// Lane-deciding callers await torBuildReady() — the marker promise settled —
+// and only then read the cache; the synchronous form stays for callers that
+// only annotate.
+let torMarkerPromise = Promise.resolve(false);
+
+function torBuildReady() {
+  return torMarkerPromise.then(() => isTorBuild());
+}
+
 // Every network call in this worker is bounded. An unbounded fetch in MV3 parks
 // one of the concurrentDownloads slots forever: the tab detects the media, the
 // queue never frees, and the download never starts. AbortSignal.timeout() needs
@@ -413,7 +424,7 @@ function handleHubProgressUpdate(data) {
   });
 }
 
-fetchWithTimeout(chrome.runtime.getURL('tor-build.json'))
+torMarkerPromise = fetchWithTimeout(chrome.runtime.getURL('tor-build.json'))
   .then((response) => response.ok ? response.json() : null)
   .then((marker) => {
     torBuildCache = geckoEngine() || Boolean(marker && marker.torBuild === true);
@@ -991,6 +1002,17 @@ const RECENT_DOWNLOAD_LIMIT = 5000;
 // v2: raised from 1000: once the library outgrew the registry, evicted keys
 // were exactly what let old assets re-download as (1)..(33) piles.
 
+// M-19: the dedup index is a read-modify-write over one storage key. Two
+// concurrent completions used to drop each other's entries. Same chain pattern
+// as the content-hash writes at the hash-chain site: one tail, ordered.
+let recentDownloadsWriteChain = Promise.resolve();
+
+function withRecentDownloadsChain(write) {
+  const chained = recentDownloadsWriteChain.then(write, write);
+  recentDownloadsWriteChain = chained.catch(() => {});
+  return chained;
+}
+
 async function getRecentDownloadKeys() {
   try {
     const stored = await chrome.storage.local.get('recentDownloads');
@@ -1004,6 +1026,10 @@ async function rememberDownloadKey(canonicalKey, status, meta) {
   if (!canonicalKey) {
     return;
   }
+  await withRecentDownloadsChain(() => rememberDownloadKeyWrite(canonicalKey, status, meta));
+}
+
+async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
   try {
     const recent = await getRecentDownloadKeys();
     const previous = recent[canonicalKey] || {};
@@ -1040,6 +1066,10 @@ async function forgetDownloadKey(canonicalKey) {
   if (!canonicalKey) {
     return;
   }
+  await withRecentDownloadsChain(() => forgetDownloadKeyWrite(canonicalKey));
+}
+
+async function forgetDownloadKeyWrite(canonicalKey) {
   try {
     const recent = await getRecentDownloadKeys();
     if (canonicalKey in recent) {
@@ -3318,7 +3348,7 @@ async function requestWidevineKeys(psshBase64, licenseUrl, manifestUrl, headers,
       };
     }
   }
-  const webOnly = isTorBuild() || (geckoEngine() && !device);
+  const webOnly = (await torBuildReady()) || (geckoEngine() && !device);
   try {
     // The licence POST is made from the native host, which has no browser
     // session: cookies and the page's Origin/Referer have to travel with it or
@@ -7772,7 +7802,7 @@ class VideoScraper {
   }
 
   async saveToGoogleDrive(fileUrl, filename, pageUrl) {
-    if (isTorBuild()) {
+    if (await torBuildReady()) {
       return { success: false, error: 'Cloud uploads are disabled in the Tor build' };
     }
 
@@ -8399,7 +8429,7 @@ async function escalateToYtDlp(downloadTask, reason) {
     if (settings.useYtDlp === false) {
       return false;
     }
-    if (isTorBuild()) {
+    if (await torBuildReady()) {
       // The Gecko/Tor build ships no host by design: yt-dlp would leave the circuit.
       return false;
     }
@@ -8847,12 +8877,13 @@ function handleNativeMessage(message) {
   pending.resolve(message);
 }
 
-function nativeRequest(message, timeoutMs = 30000) {
+async function nativeRequest(message, timeoutMs = 30000) {
   // The Gecko/Tor build ships no host: yt-dlp and ffmpeg are OS processes that
   // would leave the circuit. Every call used to reach connectNative and fail
   // with "Attempt to postMessage on disconnected port", which read as a broken
   // install rather than a deliberate absence.
-  if (isTorBuild()) {
+  // M-21: the marker may not have landed yet; await the truth before choosing.
+  if (await torBuildReady()) {
     return Promise.reject(new Error(
       'native tools are disabled in the Tor build (yt-dlp and ffmpeg would leave the Tor circuit)'));
   }
@@ -9948,13 +9979,26 @@ async function initialize() {
     // Which version is actually running was the fact that cost three rounds of arguing
     // in the field, and a console.log in a service worker nobody can read. The host log
     // survives the worker, so every later event line can be dated to a version.
-    if (!isTorBuild()) {
+    if (!(await torBuildReady())) {
       logNativeEvent('worker-start',
         `version ${chrome.runtime.getManifest().version} host reachable`);
     }
   } catch (error) {
     await logFailure('initialize', error);
   }
+}
+
+// M-13: a well-formed file:// URL from an absolute path, or null. Backslashes
+// fold to slashes, a drive letter keeps the three-slash form, and spaces,
+// '#' and non-ASCII ride percent-encoded so the player opens the file the
+// record names and nothing beside it.
+function toFileUrl(candidate) {
+  const raw = String(candidate || '').replace(/\\/g, '/');
+  if (!raw) return null;
+  const windows = /^[a-zA-Z]:\//.test(raw);
+  const posix = raw.startsWith('/') && !raw.startsWith('//');
+  if (!windows && !posix) return null;
+  return encodeURI(windows ? `file:///${raw}` : `file://${raw}`);
 }
 
 function handleMessage(request, sender, sendResponse) {
@@ -10244,7 +10288,7 @@ function handleMessage(request, sender, sendResponse) {
 
       case 'testNativeHost':
       case 'nativeStatus': {
-        if (isTorBuild()) {
+        if (await torBuildReady()) {
           respond({
             success: false,
             torBuild: true,
@@ -10750,8 +10794,16 @@ function handleMessage(request, sender, sendResponse) {
             if (typeof chrome.downloads.open === 'function') {
               chrome.downloads.open(results[0].id);
             } else {
-              // Firefox < 109: downloads.open is not available; open via URL
-              chrome.tabs.create({ url: 'file://' + results[0].filename, active: true });
+              // Firefox < 109: downloads.open is not available; open via URL.
+              // M-13: re-validate the saved path — absolute shape, folded
+              // backslashes, percent-encoded — instead of pasting it raw into
+              // a URL a tab then trusts.
+              const fileUrl = toFileUrl(results[0].filename);
+              if (!fileUrl) {
+                respond({ success: false, error: 'saved path is not an absolute file path' });
+                break;
+              }
+              chrome.tabs.create({ url: fileUrl, active: true });
             }
             respond({ success: true });
           } catch (openError) {
@@ -11318,7 +11370,7 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'initiateGoogleAuth': {
-        if (isTorBuild()) {
+        if (await torBuildReady()) {
           respond({ success: false, error: 'Cloud uploads are disabled in the Tor build' });
           break;
         }
@@ -14452,9 +14504,14 @@ async function resolveXProfile(value) {
 initialize();
 
 // MV3 workers keep module scope private, so nothing here is reachable from the
-// DevTools console or over CDP. Mirror the parts worth inspecting onto `self`.
+// DevTools console or over CDP. The inspection mirror is OFF in shipped builds
+// (M-11): an operator who needs the console turns on ablDebug in options, and
+// the mirror then rides on self for that worker's life.
 if (typeof self !== 'undefined') {
-  self.__abl = {
+  chrome.storage.local.get(['ablDebug'])
+    .then(({ ablDebug }) => {
+      if (ablDebug !== true) return;
+      self.__abl = {
     detectedMediaByTab,
     downloadEngine,
     handleMessage,
@@ -14469,8 +14526,10 @@ if (typeof self !== 'undefined') {
     hubEnqueue,
     resolveXProfile,
     scrollXVideoPosts,
-    startYtDlpDownload,
-    escalateToYtDlp
-  };
+      startYtDlpDownload,
+      escalateToYtDlp
+      };
+    })
+    .catch(() => {});
 }
 

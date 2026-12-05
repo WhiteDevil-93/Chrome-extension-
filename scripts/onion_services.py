@@ -19,8 +19,10 @@ so it only reports a service live when the hosted daemon can actually reach it.
 
 import json
 import os
+import re
 import sqlite3
 import time
+from urllib.parse import urlsplit
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "onion_services.db")
 
@@ -165,6 +167,15 @@ def refresh(con, limit=None):
         rows = rows[:limit]
     checked = live_now = 0
     for url, _status, _was_live in rows:
+        # M-62: the URL comes from the DB, so the scheme is checked before the
+        # dial: a row that drifted to file:/data:/javascript: is refused here.
+        scheme = urlsplit(url).scheme.lower()
+        if scheme not in ("http", "https"):
+            status = "skipped-scheme"
+            error = f"scheme {scheme or '(none)'} refused"
+            new_live = False
+            refresh_update(cur, url, status, error, new_live)
+            continue
         try:
             r = requests.get(url, proxies=TOR_PROXY, timeout=30)
             ok = r.status_code < 400
@@ -172,7 +183,8 @@ def refresh(con, limit=None):
             error = None if ok else f"HTTP {r.status_code}"
         except Exception as e:
             status = "connection_error"
-            error = str(e)[:200]
+            # M-62: exception strings carry the target URL, query and all.
+            error = re.sub(r"\?[^\s]*", "?...", str(e))[:200]
             ok = False
         new_live = _is_live(status)
         refresh_update(cur, url, status, error, new_live)

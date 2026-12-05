@@ -17,6 +17,7 @@ mistaken for a template — which is why a learned template is only ever used to
 
 from __future__ import annotations
 
+import os
 from collections import defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -157,7 +158,11 @@ class Prober:
     governor: Governor | None = None
     targets: dict | None = None
     transport: Transport | None = None
-    fingerprint: Fingerprint = field(default_factory=lambda: preset("chrome131"))
+    # M-53: the probe posture is a choice, not a constant. The default keeps
+    # passing the CDN's handshake checks; an operator who wants a different
+    # (or plainly honest) posture names it by env.
+    fingerprint: Fingerprint = field(default_factory=lambda: preset(
+        os.environ.get("SCRAPER_PROBER_PRESET", "chrome131")))
     referer: str | None = None
     soft404: Soft404Learner = field(default_factory=Soft404Learner)
 

@@ -75,7 +75,26 @@ def registrable_host(url_or_host: str) -> str:
         return host
     if ".".join(labels[-2:]) in PUBLIC_SUFFIXES:
         return ".".join(labels[-3:])
+    # M-50 reviewed and held: an unlisted multi-label suffix still collapses
+    # to its last two labels. The pinned contract (test_registrable_host_table,
+    # test_subdomain_shares_the_apex_jar) makes subdomain-family sharing the
+    # feature, and attachment is already confined at hop time — the rider
+    # withholds a cookie whose session owner is not the hop's host. Narrowing
+    # the key would break family sharing without closing a leak the withholding
+    # already closes.
     return ".".join(labels[-2:])
+
+
+def _path_matches(cookie_path: str, request_path: str) -> bool:
+    """RFC 6265 §5.1.4 path match: the cookie's path is a prefix of the request
+    path on a path-separator boundary."""
+    cookie_path = cookie_path or "/"
+    if cookie_path == "/":
+        return True
+    if not request_path.startswith(cookie_path):
+        return False
+    rest = request_path[len(cookie_path):]
+    return rest == "" or rest.startswith("/")
 
 
 @dataclass(frozen=True)
@@ -201,6 +220,11 @@ class SessionRider:
         if not target:
             return None
         live = session.live(self.clock(), target)
+        # M-50: the browser's own path rule. A cookie scoped to /album never
+        # rides /api; sending every live cookie for the domain to every path
+        # hands a sibling subtree the session.
+        request_path = urlsplit(url).path or "/"
+        live = tuple(c for c in live if _path_matches(c.path, request_path))
         if (urlsplit(url).scheme or "").lower() != "https":
             live = tuple(cookie for cookie in live if not cookie.secure)
         return render_cookies(live)

@@ -30,6 +30,9 @@ from .guardrails import redact
 from .targets import RedirectRefused
 
 REQUEST_LOG: list[dict] = []
+# M-64: the request log is a ring, not a lake — an unbounded list of redacted
+# rows is still an unbounded write per fetch.
+REQUEST_LOG_CAP = 500
 
 
 class TransportError(RuntimeError):
@@ -103,6 +106,8 @@ def request(method: str, url: str, headers: dict | None = None,
         "headers": {k: redact(v) for k, v in (headers or {}).items()},
         "via": route_name,
     })
+    if len(REQUEST_LOG) > REQUEST_LOG_CAP:
+        del REQUEST_LOG[:len(REQUEST_LOG) - REQUEST_LOG_CAP]
 
     handlers = [ConfiningRedirectHandler(is_allowed)]
     if proxy is not None:

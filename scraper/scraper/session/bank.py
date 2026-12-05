@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from importlib import util as _import_util
 from pathlib import Path
 from urllib.parse import urlsplit
+
+_LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "BrowserCookiesUnavailable",
@@ -301,7 +304,15 @@ def load_browser_cookies(browser: str, domain: str) -> list[Cookie]:
                 secure=bool(getattr(item, "secure", False)),
             )
         )
-    return [cookie for cookie in out if cookie.name and cookie.domain]
+    kept = [cookie for cookie in out if cookie.name and cookie.domain]
+    # M-49: reading a browser's profile DB is a sensitive act — the whole jar
+    # for a domain, re-read on every TTL expiry and heartbeat. It now leaves a
+    # trace naming browser, domain and count, and nothing else.
+    _LOGGER.info(
+        "cookie-profile-read browser=%s domain=%s cookies=%d",
+        browser, domain, len(kept),
+    )
+    return kept
 
 
 def browser_readers(module=None) -> tuple[str, ...]:

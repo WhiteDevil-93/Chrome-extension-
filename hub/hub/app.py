@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import re
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -46,6 +47,12 @@ START_TIME = time.time()
 
 def error_body(error: str, code: Optional[str] = None) -> dict:
     return {"error": error, "code": code}
+
+
+def _redact_url(value) -> str:
+    """M-64: worker stdout is a log surface. A signed CDN query in it is a
+    credential at rest, so the query never leaves the process."""
+    return re.sub(r"\?[^\s\"']+", "?[REDACTED-QUERY]", str(value if value is not None else ""))
 
 
 def make_app(
@@ -447,7 +454,9 @@ def make_app(
         """Process a single download item."""
         item_id = item["itemId"]
         try:
-            print(f"Worker: processing {item_id} from {item.get('url', 'unknown')}")
+            # M-64: worker stdout is a log surface; a signed query in it is
+            # a credential at rest.
+            print(f"Worker: processing {item_id} from {_redact_url(item.get('url', 'unknown'))}")
             jobs.set_state(item_id, ItemState.DOWNLOADING)
             
             def on_progress(item_id, bytes_done):
@@ -469,7 +478,7 @@ def make_app(
             if result.get("degraded"):
                 result = lane2.fetch_item(item, on_progress=on_progress)
             if result.get("error"):
-                print(f"Worker: error for {item_id}: {result['error']}")
+                print(f"Worker: error for {item_id}: {_redact_url(result['error'])}")
                 jobs.fail_item(item_id, result.get("error") or ErrorClass.HUB_OFFLINE, result.get("code"))
             else:
                 print(f"Worker: completed {item_id}")

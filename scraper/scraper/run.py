@@ -397,6 +397,12 @@ class DiscoveryRun:
             return PageResponse(status=0)
         self._granted += 1
         response = self.fetch(url)
+        # M-52: the bytes grant is the transport's read cap, taken up front so a
+        # refused read still pays for what it spent. The body is usually smaller;
+        # return the difference so the daily byte window tracks bytes, not caps.
+        actual = len(response.body) if response.body else 0
+        if actual < MAX_PAGE_BYTES:
+            self.governor.refund(host, budget_mod.BYTES, MAX_PAGE_BYTES - actual)
         # Record the stop sign the origin just raised, so the *next* page off this
         # host pays it. A 429 is the host naming a rate limit; a 5xx is its server
         # giving up, answered with our own capped backoff curve.

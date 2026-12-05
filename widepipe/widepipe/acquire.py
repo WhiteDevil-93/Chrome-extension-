@@ -172,12 +172,14 @@ def acquire(*, manifest_url: str, session: Session, targets: dict | None = None,
         result.stages.append("mux-plan-built")
         result.ok = True
     except (AcquireError, UrlError, DecryptError, ValueError, OSError) as error:
-        result.reason = str(error)
+        # M-64: the reason field is pasted into issues and logs; redact it like
+        # every other surface here.
+        result.reason = redact(str(error))
     except (NoDeviceConfigured, NoLicenceClientConfigured, PluginError):
         # Seam failures are PROPAGATED, not folded into a result. "Nothing
         # registered" is a configuration fact the CLI must surface as a
         # distinct error, not a download that quietly failed.
         raise
     except Exception as error:
-        result.reason = f"{type(error).__name__}: {error}"
+        result.reason = redact(f"{type(error).__name__}: {error}")
     return result

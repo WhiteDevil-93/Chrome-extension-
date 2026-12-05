@@ -150,7 +150,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         ).join('\n\n')
         : '(empty log)';
       try {
-        await navigator.clipboard.writeText(text);
+        // M-64: the copied log is the log — query strings and serialized
+        // extras carry signed tokens; the clipboard is another log surface.
+        await navigator.clipboard.writeText(
+          text.replace(/\?[^\s"'<>\\]+/g, '?[REDACTED-QUERY]'));
         showStatus('Failure log copied to the clipboard');
       } catch (error) {
         showStatus(`Copy failed: ${error.message}`);
@@ -1001,7 +1004,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       // one-line summary has to say it too.
       for (const [pageUrl, stages] of stageByPage) {
         if (stages.scanned <= 5 && stages.scanned > 0) {
-          console.warn('[funnel] suspiciously thin scan:', pageUrl, JSON.stringify(stages));
+          // M-64: the funnel ledger is a log surface; the page URL carries its
+          // query into every console line.
+          console.warn('[funnel] suspiciously thin scan:',
+            String(pageUrl).replace(/\?[^\s"'<>]+/g, '?[REDACTED-QUERY]'), JSON.stringify(stages));
         }
       }
       for (const [pageUrl, stages] of stageByPage) {

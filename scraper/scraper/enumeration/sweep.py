@@ -34,6 +34,9 @@ from .halt import (
 )
 from .prober import RATE_LIMITED, Prober
 
+# M-52: per-run candidate ceiling for one grammar walk.
+MAX_CANDIDATES_PER_RUN = 500
+
 __all__ = ["Outcome", "sweep"]
 
 
@@ -103,6 +106,18 @@ def _walk(
     propagate_budget: bool,
 ) -> Outcome:
     urls = _walk_order(grammar, include_exemplars, max_neighbors, day_window)
+    # M-52: a run's candidate ceiling. _walk_order is bounded by the grammar's
+    # neighbor count, but a rich grammar over a big host is still unbounded
+    # work; the ceiling names the stop in the book instead of letting the run
+    # discover it at three in the morning.
+    if len(urls) > MAX_CANDIDATES_PER_RUN:
+        if logbook is not None:
+            logbook.event(
+                "candidates-capped",
+                kept=MAX_CANDIDATES_PER_RUN,
+                dropped=len(urls) - MAX_CANDIDATES_PER_RUN,
+            )
+        urls = urls[:MAX_CANDIDATES_PER_RUN]
     progress = Progress()
     halted: str | None = None
     skipped = 0

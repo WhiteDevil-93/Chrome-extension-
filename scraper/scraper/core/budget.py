@@ -98,6 +98,27 @@ class Governor:
             lane.append((now, cost))
         return Grant(key, kind, cost)
 
+    def refund(self, host: str, kind: str, cost: float, when: float | None = None) -> None:
+        """Return an unused grant (M-52). The up-front page charge is the
+        transport's read cap; the body's real length is smaller more often than
+        not, and the difference goes back to the window. Refunds match the
+        newest entry of equal cost; nothing is refunded past a limit that was
+        never taken."""
+        if kind not in KINDS:
+            raise ValueError(f"unknown budget kind: {kind}")
+        if cost <= 0:
+            return
+        now = self.clock() if when is None else when
+        key = (host or "").lower()
+        with self._lock:
+            lane = self._spend[key][kind]
+            self._trim(lane, now, self.policy_for(host).limit_for(kind)[1])
+            for index in range(len(lane) - 1, -1, -1):
+                stamp, amount = lane[index]
+                if abs(amount - cost) < 1e-9:
+                    del lane[index]
+                    return
+
     def used(self, host: str, kind: str, when: float | None = None) -> float:
         now = self.clock() if when is None else when
         _, window = self.policy_for(host).limit_for(kind)

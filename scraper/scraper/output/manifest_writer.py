@@ -134,7 +134,10 @@ def render_hls(
         record = {
             "i": index,
             "session": item.session,
-            "referer": item.referer,
+            # M-51: the referer is a hint, and hints that carry signed queries
+            # ship the session in the file. Redact it like every other logged
+            # URL; the session name above is the bank's label, not its bytes.
+            "referer": redact(item.referer) if item.referer else None,
             "headers": list(item.acquisition_headers()),
         }
         if item.title:
@@ -242,10 +245,17 @@ class ManifestWriter:
         where.mkdir(parents=True, exist_ok=True)
         manifest_path = where / f"{name}{self.FILE_SUFFIXES[built.format]}"
         sidecar_path = where / f"{name}.sidecar.json"
-        manifest_path.write_text(built.manifest, encoding="utf-8")
-        sidecar_path.write_text(
+        # M-51: the pair lands atomically — each file via temp+rename, sidecar
+        # first so the manifest is the last thing to appear: a reader that sees
+        # the manifest can always find its sidecar beside it.
+        tmp_sidecar = sidecar_path.with_name(sidecar_path.name + ".tmp")
+        tmp_manifest = manifest_path.with_name(manifest_path.name + ".tmp")
+        tmp_sidecar.write_text(
             json.dumps(built.sidecar, indent=2, sort_keys=True), encoding="utf-8"
         )
+        tmp_manifest.write_text(built.manifest, encoding="utf-8")
+        tmp_sidecar.replace(sidecar_path)
+        tmp_manifest.replace(manifest_path)
         return manifest_path, sidecar_path
 
 

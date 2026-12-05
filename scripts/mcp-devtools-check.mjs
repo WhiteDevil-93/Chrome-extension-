@@ -43,7 +43,11 @@ if (process.platform === 'win32') {
       'powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name=\'chrome.exe\'\\" | Where-Object { \$_.ExecutablePath -like \'*ms-playwright*\' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }"',
       { stdio: 'ignore', timeout: 20000 }
     );
-  } catch { /* No leftovers, or sweep refused: the launch below still works. */ }
+  } catch (error) {
+    // M-56: a refused sweep means the launch below may attach to yesterday's
+    // debug Chromium. That is worth one line, not silence.
+    console.warn(`sweep refused (${error && error.message}); the launch may attach to a stale debug Chromium`);
+  }
 }
 
 const SERVER = [
@@ -177,6 +181,13 @@ async function main() {
       return;
     }
     if (steps[0] === 'eval') {
+      // M-56: arbitrary expression evaluation in the worker is a dev surface;
+      // it stays shut unless the operator opens it by env, so a stray argument
+      // list never becomes code in the worker.
+      if (process.env.ABLIERATED_DEV_EVAL !== '1') {
+        console.warn('eval is gated: set ABLIERATED_DEV_EVAL=1 to evaluate expressions in the worker');
+        return;
+      }
       const expr = steps.slice(1).join(' ');
       const out = await tool('evaluate_script', { serviceWorkerId: sw.id, function: `async () => (${expr})` });
       console.log(out.text);
@@ -231,6 +242,11 @@ async function main() {
   console.log(`\n== service worker: ${sw.desc} ==`);
 
   if (steps[0] === 'eval') {
+    // M-56: same gate as the worker-scoped eval above.
+    if (process.env.ABLIERATED_DEV_EVAL !== '1') {
+      console.warn('eval is gated: set ABLIERATED_DEV_EVAL=1 to evaluate expressions in the worker');
+      return;
+    }
     const expr = steps.slice(1).join(' ');
     const out = await tool('evaluate_script', { function: `() => (${expr})` });
     console.log(out.text);

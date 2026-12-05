@@ -9,11 +9,22 @@
 //
 // Usage: node tor/make-probe.mjs <srcExtDir> <destExtDir> <addonId> <resultFilename>
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const [src, dest, addonId, resultFile] = process.argv.slice(2);
 if (!src || !dest || !addonId || !resultFile) {
   console.error('usage: node tor/make-probe.mjs <src> <dest> <addonId> <resultFilename>');
+  process.exit(1);
+}
+
+// M-61: the rmSync below removes whatever path it is handed, so the hand is
+// checked first. A probe tree legitimately lives under the repo's dist/ or the
+// system temp dir; anything else is refused before any deletion happens.
+const destResolved = path.resolve(dest);
+const allowedRoots = [path.resolve(__dirname, '..', 'dist'), os.tmpdir()].map((r) => path.resolve(r));
+if (!allowedRoots.some((root) => destResolved === root || destResolved.startsWith(root + path.sep))) {
+  console.error(`probe dest outside the allowed roots (${allowedRoots.join(', ')}): ${dest}`);
   process.exit(1);
 }
 

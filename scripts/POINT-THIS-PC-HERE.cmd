@@ -5,12 +5,22 @@ set SHARENAME=ablierated
 if not exist "%SHARED%" ( echo shared copy missing & pause & exit /b 1 )
 
 rem dedicated share, so neither machine depends on the whole C: share
-net share %SHARENAME%="%SHARED%" /GRANT:Everyone,FULL >nul 2>&1
+rem M-55: READ, not FULL. The consumer of this share is the other machine on
+rem the LAN picking up the single copy; nothing in the tree writes through it.
+rem An operator whose consumer really writes changes this one line on purpose.
+net share %SHARENAME%="%SHARED%" /GRANT:Everyone,READ >nul 2>&1
 if errorlevel 1 echo NOTE: could not create the share - run this as administrator.
 
 if exist P:\ablierated-media-downloader\ (
-  if exist P:\ablierated-media-downloader.pre-shared rd /s /q P:\ablierated-media-downloader.pre-shared
-  move P:\ablierated-media-downloader P:\ablierated-media-downloader.pre-shared || ( echo move failed & pause & exit /b 1 )
+  rem M-55: a junction is a pointer — removing it deletes nothing. A real
+  rem directory is the operator's previous copy: park it under a timestamp,
+  rem never rd /s /q it.
+  dir /AL P:\ablierated-media-downloader >nul 2>&1
+  if not errorlevel 1 (
+    rmdir P:\ablierated-media-downloader
+  ) else (
+    move P:\ablierated-media-downloader P:\ablierated-media-downloader.pre-shared-%RANDOM% || ( echo move failed & pause & exit /b 1 )
+  )
 )
 mklink /J P:\ablierated-media-downloader "%SHARED%" || ( echo junction failed & pause & exit /b 1 )
 

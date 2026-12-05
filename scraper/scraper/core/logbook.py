@@ -48,7 +48,10 @@ SENSITIVE_KEYS = frozenset(
 SENSITIVE_SUBSTRINGS = ("cookie", "authorization", "credential", "secret")
 
 REASON_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]*$")
-URL_RE = re.compile(r"^[a-z][a-z0-9+.-]*://[^\s\"']+$", re.IGNORECASE)
+# M-53: the anchor demanded the whole string be the URL, so a URL embedded in
+# longer text kept its signed query in the JSONL. Redact every URL-shaped
+# substring, anchored or not.
+URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://[^\s\"']+", re.IGNORECASE)
 
 __all__ = ["Logbook", "MissingReason", "redact_value", "sensitive_key"]
 
@@ -85,6 +88,8 @@ def redact_value(value: object) -> object:
     if isinstance(value, str):
         if URL_RE.match(value):
             return _safe_redact_url(value)
+        if URL_RE.search(value):
+            return URL_RE.sub(lambda m: _safe_redact_url(m.group(0)), value)
         return value
     if isinstance(value, (int, float, bool)) or value is None:
         return value

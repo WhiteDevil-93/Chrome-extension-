@@ -599,8 +599,19 @@ async function clearFailureLog() {
 // diagnostic line into a 6.6 MB file. The host clips the line after the fact; this
 // keeps the part worth reading in front of the cut, so a crawl stage still names the
 // page and the URLs it chose rather than a count nobody can check.
+// M-64: one redaction rule for every log emit site in the worker. A signed
+// CDN token lives in the query string; the query never enters a log line.
+function redactUrl(value) {
+  const text = String(value == null ? '' : value);
+  return text.replace(/\?[^\s"'<>]+/g, '?[REDACTED-QUERY]');
+}
+
 function boundedSample(values, max = 12, clip = 200) {
-  const list = Array.from(values || []).filter((value) => typeof value === 'string' && value);  const sample = list.slice(0, max).map((value) => value.length > clip ? `${value.slice(0, clip)}...` : value);
+  const list = Array.from(values || []).filter((value) => typeof value === 'string' && value);
+  const sample = list.slice(0, max).map((value) => {
+    const text = redactUrl(value);
+    return text.length > clip ? `${text.slice(0, clip)}...` : text;
+  });
   return { sample, total: list.length, omitted: Math.max(0, list.length - sample.length) };
 }
 
@@ -728,8 +739,10 @@ function funnelItem(pageUrl, item, stage, reason) {
   const url = String((item && item.url) || '');
   if (!url) return;
   const key = String((item && item.key) || url);
-  const rec = f.items.get(key) || { key, url, kind: null, stage: null, reason: null, at: null, history: [] };
-  rec.url = url;
+  const rec = f.items.get(key) || { key, url: redactUrl(url), kind: null, stage: null, reason: null, at: null, history: [] };
+  // M-64: the funnel ledger is a log surface; the key keeps the raw URL for
+  // dedupe, the stored record carries the redacted form.
+  rec.url = redactUrl(url);
   if (item && item.kind) rec.kind = item.kind;
   rec.stage = stage; rec.reason = reason || null; rec.at = Date.now();
   rec.history.push({ stage, at: Date.now(), reason: reason || null }); if (rec.history.length > 8) rec.history.shift();
@@ -4208,7 +4221,7 @@ class DownloadStorage {
     // Whether chrome.downloads was reached at all is the question nobody can answer from
     // the UI: a scrape that found nothing and a download Chrome refused look identical
     // on screen, and only the machine that ran it has the answer.
-    logNativeEvent('download-start', { url, filename, absoluteTarget });
+    logNativeEvent('download-start', { url: redactUrl(url), filename, absoluteTarget: redactUrl(absoluteTarget) });
     // A hotlink-protected URL handed straight to chrome.downloads used to leave
     // with the extension's own referer and no cookie, which is the commonest cause
     // of a stream that plays in the tab returning 403 on disk.
@@ -4882,8 +4895,8 @@ class DownloadEngine {
     if (Array.isArray(downloadOptions.urls) &&
         downloadOptions.urls.some(link => looksLikePageUrl(link))) {
       logNativeEvent('queue-anomaly-urls', {
-        url: downloadOptions.url,
-        urls: downloadOptions.urls,
+        url: redactUrl(downloadOptions.url),
+        urls: downloadOptions.urls.map(redactUrl),
         origin: (new Error().stack || '').split('\n').slice(1, 5).join(' | ')
       });
     }
@@ -5710,7 +5723,7 @@ class DownloadEngine {
         if (!pageReScrapeExhausted(downloadTask.pageUrl) && !downloadTask.resolvedFromPage) {
           if (await this.retryViaPageResolution(downloadTask, downloadTask.pageUrl)) {
             notePageReScrape(downloadTask.pageUrl);
-            console.log('Expired or blocked link: re-resolved from the page and re-queued', url);
+            console.log('Expired or blocked link: re-resolved from the page and re-queued', redactUrl(url));
             return;
           }
         }
@@ -5733,7 +5746,7 @@ class DownloadEngine {
               force: true
             });
             notePageReScrape(downloadTask.pageUrl);
-            console.log('Expired or blocked link: the browser loaded it — re-queued', url);
+            console.log('Expired or blocked link: the browser loaded it — re-queued', redactUrl(url));
             return;
           }
         }
@@ -6180,7 +6193,7 @@ class DownloadEngine {
         downloadTask.url, downloadTask.pageUrl, downloadTask);
       if (verdict === 'media' || verdict === 'image' || verdict === 'unknown') {
         // The payload is real media (or we can't tell); proceed with the download.
-        console.log('Non-media content type but payload looks like media; downloading anyway:', downloadTask.url.slice(0, 80));
+        console.log('Non-media content type but payload looks like media; downloading anyway:', redactUrl(downloadTask.url).slice(0, 80));
       } else {
         throw new Error(
           `Refusing to save non-media response (${(fileInfo.contentType || 'unknown').split(';')[0].trim()}) ` +
@@ -9344,7 +9357,7 @@ async function redGifsFileFor(url) {
     return url;
   }
   const direct = await redGifsMediaUrl(url).catch(() => null);
-  logNativeEvent('redgifs-resolve', direct ? { from: url, to: direct } : { from: url, error: 'resolve failed' });
+  logNativeEvent('redgifs-resolve', direct ? { from: redactUrl(url), to: redactUrl(direct) } : { from: redactUrl(url), error: 'resolve failed' });
   return direct || url;
 }
 
@@ -9639,7 +9652,7 @@ async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
     }
   }
   const selected = Array.from(unique.values());
-  logNativeEvent('card-links', { pageUrl, via: useDom ? 'dom' : 'fetch', links: rawLinks.length, ...boundedSample(selected) });
+  logNativeEvent('card-links', { pageUrl: redactUrl(pageUrl), via: useDom ? 'dom' : 'fetch', links: rawLinks.length, ...boundedSample(selected) });
   return selected;
 }
 
@@ -9786,7 +9799,7 @@ async function crawlCardInTab(job, url) {
     const loaded = await waitForCardTabComplete(job, tabState);
     ensureCardCrawlActive(job, tabState);
     const pageUrl = (loaded && loaded.url) || url;
-    logNativeEvent('card-page', { pageUrl, requested: url, tab: tab.id });
+    logNativeEvent('card-page', { pageUrl: redactUrl(pageUrl), requested: redactUrl(url), tab: tab.id });
     // Install the page-world alert stub before the wake message, not after: the
     // site's dialog is raised by the click inside wakeForSniff, so by the time
     // that round trip returns the tab is already parked on the dialog.
@@ -9859,7 +9872,7 @@ async function crawlCardInTab(job, url) {
       // A tab that was visited, held open for the sniff window, and produced nothing
       // gets its own line: without it a crawl that found no video and a crawl that
       // never started look the same in the log.
-      logNativeEvent('card-empty', { pageUrl, tab: tab.id, sniffed });
+      logNativeEvent('card-empty', { pageUrl: redactUrl(pageUrl), tab: tab.id, sniffed });
     }
     return queueCardMedia(job, tabState, downloadable, pageUrl);
   })();
@@ -9902,8 +9915,8 @@ async function runCardCrawl(job, links) {
         job.queued += count;
       } catch (error) {
         if (!job.cancelled) {
-          console.warn('Card tab crawl failed:', links[index], error.message);
-          logNativeEvent('card-failed', { pageUrl: links[index], stage: 'card', error: error.message });
+          console.warn('Card tab crawl failed:', redactUrl(links[index]), error.message);
+          logNativeEvent('card-failed', { pageUrl: redactUrl(links[index]), stage: 'card', error: error.message });
         }
       } finally {
         job.done += 1;
@@ -10563,7 +10576,7 @@ function handleMessage(request, sender, sendResponse) {
         try {
           respond(await job.finished);
         } catch (error) {
-          logNativeEvent('card-failed', { pageUrl: request.url, stage: 'listing', jobId: job.id, error: error.message });
+          logNativeEvent('card-failed', { pageUrl: redactUrl(request.url), stage: 'listing', jobId: job.id, error: error.message });
           respond({ success: false, jobId: job.id, error: error.message });
         }
         break;

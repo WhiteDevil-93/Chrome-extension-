@@ -5,16 +5,21 @@ Uses the Tor SOCKS proxy (localhost:9050) to visit each site and detect media.
 """
 
 import json
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
 # Configuration
+# M-62: the SOCKS endpoint is an operator choice, not a constant; the default
+# is the local Tor daemon, an env var moves it without editing the script.
+TOR_SOCKS = os.environ.get('ABLIERATED_TOR_PROXY', 'socks5h://127.0.0.1:9050')
 TOR_PROXY = {
-    'http': 'socks5h://127.0.0.1:9050',
-    'https': 'socks5h://127.0.0.1:9050'
+    'http': TOR_SOCKS,
+    'https': TOR_SOCKS
 }
 TIMEOUT = 15  # seconds per request
 MAX_WORKERS = 3  # concurrent connections (be polite to Tor)
@@ -84,8 +89,25 @@ def check_url(url):
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         }
         
-        response = requests.get(url, headers=headers, timeout=TIMEOUT,
-                              proxies=TOR_PROXY, allow_redirects=True)
+        # M-62: redirects are followed by hand, and a hop that leaves
+        # http(s) is refused instead of dialed.
+        response = None
+        current = url
+        for _ in range(5):
+            response = requests.get(current, headers=headers, timeout=TIMEOUT,
+                                    proxies=TOR_PROXY, allow_redirects=False)
+            if response.status_code in (301, 302, 303, 307, 308):
+                location = response.headers.get('Location')
+                response.close()
+                if not location:
+                    break
+                nxt = urljoin(current, location)
+                if urlsplit(nxt).scheme.lower() not in ('http', 'https'):
+                    result['status'] = 'redirect-scheme-refused'
+                    return result
+                current = nxt
+                continue
+            break
         response.raise_for_status()
         
         result['status'] = 'ok'

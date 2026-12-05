@@ -72,6 +72,14 @@ REFRESHED = "refreshed"
 
 # Parameters regenerated on every page load: they make one asset look new each
 # time, which is why both the asset key and the dedup key drop them.
+# Parameters regenerated on every page load: they make one asset look new each
+# time, which is why both the asset key and the dedup key drop them.
+# M-54 reviewed and held: token/auth/policy/keypairid stay volatile on purpose.
+# The pinned contract (test_sig_refresh: a signed URL and its refresh are the
+# same asset) treats a rotating token as signature churn, not as an asset
+# identifier; two assets that differ only by token on one path are a refresh,
+# not siblings. Splitting the vocabulary would need a per-host ruling, which is
+# targets.toml's job, not this set's.
 VOLATILE_QUERY_PARAMS = frozenset(
     {
         "rnd", "rand", "random", "token", "ts", "time", "timestamp", "_",

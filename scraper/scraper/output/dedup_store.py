@@ -286,7 +286,14 @@ class DedupStore:
 
     # -- internals --------------------------------------------------------
 
+    # M-54: the clause is interpolated into SQL. It is an internal vocabulary,
+    # not caller input — but an allowlist makes that fact enforced rather than
+    # assumed.
+    _ROW_CLAUSES = frozenset({"key = ?", "hash = ?"})
+
     def _row(self, clause: str, value: object) -> tuple | None:
+        if clause not in self._ROW_CLAUSES:
+            raise ValueError(f"unknown dedup clause: {clause!r}")
         return self._db.execute(
             "SELECT key, url, kind, hash, size, path, status, seen_at, expires_at"
             f" FROM dedup WHERE {clause}",

@@ -65,10 +65,12 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   m.browser_specific_settings = {
     gecko: {
       id: 'ablierated-media-downloader@ablierated',
-      strict_min_version: '140.0',
-      data_collection_permissions: {
-        required: ['none']
-      }
+      strict_min_version: '140.0'
+      // M-60: the attestation used to pre-answer ["none"] while the build holds
+      // cookies, webRequest, nativeMessaging and <all_urls> — a false claim on
+      // the face of the manifest. The attestation is a listing-time decision
+      // about what the add-on author collects; a self-hosted build states
+      // nothing here and lets the listing prompt answer truthfully.
     }
   };
 

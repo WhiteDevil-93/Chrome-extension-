@@ -38,8 +38,9 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   m.browser_specific_settings = {
     gecko: {
       id: 'ablierated-media-downloader@ablierated',
-      strict_min_version: '140.0',
-      data_collection_permissions: { required: ['none'] }
+      // M-60: the attestation is a listing-time decision; a self-hosted build
+      // states nothing here. Keep in step with tor/build.mjs.
+      strict_min_version: '140.0'
     }
   };
 

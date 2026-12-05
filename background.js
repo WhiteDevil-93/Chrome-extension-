@@ -5643,6 +5643,30 @@ class DownloadEngine {
         return;
       }
       if (isExpiredOrBlocked(error) && downloadTask.pageUrl) {
+        // M-23: 401/403/410 on a session-gated host is the session's death
+        // certificate, not the link's. The file fetch already re-harvested the
+        // jar once; walking the R1 ladder (page re-resolve, DOM witness, yt-dlp)
+        // against a dead jar is four more requests with the same credentials.
+        // Park like the dispatch gate does and let a successful capture resume
+        // the row. Non-gated 403s (hotlink, signature churn) keep the full
+        // ladder — yt-dlp is the honest last resort there.
+        const sessionDeath = /\bHTTP\s*(401|403|410)\b/.test(error.message || '');
+        if (sessionDeath &&
+            (await probeSessionGatedHost(downloadTask).catch(() => null)) === 'awaiting-session') {
+          downloadTask.status = 'awaiting-session';
+          downloadTask.reason = 'awaiting-session';
+          funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: downloadTask.canonicalKey || downloadTask.url, kind: downloadTask.kind }, DROP_CLASSES.AWAITING_SESSION, DROP_CLASSES.AWAITING_SESSION);
+          logNativeEvent('queue-skip', {
+            reason: DROP_CLASSES.AWAITING_SESSION,
+            key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
+          });
+          this.downloadQueue.enqueue(downloadTask);
+          await this.updateDownloadIgnoreMissing(downloadTask.id, {
+            status: 'awaiting-session',
+            reason: 'awaiting-session'
+          }).catch(() => {});
+          return;
+        }
         // The canonical URL that 403'd is remembered: the next selection of it is
         // waved off with the drop class, and the retry is either a fresh URL from
         // the re-harvest or an expiry marker that cleared — never an immediate

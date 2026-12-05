@@ -51,3 +51,25 @@ def test_cancel_prunes_part_immediately(tmp_path):
     disk.delete_part("canceled clip", "Downloads")
     assert not part.exists()
     disk.delete_part("canceled clip", "Downloads")
+
+
+def test_sweep_keeps_nested_ytdlp_partials_of_live_items(tmp_path):
+    """M-15: yt-dlp's own partials nest (.part.part, .part-FragN.part) and
+    their stems never equal a finalName, so the stem comparison never described
+    them. A mid-flight sweep must not eat an in-flight item's nested work;
+    leftovers of finished items are unclaimed and stay swept."""
+    disk = DiskManager(tmp_path / "root")
+    live_part = disk.part_path("clip.mp4", None)
+    live_part.write_bytes(b"head")
+    nested = disk.root / "clip.mp4.part.part"
+    nested.write_bytes(b"frag head")
+    frag = disk.root / "clip.mp4.part.part-Frag1.part"
+    frag.write_bytes(b"frag")
+    orphan = disk.part_path("other.mp4", None)
+    orphan.write_bytes(b"wreckage")
+
+    res = disk.sweep_orphan_parts({"clip.mp4"})
+    assert set(res["deleted"]) == {str(orphan)}
+    assert live_part.exists()
+    assert nested.exists()
+    assert frag.exists()

@@ -207,6 +207,13 @@ class DiskManager:
                 continue
             if path.stem in keep_names:
                 continue
+            # M-15: yt-dlp's own partials nest (.part.part, .part-FragN.part)
+            # and their stems never equal a finalName, so stem equality never
+            # described in-flight work of that shape. A part named
+            # <claimed>.part<anything> is that item's work: keep it. Leftover
+            # partials of finished items are unclaimed and stay swept.
+            if any(path.name.startswith(claimed + ".part") for claimed in keep_names):
+                continue
             if retain_names and path.stem in retain_names:
                 retained.append(str(path))
                 continue

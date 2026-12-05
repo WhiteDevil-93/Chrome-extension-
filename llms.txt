@@ -1,0 +1,16 @@
+# ablierated-media-downloader
+
+Media downloader application with scraper, pipeline, hub, browser extension, and tooling components.
+
+Detailed scope, source pointers, and exclusions are in `llms-full.txt`.
+
+- [scraper](llms-full.txt#scraper) — scraper (90 files)
+- [widepipe](llms-full.txt#widepipe) — widepipe (48 files)
+- [tools](llms-full.txt#tools) — tools (40 files)
+- [scripts](llms-full.txt#scripts) — scripts (36 files)
+- [tests](llms-full.txt#tests) — tests (29 files)
+- [hub](llms-full.txt#hub) — hub (28 files)
+- [lib](llms-full.txt#lib) — lib (17 files)
+- [root-code](llms-full.txt#root-code) — root-code (17 files)
+- [docs](llms-full.txt#docs) — docs (9 files)
+- [other-components](llms-full.txt#other-components) — other-components (38 files)

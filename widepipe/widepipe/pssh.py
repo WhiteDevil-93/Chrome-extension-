@@ -13,6 +13,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from uuid import UUID
 
+from .manifest import guard_manifest_text
+
 WIDEVINE_SYSTEM_ID = UUID("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")
 
 
@@ -101,6 +103,9 @@ def _pssh_payload(raw: bytes) -> bytes:
 
 def pssh_from_mpd(text: str) -> list[PsshRecord]:
     found: list[PsshRecord] = []
+    # M-18: the KID collector sees the same remote bytes as the manifest parse;
+    # the size/Dtd guard runs before expat does, on both parse attempts.
+    guard_manifest_text(text)
     try:
         root = ET.fromstring(text)
     except ET.ParseError:

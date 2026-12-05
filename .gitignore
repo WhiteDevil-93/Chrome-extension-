@@ -100,3 +100,6 @@ keys/extension-key.pem
 # never tracked (M-02/M-62). The files sit in the worktree, untracked.
 docs/recovered-urls-*
 scripts/onion_*.txt
+
+# M-29: generated at package time with the local extension id and repo path
+dist/register-host.cmd

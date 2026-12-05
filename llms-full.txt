@@ -1,0 +1,100 @@
+# ablierated-media-downloader repository map
+
+Media downloader application with scraper, pipeline, hub, browser extension, and tooling components.
+
+Scope mapped from 389 tracked or unignored Git paths. Descriptions were drafted with heretic (heretic-assessment) from the file inventory and available README headings. Check the linked source before making behavior claims. No tests were run while creating this map.
+
+## scraper
+Paths: ["scraper/"]
+Area: scraper
+Purpose: Python package providing scraping logic with an API reflector, bank, and budget modules; includes a test suite covering those modules.
+Inventory: 90 files.
+Entry points: `scraper/scraper/__main__.py`, `scraper/pyproject.toml`
+Test pointers: `scraper/tests/test_api_reflector.py`, `scraper/tests/test_bank.py`, `scraper/tests/test_budget.py`
+Representative paths: `scraper/README.md`, `scraper/pyproject.toml`, `scraper/scraper/__main__.py`, `scraper/scraper/testing.py`, `scraper/tests/_servers.py`, `scraper/tests/conftest.py`, `scraper/tests/test_api_reflector.py`, `scraper/tests/test_bank.py`, `scraper/tests/test_budget.py`
+
+## widepipe
+Paths: ["widepipe/"]
+Area: widepipe
+Purpose: Python pipeline or data-flow component with a manifest module and adversarial-access test suite covering acquisition, allowlisting, and boundary checks.
+Inventory: 48 files.
+Entry points: `widepipe/widepipe/__main__.py`, `widepipe/pyproject.toml`
+Test pointers: `widepipe/tests/adversarial-access/test_acquire.py`, `widepipe/tests/adversarial-access/test_allowlist.py`, `widepipe/tests/adversarial-access/test_boundary.py`
+Representative paths: `widepipe/README.md`, `widepipe/pyproject.toml`, `widepipe/widepipe/__main__.py`, `widepipe/widepipe/manifest.py`, `widepipe/tests/adversarial-access/conftest.py`, `widepipe/tests/adversarial-access/stub_plugins.py`, `widepipe/tests/adversarial-access/test_acquire.py`, `widepipe/tests/adversarial-access/test_allowlist.py`, `widepipe/tests/adversarial-access/test_boundary.py`
+
+## tools
+Paths: ["tools/"]
+Area: tools
+Purpose: Collection of utility tools including wvdump, which appears to handle device capture, agent bundling, and CLI operations; has both Python and Node packaging.
+Inventory: 40 files.
+Entry points: `tools/wvdump/pyproject.toml`, `tools/wvdump/package.json`
+Test pointers: `tools/wvdump/tests/test_adb.py`, `tools/wvdump/tests/test_capture.py`, `tools/wvdump/tests/test_cli.py`
+Representative paths: `tools/wvdump/README.md`, `tools/wvdump/package.json`, `tools/wvdump/pyproject.toml`, `tools/wvdump/tests/test_adb.py`, `tools/wvdump/tests/test_agent_bundle.py`, `tools/wvdump/tests/test_capture.py`, `tools/wvdump/tests/test_cli.py`, `tools/wvdump/tests/test_cli_smoke.py`, `tools/wvdump/tests/test_device.py`
+
+## scripts
+Paths: ["scripts/"]
+Area: scripts
+Purpose: Ad-hoc scripts for media deduplication, link extraction, test watching, and background building; includes data files and analysis utilities.
+Inventory: 36 files.
+Entry points: `scripts/watch-tests.mjs`, `scripts/build-background.mjs`
+Test pointers: `scripts/hub_kill_test.py`
+Representative paths: `scripts/hub_kill_test.py`, `scripts/watch-tests.mjs`, `scripts/POINT-THIS-PC-HERE.cmd`, `scripts/all_onion_results.json`, `scripts/all_onion_urls.txt`, `scripts/analyze_porn_sites.py`, `scripts/build-background.mjs`, `scripts/dedupe_media.py`, `scripts/extract_onion_links.py`
+
+## tests
+Paths: ["tests/"]
+Area: tests
+Purpose: Top-level JavaScript test suite covering browser surface, content metadata, deep-linking, CENC, build consistency, and drop-classes behaviour.
+Inventory: 29 files.
+Entry points: Unverified from the supplied inventory.
+Test pointers: `tests/background-functions.test.js`, `tests/browser-surface.test.js`, `tests/build-consistency.test.js`
+Representative paths: `tests/background-functions.test.js`, `tests/browser-surface.test.js`, `tests/build-consistency.test.js`, `tests/cenc.test.js`, `tests/content-continuous.test.js`, `tests/content-metadata.test.js`, `tests/crawl-cards-tabs.test.js`, `tests/deep-link.test.js`, `tests/drop-classes.test.js`
+
+## hub
+Paths: ["hub/hub/", "hub/pyproject.toml", "hub/tests/conftest.py", "hub/tests/test_auth.py", "hub/tests/test_chunks.py", "hub/tests/test_disk_sweep.py", "hub/tests/test_hardening.py", "hub/tests/test_item_proxy.py", "hub/tests/test_lane2.py", "hub/tests/test_lane3.py", "hub/tests/test_link_peek.py", "hub/tests/test_metadata.py", "hub/tests/test_placement.py", "hub/tests/test_stale_inflight.py"]
+Area: hub
+Purpose: Python hub service handling authentication, chunking, disk sweeps, hardening, item proxying, and lane-based routing.
+Inventory: 28 files.
+Entry points: `hub/hub/__main__.py`, `hub/pyproject.toml`
+Test pointers: `hub/tests/test_auth.py`, `hub/tests/test_chunks.py`, `hub/tests/test_hardening.py`
+Representative paths: `hub/pyproject.toml`, `hub/hub/__main__.py`, `hub/tests/conftest.py`, `hub/tests/test_auth.py`, `hub/tests/test_chunks.py`, `hub/tests/test_disk_sweep.py`, `hub/tests/test_hardening.py`, `hub/tests/test_item_proxy.py`, `hub/tests/test_lane2.py`
+
+## lib
+Paths: ["lib/"]
+Area: lib
+Purpose: Shared JavaScript library providing adaptive throttling, AES-ECB, browser shims, header engine, hub client, media-kind classification, and failure memory.
+Inventory: 17 files.
+Entry points: `lib/adaptive-throttle.js`, `lib/hub-client.js`
+Test pointers: Unverified from the supplied inventory.
+Representative paths: `lib/adaptive-throttle.js`, `lib/aes-ecb.js`, `lib/browser-shim.js`, `lib/drop-classes.js`, `lib/failure-memory.js`, `lib/funnel-classes.js`, `lib/header-engine.js`, `lib/hub-client.js`, `lib/media-kinds.js`
+
+## root-code
+Paths: ["background.js", "cenc.js", "conftest.py", "content.js", "dialog-stub.js", "jest.config.js", "offscreen.html", "offscreen.js", "options.css", "options.html", "options.js", "popup.css", "popup.html", "popup.js", "recovered-urls-2026-12-03.html", "sidepanel.html", "sidepanel.js"]
+Area: root-code
+Purpose: Root-level browser extension source files including background script, content script, offscreen document, CENC handling, and Jest configuration.
+Inventory: 17 files.
+Entry points: `background.js`, `content.js`, `jest.config.js`
+Test pointers: Unverified from the supplied inventory.
+Representative paths: `conftest.py`, `background.js`, `cenc.js`, `content.js`, `dialog-stub.js`, `jest.config.js`, `offscreen.html`, `offscreen.js`, `options.css`
+
+## docs
+Paths: ["docs/"]
+Area: docs
+Purpose: Project documentation covering architecture, operator workflow, integration notes, and handoff references.
+Inventory: 9 files.
+Entry points: `docs/architecture.md`, `docs/HOW_TO.md`
+Test pointers: Unverified from the supplied inventory.
+Representative paths: `docs/DO_NOT_DO_LIST.md`, `docs/HANDOFF-goonvault.md`, `docs/HOW_TO.md`, `docs/PAID_MEDIA_ACCESS_REPORT.md`, `docs/architecture.html`, `docs/architecture.md`, `docs/integration.md`, `docs/operator-workflow.html`, `docs/operator-workflow.md`
+
+## other-components
+Paths: [".eslintrc.json", ".gitattributes", ".github/workflows/access-control.yml", ".github/workflows/ci.yml", ".gitignore", ".tmp-tmpread/buildlog.txt", ".tmp-workflow-trace.md", "README.md", "fixtures/Dockerfile", "fixtures/README.md", "fixtures/ci_cell1.py", "fixtures/denial_gate.py", "fixtures/docker-compose.yml", "fixtures/licence_fixture.py", "fixtures/mint_ci_device.py", "fixtures/static_server.py", "hub-design.md", "icons/README.md", "keys/README.md", "manifest.json", "native-host/", "package-lock.json", "package.json", "pytest.ini", "recovered-urls-2026-12-03.txt", "ruff.toml", "rules/", "tor-build.json", "tor/"]
+Area: other-components
+Purpose: Repository root metadata and configuration files including manifest, package config, pytest config, ESLint rules, and fixture/icon/key READMEs.
+Inventory: 38 files.
+Entry points: `manifest.json`, `package.json`, `pytest.ini`
+Test pointers: Unverified from the supplied inventory.
+Representative paths: `README.md`, `manifest.json`, `package.json`, `pytest.ini`, `fixtures/README.md`, `icons/README.md`, `keys/README.md`, `.eslintrc.json`, `.gitattributes`
+
+## excluded
+Paths: [".eslintignore", "dist/", "emu-screen-small.png", "emu-screen.png", "emu-screen2.png", "fixtures/ci-test-device.wvd", "hub/config.json.example", "hub/tests/test_cookies.py", "icons/icon.svg", "icons/icon128.png", "icons/icon16.png", "icons/icon48.png"]
+Reason: Generated, binary, restricted, or unreadable material outside the text-source map.
+

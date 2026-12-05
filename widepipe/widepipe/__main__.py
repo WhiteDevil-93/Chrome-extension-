@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from . import NOTICE, Session, acquire, run
 from .seams import NoDeviceConfigured, NoLicenceClientConfigured, PluginError
-from .targets import load_targets
+from .targets import auth_required_for, load_targets
 
 
 def _read_cookie_file(path: str | None) -> str:
@@ -102,14 +102,25 @@ def main(argv: list[str] | None = None) -> int:
     if cookie:
         headers.setdefault("Cookie", cookie)
     parsed = urlsplit(args.manifest_url)
-    session = Session(
-        origin=f"{parsed.scheme}://{parsed.netloc}",
-        cookie_header=headers.pop("Cookie", ""),
-        auth_header=headers.pop("Authorization", ""),
-        referer=headers.pop("Referer", ""),
-        entitled=True, extra=headers,
-    )
+    cookie_header = headers.pop("Cookie", "")
+    auth_header = headers.pop("Authorization", "")
     cfg = load_targets(args.targets)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    session = Session(
+        origin=origin,
+        cookie_header=cookie_header,
+        auth_header=auth_header,
+        referer=headers.pop("Referer", ""),
+        # M-30: entitlement is asserted by presenting a session credential, not
+        # by a bare true. The host used to pass --gate '' and entitled=True on
+        # every call, which made the assertion a formality; now the credential
+        # the caller actually holds is what the session validates against. An
+        # origin the targets file declares public (auth_required = false) needs
+        # no credential, so it asserts none.
+        entitled=bool(cookie_header or auth_header)
+        or not auth_required_for(origin, cfg),
+        extra=headers,
+    )
     try:
         result = acquire(
             manifest_url=args.manifest_url,

@@ -109,11 +109,18 @@ def test_a_present_foreign_origin_is_still_rejected(live_hub):
 
 
 def test_query_token_is_the_sse_route(live_hub):
+    """M-08: ?token= is the SSE lane's necessity, not a hub-wide option. The same
+    token on /health is a 403 again: the header is the only route off /events."""
     with client(live_hub) as c:
-        ok = c.get(f"/health?token={TOKEN}")
-        bad = c.get("/health?token=wrong")
-    assert ok.status_code == 200
+        try:
+            with c.stream("GET", f"/events?token={TOKEN}", timeout=1.0) as ok:
+                assert ok.status_code == 200
+        except httpx.ReadTimeout:
+            pass  # streaming endpoint; the 200 arrived with the headers
+        bad = c.get("/events?token=wrong")
+        health_with_query = c.get(f"/health?token={TOKEN}")
     assert bad.status_code == 403
+    assert health_with_query.status_code == 403
 
 
 # --- pairing: front-runner guard, single-use nonce, rate limit ---------------

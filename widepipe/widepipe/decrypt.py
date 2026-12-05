@@ -66,6 +66,12 @@ def build_plan(keys: list[tuple[str, str]], encrypted: str, output: str,
         # Synthetic fixtures use 32-hex keys; real plugin keys are opaque here.
         if any(c not in "0123456789abcdefABCDEF" for c in key):
             raise DecryptError("key is not hex; refusing to build a command line")
+        # M-26: the KID goes onto mp4decrypt's command line next to the key. A
+        # malformed one fails obscurely inside the tool; a leading dash would be
+        # read as a flag. Bound it here, where the failure can name itself.
+        kid_hex = kid.replace("-", "")
+        if len(kid_hex) != 32 or any(c not in "0123456789abcdefABCDEF" for c in kid_hex):
+            raise DecryptError("KID is not 16-byte hex; refusing to build a command line")
     decrypt_argv = ["mp4decrypt"]
     for kid, key in keys:
         decrypt_argv += ["--key", f"{kid.replace('-', '')}:{key}"]

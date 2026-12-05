@@ -133,11 +133,17 @@ def test_foreign_origin_rejected_in_both_shapes(tmp_hub, pair_token):
 
 
 def test_sse_style_query_token_is_accepted(tmp_hub):
-    """EventSource cannot set Authorization; ?token= is the stream's only route."""
+    """M-08: ?token= is the SSE lane's route and nowhere else. EventSource cannot
+    set Authorization; every other route takes the header or nothing, so a token
+    that wanders into a URL stops being a credential."""
     # Blank the client-level Authorization so the query path is the only one left.
+    with tmp_hub.client.stream("GET", f"/events?token={tmp_hub.config['token']}") as r:
+        assert r.status_code == 200
+    r = tmp_hub.client.get("/events?token=wrong", headers={"origin": ORIGIN, "authorization": ""})
+    assert r.status_code == 403
+    assert r.json()["code"] == "bad-token"
+    # The same token on a non-SSE route is a query-string token no more.
     r = tmp_hub.client.get(f"/health?token={tmp_hub.config['token']}",
                            headers={"origin": ORIGIN, "authorization": ""})
-    assert r.status_code == 200
-    r = tmp_hub.client.get("/health?token=wrong", headers={"origin": ORIGIN, "authorization": ""})
     assert r.status_code == 403
     assert r.json()["code"] == "bad-token"

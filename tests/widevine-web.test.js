@@ -14,8 +14,11 @@ const ROOT = path.resolve(__dirname, '..');
 
 function fixture() {
   try {
+    // M-07: the fixture reveals key material only on request; this test is the
+    // requestor, so it asks by env rather than reading a secret off stdout.
     const out = execFileSync('python', [path.join(ROOT, 'scripts', 'widevine_fixture.py')], {
-      cwd: ROOT, encoding: 'utf8', timeout: 60000
+      cwd: ROOT, encoding: 'utf8', timeout: 60000,
+      env: { ...process.env, WV_FIXTURE_REVEAL_KEYS: '1' }
     });
     return JSON.parse(out);
   } catch (error) {

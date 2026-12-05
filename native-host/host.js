@@ -5,9 +5,37 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const net = require('net');
+const crypto = require('crypto');
 
 const HOST_NAME = 'com.ablierated.media_downloader';
 const DEFAULT_TEMPLATE = '%(title)s.%(ext)s';
+// M-28: the largest inbound message the host will buffer. Host-to-extension
+// messages are small JSON; anything past this is a broken or hostile peer.
+const MAX_FRAME_BYTES = 4 * 1024 * 1024;
+
+// M-27: a SIGKILLed run leaves its jar behind; the removal paths never see it.
+// Sweep jars older than a day on every write so wreckage has a bound.
+function sweepStaleCookieJars() {
+  try {
+    const dir = os.tmpdir();
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.startsWith('ablierated-cookies-') || !name.endsWith('.txt')) {
+        continue;
+      }
+      const full = path.join(dir, name);
+      try {
+        const stat = fs.statSync(full);
+        if (Date.now() - stat.mtimeMs > 24 * 60 * 60 * 1000) {
+          fs.unlinkSync(full);
+        }
+      } catch (ignored) {
+        // Another run owns it, or it vanished mid-sweep; either is fine.
+      }
+    }
+  } catch (ignored) {
+    // The sweep is best-effort; the download must not fail because of it.
+  }
+}
 
 // The browser gives the host one pipe for stdout and stderr, so the wrapper cannot redirect
 // stderr to a file without breaking that pipe. Diagnostics go to our own log file instead,
@@ -439,6 +467,18 @@ function readMessages(onMessage) {
     buffer = Buffer.concat([buffer, chunk]);
     while (buffer.length >= 4) {
       const length = buffer.readUInt32LE(0);
+      // M-28: the declared length is a promise the sender makes; nothing else
+      // bounds it. A hostile or broken peer streaming a 4 GB frame would grow
+      // the buffer until the host died. Refuse past the cap and drop the pipe.
+      if (length > MAX_FRAME_BYTES) {
+        sendMessage({
+          success: false,
+          error: `frame of ${length} bytes exceeds the ${MAX_FRAME_BYTES}-byte cap`
+        });
+        buffer = Buffer.alloc(0);
+        process.stdin.destroy();
+        break;
+      }
       if (buffer.length < 4 + length) {
         break;
       }
@@ -1322,7 +1362,12 @@ function writeCookieJar(cookieHeader, targetUrl) {
     return null;
   }
 
-  const jarPath = path.join(os.tmpdir(), `ablierated-cookies-${process.pid}-${Date.now()}.txt`);
+  // M-27: pid+Date.now() is a guessable name for any local process that can
+  // watch the temp dir. An unguessable suffix keeps the jar from being
+  // pre-claimed or raced, and the sweep bounds what a SIGKILL leaves behind.
+  const jarPath = path.join(os.tmpdir(),
+    `ablierated-cookies-${process.pid}-${crypto.randomBytes(8).toString('hex')}.txt`);
+  sweepStaleCookieJars();
   try {
     fs.writeFileSync(jarPath, lines.join('\n'), { encoding: 'utf8', mode: 0o600 });
   } catch (error) {

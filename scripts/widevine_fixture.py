@@ -77,15 +77,24 @@ def main():
         + w.enc_len(5, signed_body)
     )
 
-    print(json.dumps({
-        'deviceBlob': base64.b64encode(raw).decode(),
+    # M-07: the fixture's stdout is captured by CI and by whoever runs it next.
+    # Key material (device blob, KID, content key) leaves only when the caller
+    # asks for it by env; the default payload carries fingerprints, which are
+    # enough to compare without printing anything sensitive.
+    reveal = os.environ.get('WV_FIXTURE_REVEAL_KEYS') == '1'
+    payload = {
         'request': base64.b64encode(request).decode(),
         'requestId': base64.b64encode(request_id).decode(),
         'licence': base64.b64encode(licence).decode(),
-        'expectedKey': content_key.hex(),
-        'expectedKid': kid.hex(),
+        'expectedKeyFingerprint': hashlib.sha256(content_key.hex().encode()).hexdigest()[:16],
+        'expectedKidFingerprint': hashlib.sha256(kid.hex().encode()).hexdigest()[:16],
         'pssh': base64.b64encode(b'\x08\x01\x12\x10' + b'\x11' * 16).decode(),
-    }))
+    }
+    if reveal:
+        payload['deviceBlob'] = base64.b64encode(raw).decode()
+        payload['expectedKey'] = content_key.hex()
+        payload['expectedKid'] = kid.hex()
+    print(json.dumps(payload))
 
 
 if __name__ == '__main__':

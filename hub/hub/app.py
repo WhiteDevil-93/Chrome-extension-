@@ -127,7 +127,10 @@ def make_app(
         auth_header = request.headers.get("authorization")
         # EventSource cannot set headers, so the SSE stream authenticates with
         # ?token= instead. The header always wins when both are present.
-        if not auth_header:
+        # M-08: the query-string lane is the SSE lane's necessity, not a hub-wide
+        # option — a token in a URL lands in proxy logs, Referers and browser
+        # history. Every other route takes the token from the header only.
+        if not auth_header and request.url.path == "/events":
             query_token = request.query_params.get("token")
             if query_token:
                 auth_header = f"Bearer {query_token}"

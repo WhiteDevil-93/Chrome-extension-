@@ -35,7 +35,37 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1].lower()
 
 
+# M-18: manifest bytes are remote bytes. The body cap and the DTD rejection run
+# before expat sees the text: expat expands entities at parse time, so a
+# DOCTYPE/ENTITY pair is an entity-explosion vector, not a curiosity. The depth
+# cap runs after the parse, where the tree is bounded but cheap to walk.
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+MAX_MANIFEST_DEPTH = 64
+
+
+def guard_manifest_text(text: str) -> None:
+    if len(text.encode("utf-8", "replace")) > MAX_MANIFEST_BYTES:
+        raise ValueError(f"manifest exceeds {MAX_MANIFEST_BYTES} bytes")
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)", text, re.IGNORECASE):
+        raise ValueError("manifest carries a DTD or entity declaration; refusing to parse")
+
+
+def _manifest_depth(root) -> int:
+    deepest = 0
+    stack = [(root, 0)]
+    while stack:
+        element, depth = stack.pop()
+        if depth > deepest:
+            deepest = depth
+        if deepest > MAX_MANIFEST_DEPTH:
+            raise ValueError(f"manifest tree deeper than {MAX_MANIFEST_DEPTH}")
+        for child in element:
+            stack.append((child, depth + 1))
+    return deepest
+
+
 def parse_manifest(text: str, base_url: str = "") -> Manifest:
+    guard_manifest_text(text)
     stripped = text.lstrip()
     if stripped.startswith("#EXTM3U"):
         return _parse_hls(text, base_url)
@@ -62,6 +92,7 @@ def _parse_hls(text: str, base_url: str) -> Manifest:
 
 def _parse_mpd(text: str, base_url: str) -> Manifest:
     root = ET.fromstring(text)
+    _manifest_depth(root)
     media, licences, schemes, pssh = [], [], [], []
     for element in root.iter():
         tag = _local(element.tag)

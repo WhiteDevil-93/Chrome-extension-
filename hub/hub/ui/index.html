@@ -173,7 +173,11 @@
 
         async function refreshJobs() {
             try {
-                const response = await fetch(`${HUB_URL}/api/jobs${authQuery()}`);
+                // M-08: the query-string token is the SSE lane's route only; the
+                // fetch lane carries the header like every other API caller.
+                const response = await fetch(`${HUB_URL}/api/jobs`, {
+                    headers: token ? { authorization: `Bearer ${token}` } : {}
+                });
                 if (response.status === 401 || response.status === 403) {
                     showTokenBar('token required');
                     updateStatus(false);

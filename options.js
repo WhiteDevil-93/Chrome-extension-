@@ -145,6 +145,16 @@ function wireWidevineFile() {
       return;
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
+    // M-135: a real .wvd is kilobytes. A multi-MB file that passed the shape
+    // check would otherwise fill storage.local through the base64 hop.
+    const MAX_WVD_BYTES = 1024 * 1024;
+    if (bytes.length > MAX_WVD_BYTES) {
+      if (status) {
+        status.textContent = 'Not imported: device file is ' + bytes.length +
+          ' bytes; the cap is ' + MAX_WVD_BYTES + '. Nothing was stored.';
+      }
+      return;
+    }
     const check = validateDeviceBytes(bytes);
     if (!check.ok) {
       if (status) {

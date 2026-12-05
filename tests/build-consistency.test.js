@@ -9,6 +9,8 @@
 const fs = require('fs');
 const path = require('path');
 const { createHash } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 
 const ROOT = path.resolve(__dirname, '..');
 const readJson = (...parts) => JSON.parse(fs.readFileSync(path.join(ROOT, ...parts), 'utf8'));
@@ -250,13 +252,21 @@ describe('build freshness', () => {
 
   test('dist still matches the sources it claims to be built from', () => {
     const info = JSON.parse(fs.readFileSync(infoPath, 'utf8'));
-    // Re-derived here rather than imported: jest's CJS runner cannot import the
-    // ESM build script without --experimental-vm-modules. Keep in step with
-    // DIGEST_INPUTS in tor/build.mjs.
-    // Module files come from the build script's own MODULES list, so the
-    // digest cannot drift away from what the build actually inlines.
-    const buildScript = fs.readFileSync(path.join(ROOT, 'scripts', 'build-background.mjs'), 'utf8');
-    const moduleFiles = [...buildScript.matchAll(/file: '([^']+)'/g)].map((m) => m[1]);
+    // Re-derived here rather than imported inline: jest's CJS runner cannot
+    // import the ESM build script without --experimental-vm-modules. The
+    // spawned import reads the same MODULES list tor/build.mjs digests — M-144
+    // killed the regex scrape on both sides.
+    const buildScriptPath = path.join(ROOT, 'scripts', 'build-background.mjs');
+    const listed = spawnSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `import { MODULES } from ${JSON.stringify(pathToFileURL(buildScriptPath).href)};`
+      + ' process.stdout.write(JSON.stringify(MODULES.map((m) => m.file)));'
+    ], { encoding: 'utf8' });
+    if (listed.status !== 0) {
+      throw new Error(`MODULES import failed: ${listed.stderr}`);
+    }
+    const moduleFiles = JSON.parse(listed.stdout);
     const inputs = [
       'manifest.json',
       'package.json',

@@ -28,8 +28,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(REPO / 'native-host'))
+# M-141: appended, not inserted at sys.path[0]. Inserting put the repo and
+# native-host ahead of the stdlib and site-packages, so any module name they
+# share shadowed the real one. Append keeps the imports resolvable and the
+# interpreter's own precedence intact.
+sys.path.append(str(REPO))
+sys.path.append(str(REPO / 'native-host'))
 
 import widevine as w  # noqa: E402
 from cryptography.hazmat.primitives import hashes, padding  # noqa: E402
@@ -64,9 +68,14 @@ def device_for_client_id(client_id: bytes):
     # is self-serving. The resolver stays single-source (no second mount), so
     # which identity signs a challenge is never ambiguous.
     mounted = sorted(path.name for path in KEYS_DIR.glob('*.wvd'))
+    # M-140: the 500 body is read by the client, and a long mounted list made
+    # the diagnostic a payload. Five names and a count say the same thing.
+    shown = ", ".join(mounted[:5]) or "none"
+    if len(mounted) > 5:
+        shown += f", +{len(mounted) - 5} more"
     raise ValueError(
         'challenge client_id matches no mounted device blob '
-        f'(mounted: {", ".join(mounted) or "none"}; CI copies '
+        f'(mounted: {shown}; CI copies '
         'fixtures/ci-test-device.wvd into keys/ before boot - see fixtures/README.md)'
     )
 

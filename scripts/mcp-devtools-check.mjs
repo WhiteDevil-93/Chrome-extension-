@@ -40,7 +40,7 @@ function newestWvd() {
 if (process.platform === 'win32') {
   try {
     execSync(
-      'powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name=\'chrome.exe\'\\" | Where-Object { \$_.ExecutablePath -like \'*ms-playwright*\' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }"',
+      'powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name=\'chrome.exe\'\\" | Where-Object { $_.ExecutablePath -like \'*ms-playwright*\' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"',
       { stdio: 'ignore', timeout: 20000 }
     );
   } catch (error) {
@@ -218,7 +218,7 @@ async function main() {
     return;
   }
 
-  const sw = pages.find((p) => /chrome-extension:\/\//.test(p.desc));
+  let sw = pages.find((p) => /chrome-extension:\/\//.test(p.desc));
   if (!sw) {
     // The MV3 worker suspends when idle and drops off the target list. Opening
     // the popup page both proves the extension is installed (an unknown id

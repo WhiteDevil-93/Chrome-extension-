@@ -1,5 +1,5 @@
 node_modules
 dist
 media-out
-scripts
+tools/wvdump
 tor-build.json

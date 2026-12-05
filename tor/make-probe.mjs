@@ -17,6 +17,13 @@ if (!src || !dest || !addonId || !resultFile) {
   console.error('usage: node tor/make-probe.mjs <src> <dest> <addonId> <resultFilename>');
   process.exit(1);
 }
+// M-142: the result filename rides into the probe's download() call. JSON
+// escaping covers the quotes; the shape is checked here so a separator or a
+// traversal never reaches the downloads API.
+if (!/^[A-Za-z0-9._-]{1,120}$/.test(String(resultFile || ''))) {
+  console.error(`result file name must be bare [A-Za-z0-9._-]: ${resultFile}`);
+  process.exit(1);
+}
 
 // M-61: the rmSync below removes whatever path it is handed, so the hand is
 // checked first. A probe tree legitimately lives under the repo's dist/ or the

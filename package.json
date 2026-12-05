@@ -5,7 +5,7 @@
   "author": "Ablierated",
   "license": "MIT",
   "scripts": {
-    "lint": "eslint background.js content.js dialog-stub.js popup.js options.js cenc.js lib/*.js native-host/host.js tor/build.mjs tor/xpi.mjs tests/*.js",
+    "lint": "eslint .",
     "test": "cross-env NODE_ENV=test jest",
     "check": "npm run inline && npm run lint && npm run test",
     "build": "npm run inline && npm run build:firefox && npm run check",

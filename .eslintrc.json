@@ -376,7 +376,11 @@
         // 11000 → 11100 for the M-05 widevine-memory glue (import/clear/
         // fingerprint cases plus the take-helper). Same cap family, same drift:
         // the hand-written region is what M-80 says to watch, not this number.
-        "max-lines": ["error", { "max": 11100, "skipBlankLines": true, "skipComments": true }]
+        // 11000 → 11100 for the M-05 widevine-memory glue, → 11200 for the
+        // M-127/M-128/M-129/M-131 glue (quota retry, timer clear on rejection,
+        // late-answer parking, terminal-event revocation). Same cap family, same
+        // drift: the hand-written region is what M-80 says to watch.
+        "max-lines": ["error", { "max": 11200, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -445,6 +449,14 @@
       },
       "rules": {
         "no-redeclare": "off"
+      }
+    },
+    {
+      // M-145: lint now covers the whole tree ("eslint ."), so the CJS config
+      // files need their env named instead of being left off the list.
+      "files": ["jest.config.js"],
+      "env": {
+        "node": true
       }
     }
   ]

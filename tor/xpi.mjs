@@ -68,6 +68,26 @@ export function packXpi(srcDir, outXpi) {
     }
   }
   const entries = collect(srcDir, '', []);
+  // M-143: every entry is read whole into memory and deflated. A ceiling on
+  // count and bytes keeps a misconfigured source dir from turning a pack into
+  // an OOM; the xpi is an extension, not a disk image.
+  const MAX_ENTRIES = 2048;
+  const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
+  const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+  if (entries.length > MAX_ENTRIES) {
+    throw new Error(`xpi: ${entries.length} entries exceeds the ${MAX_ENTRIES} ceiling`);
+  }
+  let totalBytes = 0;
+  for (const e of entries) {
+    const size = fs.statSync(e.full).size;
+    if (size > MAX_ENTRY_BYTES) {
+      throw new Error(`xpi: ${e.name} is ${size} bytes; over the ${MAX_ENTRY_BYTES} per-file ceiling`);
+    }
+    totalBytes += size;
+    if (totalBytes > MAX_TOTAL_BYTES) {
+      throw new Error(`xpi: source tree exceeds the ${MAX_TOTAL_BYTES} total ceiling`);
+    }
+  }
   const locals = [];
   const centrals = [];
   let offset = 0;

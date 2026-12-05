@@ -48,6 +48,16 @@ function sentinels(label) {
 
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// M-144: MODULES is the single source for the module list — tor/build.mjs and
+// the build-consistency test import it instead of regex-scraping this file.
+// Importing must not re-run the inline step, so the working body only runs
+// when this file is the entry point.
+const IS_MAIN = Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+export { MODULES };
+
+if (IS_MAIN) {
 let base = await readFile(BASE, 'utf8');
 
 for (const { file, guard } of MODULES) {
@@ -209,3 +219,4 @@ function scanImportEnd(source, i) {
 
 await writeFile(BASE, base, 'utf8');
 console.log(`inlined ${MODULES.length} module file(s) into background.js (${base.length} bytes)`);
+}

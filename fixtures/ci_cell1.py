@@ -18,7 +18,7 @@ from pathlib import Path
 from uuid import UUID
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "native-host"))
+sys.path.append(str(HERE.parent / "native-host"))
 
 def world_stamp() -> str:
     """The commit this checkout is at, plus dirtiness. Printed at boot so an

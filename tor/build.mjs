@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packXpi } from './xpi.mjs';
+import { MODULES } from '../scripts/build-background.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = path.join(root, 'dist', 'firefox');
@@ -91,8 +92,10 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
 // module files come from the build script's own MODULES list, so the digest
 // cannot drift away from what the build actually inlines.
 async function moduleFiles() {
-  const script = await readFile(path.join(root, 'scripts', 'build-background.mjs'), 'utf8');
-  return [...script.matchAll(/file: '([^']+)'/g)].map((m) => m[1]);
+  // M-144: imported from the build script, not regex-scraped from its source:
+  // a syntax change in the list used to return an empty array and narrow the
+  // digest silently.
+  return MODULES.map((m) => m.file);
 }
 const DIGEST_INPUTS_STATIC = [
   'manifest.json',

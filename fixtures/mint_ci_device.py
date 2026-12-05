@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "native-host"))
+sys.path.append(str(HERE.parent / "native-host"))
 import widevine as w  # noqa: E402  (only for the WVD layout constants' sake)
 
 

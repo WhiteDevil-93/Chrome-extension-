@@ -272,6 +272,17 @@ async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
       // Nothing left to do: the response cannot take the hook.
     }
     return response;
+  }, (error) => {
+    // M-128: a rejected fetch settles the fetch; the armed window was for a
+    // body read that never began. Clear it instead of letting it fire into an
+    // already-settled controller. (After a settled response the armed timer
+    // stays a no-op by design: aborting a finished response cannot hurt, and
+    // the callback nulls itself when it fires.)
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    throw error;
   });
 }
 
@@ -279,6 +290,44 @@ async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
 // unavailable there, which breaks large-file downloads that rely on
 // object URLs. Fall back to data URLs for small files and warn for large.
 let hasObjectUrl = typeof URL.createObjectURL === 'function';
+
+// M-131: a merged blob's object URL used to die on a 600 s clock whether the
+// download had finished or not — an early clock cancelled a still-reading
+// download, a late one held bytes for ten minutes. It now dies when the
+// download reaches a terminal state; the clock stays only as the backstop for
+// a download that never reports one (refused, or a build without the API).
+const objectUrlRevocations = new Map();
+const OBJECT_URL_BACKSTOP_MS = 600000;
+
+function scheduleObjectUrlRevocation(downloadId, objectUrl) {
+  if (!objectUrl) {
+    return;
+  }
+  if (downloadId !== null && downloadId !== undefined &&
+      chrome.downloads && chrome.downloads.onChanged) {
+    objectUrlRevocations.set(downloadId, objectUrl);
+    return;
+  }
+  setTimeout(() => URL.revokeObjectURL(objectUrl), OBJECT_URL_BACKSTOP_MS);
+}
+
+if (chrome.downloads && chrome.downloads.onChanged) {
+  chrome.downloads.onChanged.addListener((delta) => {
+    const url = objectUrlRevocations.get(delta.id);
+    if (url === undefined) {
+      return;
+    }
+    const state = delta.state && delta.state.current;
+    if (state === 'complete' || state === 'interrupted') {
+      objectUrlRevocations.delete(delta.id);
+      try {
+        URL.revokeObjectURL(url);
+      } catch (error) {
+        // Already revoked; nothing left to clean.
+      }
+    }
+  });
+}
 
 // Read the build marker once at startup. Chrome ships it with torBuild: false.
 
@@ -505,9 +554,20 @@ function hostAcceptsTorSocks(socksUrl) {
       return;
     }
 
+    // M-129: a host that answers after the window is not wrong, it is late.
+    // The answer is remembered under the endpoint so the next probe to the
+    // same SOCKS URL consumes it instead of asking again and throwing the
+    // reply away.
+    const late = lateNativeAnswers.get(socksUrl);
+    if (late) {
+      lateNativeAnswers.delete(socksUrl);
+      resolve(Boolean(late.success && late.torSocksReachable));
+      return;
+    }
     const requestId = crypto.randomUUID();
     const timer = setTimeout(() => {
       nativePending.delete(requestId);
+      lateNativeRequests.set(requestId, socksUrl);
       resolve(false);
     }, 20000);
     nativePending.set(requestId, {
@@ -1063,13 +1123,27 @@ async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
     recent[canonicalKey] = entry;
 
     const entries = Object.entries(recent);
-    if (entries.length > RECENT_DOWNLOAD_LIMIT) {
-      entries.sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
-      const trimmed = Object.fromEntries(entries.slice(0, RECENT_DOWNLOAD_LIMIT));
-      await chrome.storage.local.set({ recentDownloads: trimmed });
+    const capped = entries.length > RECENT_DOWNLOAD_LIMIT;
+    const ordered = capped
+      ? entries.sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).slice(0, RECENT_DOWNLOAD_LIMIT)
+      : entries;
+    try {
+      await chrome.storage.local.set({ recentDownloads: Object.fromEntries(ordered) });
       return;
+    } catch (error) {
+      // M-127: a quota error used to swallow the hint whole. One retry at half
+      // the limit usually fits what the profile will hold; if it does not, the
+      // swallow stands — losing a dedup hint only costs a duplicate download —
+      // but the console names the loss instead of hiding it.
+      const halved = Math.max(1, Math.floor(RECENT_DOWNLOAD_LIMIT / 2));
+      const survivors = ordered.slice(0, halved);
+      try {
+        await chrome.storage.local.set({ recentDownloads: Object.fromEntries(survivors) });
+      } catch (secondError) {
+        console.warn('recentDownloads: storage quota refused the hint twice; '
+          + 'duplicate downloads may re-queue this session');
+      }
     }
-    await chrome.storage.local.set({ recentDownloads: recent });
   } catch (error) {
     // Losing a dedup hint only costs a duplicate download.
   }
@@ -4168,6 +4242,9 @@ class DownloadStorage {
 
     let downloadUrl;
     let objectUrl = null;
+    // M-131: declared beside the URL so the finally can reach the download id
+    // the merged blob was handed to.
+    let result;
     try {
       // Object URLs are the only way to download large files: data URLs
       // hit the JavaScript string length limit (~1 GB) and fail with
@@ -4200,7 +4277,6 @@ class DownloadStorage {
       const folder = await pickDownloadFolder();
       const leaf = String(filename).replace(/^[\\/]+/, '');
 
-      let result;
       if (folder.mode === 'subdir') {
         try {
           result = await this.startDownload(downloadUrl, `${folder.sub}/${leaf}`, null, null, null, blob.size);
@@ -4234,8 +4310,10 @@ class DownloadStorage {
     } finally {
       contentHashesInFlight.delete(hash);
       if (objectUrl) {
-        // Revoking early cancels a download that has not finished reading the blob.
-        setTimeout(() => URL.revokeObjectURL(objectUrl), 600000);
+        // M-131: the terminal download event revokes it; the clock is the
+        // backstop for a download that never reports one.
+        scheduleObjectUrlRevocation(
+          (result && result.chromeDownloadId) || null, objectUrl);
       }
     }
   }
@@ -8912,6 +8990,10 @@ async function fallbackToInternalEngine(downloadId) {
 // this worker is torn down mid-download.
 let nativePort = null;
 const nativePending = new Map();
+// M-129: request ids whose probe timed out, and the answers that arrived late
+// anyway. Bounded by the number of probes in one window plus their replies.
+const lateNativeRequests = new Map();
+const lateNativeAnswers = new Map();
 const nativeJobs = new Map();
 
 function getNativePort() {
@@ -8958,6 +9040,13 @@ function handleNativeMessage(message) {
 
   const pending = message.requestId ? nativePending.get(message.requestId) : null;
   if (!pending) {
+    // M-129: a reply to a probe that already timed out is still an answer.
+    // Park it under the endpoint for the next probe to that endpoint.
+    const lateFor = lateNativeRequests.get(message.requestId);
+    if (lateFor) {
+      lateNativeRequests.delete(message.requestId);
+      lateNativeAnswers.set(lateFor, message);
+    }
     return;
   }
   clearTimeout(pending.timer);
@@ -9122,6 +9211,11 @@ async function fetchArticleText(pageUrl) {
     // caller received the misleading 'No full text found in AMP, feeds,
     // archives, meter reset, bot UA, or the page itself'. Name the real
     // constraint instead; an offscreen-document extractor can layer on later.
+    //
+    // M-134, reviewed and held: the extractors are not dead code on Chromium —
+    // they are the Gecko lane's implementation, alive wherever DOMParser
+    // exists. The guard names the constraint for the build that lacks it;
+    // deleting the extractors would kill the working lane to shorten the file.
     return {
       success: false,
       error: 'in-page HTML extraction is unavailable in this build (service workers '
@@ -11568,6 +11662,11 @@ function handleMessage(request, sender, sendResponse) {
     respond({ success: false, error: error.message });
   });
 
+  // M-133, reviewed and held: true is returned unconditionally because every
+  // branch answers either synchronously or through respond() later, and the
+  // port stays open until the worker dies either way. Per-branch tracking
+  // would mean touching every branch boundary — a false for one of them
+  // silently drops its later answer — to save one open-port entry per message.
   return true;
 }
 
@@ -12766,6 +12865,15 @@ function fetchMediaBytesInPage(url, startByte, endByte) {
         };
       }
       const blob = await response.blob();
+      // M-123: the page heap carries the whole body as a data URL and the
+      // worker atob's its own copy — a huge response is two heaps of it. The
+      // cap matches the worker's data-URL gate (M-130).
+      if (blob.size > PAGE_FETCH_MAX_BYTES) {
+        return {
+          ok: false,
+          error: `body ${blob.size} bytes exceeds the page fetch cap`
+        };
+      }
       const base64 = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result || ''));
@@ -12789,8 +12897,22 @@ function fetchMediaBytesInPage(url, startByte, endByte) {
 // Serialized into the page by chrome.scripting: asks the browser to load the
 // asset with its own headers and posture - the one lane nothing fingerprints.
 // The probe element is removed after the verdict. Returns { ok } only.
+// M-123: same ceiling as the worker's data-URL gate (M-130).
+const PAGE_FETCH_MAX_BYTES = 128 * 1024 * 1024;
+
 function witnessMediaLoad(url) {
   return (async () => {
+    // M-124: callers filter schemes today; the probe itself is a request the
+    // page makes, so a javascript:/data:/file: URL must not reach src.
+    let witnessProtocol = '';
+    try {
+      witnessProtocol = new URL(String(url || ''), document.baseURI).protocol;
+    } catch (error) {
+      return { ok: false, scheme: 'unparseable' };
+    }
+    if (witnessProtocol !== 'http:' && witnessProtocol !== 'https:') {
+      return { ok: false, scheme: witnessProtocol };
+    }
     const isVideo = /.(mp4|webm|m4v|mkv|mov|ts|m2ts|ism)([?#]|$)/i.test(String(url || ''));
     const probe = document.createElement(isVideo ? 'video' : 'img');
     if (isVideo) {
@@ -14385,12 +14507,27 @@ async function hubConnectEvents(handlers) {
 // print the same line dozens of times per scroll. One line a minute is enough to
 // explain why the queue fell back to a direct download.
 const hubWarnAt = new Map();
+// M-121: one key per hub|page pair, never pruned: a long worker life against a
+// crawling session grows the map without bound. Stale keys leave after the
+// TTL; past the ceiling the oldest go first.
+const HUB_WARN_MAX_KEYS = 256;
+const HUB_WARN_TTL_MS = 60 * 60 * 1000;
 
 function warnHubUnreachable(downloadTask, hubUrl) {
   const key = `${hubUrl}|${downloadTask.pageUrl || ''}`;
   const now = Date.now();
   if (now - (hubWarnAt.get(key) || 0) < HUB_WARN_MIN_INTERVAL_MS) return;
   hubWarnAt.set(key, now);
+  if (hubWarnAt.size > HUB_WARN_MAX_KEYS) {
+    for (const [staleKey, staleAt] of hubWarnAt) {
+      if (now - staleAt > HUB_WARN_TTL_MS) {
+        hubWarnAt.delete(staleKey);
+      }
+    }
+  }
+  while (hubWarnAt.size > HUB_WARN_MAX_KEYS) {
+    hubWarnAt.delete(hubWarnAt.keys().next().value);
+  }
   console.warn(
     `Hub not reachable as a hub at ${hubUrl} (no authenticated session: `
     + `${hubFailureSummary() || 'no candidate answered'}) — `
@@ -14452,7 +14589,13 @@ async function hubDownloadRoot(absoluteTarget) {
   if (!rootDir || targetDir.length <= rootDir.length) return null;
   if (targetDir.slice(0, rootDir.length).toLowerCase() !== rootDir.toLowerCase() ||
       targetDir[rootDir.length] !== '/') return null;
-  const rel = targetDir.slice(rootDir.length + 1);
+  // M-122: the hub's _dir sanitises each segment, so nothing escapes today;
+  // normalise at the client too, so a rel carrying '.' or '..' segments never
+  // reaches the wire as something the hub has to guess about.
+  const rel = targetDir.slice(rootDir.length + 1)
+    .split('/')
+    .filter((seg) => seg && seg !== '.' && seg !== '..')
+    .join('/');
   return rel.length ? rel : null;
 }
 
@@ -14681,6 +14824,14 @@ async function resolveXProfile(value) {
     throw new Error('No video posts found while scrolling this profile. Open its Media tab and make sure videos play, then retry; or download an individual /status/ post.');
   }
   return { posts, media, tabId: tab.id };
+}
+
+// Only defined in Node. In the service worker this whole file is inlined and
+// `module` does not exist, so the block is skipped there. Same convention as
+// lib/adaptive-throttle.js: M-126 — the file can be required for a unit test
+// without leaning on the sandbox loader alone.
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { xProfileName, scrollXVideoPosts, resolveXProfile };
 }
 // <<< lib/x-profile.js <<<
 

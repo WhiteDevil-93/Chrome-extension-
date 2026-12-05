@@ -103,6 +103,9 @@ def make_app(
         fastapi_args["telemetry"] = {"logs": False}
     app = FastAPI(**fastapi_args)
     app.state.worker_stop = worker_stop
+    # M-150: exposed so the shutdown test can join the pool thread the way a
+    # quit does, instead of only watching the event flag.
+    app.state.worker_handle = worker_handle
     jobs = JobManager(db, disk, telemetry)
     port = config.get("port", 18789)
 

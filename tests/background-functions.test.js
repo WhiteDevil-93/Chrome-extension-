@@ -198,8 +198,34 @@ function deepStub(name) {
 const stubCache = new Map();
 let backgroundLoadCount = 0;
 
-function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchOverride = null, indexedDB: idbOverride = null, scriptingExecute = null, dnrSessionRules = null } = {}) {
-  const source = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+// M-147: the suite loads the worker ~25 times per run; the source is one read
+// of disk per load for no reason. Cached once per process — the bundle is
+// rebuilt between runs, never within one.
+let backgroundSourceCache = null;
+
+// M-149: a timer stub that fires on sight collapses every timing claim into
+// "it fired." This registry holds the pending callbacks so a test can assert
+// "not yet" and fire on its own schedule.
+function manualTimers() {
+  const pending = new Map();
+  let next = 1;
+  return {
+    setTimeout: (fn) => { pending.set(next, fn); return next++; },
+    clearTimeout: (id) => { pending.delete(id); },
+    size: () => pending.size,
+    flush: () => {
+      const due = [...pending.values()];
+      pending.clear();
+      for (const fn of due) fn();
+    }
+  };
+}
+
+function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchOverride = null, indexedDB: idbOverride = null, scriptingExecute = null, dnrSessionRules = null, setTimeoutFn = null } = {}) {
+  if (backgroundSourceCache === null) {
+    backgroundSourceCache = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+  }
+  const source = backgroundSourceCache;
   const chrome = deepStub(`chrome-${++backgroundLoadCount}`);
   chrome.runtime.getManifest = () => manifest;
   if (scriptingExecute) {
@@ -222,9 +248,10 @@ function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchO
     // Delays complete on the next microtask: code that awaits a timer (pacing,
     // retries, the native-request timeout) still runs the timer's callback, but
     // it can never fire before the synchronous code that arms it.
-    setTimeout: (fn) => { if (typeof fn === 'function') Promise.resolve().then(fn); return 1; },
+    setTimeout: (setTimeoutFn && setTimeoutFn.setTimeout) || ((fn) => { if (typeof fn === 'function') Promise.resolve().then(fn); return 1; }),
     setInterval: () => 1,
-    clearTimeout: () => {},
+    // M-149: a manual clock that cannot cancel is a clock that only adds.
+    clearTimeout: (setTimeoutFn && setTimeoutFn.clearTimeout) || (() => {}),
     clearInterval: () => {},
     crypto: webcrypto,
     atob,
@@ -239,8 +266,16 @@ function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchO
     fetch: fetchOverride || ((url) => {
       if (typeof url === 'string' && url.startsWith('data:')) {
         const data = url.slice(url.indexOf(',') + 1);
+        // M-148: Buffer.from is lenient — it truncates at the first invalid
+        // character, so a corrupt data URL decoded to "something" and the
+        // caller never learned. Refuse what does not round-trip.
+        const decoded = Buffer.from(data, 'base64');
+        const stripPadding = (s) => s.replace(/=+$/, '');
+        if (stripPadding(decoded.toString('base64')) !== stripPadding(data)) {
+          return Promise.resolve({ ok: false, status: 400 });
+        }
         return Promise.resolve({
-          blob: () => Promise.resolve(new Blob([Buffer.from(data, 'base64')]))
+          blob: () => Promise.resolve(new Blob([decoded]))
         });
       }
       return Promise.resolve({ ok: false, text: () => '', json: () => ({}) });
@@ -299,6 +334,45 @@ describe('Video Download Helper ports: rendition ranking and download headers', 
     const input = [{ url: 'a', height: 360, bandwidth: 1 }, { url: 'b', height: 720, bandwidth: 1 }];
     bg.rankRenditions(input);
     expect(input[0].url).toBe('a');
+    // M-146: input order pinned the mutability by accident. Pin it on purpose:
+    // the pick neither reorders the caller's array nor aliases it.
+    const aliased = [
+      { url: 'x', height: 1080, bandwidth: 1 },
+      { url: 'y', height: 360, bandwidth: 9 }
+    ];
+    const before = aliased.map(v => v.url);
+    const picked = bg.rankRenditions(aliased);
+    expect(aliased.map(v => v.url)).toEqual(before);
+    expect(picked).not.toBe(aliased);
+    expect(picked.map(v => v.url)).toEqual(['x', 'y']);
+  });
+
+  test('the abort window dies with a rejected fetch and stays armed around a settled one (M-128/M-149)', async () => {
+    // The worker arms timers of its own at load (hub reconnect and friends),
+    // so the claim is a delta around the fetch, not an absolute zero.
+    const rejectingTimers = manualTimers();
+    const rejecting = loadBackground({
+      setTimeoutFn: rejectingTimers,
+      fetch: () => Promise.reject(new Error('boom'))
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    const armedAtLoad = rejectingTimers.size();
+    await expect(rejecting.context.fetchWithTimeout('https://a.test/x', {}))
+      .rejects.toThrow('boom');
+    expect(rejectingTimers.size()).toBe(armedAtLoad);
+
+    const settledTimers = manualTimers();
+    const settled = loadBackground({
+      setTimeoutFn: settledTimers,
+      fetch: () => Promise.resolve({ ok: true })
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    const settledAtLoad = settledTimers.size();
+    const response = await settled.context.fetchWithTimeout('https://a.test/y', {});
+    expect(response.ok).toBe(true);
+    // The body read starts at the headers, so a window is armed around it;
+    // after a settled response the armed timer is the documented no-op.
+    expect(settledTimers.size()).toBe(settledAtLoad + 1);
   });
 
   test('headers the fetch layer forbids never reach the handoff', async () => {

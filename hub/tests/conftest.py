@@ -71,6 +71,7 @@ def tmp_hub(tmp_path):
         pass
 
     ctx = Ctx()
+    ctx.app = app
     ctx.client = client
     ctx.auth = auth
     ctx.db = db

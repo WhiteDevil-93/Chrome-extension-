@@ -101,18 +101,9 @@ function validateDeviceBytes(raw) {
   return { ok: true, version, type: raw[4], level: raw[5], derLen: keyLen, clientLen };
 }
 
-function base64ToBytes(b64) {
-  if (typeof atob !== 'function') {
-    return null;
-  }
-  const raw = atob(b64);
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-  return bytes;
-}
-
 // Retention and logging of this material — what the note means to the facts:
-// the device bytes live only in chrome.storage.local (browser profile), are
+// the device bytes live only in worker memory for the worker's life (M-05);
+// chrome.storage.local keeps a parse fingerprint and nothing else; they are
 // never written to a log or console, are never included in statistics or
 // devtools checks beyond a loaded/not-loaded boolean, and are transmitted
 // nowhere except to the licence endpoint the stream or operator selected.
@@ -124,25 +115,25 @@ function wireWidevineFile() {
   if (!input) {
     return;
   }
-  chrome.storage.local.get('widevineDeviceB64').then((stored) => {
-    if (status && stored.widevineDeviceB64) {
-      const decoded = base64ToBytes(stored.widevineDeviceB64);
-      const check = decoded ? validateDeviceBytes(decoded) : null;
-      if (check && check.ok) {
-        status.textContent = 'Stored device file parseable (Widevine v' + check.version + ', type ' + check.type + ', level ' + check.level + ', ' + decoded.length + ' bytes). Compatibility and access are not verified. Licence requests may transmit device identity.';
-      } else {
-        const reason = decoded ? check.reason : 'stored bytes could not be decoded';
-        status.textContent = 'Stored device file could not be parsed (' + reason + '). Compatibility and access are not verified. Licence requests may transmit device identity.';
-      }
+  // M-05: the status line reads the parse fingerprint the worker stored; the
+  // bytes themselves live in worker memory and never come back to the page.
+  chrome.runtime.sendMessage({ action: 'widevineDeviceFingerprint' }).then((answer) => {
+    if (!status) {
+      return;
+    }
+    if (answer && answer.fingerprint) {
+      status.textContent = answer.fingerprint +
+        ' Compatibility and access are not verified. Licence requests may transmit device identity.' +
+        (answer.inMemory ? '' : ' Re-import the file: the worker restarted.');
     }
   }).catch(() => {});
   const clear = document.getElementById('clearWidevineDevice');
   if (clear) {
     clear.addEventListener('click', async () => {
       try {
-        await chrome.storage.local.remove('widevineDeviceB64');
+        await chrome.runtime.sendMessage({ action: 'widevineDeviceClear' });
         input.value = '';
-        if (status) status.textContent = 'No imported device file stored. Original files, paths, and backups are unchanged.';
+        if (status) status.textContent = 'No imported device file held. Original files, paths, and backups are unchanged.';
       } catch (error) {
         if (status) status.textContent = 'Could not remove device file: ' + error.message;
       }
@@ -164,9 +155,19 @@ function wireWidevineFile() {
     let bin = '';
     for (const byte of bytes) bin += String.fromCharCode(byte);
     const b64 = btoa(bin);
-    await chrome.storage.local.set({ widevineDeviceB64: b64 });
+    // M-05: the bytes ride a message into worker memory; what storage keeps is
+    // the fingerprint, so the status line survives a worker restart without the
+    // device identity doing so.
+    const fingerprint = 'Device file held in worker memory (Widevine v' + check.version +
+      ', type ' + check.type + ', level ' + check.level + ', ' + bytes.length + ' bytes).';
+    await chrome.runtime.sendMessage({
+      action: 'widevineDeviceImport',
+      bytes: b64,
+      fingerprint
+    });
     if (status) {
-      status.textContent = 'Device file stored and parseable (Widevine v' + check.version + ', type ' + check.type + ', level ' + check.level + ', ' + bytes.length + ' bytes). Compatibility and access are not verified. Licence requests may transmit device identity.';
+      status.textContent = fingerprint +
+        ' Compatibility and access are not verified. Licence requests may transmit device identity.';
     }
   });
 }

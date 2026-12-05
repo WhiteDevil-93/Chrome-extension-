@@ -16,9 +16,25 @@ function setup(options = {}) {
     set: jest.fn(async () => {}),
     remove: jest.fn(async () => {})
   };
+  // M-05: the bytes ride a message into worker memory; the page only ever
+  // sees the fingerprint back.
+  const sent = [];
+  const sendMessage = jest.fn(async (message) => {
+    sent.push(message);
+    if (options.sendMessageRejects) {
+      throw new Error('worker unavailable');
+    }
+    return {
+      success: true,
+      fingerprint: options.fingerprint === undefined
+        ? 'Device file held in worker memory (Widevine v2, type 0, level 3, 139 bytes).'
+        : options.fingerprint,
+      inMemory: options.inMemory !== false
+    };
+  });
   const context = {
     document: { getElementById: id => ({ widevineDeviceFile: input, widevineDeviceStatus: status, clearWidevineDevice: clear })[id] },
-    chrome: { storage: { local: storage } },
+    chrome: { storage: { local: storage }, runtime: { sendMessage } },
     atob: bin => Buffer.from(bin, 'base64').toString('binary'),
     btoa: bin => Buffer.from(bin, 'binary').toString('base64')
   };
@@ -27,7 +43,7 @@ function setup(options = {}) {
   const end = source.indexOf('function updateSliderValue', start);
   vm.runInContext(source.slice(start, end), context);
   context.wireWidevineFile();
-  return { handlers, input, status, storage, context };
+  return { handlers, input, status, storage, sent, sendMessage, context };
 }
 
 function validBytes(derLen = 96, clientLen = 32) {
@@ -49,17 +65,16 @@ test('DRM descriptions do not promise access, compatibility, or absolute privacy
   expect(source).not.toContain('DASH Widevine streams decrypt in-extension');
 });
 
-test('removing a stored blob clears imported bytes and selection', async () => {
-  const { handlers, input, status, storage } = setup();
+test('clearing asks the worker to drop the blob and resets the selection', async () => {
+  const { handlers, input, status, sent } = setup();
   await handlers.clear();
-  expect(storage.remove).toHaveBeenCalledWith('widevineDeviceB64');
+  expect(sent.some(m => m.action === 'widevineDeviceClear')).toBe(true);
   expect(input.value).toBe('');
   expect(status.textContent).toContain('Original files, paths, and backups are unchanged');
 });
 
 test('removal failure is not presented as successful deletion', async () => {
-  const { handlers, status, storage } = setup();
-  storage.remove.mockRejectedValue(new Error('storage unavailable'));
+  const { handlers, status } = setup({ sendMessageRejects: true });
   await handlers.clear();
   expect(status.textContent).toContain('Could not remove device file');
 });
@@ -72,23 +87,28 @@ test('importing a malformed file is rejected and nothing is stored', async () =>
   expect(storage.set).not.toHaveBeenCalled();
 });
 
-test('a well-shaped file is stored and reported as structurally sound only', async () => {
-  const { handlers, input, status, storage } = setup();
+test('a well-shaped file rides a message into worker memory', async () => {
+  const { handlers, input, status, sent } = setup();
   input.files = [{ arrayBuffer: async () => validBytes().buffer }];
   await handlers.change();
-  expect(storage.set).toHaveBeenCalledWith({ widevineDeviceB64: expect.any(String) });
-  expect(status.textContent).toContain('stored and parseable');
+  const import_ = sent.find(m => m.action === 'widevineDeviceImport');
+  expect(import_).toBeTruthy();
+  expect(Buffer.from(import_.bytes, 'base64')).toEqual(Buffer.from(validBytes()));
+  expect(status.textContent).toContain('worker memory');
   expect(status.textContent).toContain('Compatibility and access are not verified');
 });
 
-test('a stored blob is re-displayed from stored bytes', async () => {
-  const { status } = setup({ getStored: () => ({ widevineDeviceB64: Buffer.from(validBytes()).toString('base64') }) });
+test('the status line re-reads the fingerprint the worker stored', async () => {
+  const { status } = setup();
   await new Promise(resolve => setTimeout(resolve, 0));
-  expect(status.textContent).toContain('parseable');
+  expect(status.textContent).toContain('held in worker memory');
 });
 
-test('a stored blob that fails structural validation is reported as such', async () => {
-  const { status } = setup({ getStored: () => ({ widevineDeviceB64: Buffer.from([0x57, 0x56, 0x44, 9, 0, 0, 0, 0, 1]).toString('base64') }) });
+test('a fingerprint that says the worker restarted asks for a re-import', async () => {
+  const { status } = setup({
+    fingerprint: 'Device file held in worker memory (v2, 139 bytes).',
+    inMemory: false
+  });
   await new Promise(resolve => setTimeout(resolve, 0));
-  expect(status.textContent).toContain('could not be parsed');
+  expect(status.textContent).toContain('Re-import the file');
 });

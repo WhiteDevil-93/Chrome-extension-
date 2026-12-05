@@ -3333,12 +3333,35 @@ async function postLicenseInPage(url, bodyBase64, headerPairs, tabId) {
 // credentials. Native builds hand the payload to the native host, which runs
 // it through widepipe: the destination and any redirects have to pass the
 // targets.toml allowlist, and a refusal comes back classified.
+// M-05: the device blob is key-adjacent material. It used to live in
+// chrome.storage.local forever; it now lives for the worker's life, like the
+// content keys do, and storage keeps only a parse fingerprint for the status
+// line. A worker restart costs one re-import — the alternative was a durable
+// copy of device identity on disk with no reader that needed it to be durable.
+let widevineDeviceMemory = null;
+
+async function takeWidevineDeviceBlob() {
+  if (widevineDeviceMemory) {
+    return widevineDeviceMemory;
+  }
+  const stored = await chrome.storage.local.get('widevineDeviceB64').catch(() => ({}));
+  const b64 = (stored.widevineDeviceB64 || '').trim();
+  if (!b64) {
+    return '';
+  }
+  // Legacy migration: a blob stored by an older build moves into memory once
+  // and leaves the disk behind it.
+  widevineDeviceMemory = b64;
+  await chrome.storage.local.remove('widevineDeviceB64').catch(() => {});
+  return b64;
+}
+
 async function requestWidevineKeys(psshBase64, licenseUrl, manifestUrl, headers, pageUrl, tabId) {
-  const settings = await chrome.storage.local.get(['widevineDevice', 'widevineDeviceB64', 'widevineLicenseUrl']);
+  const settings = await chrome.storage.local.get(['widevineDevice', 'widevineLicenseUrl']);
   // A stored blob (bytes) works everywhere; the path only works where a host can
   // read it, which on Gecko is nowhere.
   const device = (settings.widevineDevice || '').trim();
-  const deviceB64 = (settings.widevineDeviceB64 || '').trim();
+  const deviceB64 = await takeWidevineDeviceBlob();
   // Most specific first: this stream's own manifest, then what the player just
   // called on this site, then the operator setting.
   const license = (licenseUrl || recentLicenseRequest(pageUrl) ||
@@ -11040,6 +11063,40 @@ function handleMessage(request, sender, sendResponse) {
           count: cleared,
           browserCount: browserCleared,
           browserFound: extensionHistory.length
+        });
+        break;
+      }
+
+      // M-05: the device blob rides a message into worker memory; storage keeps
+      // the parse fingerprint only, so the status line survives a restart
+      // without the bytes doing so.
+      case 'widevineDeviceImport': {
+        const b64 = String(request.bytes || '').trim();
+        if (!b64) {
+          respond({ success: false, error: 'no device bytes' });
+          break;
+        }
+        widevineDeviceMemory = b64;
+        await chrome.storage.local.set({
+          widevineDeviceFingerprint: String(request.fingerprint || '')
+        }).catch(() => {});
+        respond({ success: true });
+        break;
+      }
+      case 'widevineDeviceClear': {
+        widevineDeviceMemory = null;
+        await chrome.storage.local.remove('widevineDeviceB64').catch(() => {});
+        await chrome.storage.local.remove('widevineDeviceFingerprint').catch(() => {});
+        respond({ success: true });
+        break;
+      }
+      case 'widevineDeviceFingerprint': {
+        const stored = await chrome.storage.local
+          .get('widevineDeviceFingerprint').catch(() => ({}));
+        respond({
+          success: true,
+          fingerprint: stored.widevineDeviceFingerprint || null,
+          inMemory: Boolean(widevineDeviceMemory)
         });
         break;
       }

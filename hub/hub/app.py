@@ -69,6 +69,9 @@ def make_app(
     # test teardown and the interpreter dies with an access violation.
     worker_stop = threading.Event()
     worker_handle = {}
+    # M-40: concurrent SSE streams the hub will hold open.
+    MAX_EVENT_STREAMS = 8
+    open_event_streams = 0
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -77,6 +80,8 @@ def make_app(
         thread = worker_handle.get("thread")
         if thread is not None:
             thread.join(timeout=5)
+        # M-38: the throttled seq watermark lands here, once, on the way out.
+        telemetry.flush_seq()
 
     # FastAPI grew an OpenTelemetry hook in 0.164 whose log bridge calls its own
     # `_logs.get_logger` with three positional args against a one-arg function, so
@@ -397,14 +402,31 @@ def make_app(
 
     @app.get("/events")
     async def events(request: Request):
+        nonlocal open_event_streams
         err = _check_auth(request)
         if err:
             return err
+        # M-40: one UI tab is one stream; a loop of reconnecting clients used to
+        # each hold a queue and a generator forever. Bound the concurrent
+        # streams and refuse past the cap.
+        if open_event_streams >= MAX_EVENT_STREAMS:
+            return _error_response(503, "too-many-streams")
+        open_event_streams += 1
+
         jobs_list = jobs.db.list_jobs()
         items = jobs.db.list_items()
         snapshot = telemetry.snapshot(jobs_list, items)
+
+        async def _bounded_stream():
+            nonlocal open_event_streams
+            try:
+                async for chunk in telemetry.event_stream(snapshot):
+                    yield chunk
+            finally:
+                open_event_streams -= 1
+
         return StreamingResponse(
-            telemetry.event_stream(snapshot),
+            _bounded_stream(),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -418,6 +440,8 @@ def make_app(
 
     # Start a background worker to process enqueued jobs
     MAX_WORKERS = 4
+    # M-40: bounded submissions per pump pass (two waves of the pool).
+    MAX_SUBMITS_PER_PASS = MAX_WORKERS * 2
     
     def process_item(item):
         """Process a single download item."""
@@ -476,14 +500,21 @@ def make_app(
                     key=lambda item: (-int(item.get("priority") or 50), item.get("created_at") or ""),
                 )
 
+                submitted = 0
                 for item in queued:
                     # A quit between the listing above and this loop must not
                     # dispatch a full batch behind the stop event.
                     if worker_stop.is_set():
                         break
-                    if item["itemId"] not in futures:
-                        future = executor.submit(process_item, item)
-                        futures[item["itemId"]] = future
+                    # M-40: the pool has MAX_WORKERS threads; submitting the whole
+                    # queue per pass grows the future map without bound and the
+                    # next pass re-lists everything anyway. Submit a bounded
+                    # batch and let the following pass pick up the rest.
+                    if item["itemId"] in futures or submitted >= MAX_SUBMITS_PER_PASS:
+                        continue
+                    future = executor.submit(process_item, item)
+                    futures[item["itemId"]] = future
+                    submitted += 1
 
                 # Remove completed futures
                 done_futures = [item_id for item_id, future in futures.items() if future.done()]

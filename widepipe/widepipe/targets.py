@@ -65,8 +65,12 @@ def assert_allowed(url: str, targets: dict | None = None) -> str:
     if host in denied:
         raise TargetDenied(f"target explicitly denied: {host}")
 
-    loopback = {h.lower() for h in cfg.get("allow", {}).get("loopback", [])}
-    if host in loopback:
+    # M-47: a port-pinned loopback entry ("localhost:8080") matches only that
+    # netloc; a bare host still matches any port. The bare spelling is a
+    # documented boundary, not an oversight: loopback is the operator's own
+    # machine, and pinning is opt-in per entry.
+    loopback = [str(h).lower() for h in cfg.get("allow", {}).get("loopback", [])]
+    if host in loopback or parsed.netloc.lower() in loopback:
         return f"{parsed.scheme}://{parsed.netloc}"
 
     dev = {d.get("host", "").lower() for d in cfg.get("dev", [])}

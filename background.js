@@ -3619,6 +3619,9 @@ const MEM_DL_PREFIX = 'mem.dl.';
 const MEM_DLS_KEY = 'mem.dls';
 const MEM_CHUNK_PREFIX = 'mem.chunk.';
 const MEM_CHUNK_INDEX_PREFIX = 'mem.chunkidx.';
+// M-45: per-chunk mirror ceiling (base64 chars). storage.local quota eviction
+// drops every row in the zone, so one huge chunk must not take the mirrors.
+const MAX_MIRROR_CHUNK_CHARS = 8 * 1024 * 1024;
 
 // A huge transfer can lawfully outrun the fixed 120 s landing window: null then
 // read as "failed to land" while Chrome was still writing the file, failing a
@@ -3883,8 +3886,19 @@ class DownloadStorage {
         data: bytes,
         timestamp: Date.now()
       });
-      await this.mirrorSet(MEM_CHUNK_PREFIX + downloadId + ':' + chunkIndex, bytesToBase64(bytes));
-      await this.mirrorIndexAdd(downloadId, chunkIndex);
+      const encoded = bytesToBase64(bytes);
+      // M-45: the mirror is a convenience, not the source of truth. An
+      // enormous chunk must not balloon storage.local until quota eviction
+      // drops every row in it, so past the cap the mirror is skipped and the
+      // memory map keeps the bytes for this worker life.
+      if (encoded.length > MAX_MIRROR_CHUNK_CHARS) {
+        logNativeEvent('mirror-skipped', {
+          downloadId, chunkIndex, bytes: bytes.length, reason: 'mirror-cap'
+        });
+      } else {
+        await this.mirrorSet(MEM_CHUNK_PREFIX + downloadId + ':' + chunkIndex, encoded);
+        await this.mirrorIndexAdd(downloadId, chunkIndex);
+      }
       return;
     }
 
@@ -4339,6 +4353,20 @@ class DownloadStorage {
     if (this.usingMemory) {
       this.memory.downloads.clear();
       this.memory.chunks.clear();
+      // M-45: the mirrors are storage.local rows; clearing only memory leaves
+      // them to reappear on the next worker life, which is exactly the
+      // "rows reappear after a restart" complaint. Wipe them with the library.
+      try {
+        const all = await chrome.storage.local.get(null);
+        const doomed = Object.keys(all).filter((key) =>
+          key.startsWith(MEM_DL_PREFIX) || key.startsWith(MEM_CHUNK_PREFIX) ||
+          key.startsWith(MEM_CHUNK_INDEX_PREFIX) || key === MEM_DLS_KEY);
+        if (doomed.length) {
+          await chrome.storage.local.remove(doomed);
+        }
+      } catch (error) {
+        logNativeEvent('clear-all-mirror-sweep-failed', { reason: String(error && error.message || error) });
+      }
       return;
     }
 

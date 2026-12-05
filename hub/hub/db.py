@@ -23,6 +23,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from .secret_box import seal_cookies, unseal_cookies
+
 SCHEMA_V1 = """
 
 CREATE TABLE schema_version (
@@ -611,7 +613,9 @@ class HubDB:
 
                     item.get("proxy"),
 
-                    json.dumps(item.get("cookies")) if item.get("cookies") else None,
+                    # M-36: the jar is sealed at rest; a None seal (no keychain)
+                    # means the cookies ride the job, not the DB row.
+                    seal_cookies(json.dumps(item.get("cookies"))) if item.get("cookies") else None,
 
                     json.dumps(item.get("metadata")) if item.get("metadata") else None,
 
@@ -664,10 +668,14 @@ class HubDB:
                 d["metadata"] = None
 
         if d.get("cookies"):
-            try:
-                d["cookies"] = json.loads(d["cookies"])
-            except Exception:
+            sealed = unseal_cookies(d["cookies"])
+            if sealed is None:
                 d["cookies"] = None
+            else:
+                try:
+                    d["cookies"] = json.loads(sealed)
+                except Exception:
+                    d["cookies"] = None
 
         if d.get("ackedChunks"):
 
@@ -784,6 +792,23 @@ class HubDB:
         if cur is not None:
 
             return False
+
+        # M-37: the docstring promises idempotence on (ledgerId, stage) and
+        # dedupe on (jobId, itemId, stage, ts) with last-writer-wins; the
+        # second promise had no code behind it, so a re-sent stage row
+        # accumulated forever.
+
+        dup = self.conn.execute(
+
+            "SELECT ledgerId FROM ledger WHERE jobId=? AND itemId=? AND stage=? AND ts=?",
+
+            (ev.get("jobId"), ev.get("itemId"), ev.get("stage"), ev.get("ts")),
+
+        ).fetchone()
+
+        if dup is not None:
+
+            self.conn.execute("DELETE FROM ledger WHERE ledgerId=?", (dup[0],))
 
         try:
 
@@ -925,9 +950,25 @@ class HubDB:
 
                 self.conn.execute("DELETE FROM ledger WHERE ledgerId=?", (lid,))
 
+        # M-37: jobs were never pruned, so the ledger could keep the last 1000
+        # events of jobs whose item rows were already gone. Prune the jobs in
+        # lockstep: a job with no item rows left is history.
+
+        cur = self.conn.execute(
+
+            "DELETE FROM jobs WHERE created_at < ? AND NOT EXISTS "
+
+            "(SELECT 1 FROM items WHERE items.jobId = jobs.jobId)",
+
+            (cutoff,),
+
+        )
+
+        jobs_pruned = cur.rowcount or 0
+
         self.conn.commit()
 
-        return {"itemsPruned": len(ids)}
+        return {"itemsPruned": len(ids), "jobsPruned": jobs_pruned}
 
 
 

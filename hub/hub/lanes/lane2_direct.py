@@ -78,8 +78,8 @@ class Lane2Direct:
             # The scrape is a request too: a Tor-routed item that scrapes direct
             # leaks the home address for that hop.
             try:
-                resp = requests.get(
-                    url, timeout=30, headers=_browser_headers(item), proxies=_proxies_for(item))
+                resp = _confined_get(
+                    url, _browser_headers(item), _proxies_for(item), 30)
                 if resp.status_code == 200:
                     # M-114: the regexes run over the first cap bytes, and the
                     # response is closed either way.
@@ -123,7 +123,7 @@ class Lane2Direct:
                     if k.lower() not in ("cookie", "authorization", "x-api-key")
                 }
             try:
-                resp = requests.get(url, headers=attempt_headers, stream=True, timeout=60, proxies=attempt_proxies)
+                resp = _confined_get(url, attempt_headers, attempt_proxies, 60)
             except Exception as e:
                 return {"error": "hub-offline", "code": type(e).__name__}
             if resp.status_code in BLOCKED_BY_EXIT and not direct:
@@ -213,6 +213,38 @@ def _cookie_header(item):
         return None
     pairs = [f"{name}={value}" for name, value in list(jar.items())[:40] if name]
     return "; ".join(pairs) or None
+
+
+def _origin_of(url: str) -> str:
+    split = urlsplit(url)
+    return f"{split.scheme}://{split.netloc}"
+
+
+def _confined_get(url: str, headers: dict, proxies, timeout: int):
+    """Follow redirects by hand so the item's jar and Referer ride only while
+    the origin holds (M-35). requests keeps explicit headers across a redirect
+    chain, so without this a 302 to any host received the session too."""
+    original = _origin_of(url)
+    current = url
+    resp = None
+    for _ in range(6):
+        hop_headers = dict(headers)
+        if _origin_of(current) != original:
+            hop_headers = {
+                k: v for k, v in hop_headers.items()
+                if k.lower() not in ("cookie", "authorization", "x-api-key", "referer")
+            }
+        resp = requests.get(current, headers=hop_headers, stream=True, timeout=timeout,
+                            proxies=proxies, allow_redirects=False)
+        if resp.status_code in (301, 302, 303, 307, 308):
+            location = resp.headers.get("Location")
+            resp.close()
+            if not location:
+                break
+            current = urljoin(current, location)
+            continue
+        break
+    return resp
 
 
 def _browser_headers(item):

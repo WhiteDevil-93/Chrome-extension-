@@ -201,7 +201,6 @@ class JobManager:
         resolved_name = final_path.name
         self.disk.write_metadata(item.get("metadata"), final_path)
         checksum = self.disk.sha256_file(final_path)
-        self.reserved.discard(finalName)  # release reservation on complete
         writeback = {}
         if resolved_name != finalName:
             self.reserved.add(resolved_name)
@@ -213,6 +212,10 @@ class JobManager:
             bytesDone=bytes_done,
             **writeback,
         )
+        # M-37: the reservation releases only once the row says complete. A
+        # discard before the write leaves a window where a second worker may
+        # claim the freed name while the first row still reads in-flight.
+        self.reserved.discard(finalName)
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState.COMPLETE)
         event["finalPath"] = str(final_path)

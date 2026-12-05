@@ -5,6 +5,9 @@ description = "Local download hub for the Ablierated media downloader extension 
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
+    # M-36: the item cookie jar is sealed at rest with AES-GCM; the key lives
+    # in the OS credential store next to the hub token.
+    "cryptography>=42",
     "uvicorn>=0.30",
     "pydantic>=2.0",
     "pystray>=0.19.5",

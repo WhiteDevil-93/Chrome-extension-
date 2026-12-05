@@ -12,6 +12,12 @@ import time
 from collections import deque
 from typing import Any, AsyncIterator
 
+# M-38: how often the seq watermark hits the config table.
+SEQ_PERSIST_EVERY = 32
+# M-40: an SSE connection that goes silent is a dead connection; the stream
+# says so with a comment frame before either side notices.
+SSE_KEEPALIVE_S = 25
+
 
 class Telemetry:
     def __init__(self, db: Any):
@@ -29,9 +35,17 @@ class Telemetry:
 
     def next_seq(self) -> int:
         self._last_seq += 1
-        if self.db:
+        # M-38: a seq row per event — chunk acks included — is an fsync storm
+        # during a large download. Persist every 32nd event and on graceful
+        # shutdown (flush_seq); a hard crash rewinds the persisted seq by at
+        # most 31, which reorders nothing the subscribers read by timestamp.
+        if self.db and self._last_seq % SEQ_PERSIST_EVERY == 0:
             self.db.config_set("lastSeq", str(self._last_seq))
         return self._last_seq
+
+    def flush_seq(self) -> None:
+        if self.db:
+            self.db.config_set("lastSeq", str(self._last_seq))
 
     @property
     def last_seq(self) -> int:
@@ -133,7 +147,11 @@ class Telemetry:
         try:
             yield self._sse("snapshot", snapshot)
             while True:
-                event = await q.get()
+                try:
+                    event = await asyncio.wait_for(q.get(), timeout=SSE_KEEPALIVE_S)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
                 yield self._sse(event.get("type", "status"), event)
         finally:
             self.unsubscribe(q)

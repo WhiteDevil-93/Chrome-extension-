@@ -7560,6 +7560,33 @@ class DownloadEngine {
     await this.storage.deleteDownload(downloadId);
   }
 
+  // Cancel-everything, in one worker pass: the popup had pause-all and
+  // resume-all but no way to stop the whole list without walking the rows.
+  // Live rows only — complete/failed/cancelled/skipped records are history and
+  // stay until the operator clears them. yt-dlp rows ride the kill path the
+  // per-row Stop uses, so a cancelled job's process dies with the row.
+  async cancelAll() {
+    const records = await this.storage.getAllDownloads().catch(() => []);
+    const live = records.filter(record => record &&
+      ['downloading', 'pending', 'paused', 'awaiting-session'].includes(record.status));
+    const result = { cancelled: 0, ytDlpStopped: 0, errors: [] };
+    for (const record of live) {
+      const viaYtDlp = record.viaYtDlp === true || Boolean(record.jobId);
+      try {
+        if (viaYtDlp) {
+          await stopYtDlpJob(record.jobId || '', record.id);
+          result.ytDlpStopped += 1;
+        } else {
+          await this.cancelDownload(record.id);
+        }
+        result.cancelled += 1;
+      } catch (error) {
+        result.errors.push(error && error.message ? error.message : String(error));
+      }
+    }
+    return result;
+  }
+
   // Detached: the writer may be parked inside a chunk fetch when the cancel lands,
   // so wait for startDownload's finally flag instead of guessing its progress.
   async sweepCancelledDownload(downloadTask) {
@@ -9113,6 +9140,36 @@ function handleNativeMessage(message) {
   pending.resolve(message);
 }
 
+// The yt-dlp kill path, extracted from the cancelYtDlp message case so
+// cancel-all can spend it per row. The row clears either way: the process may
+// already have ended, the host may not remember the job, or the worker died
+// with the tab. Cancel is the user's intent, so drop the record once the kill
+// is attempted (the process itself is stopped before that).
+async function stopYtDlpJob(jobId, downloadId) {
+  let host;
+  try {
+    host = await nativeRequest({ action: 'cancel', jobId }, 15000);
+  } catch (killError) {
+    host = { success: false, error: killError.message };
+  }
+  if (downloadId) {
+    // Forget the dedup hints before the record is deleted, otherwise a
+    // cancelled job's pages are skipped forever on the next retry.
+    const record = (await downloadEngine.storage.getAllDownloads())
+      .find(entry => entry && entry.id === downloadId);
+    await downloadEngine.cancelDownload(downloadId);
+    if (record) {
+      for (const pageUrl of (record.urls && record.urls.length ? record.urls : [record.url])) {
+        const key = normalizeMediaUrl(pageUrl);
+        if (key) {
+          await forgetDownloadKey(key);
+        }
+      }
+    }
+  }
+  return host;
+}
+
 async function nativeRequest(message, timeoutMs = 30000) {
   // The Gecko/Tor build ships no host: yt-dlp and ffmpeg are OS processes that
   // would leave the circuit. Every call used to reach connectNative and fail
@@ -10645,32 +10702,16 @@ function handleMessage(request, sender, sendResponse) {
 
       case 'cancelYtDlp': {
         try {
-          let host;
-          try {
-            host = await nativeRequest({ action: 'cancel', jobId: request.jobId }, 15000);
-          } catch (killError) {
-            host = { success: false, error: killError.message };
-          }
-          // The row must clear either way: the process may already have ended,
-          // the host may not remember the job, or the worker died with the tab.
-          // Cancel is the user's intent, so drop the record once the kill is
-          // attempted (the process itself is stopped before that).
-          if (request.downloadId) {
-            // Forget the dedup hints before the record is deleted, otherwise a
-            // cancelled job's pages are skipped forever on the next retry.
-            const record = (await downloadEngine.storage.getAllDownloads())
-              .find(entry => entry && entry.id === request.downloadId);
-            await downloadEngine.cancelDownload(request.downloadId);
-            if (record) {
-              for (const pageUrl of (record.urls && record.urls.length ? record.urls : [record.url])) {
-                const key = normalizeMediaUrl(pageUrl);
-                if (key) {
-                  await forgetDownloadKey(key);
-                }
-              }
-            }
-          }
-          respond(host);
+          respond(await stopYtDlpJob(request.jobId, request.downloadId));
+        } catch (error) {
+          respond({ success: false, error: error.message });
+        }
+        break;
+      }
+
+      case 'cancelAllDownloads': {
+        try {
+          respond(Object.assign({ success: true }, await downloadEngine.cancelAll()));
         } catch (error) {
           respond({ success: false, error: error.message });
         }

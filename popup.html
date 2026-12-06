@@ -119,6 +119,11 @@
              wonders which of a Pause/Resume pair applies. Clear finished sits in
              the Downloads header, beside the rows it clears. -->
         <button id="pauseResumeButton" type="button" class="action-button" disabled>⏸ Pause downloads</button>
+        <!-- Cancel-all sits beside pause/resume: the list could always be stopped
+             one row at a time, never in one click. Two-step by design — the first
+             click arms the button with the live row count, the second spends it. -->
+        <button id="cancelAllButton" type="button" class="action-button" disabled
+                title="Stops every downloading, queued, paused and session-parked row. Finished rows stay until you clear them.">⏹ Cancel all</button>
         <button id="testHostButton" type="button" class="action-button">🛠 Test local tools</button>
       </div>
 

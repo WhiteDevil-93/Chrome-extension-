@@ -72,6 +72,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const optionsButton = document.getElementById('optionsButton');
   const pauseResumeButton = document.getElementById('pauseResumeButton');
   const clearFinishedButton = document.getElementById('clearFinishedButton');
+  const cancelAllButton = document.getElementById('cancelAllButton');
   const toolsToggle = document.getElementById('toolsToggle');
   const toolsBody = document.getElementById('toolsBody');
 
@@ -232,6 +233,42 @@ document.addEventListener('DOMContentLoaded', async () => {
       } else {
         await pauseAllDownloads();
       }
+    });
+  }
+  // Cancel-all, two-step: the first click arms the button with the live row
+  // count, the second spends it. One click that destroys a queue is a click
+  // nobody rereads; the arm word is the reread. The arm deadline is module
+  // level because syncToolAvailability reads it too.
+  if (cancelAllButton) {
+    cancelAllButton.addEventListener('click', async () => {
+      const live = countByStatus(['downloading', 'pending', 'paused', 'awaiting-session']);
+      if (live === 0) {
+        syncToolAvailability();
+        return;
+      }
+      const now = Date.now();
+      if (now > cancelAllArmedUntil) {
+        cancelAllArmedUntil = now + 4000;
+        cancelAllButton.textContent = `⏹ Cancel all ${live}?`;
+        setTimeout(() => {
+          if (Date.now() >= cancelAllArmedUntil) {
+            cancelAllArmedUntil = 0;
+            cancelAllButton.textContent = '⏹ Cancel all';
+            syncToolAvailability();
+          }
+        }, 4100);
+        return;
+      }
+      cancelAllArmedUntil = 0;
+      cancelAllButton.textContent = '⏹ Cancel all';
+      const result = await chrome.runtime.sendMessage({ action: 'cancelAllDownloads' })
+        .catch(() => null);
+      if (result && result.success) {
+        showStatus(`Cancelled ${result.cancelled} download${result.cancelled === 1 ? '' : 's'}`);
+      } else {
+        showStatus('Cancel all failed — see the failure log');
+      }
+      syncToolAvailability();
     });
   }
   if (clearFinishedButton) {
@@ -1455,6 +1492,14 @@ function pauseButtonOffersResume() {
   return countByStatus(['downloading', 'pending']) === 0 && countByStatus(['paused', 'awaiting-session']) > 0;
 }
 
+// When the cancel-all arm expires; 0 means unarmed. Module level so the
+// availability sync can leave an armed label alone instead of flattening it.
+let cancelAllArmedUntil = 0;
+
+function cancelAllArmedAt() {
+  return cancelAllArmedUntil;
+}
+
 // A control that can do nothing should look like it, and the pause button's word has to
 // follow the state rather than the last click, or a finished queue leaves it saying
 // "Pause" with nothing to pause.
@@ -1468,6 +1513,16 @@ function syncToolAvailability() {
     pauseResumeButton.textContent = pauseButtonOffersResume()
       ? '▶ Resume downloads'
       : '⏸ Pause downloads';
+  }
+
+  // Cancel-all rides the same predicate as pause: nothing live and nothing
+  // parked means the button has nothing to stop.
+  const cancelAllButton = document.getElementById('cancelAllButton');
+  if (cancelAllButton) {
+    cancelAllButton.disabled = active === 0 && paused === 0;
+    if (!cancelAllArmedAt()) {
+      cancelAllButton.textContent = '⏹ Cancel all';
+    }
   }
 
   const clearFinishedButton = document.getElementById('clearFinishedButton');

@@ -5589,3 +5589,56 @@ describe('rate-limit backoff schedules its own re-pass (M-20)', () => {
     expect(engine.activeDownloads.size).toBe(0);
   });
 });
+
+describe('cancel-all (one worker pass over the live rows)', () => {
+  function seededEngine(records) {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    const store = new Map(records.map(record => [record.id, record]));
+    engine.storage.getAllDownloads = async () => Array.from(store.values());
+    engine.storage.getDownload = async (id) => store.get(id) || null;
+    engine.storage.deleteChunks = async () => {};
+    engine.storage.deleteDownload = async (id) => { store.delete(id); };
+    engine.storage.updateDownloadIgnoreMissing = async () => {};
+    return { bg, engine, store };
+  }
+
+  test('cancelAll stops live rows and leaves history alone', async () => {
+    const { engine, store } = seededEngine([
+      { id: 'run-a', status: 'downloading', url: 'https://cdn.test/a.mp4', urls: ['https://cdn.test/a.mp4'] },
+      { id: 'run-b', status: 'paused', url: 'https://cdn.test/b.mp4', urls: ['https://cdn.test/b.mp4'] },
+      { id: 'park-c', status: 'awaiting-session', url: 'https://cdn.test/c.mp4', urls: ['https://cdn.test/c.mp4'] },
+      { id: 'done-d', status: 'complete', url: 'https://cdn.test/d.mp4', savedPath: 'C:/Media/d.mp4' },
+      { id: 'fail-e', status: 'failed', url: 'https://cdn.test/e.mp4', errorMessage: '404' }
+    ]);
+    const result = await engine.cancelAll();
+    expect(result.cancelled).toBe(3);
+    expect(result.errors).toEqual([]);
+    expect(store.has('run-a')).toBe(false);
+    expect(store.has('run-b')).toBe(false);
+    expect(store.has('park-c')).toBe(false);
+    expect(store.has('done-d')).toBe(true);
+    expect(store.has('fail-e')).toBe(true);
+  });
+
+  test('cancelAll on an empty or all-finished list is a no-op', async () => {
+    const { engine, store } = seededEngine([
+      { id: 'done-d', status: 'complete', url: 'https://cdn.test/d.mp4' }
+    ]);
+    const result = await engine.cancelAll();
+    expect(result.cancelled).toBe(0);
+    expect(store.has('done-d')).toBe(true);
+  });
+
+  test('the message case reports the same counts', async () => {
+    const { bg, engine } = seededEngine([
+      { id: 'run-a', status: 'pending', url: 'https://cdn.test/a.mp4', urls: ['https://cdn.test/a.mp4'] }
+    ]);
+    const answer = await new Promise((resolve) => {
+      bg.handleMessage({ action: 'cancelAllDownloads' }, null, resolve);
+    });
+    expect(answer.success).toBe(true);
+    expect(answer.cancelled).toBe(1);
+    expect(engine.downloadQueue.size()).toBe(0);
+  });
+});

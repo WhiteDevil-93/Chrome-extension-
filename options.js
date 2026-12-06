@@ -25,7 +25,11 @@ const TEXT_SETTINGS = [
   'namingTemplate',
   'widevineDevice',
   'widevineLicenseUrl',
-  'hubNonce'
+  'hubNonce',
+  // M-84's gated door validates hubUrl at the worker; the options surface is
+  // where the operator reaches it, so the field lives here and the refusal
+  // comes back as a notification below.
+  'hubUrl'
 ];
 
 const SLIDER_SETTINGS = [
@@ -69,6 +73,9 @@ const DEFAULTS = {
   // M-09: the pairing nonce the operator read from the hub tray. The hub no
   // longer echoes it to a caller; the client spends what is stored here.
   hubNonce: '',
+  // Empty means the built-in default; the field exists so a non-default hub
+  // is reachable without devtools.
+  hubUrl: '',
   // M-11: the self.__abl inspection mirror is off in shipped builds.
   ablDebug: false
 };
@@ -323,10 +330,15 @@ async function saveSettings() {
     await chrome.storage.local.set(settings);
 
     try {
-      await chrome.runtime.sendMessage({
+      const answer = await chrome.runtime.sendMessage({
         action: 'updateSettings',
         settings
       });
+      // M-84's door answers with the keys it refused; a hubUrl that never
+      // made it into storage should be named, not swallowed.
+      if (answer && Array.isArray(answer.rejected) && answer.rejected.length > 0) {
+        showNotification(`Refused by the worker: ${answer.rejected.join(', ')}`, 'error');
+      }
     } catch (e) {
       console.warn('Background message failed:', e);
     }

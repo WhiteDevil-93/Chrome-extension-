@@ -20,6 +20,32 @@ if str(PKG_ROOT) in sys.path:
     sys.path.remove(str(PKG_ROOT))
 sys.path.insert(0, str(PKG_ROOT))
 
+# The same shadowing bites the sibling package, and this suite cannot lean on
+# the repo-root conftest for it: started as `pytest scraper/tests/...`, pytest
+# takes scraper/'s own ini options as the rootdir and the root conftest never
+# loads. The repo root then lists `widepipe/` — a directory with no __init__ —
+# and under PEP 420 that namespace portion is returned by the path finder
+# before the editable install's meta-path finder is ever consulted, so
+# `scraper doctor` reports a widepipe that does not exist (version unknown,
+# file None) and the README's doctor sample goes red for environmental reasons
+# only. Put the package-holding directory ahead of everything, same spirit as
+# the pin above.
+for _cand in (PKG_ROOT.parent / "widepipe",):
+    if (_cand / "widepipe" / "__init__.py").exists():
+        _pinned = str(_cand)
+        if _pinned in sys.path:
+            sys.path.remove(_pinned)
+        sys.path.insert(0, _pinned)
+        break
+else:
+    for _entry in list(sys.path):
+        if _entry and (Path(_entry) / "widepipe" / "__init__.py").exists():
+            _pinned = str(Path(_entry))
+            if _pinned in sys.path:
+                sys.path.remove(_pinned)
+            sys.path.insert(0, _pinned)
+            break
+
 from scraper.testing import DEV_OPTIN, make_targets  # noqa: E402
 
 __all__ = ["DEV_OPTIN", "make_targets"]

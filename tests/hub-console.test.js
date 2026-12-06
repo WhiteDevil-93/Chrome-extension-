@@ -1,0 +1,138 @@
+'use strict';
+
+// The hub console drives, not just watches: per-row cancel and one-URL
+// enqueue. These tests load the extracted console.js in a vm with a recording
+// fetch and pin both controls, the token header they carry, and the terminal-
+// row rule that keeps a Cancel button off settled rows.
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('node:vm');
+
+function makeElement(id) {
+  const listeners = {};
+  let text = '';
+  let html = null;
+  const element = {
+    id,
+    listeners,
+    dataset: {},
+    style: {},
+    value: '',
+    hidden: false,
+    disabled: false,
+    addEventListener: (name, callback) => { listeners[name] = callback; },
+    appendChild: () => {},
+    setAttribute: () => {},
+    get textContent() { return text; },
+    set textContent(value) { text = String(value); html = null; },
+    // Two writers, one reader: escapeHtml writes textContent and reads the
+    // escaped form; renderJobs assigns finished markup directly. Whichever
+    // wrote last is what the reader answers.
+    get innerHTML() {
+      if (html !== null) {
+        return html;
+      }
+      return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    },
+    set innerHTML(value) { html = String(value); }
+  };
+  return element;
+}
+
+function loadConsole(rows, fetchLog) {
+  const elements = new Map();
+  const document = {
+    getElementById: (id) => {
+      if (!elements.has(id)) elements.set(id, makeElement(id));
+      return elements.get(id);
+    },
+    createElement: () => makeElement('div'),
+    querySelectorAll: () => []
+  };
+  const fetchImpl = async (url, options) => {
+    fetchLog.push({ url, options });
+    if (String(url).endsWith('/api/jobs')) {
+      return { ok: true, status: 200, json: async () => rows };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  class EventSource {
+    constructor(url) { this.url = url; }
+    close() {}
+  }
+  const sandbox = {
+    window: { location: { origin: 'http://127.0.0.1:18790', search: '' } },
+    localStorage: { getItem: () => 'tok', setItem: () => {} },
+    document,
+    console: { log: () => {}, error: () => {} },
+    fetch: fetchImpl,
+    EventSource,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: (fn) => { if (typeof fn === 'function') fn(); return 1; },
+    clearTimeout: () => {},
+    URLSearchParams,
+    JSON,
+    Date,
+    encodeURIComponent
+  };
+  const context = vm.createContext(sandbox);
+  const source = fs.readFileSync(path.join(__dirname, '..', 'hub', 'hub', 'ui', 'console.js'), 'utf8');
+  new vm.Script(source).runInContext(context);
+  return { context, elements, document };
+}
+
+const ROWS = [
+  { itemId: 'item-1', jobId: 'job-1', url: 'https://cdn.test/a.mp4', status: 'queued', progress: 0 },
+  { itemId: 'item-2', jobId: 'job-1', url: 'https://cdn.test/b.mp4', status: 'complete', progress: 100 },
+  { itemId: 'item-3', jobId: 'job-2', url: 'https://cdn.test/c.mp4', status: 'downloading', progress: 42 }
+];
+
+test('a live row carries Cancel and a settled row carries nothing', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('data-item="item-1"');
+  expect(html).toContain('data-item="item-3"');
+  expect(html).not.toContain('data-item="item-2"');
+  expect(html).toContain('https://cdn.test/a.mp4');
+});
+
+test('the row Cancel button posts /cancel with the token header', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  const button = { disabled: false, dataset: { item: 'item-1' } };
+  const listener = elements.get('jobList').listeners.click;
+  await listener({ target: { closest: (selector) => (selector === '.cancel-btn' ? button : null) } });
+  const cancel = log.find(entry => String(entry.url).endsWith('/cancel'));
+  expect(cancel).toBeTruthy();
+  expect(JSON.parse(cancel.options.body)).toEqual({ itemId: 'item-1' });
+  expect(cancel.options.headers.authorization).toBe('Bearer tok');
+});
+
+test('the enqueue box posts one item and reports acceptance', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  elements.get('enqueueUrl').value = 'https://cdn.test/d.mp4';
+  await context.enqueueFromConsole();
+  const enqueue = log.find(entry => String(entry.url).endsWith('/enqueue'));
+  expect(enqueue).toBeTruthy();
+  const body = JSON.parse(enqueue.options.body);
+  expect(body.source).toBe('console');
+  expect(body.items).toHaveLength(1);
+  expect(body.items[0].url).toBe('https://cdn.test/d.mp4');
+  expect(body.jobId).toMatch(/^console-/);
+  expect(elements.get('enqueueState').textContent).toBe('accepted');
+});
+
+test('the enqueue box refuses a non-http URL before touching the hub', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  elements.get('enqueueUrl').value = 'ftp://cdn.test/d.mp4';
+  await context.enqueueFromConsole();
+  expect(log.find(entry => String(entry.url).endsWith('/enqueue'))).toBeUndefined();
+  expect(elements.get('enqueueState').textContent).toBe('needs an http(s) URL');
+});

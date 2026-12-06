@@ -566,6 +566,19 @@ def make_app(
             return FileResponse(ui_path)
         return {"message": "Hub API running. UI not found."}
 
+    # The console script rides beside the shell. Extracted from index.html so
+    # the jest suite can load it and pin the controls; public like the shell,
+    # because it contains no data — every row it renders comes from the
+    # authenticated /api/jobs.
+    @app.get("/console.js")
+    async def console_js():
+        ui_path = Path(__file__).parent / "ui" / "console.js"
+        if ui_path.exists():
+            from fastapi.responses import FileResponse
+            return FileResponse(ui_path, media_type="application/javascript")
+        from fastapi.responses import PlainTextResponse
+        return PlainTextResponse("", status_code=404)
+
     # Jobs API for UI
     @app.get("/api/jobs")
     async def api_jobs(request: Request):

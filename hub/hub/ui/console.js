@@ -1,0 +1,220 @@
+        const HUB_URL = window.location.origin;
+        let eventSource = null;
+        // The shell is public, the data is not: /api/jobs and /events need the
+        // token. It arrives in the page URL once, after that from localStorage.
+        let token = new URLSearchParams(window.location.search).get('token')
+            || localStorage.getItem('hubToken') || '';
+
+        function authQuery() {
+            return token ? `?token=${encodeURIComponent(token)}` : '';
+        }
+
+        function showTokenBar(message) {
+            document.getElementById('tokenBar').hidden = false;
+            document.getElementById('tokenState').textContent = message || '';
+        }
+
+        function saveToken() {
+            const value = document.getElementById('tokenInput').value.trim();
+            if (!value) return;
+            token = value;
+            localStorage.setItem('hubToken', value);
+            document.getElementById('tokenBar').hidden = true;
+            connectEvents();
+            refreshJobs();
+        }
+
+        function updateStatus(online) {
+            const el = document.getElementById('hubStatus');
+            if (online) {
+                el.textContent = 'Live';
+                el.className = 'status live';
+            } else {
+                el.textContent = 'Offline';
+                el.className = 'status offline';
+            }
+        }
+
+        function updateStats(data) {
+            document.getElementById('statQueued').textContent = data.queued || 0;
+            document.getElementById('statDownloading').textContent = data.downloading || 0;
+            document.getElementById('statComplete').textContent = data.complete || 0;
+            document.getElementById('statFailed').textContent = data.failed || 0;
+        }
+
+        // The statuses a settled row can be in: nothing left to cancel.
+        const TERMINAL_STATUSES = ['complete', 'failed', 'cancelled', 'skipped'];
+
+        function renderJobs(jobs) {
+            const list = document.getElementById('jobList');
+            if (!jobs || jobs.length === 0) {
+                list.innerHTML = '<div class="empty">No downloads</div>';
+                return;
+            }
+
+            let html = '';
+            for (const job of jobs.slice(0, 20)) {
+                // M-39: status is server-supplied text interpolated into a class
+                // attribute and a text node. escapeHtml covers < & > but not
+                // quotes, so the class gets a token-safe strip and the text node
+                // gets the escaped form.
+                const statusRaw = job.status || 'unknown';
+                const statusClass = escapeHtml(statusRaw).replace(/[^a-zA-Z0-9_-]/g, '');
+                const statusText = escapeHtml(statusRaw);
+                const progress = job.progress || 0;
+                // The console can drive, not only watch: a live row carries its
+                // cancel, a settled row carries nothing to cancel.
+                const cancelBtn = TERMINAL_STATUSES.includes(job.status)
+                    ? ''
+                    : `<button class="cancel-btn" type="button" `
+                      + `data-item="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}">Cancel</button>`;
+                html += `
+                    <div class="job">
+                        <div class="job-info">
+                            <div class="job-url">${escapeHtml(job.url || 'Unknown')}</div>
+                            <div class="job-status ${statusClass}">${statusText} ${progress > 0 ? `(${progress}%)` : ''}</div>
+                        </div>
+                        ${progress > 0 && progress < 100 ? `<div class="progress-bar"><div class="progress-fill" style="width: ${progress}%"></div></div>` : ''}
+                        ${cancelBtn}
+                    </div>
+                `;
+            }
+            list.innerHTML = html;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function connectEvents() {
+            if (eventSource) {
+                eventSource.close();
+            }
+
+            eventSource = new EventSource(`${HUB_URL}/events${authQuery()}`);
+            eventSource.onopen = () => updateStatus(true);
+            eventSource.onerror = () => updateStatus(false);
+            eventSource.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    if (data.type === 'status') {
+                        refreshJobs();
+                    }
+                } catch (e) {
+                    console.error('Event parse error:', e);
+                }
+            };
+        }
+
+        async function refreshJobs() {
+            try {
+                // M-08: the query-string token is the SSE lane's route only; the
+                // fetch lane carries the header like every other API caller.
+                const response = await fetch(`${HUB_URL}/api/jobs`, {
+                    headers: token ? { authorization: `Bearer ${token}` } : {}
+                });
+                if (response.status === 401 || response.status === 403) {
+                    showTokenBar('token required');
+                    updateStatus(false);
+                    return;
+                }
+                if (response.ok) {
+                    const jobs = await response.json();
+                    renderJobs(jobs);
+
+                    // Calculate stats
+                    let queued = 0, downloading = 0, complete = 0, failed = 0;
+                    for (const job of jobs) {
+                        switch (job.status) {
+                            case 'queued': queued++; break;
+                            case 'downloading': downloading++; break;
+                            case 'complete': complete++; break;
+                            case 'failed': failed++; break;
+                        }
+                    }
+                    updateStats({ queued, downloading, complete, failed });
+                }
+            } catch (e) {
+                console.error('Failed to refresh jobs:', e);
+            }
+        }
+
+        // Per-row cancel, by delegation so re-renders never orphan a listener.
+        document.getElementById('jobList').addEventListener('click', async (event) => {
+            const target = event.target;
+            const button = target && target.closest ? target.closest('.cancel-btn') : null;
+            if (!button || !button.dataset || !button.dataset.item) {
+                return;
+            }
+            button.disabled = true;
+            try {
+                const response = await fetch(`${HUB_URL}/cancel`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        ...(token ? { authorization: `Bearer ${token}` } : {})
+                    },
+                    body: JSON.stringify({ itemId: button.dataset.item })
+                });
+                if (response.status === 401 || response.status === 403) {
+                    showTokenBar('token required');
+                }
+                await refreshJobs();
+            } catch (e) {
+                button.disabled = false;
+            }
+        });
+
+        // The enqueue box: one URL, one job. The hub owns the lane decision;
+        // the console only asks.
+        const enqueueInput = document.getElementById('enqueueUrl');
+        const enqueueButton = document.getElementById('enqueueGo');
+        const enqueueState = document.getElementById('enqueueState');
+        async function enqueueFromConsole() {
+            const url = (enqueueInput.value || '').trim();
+            if (!/^https?:\/\//i.test(url)) {
+                enqueueState.textContent = 'needs an http(s) URL';
+                return;
+            }
+            enqueueButton.disabled = true;
+            try {
+                const jobId = `console-${Date.now()}`;
+                const itemId = `item-${Date.now()}`;
+                const response = await fetch(`${HUB_URL}/enqueue`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        ...(token ? { authorization: `Bearer ${token}` } : {})
+                    },
+                    body: JSON.stringify({ jobId, items: [{ itemId, url }], source: 'console' })
+                });
+                if (response.status === 401 || response.status === 403) {
+                    showTokenBar('token required');
+                    enqueueState.textContent = 'token required';
+                    return;
+                }
+                enqueueState.textContent = response.ok ? 'accepted' : `refused (${response.status})`;
+                await refreshJobs();
+            } finally {
+                enqueueButton.disabled = false;
+            }
+        }
+        enqueueButton.addEventListener('click', enqueueFromConsole);
+        enqueueInput.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') enqueueFromConsole();
+        });
+
+        document.getElementById('tokenSave').addEventListener('click', saveToken);
+        document.getElementById('tokenInput').addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') saveToken();
+        });
+        if (!token) showTokenBar('paste the token to see the queue');
+
+        // Initial load
+        connectEvents();
+        refreshJobs();
+
+        // Periodic refresh
+        setInterval(refreshJobs, 5000);

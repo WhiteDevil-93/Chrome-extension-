@@ -523,8 +523,10 @@ header h1 {
 
 .filter-chip.active {
   color: var(--text);
-  background: var(--accent);
-  border-color: var(--accent);
+  /* White on #4CAF50 is 2.77:1; the chip label is 11.5px, so it needs the
+     full 4.5:1. The darker green passes under both themes. */
+  background: #2e7d32;
+  border-color: #2e7d32;
 }
 
 .status-dot {
@@ -1115,7 +1117,7 @@ input:focus-visible,
   font-weight: 600;
   letter-spacing: 0.01em;
   color: #fff;
-  background: var(--accent);
+  background: #2e7d32;
   border: 0;
   border-radius: 8px;
   cursor: pointer;

@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Download what this page streams: detected media, playlists, images and GIFs, in one click.">
   <title>Ablierated Media Downloader</title>
   <link rel="stylesheet" href="popup.css">
 </head>
@@ -36,8 +37,10 @@
       <button type="button" data-kind="image" class="filter-chip">Images</button>
       <button type="button" data-kind="gif" class="filter-chip">GIFs</button>
     </div>
+    <!-- No aria-label: the visible label changes with the queue state, and a
+         static aria-label would then contradict it for a screen reader. The
+         visible text is the accessible name; the title carries the detail. -->
     <button type="button" class="grid-btn primary-btn" id="downloadPrimary"
-            aria-label="Download the best media here"
             title="Downloads the best thing on this page with whichever method it needs.">
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
         <path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19.5h16"></path>

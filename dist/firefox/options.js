@@ -728,6 +728,9 @@ function renderLibrary() {
       thumb.className = 'library-card-thumb';
       thumb.src = download.thumbnail;
       thumb.loading = 'lazy';
+      // The card carries the filename in its text; the thumb repeats it for
+      // anyone who cannot see it.
+      thumb.alt = download.title || download.filename || 'downloaded media';
       card.appendChild(thumb);
     }
 

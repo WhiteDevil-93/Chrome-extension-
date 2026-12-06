@@ -54,6 +54,13 @@ function loadPopup(downloads, messages) {
         if (message.action === 'getActiveDownloads' || message.action === 'getLibraryDownloads') {
           return { success: true, downloads };
         }
+        if (message.action === 'retryAllFailed') {
+          const failed = downloads.filter(row => row.status === 'failed');
+          for (const row of failed) {
+            downloads.splice(downloads.indexOf(row), 1);
+          }
+          return { success: true, retried: failed.length, skipped: 0, errors: [] };
+        }
         if (message.action === 'cancelAllDownloads') {
           const live = downloads.filter(row =>
             ['downloading', 'pending', 'paused', 'awaiting-session'].includes(row.status));
@@ -139,4 +146,37 @@ test('cancel-all stays disabled with nothing live', async () => {
   expect(button.disabled).toBe(true);
   await button.listeners.click();
   expect(messages).not.toContain('cancelAllDownloads');
+});
+test('the queue summary line reports the whole list, and hides with none', async () => {
+  const downloads = liveRows();
+  const messages = [];
+  const { ready, elements } = loadPopup(downloads, messages);
+  await ready[0]();
+  await new Promise(resolve => setImmediate(resolve));
+
+  const summary = elements.get('queueSummary');
+  expect(summary.hidden).toBe(false);
+  expect(summary.textContent).toBe('1 of 5 done · 2 running · 1 parked · 1 failed');
+
+  const empty = [];
+  const messages2 = [];
+  const second = loadPopup(empty, messages2);
+  await second.ready[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(second.elements.get('queueSummary').hidden).toBe(true);
+});
+
+test('retry-failed is one click and re-queues every failed row', async () => {
+  const downloads = liveRows();
+  const messages = [];
+  const { ready, elements } = loadPopup(downloads, messages);
+  await ready[0]();
+  await new Promise(resolve => setImmediate(resolve));
+
+  const button = elements.get('retryFailedButton');
+  expect(button.disabled).toBe(false);
+  await button.listeners.click();
+  expect(messages).toContain('retryAllFailed');
+  expect(elements.get('toast').textContent).toMatch(/Retried 1 failed download/);
+  expect(button.disabled).toBe(true);
 });

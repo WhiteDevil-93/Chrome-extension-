@@ -57,3 +57,78 @@ describe('confinePath discriminates escapes (M-83)', () => {
     expect(host.confinePath(link, 'input').ok).toBe(false);
   });
 });
+describe('openFolder: the file-manager opener, confined and answered (UX pass 4)', () => {
+  let writes;
+  let spawned;
+  beforeEach(() => {
+    writes = [];
+    spawned = [];
+    jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      writes.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      return true;
+    });
+    host.setSpawnImpl((cmd, args) => {
+      spawned.push([cmd, args]);
+      return { unref: () => {} };
+    });
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+    host.setSpawnImpl(null);
+  });
+
+  test('a directory under the root spawns the file manager and answers', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'library'));
+    host.handleOpenFolder({ action: 'openFolder', path: dir, requestId: 7 });
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0][1]).toEqual([dir]);
+    const reply = JSON.parse(Buffer.concat(writes).subarray(4).toString());
+    expect(reply.requestId).toBe(7);
+    expect(reply.success).toBe(true);
+  });
+
+  test('a missing folder answers without spawning', () => {
+    host.handleOpenFolder({ action: 'openFolder', path: path.join(root, 'nope'), requestId: 8 });
+    expect(spawned).toHaveLength(0);
+    expect(JSON.parse(Buffer.concat(writes).subarray(4).toString()).error).toBe('folder does not exist');
+  });
+
+  test('a file answers not-a-folder without spawning', () => {
+    const file = path.join(root, 'clip.mp4');
+    fs.writeFileSync(file, 'x');
+    host.handleOpenFolder({ action: 'openFolder', path: file, requestId: 9 });
+    expect(spawned).toHaveLength(0);
+    expect(JSON.parse(Buffer.concat(writes).subarray(4).toString()).error).toBe('not a folder');
+  });
+
+  test('a path outside the roots is refused before anything spawns', () => {
+    const dir = fs.mkdtempSync(path.join(outside, 'library'));
+    host.handleOpenFolder({ action: 'openFolder', path: dir, requestId: 10 });
+    expect(spawned).toHaveLength(0);
+    expect(JSON.parse(Buffer.concat(writes).subarray(4).toString()).success).toBe(false);
+  });
+});
+
+describe('yt-dlp progress grammar (UX pass 5: the chain was there, unpinned)', () => {
+  test('a percent line carries percent, speed and eta', () => {
+    expect(host.parseYtDlpProgressLine('[download]  45.2% of 10.00MiB at 1.23MiB/s ETA 00:04'))
+      .toEqual({ state: 'downloading', percent: 45, speed: '1.23MiB/s', eta: '00:04' });
+  });
+
+  test('a percent line without speed or eta keeps its percent', () => {
+    expect(host.parseYtDlpProgressLine('[download]   7.0% of ~ 2.10MiB'))
+      .toEqual({ state: 'downloading', percent: 7, speed: null, eta: null });
+  });
+
+  test('an item header and a destination line are their own events', () => {
+    expect(host.parseYtDlpProgressLine('[download] Downloading item 2 of 3: Some Clip'))
+      .toEqual({ state: 'item', index: 2, total: 3, title: 'Some Clip' });
+    expect(host.parseYtDlpProgressLine('[download] Destination: C:\\Media\\Some Clip.mp4'))
+      .toEqual({ state: 'file', file: 'C:\\Media\\Some Clip.mp4' });
+  });
+
+  test('everything else is noise to the bar', () => {
+    expect(host.parseYtDlpProgressLine('[info] Extracting URL: https://x.test/v')).toBeNull();
+    expect(host.parseYtDlpProgressLine('[youtube] nsig extraction: done')).toBeNull();
+  });
+});

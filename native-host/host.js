@@ -1571,40 +1571,37 @@ async function handleDownload(message) {
   const onLine = (line) => {
     rememberDestination(destinations, line);
 
-    const percentMatch = line.match(/^\[download\]\s+([\d.]+)%/);
-    if (percentMatch) {
-      const percent = Math.floor(parseFloat(percentMatch[1]));
-      if (percent !== lastPercent) {
-        lastPercent = percent;
-        const speedMatch = line.match(/at\s+([\d.]+\s*\w+\/s)/);
-        const etaMatch = line.match(/ETA\s+([\d:]+)/);
+    const parsed = parseYtDlpProgressLine(line);
+    if (!parsed) {
+      return;
+    }
+    if (parsed.state === 'downloading') {
+      if (parsed.percent !== lastPercent) {
+        lastPercent = parsed.percent;
         progress({
           state: 'downloading',
-          percent,
-          speed: speedMatch ? speedMatch[1] : null,
-          eta: etaMatch ? etaMatch[1] : null
+          percent: parsed.percent,
+          speed: parsed.speed,
+          eta: parsed.eta
         });
       }
       return;
     }
-
-    const titleMatch = line.match(/^\[download\] Downloading item (\d+) of (\d+): (.+)$/);
-    if (titleMatch) {
-      lastTitle = titleMatch[3].trim();
+    if (parsed.state === 'item') {
+      lastTitle = parsed.title;
       lastPercent = -1;
       progress({
         state: 'item',
-        index: Number(titleMatch[1]),
-        total: Number(titleMatch[2]),
+        index: parsed.index,
+        total: parsed.total,
         title: lastTitle,
         percent: 0
       });
       return;
     }
-
-    if (/^\[download\] Destination: /.test(line)) {
+    if (parsed.state === 'file') {
       lastPercent = -1;
-      progress({ state: 'file', file: line.replace(/^\[download\] Destination: /, '').trim() });
+      progress({ state: 'file', file: parsed.file });
     }
   };
 
@@ -2061,6 +2058,77 @@ function handleLogEvent(message) {
   sendMessage({ requestId: message.requestId, success: true });
 }
 
+// The yt-dlp progress grammar, extracted so the chain that feeds the popup's
+// bar and speed line can be pinned without spawning a child process. yt-dlp
+// prints percent in place, item headers per file, and Destination per file;
+// everything else is noise to the bar.
+function parseYtDlpProgressLine(line) {
+  const percentMatch = line.match(/^\[download\]\s+([\d.]+)%/);
+  if (percentMatch) {
+    const speedMatch = line.match(/at\s+([\d.]+\s*\w+\/s)/);
+    const etaMatch = line.match(/ETA\s+([\d:]+)/);
+    return {
+      state: 'downloading',
+      percent: Math.floor(parseFloat(percentMatch[1])),
+      speed: speedMatch ? speedMatch[1] : null,
+      eta: etaMatch ? etaMatch[1] : null
+    };
+  }
+  const titleMatch = line.match(/^\[download\] Downloading item (\d+) of (\d+): (.+)$/);
+  if (titleMatch) {
+    return {
+      state: 'item',
+      index: Number(titleMatch[1]),
+      total: Number(titleMatch[2]),
+      title: titleMatch[3].trim()
+    };
+  }
+  if (/^\[download\] Destination: /.test(line)) {
+    return { state: 'file', file: line.replace(/^\[download\] Destination: /, '').trim() };
+  }
+  return null;
+}
+
+// Test seam: the success path spawns a file manager, and a test suite should
+// not open windows on the machine running it.
+let spawnImpl = spawn;
+function setSpawnImpl(fn) {
+  spawnImpl = typeof fn === 'function' ? fn : spawn;
+}
+
+// Open a folder in the platform file manager. The per-row Open button shows
+// the file; finished rows also deserve the directory they landed in, and the
+// extension has no API for that — the native host does.
+function handleOpenFolder(message) {
+  const confined = confinePath(message.path, 'open folder');
+  if (!confined.ok) {
+    sendMessage({ requestId: message.requestId, success: false, error: confined.error });
+    return undefined;
+  }
+  let stats;
+  try {
+    stats = fs.statSync(confined.resolved);
+  } catch (error) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'folder does not exist' });
+    return undefined;
+  }
+  if (!stats.isDirectory()) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'not a folder' });
+    return undefined;
+  }
+  const platform = process.platform === 'win32' ? 'explorer.exe'
+    : (process.platform === 'darwin' ? 'open' : 'xdg-open');
+  try {
+    const child = spawnImpl(platform, [confined.resolved], { stdio: 'ignore', detached: true });
+    child.unref();
+  } catch (error) {
+    sendMessage({ requestId: message.requestId, success: false, error: error.message });
+    return undefined;
+  }
+  sendMessage({ requestId: message.requestId, success: true });
+  return undefined;
+}
+
 function handleMessage(message) {
   switch (message.action) {
     case 'ping':
@@ -2095,6 +2163,8 @@ function handleMessage(message) {
       return handleFetchArticle(message);
     case 'cancel':
       return handleCancel(message);
+    case 'openFolder':
+      return handleOpenFolder(message);
     default:
       sendMessage({
         requestId: message.requestId,
@@ -2112,6 +2182,9 @@ if (require.main === module) {
 }
 
 module.exports = {
+  handleOpenFolder,
+  setSpawnImpl,
+  parseYtDlpProgressLine,
   buildWidepipeArgs,
   interpretWidepipeResult,
   DEFAULT_TEMPLATE,

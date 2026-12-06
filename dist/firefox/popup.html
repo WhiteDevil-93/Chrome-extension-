@@ -77,6 +77,9 @@
 <button class="filter-chip" data-filter="done" type="button" aria-pressed="false">Finished</button>
 <button class="filter-chip" data-filter="failed" type="button" aria-pressed="false">Failed</button>
     </div>
+    <!-- One line for the whole queue: the rows carry their own bars, nothing
+         said how much of the list was left. Hidden until there is a queue. -->
+    <p class="queue-summary" id="queueSummary" hidden aria-live="polite"></p>
     <div class="download-list" id="downloadList">
       <p class="no-downloads">No downloads yet.</p>
     </div>
@@ -124,6 +127,8 @@
              click arms the button with the live row count, the second spends it. -->
         <button id="cancelAllButton" type="button" class="action-button" disabled
                 title="Stops every downloading, queued, paused and session-parked row. Finished rows stay until you clear them.">⏹ Cancel all</button>
+        <button id="retryFailedButton" type="button" class="action-button" disabled
+                title="Re-queues every failed row in one pass. A dead session is fixed by capturing it again; retry waits for nothing.">↻ Retry failed</button>
         <button id="testHostButton" type="button" class="action-button">🛠 Test local tools</button>
       </div>
 

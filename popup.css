@@ -1348,3 +1348,12 @@ body.sidepanel-body {
   margin: 6px 0 0;
   word-break: break-word;
 }
+
+/* M-UX: one line for the whole queue under the filter chips. Quiet by design —
+   it reports, it does not shout. */
+.queue-summary {
+  margin: 6px 2px 0;
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: 0.2px;
+}

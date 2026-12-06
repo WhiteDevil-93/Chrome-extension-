@@ -73,6 +73,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const pauseResumeButton = document.getElementById('pauseResumeButton');
   const clearFinishedButton = document.getElementById('clearFinishedButton');
   const cancelAllButton = document.getElementById('cancelAllButton');
+  const retryFailedButton = document.getElementById('retryFailedButton');
   const toolsToggle = document.getElementById('toolsToggle');
   const toolsBody = document.getElementById('toolsBody');
 
@@ -267,6 +268,22 @@ document.addEventListener('DOMContentLoaded', async () => {
         showStatus(`Cancelled ${result.cancelled} download${result.cancelled === 1 ? '' : 's'}`);
       } else {
         showStatus('Cancel all failed — see the failure log');
+      }
+      syncToolAvailability();
+    });
+  }
+  // Retry-failed is one click, not two: it is not destructive — the dead rows
+  // are replaced by their successors, and the list shows the swap happen.
+  if (retryFailedButton) {
+    retryFailedButton.addEventListener('click', async () => {
+      retryFailedButton.disabled = true;
+      const result = await chrome.runtime.sendMessage({ action: 'retryAllFailed' })
+        .catch(() => null);
+      if (result && result.success) {
+        showStatus(`Retried ${result.retried} failed download${result.retried === 1 ? '' : 's'}` +
+          (result.skipped ? ` — ${result.skipped} had no URL left` : ''));
+      } else {
+        showStatus('Retry failed — see the failure log');
       }
       syncToolAvailability();
     });
@@ -1525,6 +1542,35 @@ function syncToolAvailability() {
     }
   }
 
+  const retryFailedButton = document.getElementById('retryFailedButton');
+  if (retryFailedButton) {
+    retryFailedButton.disabled = countByStatus(['failed']) === 0;
+  }
+
+  // One line for the whole queue: the rows carry their own bars, but nothing
+  // said how much of the list was left. Counts ride the same cache the
+  // filter chips and the availability sync read, so the line cannot disagree
+  // with the list under it.
+  const queueSummary = document.getElementById('queueSummary');
+  if (queueSummary) {
+    const total = lastDownloads.length;
+    const done = countByStatus(['complete', 'skipped']);
+    const running = countByStatus(['downloading', 'pending']);
+    const parked = countByStatus(['paused', 'awaiting-session']);
+    const failed = countByStatus(['failed', 'cancelled']);
+    if (total === 0) {
+      queueSummary.hidden = true;
+      queueSummary.textContent = '';
+    } else {
+      queueSummary.hidden = false;
+      const parts = [`${done} of ${total} done`];
+      if (running) parts.push(`${running} running`);
+      if (parked) parts.push(`${parked} parked`);
+      if (failed) parts.push(`${failed} failed`);
+      queueSummary.textContent = parts.join(' · ');
+    }
+  }
+
   const clearFinishedButton = document.getElementById('clearFinishedButton');
   if (clearFinishedButton) {
     clearFinishedButton.disabled = finishedTotal === 0;
@@ -2598,6 +2644,16 @@ function updateDownloadRow(item, download) {
         open.dataset.id = download.id;
         open.title = download.savedPath;
         actions.appendChild(open);
+        // The directory the file landed in: Open shows the file, this shows
+        // where it lives. The host does the opening — the extension has no
+        // file-manager API.
+        const dir = download.savedPath.replace(/[\\/][^\\/]*$/, '');
+        const folder = el('button', 'action-btn clear-btn', 'Folder');
+        folder.dataset.action = 'openFolder';
+        folder.dataset.id = download.id;
+        folder.dataset.dir = dir || download.savedPath;
+        folder.title = dir || download.savedPath;
+        actions.appendChild(folder);
       }
       const del = el('button', 'action-btn clear-btn', 'Delete');
       del.dataset.action = 'cancel';
@@ -2669,6 +2725,17 @@ function attachDownloadButtonListeners() {
         }).catch((error) => ({ success: false, error: error.message }));
         if (response && !response.success) {
           showStatus(response.error || 'Could not open the file');
+        }
+        return;
+      }
+
+      if (button.dataset.action === 'openFolder') {
+        const response = await chrome.runtime.sendMessage({
+          action: 'openFolderNative',
+          path: button.dataset.dir
+        }).catch((error) => ({ success: false, error: error.message }));
+        if (response && !response.success) {
+          showStatus(response.error || 'Could not open the folder');
         }
         return;
       }

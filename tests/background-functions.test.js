@@ -52,6 +52,7 @@ const EXPORT_NAMES = [
   'detectedMediaByTab',
   'geckoEngine',
   'handleMessage',
+  'handleYtDlpEvent',
   'tabIdForPageUrl',
   'downloadEngine',
   'AdFilterEngine',
@@ -5594,12 +5595,15 @@ describe('cancel-all (one worker pass over the live rows)', () => {
   function seededEngine(records) {
     const bg = loadBackground();
     const engine = bg.downloadEngine;
-    const store = new Map(records.map(record => [record.id, record]));
-    engine.storage.getAllDownloads = async () => Array.from(store.values());
-    engine.storage.getDownload = async (id) => store.get(id) || null;
-    engine.storage.deleteChunks = async () => {};
-    engine.storage.deleteDownload = async (id) => { store.delete(id); };
-    engine.storage.updateDownloadIgnoreMissing = async () => {};
+    // The engine's own memory store, not hand-stubbed methods: a stub over the
+    // IndexedDB path misses the branches the real methods take (updateDownload
+    // read-modify-write, addDownload's dedup), and the stubbed db handle is
+    // null there, so every write died on 'transaction' of null.
+    engine.storage.useMemoryStorage('test');
+    const store = engine.storage.memory.downloads;
+    for (const record of records) {
+      store.set(record.id, record);
+    }
     return { bg, engine, store };
   }
 
@@ -5614,10 +5618,13 @@ describe('cancel-all (one worker pass over the live rows)', () => {
     const result = await engine.cancelAll();
     expect(result.cancelled).toBe(3);
     expect(result.errors).toEqual([]);
-    expect(store.has('run-a')).toBe(false);
-    expect(store.has('run-b')).toBe(false);
-    expect(store.has('park-c')).toBe(false);
+    // Tombstones, not deletes: the list keeps the answer to "what happened".
+    for (const id of ['run-a', 'run-b', 'park-c']) {
+      expect(store.has(id)).toBe(true);
+      expect(store.get(id).status).toBe('cancelled');
+    }
     expect(store.has('done-d')).toBe(true);
+    expect(store.get('done-d').status).toBe('complete');
     expect(store.has('fail-e')).toBe(true);
   });
 
@@ -5630,6 +5637,27 @@ describe('cancel-all (one worker pass over the live rows)', () => {
     expect(store.has('done-d')).toBe(true);
   });
 
+  test('retryAllFailed re-queues failed rows and skips the URL-less', async () => {
+    const { engine, store } = seededEngine([
+      { id: 'fail-a', status: 'failed', url: 'https://cdn.test/a.mp4', pageUrl: 'https://feed.test/a' },
+      { id: 'fail-b', status: 'failed', url: null, pageUrl: 'https://feed.test/b' },
+      { id: 'done-c', status: 'complete', url: 'https://cdn.test/c.mp4' },
+      { id: 'park-d', status: 'awaiting-session', url: 'https://cdn.test/d.mp4', pageUrl: 'https://feed.test/d' }
+    ]);
+    const result = await engine.retryAllFailed();
+    expect(result.retried).toBe(1);
+    expect(result.skipped).toBe(1);
+    expect(result.errors).toEqual([]);
+    // Dispatched or queued, either way the successor is live: the harness clock
+    // fires timers immediately, so the enqueued task is often already in
+    // activeDownloads by the time the pass returns.
+    expect(engine.downloadQueue.size() + engine.activeDownloads.size).toBe(1);
+    expect(store.has('fail-a')).toBe(false);
+    expect(store.has('fail-b')).toBe(true);
+    expect(store.has('done-c')).toBe(true);
+    expect(store.has('park-d')).toBe(true);
+  });
+
   test('the message case reports the same counts', async () => {
     const { bg, engine } = seededEngine([
       { id: 'run-a', status: 'pending', url: 'https://cdn.test/a.mp4', urls: ['https://cdn.test/a.mp4'] }
@@ -5640,5 +5668,36 @@ describe('cancel-all (one worker pass over the live rows)', () => {
     expect(answer.success).toBe(true);
     expect(answer.cancelled).toBe(1);
     expect(engine.downloadQueue.size()).toBe(0);
+  });
+});
+
+describe('the yt-dlp progress chain feeds the record (UX pass 5)', () => {
+  test('a downloading event lands percent on the record and ticks the popup', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    engine.storage.memory.downloads.set('job-row', { id: 'job-row', status: 'downloading', url: 'https://x.test/v' });
+    const ticks = [];
+    bg.chrome.runtime.sendMessage = async (message) => { ticks.push(message); return { success: true }; };
+    await bg.handleYtDlpEvent('job-row', {
+      state: 'downloading', percent: 45, speed: '1.23MiB/s', eta: '00:04'
+    });
+    expect(engine.storage.memory.downloads.get('job-row').progress).toBe(45);
+    const tick = ticks.find(message => message.action === 'downloadProgress');
+    expect(tick).toBeTruthy();
+    expect(tick.progress).toBe(45);
+    expect(tick.speed).toBe('1.23MiB/s');
+    expect(tick.eta).toBe('00:04');
+  });
+
+  test('an unknown job row answers loudly and invents nothing', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    // The caller at the job listener catches; a swallowed ghost would leave the
+    // cancelled row's job ticking at nothing.
+    await expect(bg.handleYtDlpEvent('ghost', { state: 'downloading', percent: 90 }))
+      .rejects.toThrow(/ghost not found/);
+    expect(engine.storage.memory.downloads.has('ghost')).toBe(false);
   });
 });

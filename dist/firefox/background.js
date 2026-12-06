@@ -7577,7 +7577,7 @@ class DownloadEngine {
           await stopYtDlpJob(record.jobId || '', record.id);
           result.ytDlpStopped += 1;
         } else {
-          await this.cancelDownload(record.id);
+          await this.cancelQueuedToTombstone(record.id);
         }
         result.cancelled += 1;
       } catch (error) {
@@ -7585,6 +7585,68 @@ class DownloadEngine {
       }
     }
     return result;
+  }
+
+  // Retry-everything-failed, in one worker pass: the per-row Retry exists but
+  // a dead session fails a whole page's rows at once and N clicks is N clicks.
+  // Mirrors retryDownload's shape exactly — force past the dedup index, drop
+  // the dead row only once the retry is queued — so a failed row never sits
+  // beside its own successor. Rows with no URL left are skipped, not failed.
+  async retryAllFailed() {
+    const records = await this.storage.getAllDownloads().catch(() => []);
+    const failed = records.filter(record => record && record.status === 'failed');
+    const result = { retried: 0, skipped: 0, errors: [] };
+    for (const record of failed) {
+      if (!record.url && !(record.urls && record.urls.length)) {
+        result.skipped += 1;
+        continue;
+      }
+      try {
+        const queued = await this.addToQueue({
+          url: record.url,
+          urls: record.urls || null,
+          kind: record.kind || null,
+          title: record.title || null,
+          site: record.site || null,
+          tags: record.tags || null,
+          pageUrl: record.pageUrl || (await activeTabUrl()),
+          thumbnail: record.thumbnail || null,
+          force: true
+        });
+        if (!queued) {
+          result.skipped += 1;
+          continue;
+        }
+        await this.deleteDownload(record.id).catch(() => {});
+        result.retried += 1;
+      } catch (error) {
+        result.errors.push(error && error.message ? error.message : String(error));
+      }
+    }
+    return result;
+  }
+
+  // Tombstone, not delete: a cancelled queued row is the list's answer to
+  // "what happened to my queue", and cancel-all used to erase that answer —
+  // the rows vanished and the toast count was the only trace. Same settle
+  // path as cancelDownload's non-active branch (staging goes, dedup hints are
+  // the retry's business), minus the record.
+  async cancelQueuedToTombstone(downloadId) {
+    this.downloadQueue.remove(downloadId);
+    let record = null;
+    try {
+      record = await this.storage.getDownload(downloadId);
+    } catch (error) {
+      record = null;
+    }
+    await this.storage.deleteChunks(downloadId);
+    if (!record) {
+      await this.storage.deleteDownload(downloadId);
+      return;
+    }
+    recordRunOutcome(record.pageUrl, record.canonicalKey, 'cancelled', null, record.url);
+    noteRunSettled(record.pageUrl);
+    await this.updateDownloadIgnoreMissing(downloadId, { status: 'cancelled' });
   }
 
   // Detached: the writer may be parked inside a chunk fetch when the cancel lands,
@@ -10712,6 +10774,27 @@ function handleMessage(request, sender, sendResponse) {
       case 'cancelAllDownloads': {
         try {
           respond(Object.assign({ success: true }, await downloadEngine.cancelAll()));
+        } catch (error) {
+          respond({ success: false, error: error.message });
+        }
+        break;
+      }
+
+      // The row's Folder button: the host opens the directory in the platform
+      // file manager. A Gecko build has no host; the rejection is the answer.
+      case 'openFolderNative': {
+        try {
+          const host = await nativeRequest({ action: 'openFolder', path: request.path }, 15000);
+          respond(host && host.success === false ? host : { success: true });
+        } catch (error) {
+          respond({ success: false, error: error.message });
+        }
+        break;
+      }
+
+      case 'retryAllFailed': {
+        try {
+          respond(Object.assign({ success: true }, await downloadEngine.retryAllFailed()));
         } catch (error) {
           respond({ success: false, error: error.message });
         }

@@ -539,6 +539,15 @@ def make_app(
 
                 if not queued and not futures:
                     worker_stop.wait(2)
+                elif submitted == 0:
+                    # A pass that submitted nothing must not hot-spin. Healthy:
+                    # this only happens between bursts (the cap is reached or
+                    # every queued id already has a future). Wedged: a pump
+                    # whose futures complete without ever running (observed
+                    # 2026-12-06 — a console-launched hub whose stdout pipe
+                    # died spun two cores for an hour this way) gets throttled
+                    # to 1 Hz instead of eating the box.
+                    worker_stop.wait(1)
             except Exception as e:
                 print(f"Worker pool error: {e}")
                 worker_stop.wait(5)

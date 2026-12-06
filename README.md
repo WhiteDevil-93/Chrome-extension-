@@ -528,6 +528,46 @@ For issues, questions, or feature requests:
 
 ## Changelog
 
+### 2026-12-06 — the tor download path, verified against a live Tor daemon
+
+The first end-to-end tor download session on this box (Tor on 9050 + 9150, hub + Edge +
+Tor Browser clients). What was broken, what was fixed, and how each fix is pinned:
+
+- **Onion hub items carry a Tor route.** `hubEnqueue` only tagged `item.proxy` from the
+  operator's `torProxy` option; unset (the default), an `.onion` item reached the hub
+  untagged and the worker died resolving the name. `lib/hub-client.js` now resolves the
+  worker's own SOCKS route (`currentTorSocks()`) for any onion url/urls and tags the
+  item; a pinned `torProxy` still wins. `tests/hub-client.test.js` pins all three cases.
+- **The hub can hold a Tor route without a flag.** `hub/config.json` accepts
+  `"socks_proxy": "127.0.0.1:9050"` (`socks_from_config`, `tests/test_db_lock.py`); the
+  `--socks-proxy` flag still wins. Without either, every onion item dies on DNS.
+- **One hub per database.** Two `python -m hub` processes on one directory shared one
+  SQLite file: both workers claimed the same rows and the loser logged `database is
+  locked` 428 times. `acquire_db_lock` holds an OS lock on `hub.db.lock` for the
+  process's life; a second live hub quits naming the holder's PID, and a dead hub never
+  blocks its successor (`tests/test_db_lock.py`).
+- **Every paired client keeps its origin.** `paired_origin` was a single slot: Tor
+  Browser pairing overwrote the Chrome one and every Chrome route died on
+  `bad-origin`. `AuthManager` now keeps a cumulative `paired_origins` set, persisted in
+  config (`tests/test_auth.py`).
+- **The session wall is named, not completed.** A session-gated onion player answers an
+  anonymous `load.php?load=…` fetch with a 44-byte `Access error` page — which lane 2
+  used to complete as a `.mp4`. Bodies ≤16 KB opening with `<` under a media URL now
+  fail the item `not-a-file: markup body under a media URL` (`tests/test_lane2.py`).
+- **The wall relays itself.** `startDownload` resolves the onion host's tab before the
+  hub's cookie sweep; on a hub failure with the page still open,
+  `relayOnionToPageLane` re-queues once through the page lane (`hubSkipped` keeps the
+  row out of the hub forever after). `tests/background-functions.test.js` pins the
+  relay-once, no-tab, and clearnet guards.
+- **`bypass.py` over onion.** The native host already injects the resolved SOCKS route
+  into the child env; verified live against an onion host. With no route answering, an
+  `.onion` article now fails with a named message instead of a direct DNS round trip.
+
+Verified this session: onion video bytes through 9050 and 9150 (widepipe transport and
+hub worker), `yt-dlp --proxy socks5h://…` extracting an onion playlist, onion items
+completing on the hub with `proxy: socks5h://127.0.0.1:9150`, both extension clients
+paired and streaming, 805 jest + 89 hub + 551 widepipe/scraper tests green.
+
 ### Version 2.3.4
 - **Videos on a cold worker are no longer snuffed before the sniffer wakes.**
   The 2026-11-25 00:29 BoyfriendTV attempt is the evidence: `card-click

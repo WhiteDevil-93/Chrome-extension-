@@ -45,9 +45,18 @@ def new_token() -> str:
 
 
 class AuthManager:
-    def __init__(self, token: str, paired_origin: Optional[str] = None, nonce: Optional[str] = None):
+    def __init__(self, token: str, paired_origin: Optional[str] = None, nonce: Optional[str] = None,
+                 paired_origins: Optional[list] = None):
         self.token = token
         self.paired_origin = paired_origin
+        # One hub can serve several paired clients: a Chrome extension and a
+        # Firefox/Tor Browser one at once. The old single paired_origin was
+        # overwritten by whichever client paired last, 403'ing the others on
+        # every later route — so the accepted set is cumulative.
+        self.paired_origins = set()
+        for candidate in ([paired_origin] if paired_origin else []) + list(paired_origins or []):
+            if candidate:
+                self.paired_origins.add(canonical_origin(candidate))
         self.nonce = nonce or new_nonce()
         self._rate_window: deque[float] = deque()
         self._rate_limit = 10
@@ -75,20 +84,22 @@ class AuthManager:
         return bool(origin) and bool(_ORIGIN_RE.match(origin))
 
     def check_origin(self, origin: Optional[str]) -> bool:
-        """Validated against the recorded paired origin. Before pairing, any
-        chrome-extension:// origin is accepted (the nonce is the gate). Both
-        sides are canonicalised so a slash the surface omitted cannot 403."""
+        """Validated against the recorded paired origins. Before any pairing,
+        any chrome-extension:// origin is accepted (the nonce is the gate).
+        Both sides are canonicalised so a slash the surface omitted cannot 403."""
         if not origin:
             return False
         if not self.is_chrome_extension_origin(origin):
             return False
-        if self.paired_origin is None:
+        if not self.paired_origins:
             return True
-        return canonical_origin(origin) == canonical_origin(self.paired_origin)
+        return canonical_origin(origin) in self.paired_origins
 
     def record_paired_origin(self, origin: Optional[str]) -> None:
         if self.is_chrome_extension_origin(origin):
-            self.paired_origin = canonical_origin(origin)
+            canonical = canonical_origin(origin)
+            self.paired_origins.add(canonical)
+            self.paired_origin = canonical
 
     # ------------------------------------------------------------ nonce
 

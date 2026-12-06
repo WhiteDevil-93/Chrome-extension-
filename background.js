@@ -412,6 +412,41 @@ async function settleHubDownload(downloadId, { patch, status, reason, receipt })
   if (status === 'failed') {
     await revivePreviewFor(record);
   }
+  return record;
+}
+
+// The hub's fetch rides the cookie jar, not the page: a session-gated onion
+// host answers it with its access wall (a tiny markup body, now a named hub
+// failure). When that happens and the owning tab is still open, re-queue once
+// through the page lane — the tab's own session is what the player uses, and
+// an in-page fetch inherits it. One relay per record: the relayed row skips
+// the hub, so no hub event can come back to relay again.
+async function relayOnionToPageLane(downloadId, record) {
+  if (!record || !isOnionUrl(record.url || '') || record.onionPageRelay === true) {
+    return false;
+  }
+  const tabId = await tabIdForPageUrl(record.pageUrl || record.url).catch(() => null);
+  if (tabId === null) {
+    return false;
+  }
+  await downloadEngine.updateDownloadIgnoreMissing(downloadId, { onionPageRelay: true }).catch(() => {});
+  const requeued = await downloadEngine.addToQueue({
+    url: record.url,
+    urls: record.urls || null,
+    kind: record.kind || null,
+    title: record.title || null,
+    site: record.site || null,
+    tags: record.tags || null,
+    pageUrl: record.pageUrl || null,
+    thumbnail: record.thumbnail || null,
+    tabId,
+    hubSkipped: true,
+    force: true
+  });
+  if (requeued) {
+    console.log(`Onion ${record.url.slice(0, 60)} relayed to the page lane (tab ${tabId}) after a hub failure`);
+  }
+  return Boolean(requeued);
 }
 
 async function handleHubStatusUpdate(data) {
@@ -440,7 +475,7 @@ async function handleHubStatusUpdate(data) {
   } else if (data.state === 'failed' || data.state === 'expired' || data.state === 'cancelled') {
     const status = data.state === 'failed' ? 'failed' : 'cancelled';
     const reason = data.errorClass || `hub-${data.state}`;
-    await settleHubDownload(downloadId, {
+    const record = await settleHubDownload(downloadId, {
       patch: { status, error: reason },
       status,
       reason
@@ -451,6 +486,9 @@ async function handleHubStatusUpdate(data) {
       error: reason,
       hubJobId: data.jobId
     });
+    if (data.state === 'failed') {
+      relayOnionToPageLane(downloadId, record).catch(() => {});
+    }
   }
 }
 
@@ -4851,6 +4889,12 @@ function parseDashManifest(mpdText, downloadTask) {
 // to schedule the rest of the queue. Swallow it and let the fallback lane run.
 async function downloadViaHub(downloadTask) {
   try {
+    // The onion page-lane relay sets this after the hub lane failed the item
+    // without a session: the page lane is the stronger soldier for a
+    // session-gated host, so it never goes back to the hub.
+    if (downloadTask && downloadTask.hubSkipped === true) {
+      return null;
+    }
     return (await hubEnqueue(downloadTask)) || null;
   } catch (error) {
     console.warn('Hub enqueue threw, falling back to the browser engine:', error.message);
@@ -5314,6 +5358,8 @@ class DownloadEngine {
       index: Number.isFinite(downloadOptions.index) ? downloadOptions.index : null,
       pageUrl: downloadOptions.pageUrl || null,
       tabId: Number.isFinite(downloadOptions.tabId) ? downloadOptions.tabId : null,
+      // Set by the onion page-lane relay: this row must not re-enter the hub.
+      hubSkipped: downloadOptions.hubSkipped === true,
       thumbnail: downloadOptions.thumbnail || null,
       priority: downloadOptions.priority || 0,
       scan: downloadOptions.scan === true,
@@ -5515,6 +5561,17 @@ class DownloadEngine {
 
   async startDownload(downloadTask) {
     this.activeDownloads.set(downloadTask.id, downloadTask);
+
+    // An onion host's session lives in its tab. Resolve it before the hub's
+    // cookie sweep and the page lane's fetch, so a row queued from a scan or a
+    // crawl card rides the session without the operator reopening the page.
+    if (isOnionUrl(downloadTask.url) && !Number.isFinite(downloadTask.tabId)) {
+      const onionTabId = await tabIdForPageUrl(downloadTask.pageUrl || downloadTask.url).catch(() => null);
+      if (onionTabId !== null) {
+        downloadTask.tabId = onionTabId;
+        await this.updateDownloadIgnoreMissing(downloadTask.id, { tabId: onionTabId });
+      }
+    }
 
     // Try the hub first: it can route through Tor and use yt-dlp/ffmpeg.
     const hubResult = await downloadViaHub(downloadTask);
@@ -14852,6 +14909,18 @@ async function hubEnqueue(downloadTask) {
   // Where the hub should route the fetch when it is not the browser doing it
   if (settings.torProxy) {
     item.proxy = settings.torProxy;
+  } else if (typeof isOnionUrl === 'function' && typeof currentTorSocks === 'function'
+      && [downloadTask.url, ...(downloadTask.urls || [])].some(isOnionUrl)) {
+    // An .onion origin has no clearnet route at all: an untagged item's fetch
+    // dies on DNS at the hub. When the operator has not pinned a hub-wide
+    // torProxy, tag the item with the worker's resolved Tor SOCKS route.
+    const socks = await currentTorSocks().catch((routeError) => {
+      console.warn('Tor route lookup failed for onion enqueue:', routeError && routeError.message);
+      return null;
+    });
+    if (socks) {
+      item.proxy = socks;
+    }
   }
   const cookies = await mediaCookiesFor(downloadTask.url);
   if (cookies) {

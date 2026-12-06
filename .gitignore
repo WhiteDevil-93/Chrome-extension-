@@ -92,6 +92,7 @@ scripts/darkweb_pug_results.json
 hub/config.json
 hub/hub.db-wal
 hub/hub.db-shm
+hub/hub.db.lock
 dist/pack/
 keys/extension-key.pem
 

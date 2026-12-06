@@ -24,6 +24,12 @@ BLOCKED_BY_EXIT = (403, 429, 503)
 LANE2_MAX_BODY_BYTES = 8 * 1024 * 1024 * 1024
 SCRAPE_HTML_CAP_BYTES = 2 * 1024 * 1024
 
+# A session-gated onion player answers an anonymous fetch with a small markup
+# body ("Access error") under a media URL. Completing that as a file shows the
+# operator a 44-byte "video" that plays nowhere, so a tiny body that opens
+# with '<' fails the item instead — loudly, with the reason named.
+SESSION_WALL_MAX_BYTES = 16 * 1024
+
 
 class BodyTooLarge(Exception):
     pass
@@ -178,6 +184,13 @@ class Lane2Direct:
             resp.close()
 
         total_now = part_path.stat().st_size
+        if total_now <= SESSION_WALL_MAX_BYTES:
+            with open(part_path, "rb") as probe:
+                head = probe.read(512).lstrip()
+            if head[:1] == b"<":
+                return {"error": "hub-internal",
+                        "code": "not-a-file: markup body under a media URL "
+                                "(session-gated host? retry from the page tab)"}
         # Record the full acked set from what actually landed
         acked_full = _acked_from_bytes(total_now)
         self.jobs.db.update_item(item_id, ackedChunks=acked_full, bytesDone=total_now)

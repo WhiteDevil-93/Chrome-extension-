@@ -54,6 +54,8 @@ const EXPORT_NAMES = [
   'handleMessage',
   'handleYtDlpEvent',
   'tabIdForPageUrl',
+  'downloadViaHub',
+  'relayOnionToPageLane',
   'downloadEngine',
   'AdFilterEngine',
   'PriorityQueue',
@@ -4231,6 +4233,66 @@ describe('the owning tab is recovered for a sender-less popup request', () => {
     const bg = withTabs([{ id: 1, url: 'about:blank' }]);
     await expect(bg.tabIdForPageUrl('https://site.test/x')).resolves.toBeNull();
     await expect(bg.tabIdForPageUrl('not a url')).resolves.toBeNull();
+  });
+});
+
+describe('the onion page-lane relay makes a hub session-wall failure self-healing', () => {
+  test('a hub-skipped row never re-enters the hub', async () => {
+    const fetches = [];
+    const bg = loadBackground({ fetch: async (url) => { fetches.push(String(url)); throw new Error('unstubbed'); } });
+    const result = await bg.downloadViaHub({
+      id: 1,
+      url: 'http://abc.onion/files/load.php?load=x',
+      hubSkipped: true
+    });
+    expect(result).toBeNull();
+    // Module load also probes tor-build.json (async, unrelated); what matters
+    // is that no hub handshake was attempted for the skipped row.
+    expect(fetches.some((u) => /127\.0\.0\.1|\/pair|\/enqueue|\/health/.test(u))).toBe(false);
+  });
+
+  test('an onion hub failure with an open tab relays once, through the page lane', async () => {
+    const bg = loadBackground();
+    bg.chrome.tabs.query = async () => [{ id: 7, url: 'http://abc.onion/file148' }];
+    const queued = [];
+    bg.downloadEngine.addToQueue = async (options) => { queued.push(options); return 'relay-1'; };
+    bg.downloadEngine.updateDownloadIgnoreMissing = async () => {};
+
+    const record = {
+      id: 'dl-1',
+      url: 'http://abc.onion/files/load.php?load=x',
+      pageUrl: 'http://abc.onion/file148'
+    };
+    await expect(bg.relayOnionToPageLane('dl-1', record)).resolves.toBe(true);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({
+      url: record.url,
+      pageUrl: record.pageUrl,
+      tabId: 7,
+      hubSkipped: true,
+      force: true
+    });
+    // One relay per record: a redelivered hub event must not queue a twin.
+    record.onionPageRelay = true;
+    await expect(bg.relayOnionToPageLane('dl-1', record)).resolves.toBe(false);
+    expect(queued).toHaveLength(1);
+  });
+
+  test('a clearnet failure and a closed tab relay nothing', async () => {
+    const bg = loadBackground();
+    bg.chrome.tabs.query = async () => [];
+    let queuedCalls = 0;
+    bg.downloadEngine.addToQueue = async () => { queuedCalls += 1; return 'x'; };
+    bg.downloadEngine.updateDownloadIgnoreMissing = async () => {};
+
+    await expect(bg.relayOnionToPageLane('dl-2', {
+      url: 'https://cdn.example.test/clip.mp4', pageUrl: 'https://site.test/x'
+    })).resolves.toBe(false);
+    // Onion, but the tab is gone: the named page-session error stays the answer.
+    await expect(bg.relayOnionToPageLane('dl-3', {
+      url: 'http://abc.onion/files/load.php?load=x', pageUrl: 'http://abc.onion/file148'
+    })).resolves.toBe(false);
+    expect(queuedCalls).toBe(0);
   });
 });
 

@@ -205,6 +205,9 @@ def make_app(
             return _error_response(403, "unauthorized", "bad-nonce")
         auth.record_paired_origin(origin)
         config["paired_origin"] = auth.paired_origin
+        # The cumulative set survives the restart; paired_origin stays as the
+        # legacy single-value field for old configs and readers.
+        config["paired_origins"] = sorted(auth.paired_origins)
         config["nonce"] = auth.current_nonce()
         if persist_config:
             persist_config(config)

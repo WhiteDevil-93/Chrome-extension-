@@ -147,3 +147,33 @@ def test_sse_style_query_token_is_accepted(tmp_hub):
                            headers={"origin": ORIGIN, "authorization": ""})
     assert r.status_code == 403
     assert r.json()["code"] == "bad-token"
+
+
+def test_a_second_client_pairing_does_not_evict_the_first():
+    # The field failure: Chrome paired, then Tor Browser paired, and every
+    # Chrome route died on bad-origin because paired_origin was a single slot.
+    from hub.auth import AuthManager
+
+    auth = AuthManager("tok")
+    chrome = "chrome-extension://gofecpmebnbiioellhdpnfggeedmobgg/"
+    moz = "moz-extension://f711b5bb-3b52-464d-8c20-b533afdece5f/"
+    auth.record_paired_origin(chrome)
+    auth.record_paired_origin(moz)
+
+    assert auth.check_origin(chrome)
+    assert auth.check_origin(moz)
+    # A stranger is still out.
+    assert not auth.check_origin("https://evil.example/")
+
+
+def test_paired_origins_survive_a_restart(tmp_path):
+    from hub.auth import AuthManager
+
+    chrome = "chrome-extension://gofecpmebnbiioellhdpnfggeedmobgg/"
+    moz = "moz-extension://f711b5bb-3b52-464d-8c20-b533afdece5f/"
+    first = AuthManager("tok", paired_origin=chrome, paired_origins=[chrome, moz])
+    assert first.check_origin(moz)
+    # The set is what persists; a restart rebuilds from it.
+    restarted = AuthManager("tok", paired_origin=moz, paired_origins=[chrome, moz])
+    assert restarted.check_origin(chrome)
+    assert restarted.check_origin(moz)

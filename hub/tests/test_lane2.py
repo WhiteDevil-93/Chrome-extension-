@@ -146,3 +146,55 @@ def test_range_honor_resumes_from_offset(tmp_hub, pair_token, origin_server):
 
     part = tmp_hub.disk.part_path(item["finalName"], "Downloads")
     assert part.stat().st_size == len(body)
+
+
+class MarkupUnderMediaName(BaseHTTPRequestHandler):
+    """The session wall: a tiny HTML body under a media URL."""
+
+    body = b"<div class='err box_link'>Access error</div>"
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=UTF-8")
+        self.send_header("Content-Length", str(len(self.body)))
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_tiny_markup_under_a_media_url_fails_instead_of_completing(tmp_hub, pair_token, origin_server):
+    """The field failure: the hub completed a 44-byte 'Access error' page as
+    a .mp4. A tiny body opening with '<' must fail the item with a named code."""
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+
+    url = origin_server(MarkupUnderMediaName, MarkupUnderMediaName.body)
+    _enqueue_lane2(tmp_hub, url)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
+
+    assert result.get("error") == "hub-internal"
+    assert "not-a-file" in result["code"]
+
+
+def test_a_real_small_video_still_completes(tmp_hub, pair_token, origin_server):
+    """The guard must not eat small real files: binary bodies pass through."""
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+
+    body = bytes(range(256)) * 40  # 10 KiB of binary, well under the cap
+    url = origin_server(RangeHonoringOrigin, body)
+    _enqueue_lane2(tmp_hub, url)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
+
+    assert "error" not in result
+    assert result["bytesDone"] == len(body)

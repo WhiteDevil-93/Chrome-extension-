@@ -152,6 +152,8 @@ describe('hub client authenticates both lanes', () => {
     delete global.fetch;
     delete global.chrome;
     delete global.EventSource;
+    delete globalThis.isOnionUrl;
+    delete globalThis.currentTorSocks;
   });
 
   test('/enqueue carries the bearer token and returns the accepted job', async () => {
@@ -268,6 +270,79 @@ describe('hub client authenticates both lanes', () => {
     const item = JSON.parse(enqueue.init.body).items[0];
     expect(item.namingHint).toBe('clip.mp4');
     expect(item.metadata).toBeUndefined();
+  });
+
+  // The field failure: an onion video enqueued with no proxy tag, and the hub's
+  // worker died resolving the .onion name — .onion has no clearnet route at all.
+  // The item must carry the worker's resolved Tor SOCKS route unless the
+  // operator pinned one.
+  test('an .onion item is tagged with the resolved Tor SOCKS route', async () => {
+    const calls = [];
+    const hub = hubHandler(calls);
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
+    global.fetch = hub;
+    globalThis.isOnionUrl = (url) => {
+      try { return new URL(url).hostname.endsWith('.onion'); } catch (e) { return false; }
+    };
+    globalThis.currentTorSocks = async () => 'socks5h://127.0.0.1:9050';
+
+    const { hubEnqueue } = loadClient();
+    await hubEnqueue({
+      id: 'o1',
+      url: 'http://lgmtjgfpqk6hpik7yygkhavqivn6wsmfa7s7vszmcxwqkpwodinbhnad.onion/clip.webm',
+      filename: 'clip.webm',
+      pageUrl: 'http://lgmtjgfpqk6hpik7yygkhavqivn6wsmfa7s7vszmcxwqkpwodinbhnad.onion/'
+    });
+
+    const enqueue = calls.find((call) => call.path.startsWith('/enqueue'));
+    const item = JSON.parse(enqueue.init.body).items[0];
+    expect(item.proxy).toBe('socks5h://127.0.0.1:9050');
+  });
+
+  test('a pinned torProxy wins over the resolved route', async () => {
+    const calls = [];
+    const hub = hubHandler(calls);
+    global.chrome = makeChrome({
+      useHub: true,
+      hubUrl: 'http://127.0.0.1:18821',
+      hubNonce: 'good-nonce',
+      torProxy: 'socks5h://127.0.0.1:9150'
+    });
+    global.fetch = hub;
+    globalThis.isOnionUrl = (url) => {
+      try { return new URL(url).hostname.endsWith('.onion'); } catch (e) { return false; }
+    };
+    globalThis.currentTorSocks = async () => 'socks5h://127.0.0.1:9050';
+
+    const { hubEnqueue } = loadClient();
+    await hubEnqueue({
+      id: 'o2',
+      url: 'http://source.onion/video.mp4',
+      filename: 'video.mp4'
+    });
+    await hubEnqueue({ id: 'o3', url: 'https://cdn.example.test/clip.mp4', filename: 'clip.mp4' });
+
+    const enqueues = calls.filter((call) => call.path.startsWith('/enqueue'));
+    // The pinned route is hub-wide: it rides every item, onion or not.
+    expect(JSON.parse(enqueues[0].init.body).items[0].proxy).toBe('socks5h://127.0.0.1:9150');
+    expect(JSON.parse(enqueues[1].init.body).items[0].proxy).toBe('socks5h://127.0.0.1:9150');
+  });
+
+  test('with no pinned proxy, clearnet items stay untagged', async () => {
+    const calls = [];
+    const hub = hubHandler(calls);
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
+    global.fetch = hub;
+    globalThis.isOnionUrl = (url) => {
+      try { return new URL(url).hostname.endsWith('.onion'); } catch (e) { return false; }
+    };
+    globalThis.currentTorSocks = async () => 'socks5h://127.0.0.1:9050';
+
+    const { hubEnqueue } = loadClient();
+    await hubEnqueue({ id: 'o4', url: 'https://cdn.example.test/clip.mp4', filename: 'clip.mp4' });
+
+    const enqueue = calls.find((call) => call.path.startsWith('/enqueue'));
+    expect(JSON.parse(enqueue.init.body).items[0].proxy).toBeUndefined();
   });
 
   test('the event stream is opened with ?token= because EventSource cannot send headers', async () => {

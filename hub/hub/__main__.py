@@ -87,6 +87,7 @@ def load_config(path: Path, root_dir: Optional[str] = None) -> dict:
     cfg["token"] = token
     cfg.setdefault("nonce", new_nonce())
     cfg.setdefault("paired_origin", None)
+    cfg.setdefault("paired_origins", [])
     cfg.setdefault("root_dir", root_dir or _default_root())
     cfg.setdefault("port", DEFAULT_PORT)
     cfg.setdefault("keep_failed_parts", False)
@@ -103,6 +104,65 @@ def save_config(path: Path, cfg: dict) -> None:
         # M-41: a chmod that fails leaves the config world-readable; say so
         # instead of swallowing it, the way the keychain write already does.
         print(f"hub: could not restrict config permissions: {e}", file=sys.stderr)
+
+
+def socks_from_config(cfg: dict) -> Optional[str]:
+    """The Tor route config.json may carry ("socks_proxy": "127.0.0.1:9050").
+
+    Without a route every .onion item a client enqueues dies on DNS at the
+    worker, so a plain `python -m hub` start should have one without a flag.
+    Returns the trimmed address or None; the flag (--socks-proxy) still wins
+    because it lands in the environment first.
+    """
+    raw = cfg.get("socks_proxy")
+    text = str(raw).strip() if raw else ""
+    return text or None
+
+
+def acquire_db_lock(db_path: Path):
+    """Exclusive lock on one hub.db, held for the life of the process.
+
+    Two hubs pointed at the same directory used to share one SQLite file:
+    both workers polled and claimed the same item rows, and every progress
+    write from the loser landed as "database is locked" (428 of them in one
+    log). The OS releases the lock when the holder dies, so a crashed hub
+    never blocks the next one — only a live second hub does.
+
+    Returns the open lock handle (the caller must keep a reference for as
+    long as the lock should live) or raises SystemExit with the name of the
+    live holder when another hub already owns the database.
+    """
+    lock_path = db_path.with_name(db_path.name + ".lock")
+    handle = open(lock_path, "a+")
+    try:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write("0")
+            handle.flush()
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as lock_err:
+        holder = ""
+        try:
+            handle.seek(0)
+            holder = handle.read().strip()
+        except OSError:
+            pass
+        handle.close()
+        raise SystemExit(
+            f"[hub] another hub already owns {db_path}"
+            + (f" (pid {holder})" if holder else "")
+            + " — quitting instead of sharing the database") from lock_err
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    return handle
 
 
 def _default_root() -> str:
@@ -180,7 +240,8 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.socks_proxy:
-        import os
+        # No local `import os` here: a function-scoped import would shadow the
+        # module-level os for the whole of main() and break later readers of it.
         os.environ["ABL_HUB_SOCKS_PROXY"] = args.socks_proxy
         print(f"SOCKS proxy configured: {args.socks_proxy}")
 
@@ -193,6 +254,11 @@ def main() -> None:
 
     # load/create config (never silently regenerate a token on every start)
     cfg = load_config(config_path, root_dir=args.root)
+
+    cfg_socks = socks_from_config(cfg)
+    if cfg_socks and not os.environ.get("ABL_HUB_SOCKS_PROXY"):
+        os.environ["ABL_HUB_SOCKS_PROXY"] = cfg_socks
+        print(f"SOCKS proxy from config: {cfg_socks}")
 
     # port: explicit flag wins; else recorded port; else walk
     if args.port:
@@ -214,7 +280,9 @@ def main() -> None:
     cfg["root_dir"] = args.root or cfg.get("root_dir") or _default_root()
 
     # persistence
+    db_lock = acquire_db_lock(config_path.parent / "hub.db")  # held for the process's life
     db = HubDB(config_path.parent / "hub.db")
+    assert db_lock is not None  # the name keeps the OS lock alive until exit
     disk = DiskManager(Path(cfg["root_dir"]))
     # A hub process that died mid-job leaves rows stuck in-flight; no worker
     # will ever re-pick them, so fail them at boot before the sweep below.
@@ -234,7 +302,8 @@ def main() -> None:
         print(f"[hub] swept {len(swept['deleted'])} orphan .part file(s) from {cfg['root_dir']}")
     db.prune_terminal()
     telemetry = Telemetry(db)
-    auth = AuthManager(cfg["token"], cfg.get("paired_origin"), cfg.get("nonce"))
+    auth = AuthManager(cfg["token"], cfg.get("paired_origin"), cfg.get("nonce"),
+                       paired_origins=cfg.get("paired_origins"))
 
     # refresh the one-shot nonce in config (rotate on every /pair attempt is handled by AuthManager)
     save_config(config_path, cfg)

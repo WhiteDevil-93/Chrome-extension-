@@ -1696,6 +1696,19 @@ async function handleFetchArticle(message) {
     env.HTTP_PROXY = socksUrl;
     env.HTTPS_PROXY = socksUrl;
     env.ALL_PROXY = socksUrl;
+  } else {
+    // An .onion article has no direct route at all: running bypass.py direct
+    // spends a DNS round trip to fail with a murky resolve error. Name it.
+    let onion = false;
+    try { onion = new URL(articleUrl).hostname.endsWith('.onion'); } catch (urlError) { /* guarded below */ }
+    if (onion) {
+      sendMessage({
+        requestId: message.requestId,
+        success: false,
+        error: 'fetchArticle: .onion URL but no Tor SOCKS endpoint answered — start Tor (9050/9150) and retry'
+      });
+      return;
+    }
   }
   if (message.cookieHeader) {
     env.ABLIERATED_COOKIE_HEADER = message.cookieHeader;

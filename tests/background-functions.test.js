@@ -77,6 +77,7 @@ const EXPORT_NAMES = [
   'clearKeysFromManifest',
   'base64UrlToHex',
   'handleYtDlpEvent',
+  'reconcileHubRows',
   'fallbackToInternalEngine',
   'videoScraper',
   'redGifsSlug',
@@ -5720,6 +5721,60 @@ describe('cancel-all (one worker pass over the live rows)', () => {
     expect(hubCancelItem).toHaveBeenCalledWith('item-hub-a');
   });
 
+  test('reconcile settles a parked hub row the stream never delivered', async () => {
+    const { bg, store } = seededEngine([
+      { id: 'park-a', status: 'hub-queued', url: 'https://cdn.test/a.mp4', hubJobId: 'job-a' }
+    ], {
+      hubItemStates: async () => ([{
+        itemId: 'item-park-a', jobId: 'job-a', state: 'complete',
+        bytesDone: 2048, finalPath: 'C:/Media/a.mp4'
+      }])
+    });
+    // The door gates reconcile on the hub actually being on; the test's world
+    // has one, so say so.
+    const realGet = bg.chrome.storage.local.get;
+    bg.chrome.storage.local.get = async (keys) => (
+      Array.isArray(keys) && keys.includes('useHub') ? { useHub: true } : realGet(keys));
+    const result = await bg.reconcileHubRows();
+    expect(result).toEqual({ checked: 1, settled: 1 });
+    const row = store.get('park-a');
+    expect(row.status).toBe('complete');
+    expect(row.savedPath).toBe('C:/Media/a.mp4');
+  });
+
+  test('reconcile fails a row the hub no longer knows', async () => {
+    const { bg, store } = seededEngine([
+      { id: 'lost-b', status: 'hub-queued', url: 'https://cdn.test/b.mp4', hubJobId: 'job-b' }
+    ], { hubItemStates: async () => [] });
+    const realGet2 = bg.chrome.storage.local.get;
+    bg.chrome.storage.local.get = async (keys) => (
+      Array.isArray(keys) && keys.includes('useHub') ? { useHub: true } : realGet2(keys));
+    const result = await bg.reconcileHubRows();
+    expect(result.settled).toBe(1);
+    const row = store.get('lost-b');
+    expect(row.status).toBe('failed');
+    expect(row.error).toBe('hub-item-unknown');
+  });
+
+  test('reconcile leaves parked rows alone when the hub cannot answer', async () => {
+    const { bg, store } = seededEngine([
+      { id: 'quiet-c', status: 'hub-queued', url: 'https://cdn.test/c.mp4', hubJobId: 'job-c' }
+    ], { hubItemStates: async () => null });
+    const result = await bg.reconcileHubRows();
+    expect(result.settled).toBe(0);
+    expect(store.get('quiet-c').status).toBe('hub-queued');
+  });
+
+  test('reconcile with nothing parked does not ask the hub', async () => {
+    let asked = false;
+    const { bg } = seededEngine([
+      { id: 'live-d', status: 'downloading', url: 'https://cdn.test/d.mp4' }
+    ], { hubItemStates: async () => { asked = true; return []; } });
+    const result = await bg.reconcileHubRows();
+    expect(result).toEqual({ checked: 0, settled: 0 });
+    expect(asked).toBe(false);
+  });
+
   test('the tombstone path tells the hub too', async () => {
     const hubCancelItem = jest.fn(async () => ({}));
     const { engine } = seededEngine([
@@ -5850,5 +5905,44 @@ describe('the settings door refuses to re-point the network (M-84)', () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(replies[0].rejected).toContain('plantedKey');
     expect(written.plantedKey).toBeUndefined();
+  });
+});
+
+describe('the storage layer survives a message that outruns the open', () => {
+  test('getAllDownloads waits for the in-flight IndexedDB open (TB null-db crash)', async () => {
+    const bg = loadBackground();
+    const storage = bg.downloadEngine.storage;
+    // A popup message can reach the worker before initialize() resolves — on
+    // Gecko the open is slow enough that the first getActiveDownloads used to
+    // hit `this.db is null`. The remembered promise is the wait point.
+    let settle;
+    storage.readyPromise = new Promise((resolve) => { settle = resolve; });
+    const fakeDb = {
+      transaction: () => ({
+        objectStore: () => ({
+          getAll: () => {
+            const request = { result: [{ id: 'row-1' }] };
+            queueMicrotask(() => request.onsuccess && request.onsuccess({ target: request }));
+            return request;
+          }
+        })
+      })
+    };
+    const pending = storage.getAllDownloads();
+    settle();
+    storage.db = fakeDb;
+    const rows = await pending;
+    expect(rows).toEqual([{ id: 'row-1' }]);
+  });
+
+  test('a settled open is not re-awaited and the memory fallback stays intact', async () => {
+    const bg = loadBackground();
+    const storage = bg.downloadEngine.storage;
+    storage.readyPromise = Promise.resolve();
+    storage.usingMemory = true;
+    // whenReady must not wait once the store is decided either way.
+    await storage.whenReady();
+    expect(storage.usingMemory).toBe(true);
+    expect(storage.db).toBe(null);
   });
 });

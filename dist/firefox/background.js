@@ -335,10 +335,15 @@ if (chrome.downloads && chrome.downloads.onChanged) {
 // in lib/hub-client.js. This file only says what to do with an event. The stream
 // is opened from initialize(), after the inlined hub-client block has run.
 function connectHubEvents() {
-  return hubConnectEvents({
+  const opened = hubConnectEvents({
     onStatus: handleHubStatusUpdate,
     onProgress: handleHubProgressUpdate
   });
+  // The stream that settles hub rows died with the old worker; the rows it
+  // should have settled are parked. Ask once at startup, not only on events.
+  return Promise.resolve(opened)
+    .then(() => reconcileHubRows())
+    .catch(() => ({ checked: 0, settled: 0 }));
 }
 
 // The hub names items "item-<downloadId>" so one job can carry several; every
@@ -490,6 +495,52 @@ async function handleHubStatusUpdate(data) {
       relayOnionToPageLane(downloadId, record).catch(() => {});
     }
   }
+}
+
+// The event stream is the only way a hub-run row settles at the worker. A
+// worker or hub restart between enqueue and settle strands the row at
+// "queued on the hub" forever: the hub finished (or lost) the item and nobody
+// asks. One pass over the parked rows, asking, settles them through the same
+// handler the stream feeds — complete, failed, expired, cancelled — and a row
+// the hub's store no longer knows is failed, not queued, because retry exists.
+async function reconcileHubRows() {
+  // The whole store, not the active view: a parked row is a storage row, and
+  // the active view is a cache the worker repopulates by its own rules — a row
+  // it never re-registers would reconcile as nothing to reconcile.
+  const rows = await downloadEngine.storage.getAllDownloads().catch(() => []);
+  const parked = (rows || []).filter(row => row && row.status === 'hub-queued' && row.hubJobId);
+  if (!parked.length) {
+    return { checked: 0, settled: 0 };
+  }
+  const settings = await chrome.storage.local.get(['useHub']).catch(() => ({}));
+  if (!settings.useHub) {
+    return { checked: parked.length, settled: 0, reason: 'hub-off' };
+  }
+  const events = await hubItemStates(parked.map(row => `item-${row.id}`))
+    .catch(() => null);
+  if (!events) {
+    return { checked: parked.length, settled: 0, reason: 'hub-unreachable' };
+  }
+  const byId = new Map(events.map(event => [event.itemId, event]));
+  const terminal = new Set(['complete', 'failed', 'expired', 'cancelled']);
+  let settled = 0;
+  for (const row of parked) {
+    const event = byId.get(`item-${row.id}`);
+    if (!event) {
+      await settleHubDownload(row.id, {
+        patch: { status: 'failed', error: 'hub-item-unknown' },
+        status: 'failed',
+        reason: 'hub-item-unknown'
+      }).catch(() => {});
+      settled++;
+      continue;
+    }
+    if (terminal.has(event.state)) {
+      await handleHubStatusUpdate(event).catch(() => {});
+      settled++;
+    }
+  }
+  return { checked: parked.length, settled };
 }
 
 function handleHubProgressUpdate(data) {
@@ -3900,6 +3951,24 @@ class DownloadStorage {
   }
 
   async initialize() {
+    // The worker takes messages before this resolves — Gecko's IndexedDB open
+    // is slow enough that a popup's first getActiveDownloads used to race it
+    // and crash on `this.db is null` (TB console, 2026-12-06). The promise is
+    // remembered so every db-touching method can wait for the open — or for
+    // the memory fallback inside it — instead of reading a half-built store.
+    if (!this.readyPromise) {
+      this.readyPromise = this._initializeImpl();
+    }
+    return this.readyPromise;
+  }
+
+  async whenReady() {
+    if (this.readyPromise && !this.db && !this.usingMemory) {
+      try { await this.readyPromise; } catch { /* _initializeImpl falls back to memory */ }
+    }
+  }
+
+  async _initializeImpl() {
     try {
       await new Promise((resolve, reject) => {
         const request = indexedDB.open(this.dbName, this.dbVersion);
@@ -3962,6 +4031,7 @@ class DownloadStorage {
   }
 
   async createDownload() {
+    await this.whenReady();
     const id = crypto.randomUUID();
     if (this.usingMemory) {
       const record = { id, status: 'pending', created: Date.now() };
@@ -3985,6 +4055,7 @@ class DownloadStorage {
   }
 
   async getDownload(downloadId) {
+    await this.whenReady();
     if (this.usingMemory) {
       const hot = this.memory.downloads.get(downloadId);
       if (hot) {
@@ -4019,6 +4090,7 @@ class DownloadStorage {
   // The serialized tail of updateDownload: runs only after every earlier patch
   // for this id has landed.
   async updateDownloadImmediate(downloadId, patch) {
+    await this.whenReady();
     if (this.usingMemory) {
       const existing = this.memory.downloads.get(downloadId);
       if (!existing) {
@@ -4044,6 +4116,7 @@ class DownloadStorage {
   }
 
   async saveChunk(downloadId, chunkIndex, data) {
+    await this.whenReady();
     if (this.usingMemory) {
       const bytes = new Uint8Array(data);
       this.memory.chunks.set(`${downloadId}:${chunkIndex}`, {
@@ -4078,6 +4151,7 @@ class DownloadStorage {
   }
 
   async getChunks(downloadId) {
+    await this.whenReady();
     if (this.usingMemory) {
       const indices = await this.getChunkIndices(downloadId);
       const out = [];
@@ -4100,6 +4174,7 @@ class DownloadStorage {
   // read the init segment back to learn the track KIDs without pulling every
   // staged segment into memory.
   async getChunk(downloadId, chunkIndex) {
+    await this.whenReady();
     if (this.usingMemory) {
       const chunk = this.memory.chunks.get(`${downloadId}:${chunkIndex}`);
       if (chunk) {
@@ -4119,6 +4194,7 @@ class DownloadStorage {
   // Index-only scan for resume: which chunk indices are already staged, without
   // pulling their bytes. Runs once when a paused or interrupted download restarts.
   async getChunkIndices(downloadId) {
+    await this.whenReady();
     if (this.usingMemory) {
       const indices = new Set((await this.mirrorGet(MEM_CHUNK_INDEX_PREFIX + downloadId)) || []);
       for (const chunk of this.memory.chunks.values()) {
@@ -4140,6 +4216,7 @@ class DownloadStorage {
   // earlier pass (a resumed download that shrinks) so stale chunks never reach
   // the merge.
   async deleteChunk(downloadId, chunkIndex) {
+    await this.whenReady();
     if (this.usingMemory) {
       this.memory.chunks.delete(`${downloadId}:${chunkIndex}`);
       await this.mirrorRemove(MEM_CHUNK_PREFIX + downloadId + ':' + chunkIndex);
@@ -4455,6 +4532,7 @@ class DownloadStorage {
   // Chunks are only staging data: once merged they are dead weight. The download record
   // itself must survive, because it is what the dedup check compares against later.
   async deleteChunks(downloadId) {
+    await this.whenReady();
     if (this.usingMemory) {
       for (const [key, chunk] of this.memory.chunks) {
         if (chunk.downloadId === downloadId) {
@@ -4475,6 +4553,7 @@ class DownloadStorage {
   }
 
   async deleteDownload(downloadId) {
+    await this.whenReady();
     // The departed record's chain slot would linger; ids are UUIDs, so no
     // successor reuses it.
     this.recordWrites.delete(downloadId);
@@ -4506,6 +4585,7 @@ class DownloadStorage {
   }
 
   async getAllDownloads() {
+    await this.whenReady();
     if (this.usingMemory) {
       const ids = new Set([
         ...((await this.mirrorGet(MEM_DLS_KEY)) || []),
@@ -11311,6 +11391,10 @@ function handleMessage(request, sender, sendResponse) {
       case 'getActiveDownloads': {
         // Self-heal: re-enqueue anything stalled as pending/downloading.
         await downloadEngine.recoverPendingDownloads();
+        // Hub rows settle on the event stream, and the stream died with the
+        // worker that queued them. Ask the hub before rendering the list the
+        // operator is about to read, or the stranded rows render stranded.
+        await reconcileHubRows().catch(() => {});
         const active = await downloadEngine.getActiveDownloads();
         // This list is what the popup renders, and finished downloads used to be
         // filtered out before display — so a failure showed as a bare "Error"
@@ -14845,6 +14929,31 @@ async function hubCancelItem(itemId) {
   });
 }
 
+// The reconcile lane: parked hub-queued rows ask what became of them. The
+// stream that settles a hub row can die with a worker or hub restart between
+// enqueue and settle; without this ask the row sits "queued on the hub"
+// forever while the hub finished (or lost) it. Returns the event-shaped rows,
+// or null when the hub is not there to answer.
+async function hubItemStates(itemIds) {
+  if (!Array.isArray(itemIds) || itemIds.length === 0) return [];
+  const settings = await chrome.storage.local.get(['useHub', 'hubUrl', 'hubToken']);
+  if (!settings.useHub) return null;
+  const session = await hubSession(settings);
+  if (!session) return null;
+  const send = typeof fetchWithTimeout === 'function' ? fetchWithTimeout : fetch;
+  const response = await send(`${session.hubUrl}/items/state`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.token}`
+    },
+    body: JSON.stringify({ itemIds })
+  });
+  if (!response || !response.ok) return null;
+  const payload = await response.json().catch(() => null);
+  return payload && Array.isArray(payload.events) ? payload.events : null;
+}
+
 // Read-only preview of the hub's configured targets for a URL. No job is
 // created, so repeating it changes nothing — the panel can call it on every
 // open before committing.
@@ -15025,6 +15134,7 @@ if (typeof module !== 'undefined' && module.exports) {
     hubCloseEvents,
     hubEnqueue,
     hubCancelItem,
+    hubItemStates,
     hubLinkPeek,
     hubFailureSummary,
     HUB_DEFAULT_URL
@@ -15144,7 +15254,15 @@ if (typeof module !== 'undefined' && module.exports) {
 }
 // <<< lib/x-profile.js <<<
 
-initialize();
+// The vm harness loads this bundle without `self`; a real worker always has
+// it. Gating auto-initialize on that seam keeps the sandbox dormant until a
+// test drives it — the harness's deep-stub IndexedDB would otherwise hang the
+// storage layer's ready-gate (and the hub client's background flows) for the
+// life of every test in the file. Production workers initialize exactly as
+// before; this only stops the sandbox from half-initializing.
+if (typeof self !== 'undefined') {
+  initialize();
+}
 
 // MV3 workers keep module scope private, so nothing here is reachable from the
 // DevTools console or over CDP. The inspection mirror is OFF in shipped builds

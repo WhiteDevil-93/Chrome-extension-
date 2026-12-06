@@ -525,6 +525,41 @@ describe('a hub that cannot be reached says why, and stops hammering', () => {
     expect(JSON.parse(cancel.init.body)).toEqual({ itemId: 'item-42' });
   });
 
+  test('hubItemStates posts the parked ids and returns the events', async () => {
+    const calls = [];
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
+    const handler = hubHandler(calls);
+    global.fetch = async (url, init) => {
+      if (String(url).endsWith('/items/state')) {
+        calls.push({ url: String(url), init });
+        const body = JSON.parse(init.body);
+        return jsonResponse(200, { events: body.itemIds.map(id => ({ itemId: id, state: 'complete' })) });
+      }
+      return handler(url, init);
+    };
+
+    const { hubItemStates } = loadClient();
+    const events = await hubItemStates(['item-a', 'item-b']);
+    expect(events).toEqual([
+      { itemId: 'item-a', state: 'complete' },
+      { itemId: 'item-b', state: 'complete' }
+    ]);
+    const posted = calls.find(entry => String(entry.url).endsWith('/items/state'));
+    expect(JSON.parse(posted.init.body)).toEqual({ itemIds: ['item-a', 'item-b'] });
+    expect(posted.init.headers.Authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  test('hubItemStates answers null without a hub and [] without ids', async () => {
+    const calls = [];
+    global.chrome = makeChrome({});
+    global.fetch = hubHandler(calls);
+
+    const { hubItemStates } = loadClient();
+    await expect(hubItemStates(['item-a'])).resolves.toBeNull();
+    await expect(hubItemStates([])).resolves.toEqual([]);
+    expect(calls).toHaveLength(0);
+  });
+
   test('hubCancelItem is a no-op without a hub and without an item id', async () => {
     const calls = [];
     global.chrome = makeChrome({});

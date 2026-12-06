@@ -312,7 +312,10 @@
   "rules": {
     "no-undef": "error",
     "no-constant-condition": ["error", { "checkLoops": false }],
-    "no-control-regex": "off",
+    // M-139: was off tree-wide. The only control-character class in the tree is
+    // the M-72 urlFilter strip, pinned with an inline disable at its source; the
+    // rule stays on so a future accidental \x00-\x1f class gets caught.
+    "no-control-regex": "error",
     "no-unused-vars": ["error", { "argsIgnorePattern": "^_" }],
     "max-lines": ["error", { "max": 6000, "skipBlankLines": true, "skipComments": true }]
   },

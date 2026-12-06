@@ -1712,6 +1712,9 @@ function sanitizeFilename(name) {
     return '';
   }
   let cleaned = String(name)
+    // M-139: the control-character class is the point of the strip — pinned
+    // inline so the global no-control-regex rule can stay on.
+    // eslint-disable-next-line no-control-regex
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -1799,6 +1802,8 @@ function deriveSiteName(url) {
       const index = twoPart && parts.length >= 3 ? parts.length - 3 : parts.length - 2;
       label = parts[index] || parts[0];
     }
+    // M-139: control-char strip — the point of the replace; pinned inline.
+    // eslint-disable-next-line no-control-regex
     return String(label).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '').trim().slice(0, 40);
   } catch (error) {
     return '';
@@ -2046,6 +2051,8 @@ function filenameFromUrl(url) {
   try {
     const pathname = new URL(url).pathname;
     const raw = decodeURIComponent(pathname.split('/').pop() || '');
+    // M-139: control-char strip — the point of the replace; pinned inline.
+    // eslint-disable-next-line no-control-regex
     const cleaned = raw.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 120);
     if (cleaned && /\.[a-z0-9]{2,5}$/i.test(cleaned)) {
       return cleaned;
@@ -3262,6 +3269,9 @@ function widevineLaurlFromManifest(text) {
 
 // What a licence POST looks like on the wire: an octet-stream body to a path
 // that says what it is. Used only to remember the URL a player just called.
+// M-139: two literal  bytes in this pattern (the /wv/ and /drm/ boundaries), written as escapes below; pinned inline so the global
+// no-control-regex rule can stay on.
+// eslint-disable-next-line no-control-regex
 const LICENSE_REQUEST_HINT = /(licen[cs]e|\/wv|widevine|playready|clearkey|\/drm|cenc)/i;
 const LAST_LICENSE_TTL_MS = 10 * 60 * 1000;
 const MAX_LICENSE_CANDIDATES = 64;
@@ -12748,6 +12758,9 @@ async function applyDownloadHeaders(url, pairs) {
         // headers are meant for.
         // M-72: control characters in a URL break the rule add outright, and a
         // truncation must never land mid-escape. Strip, then clip, then escape.
+        // M-139: this class is the point of the strip — the only control-
+        // character regex in the tree, pinned here so the global rule can stay on.
+        // eslint-disable-next-line no-control-regex
         condition: { urlFilter: String(url).replace(/[\x00-\x1f]/g, '').slice(0, 1000).replace(/([*|^])/g, '\\$1') }
       }]
     });

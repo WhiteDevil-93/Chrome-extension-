@@ -251,6 +251,18 @@ class CursorProxy:
         with self._lock:
             return self._cursor.fetchall()
 
+    @property
+    def rowcount(self):
+        # M-37's jobsPruned reads rowcount off the proxy; without this the
+        # attribute does not exist and every hub start dies in prune_terminal.
+        with self._lock:
+            return self._cursor.rowcount
+
+    @property
+    def lastrowid(self):
+        with self._lock:
+            return self._cursor.lastrowid
+
 
 class HubDB:
 

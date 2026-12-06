@@ -1,5 +1,8 @@
 """Lane-3 advanced — yt-dlp subprocess, degrade flag, and the worker's lane pick."""
 
+import os
+import stat
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,6 +11,44 @@ import pytest
 from hub.binaries import probe_binaries
 from hub.jobs import JobManager
 from hub.lanes import Lane3Advanced
+
+# A stub yt-dlp, so the two end-to-end tests below are deterministic: they
+# exercise the real subprocess path (Popen, part-file sampling, landing)
+# without needing a working real yt-dlp on this box. A half-broken real
+# install — e.g. a Windows shim the POSIX test interpreter cannot drive —
+# used to turn the probe green and then fail the fetch with a
+# {"error": "hub-offline"} result. _resolve() honours ABLIERATED_YTDLP_PATH
+# over PATH (M-47), which is the injection point.
+_STUB = """#!{python}
+import sys
+import urllib.request
+
+args = sys.argv[1:]
+out = args[args.index("-o") + 1]
+url = next(a for a in args if a.startswith("http"))
+with urllib.request.urlopen(url) as resp, open(out, "wb") as fh:
+    fh.write(resp.read())
+sys.exit(0)
+"""
+
+
+@pytest.fixture
+def stub_yt_dlp(tmp_path, monkeypatch):
+    """Point the probe at a stdlib-only yt-dlp stand-in for this test."""
+    stub = tmp_path / "stub-ytdlp.py"
+    stub.write_text(_STUB.format(python=sys.executable))
+    if sys.platform == "win32":
+        # Windows .cmd shim so the stub is spawnable without a shebang.
+        shim = tmp_path / "stub-ytdlp.cmd"
+        shim.write_text(f'@"{sys.executable}" "{stub}" %*\n')
+        target = shim
+    else:
+        target = stub
+        target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    monkeypatch.setenv("ABLIERATED_YTDLP_PATH", str(target))
+    # probe_binaries() may be called from the hub worker thread; the env read
+    # happens per call, so setting it here is enough.
+    assert probe_binaries().get("yt-dlp"), "stub not resolved via env override"
 
 
 class DirectOrigin(BaseHTTPRequestHandler):
@@ -83,11 +124,8 @@ def _landed(tmp_hub, item):
     return tmp_hub.disk.final_path(item["finalName"], "Downloads").stat().st_size
 
 
-def test_lane3_subprocess_writes_part(tmp_hub, pair_token, origin_server):
-    """advanced item + yt-dlp on PATH → the subprocess fills the hub's .part."""
-    if not probe_binaries().get("yt-dlp"):
-        pytest.skip("lane 3 needs yt-dlp on PATH")
-
+def test_lane3_subprocess_writes_part(tmp_hub, pair_token, origin_server, stub_yt_dlp):
+    """advanced item + a resolvable yt-dlp → the subprocess fills the hub's .part."""
     body = b"z" * (2 * 1024 * 1024)
     url = origin_server(DirectOrigin, body)
     _enqueue(tmp_hub, url)
@@ -200,11 +238,8 @@ def test_lane3_degrades_without_yt_dlp(tmp_hub, pair_token, monkeypatch):
     assert "bytesDone" not in result
 
 
-def test_advanced_item_routes_to_lane3(tmp_hub, pair_token, origin_server, monkeypatch):
+def test_advanced_item_routes_to_lane3(tmp_hub, pair_token, origin_server, monkeypatch, stub_yt_dlp):
     """The worker pool picks lane 3 for an advanced item, not lane 2."""
-    if not probe_binaries().get("yt-dlp"):
-        pytest.skip("lane 3 needs yt-dlp on PATH")
-
     calls = []
     original = Lane3Advanced.fetch_item
 

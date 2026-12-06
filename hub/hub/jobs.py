@@ -57,6 +57,7 @@ class JobManager:
                 "jobId": payload.jobId,
                 "url": it.url,
                 "urls": it.urls,
+                "referer": it.referer,
                 "proxy": it.proxy,
                 "cookies": it.cookies,
                 "metadata": it.metadata,
@@ -182,6 +183,26 @@ class JobManager:
         return {"type": "CHUNK_RESUME_ACK", "itemId": itemId, "bytesWritten": bytes_written}
 
     # ------------------------------------------------------------ complete
+
+    def item_event(self, itemId: str) -> dict:
+        """The stored row in the event-stream shape.
+
+        The event stream is the only way a hub-run row settles at the
+        extension; a worker or hub restart between enqueue and settle strands
+        the row at "queued on the hub" forever, because the hub finished (or
+        lost) the item and nobody asks. This is the asking shape: the worker's
+        reconcile pass replays it through the same handler the stream feeds."""
+        item = self.db.get_item(itemId)
+        if not item:
+            return {}
+        event = self._status_event(item, item["status"])
+        if item["status"] == ItemState.COMPLETE.value and item.get("finalName"):
+            # The event the stream delivered at completion carried the landing
+            # path; a row read back from the store must carry it too or the
+            # settled row names no folder for "show in folder".
+            event["finalPath"] = str(self.disk.final_path(
+                item["finalName"], subdir=self.item_subdir(item)))
+        return event
 
     def complete_item(self, itemId: str) -> dict:
         item = self.db.get_item(itemId)

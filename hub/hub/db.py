@@ -177,6 +177,17 @@ ALTER TABLE items ADD COLUMN priority INTEGER DEFAULT 50;
 
 """
 
+# v7: item referer. The wire carried it (ItemInput.referer) and the extension
+# sent it (the task's page URL), but no column meant the worker's header
+# builder always sent none — and CDNs that gate media delivery on Referer
+# (ev.phncdn.com answers 404 without one; verified 2026-12-06) rejected every
+# hub fetch of their IP-bound stream URLs.
+SCHEMA_V7 = """
+
+ALTER TABLE items ADD COLUMN referer TEXT;
+
+"""
+
 
 
 TERMINAL_STATUSES = ("complete", "failed", "expired", "cancelled")
@@ -487,6 +498,32 @@ class HubDB:
 
             self.conn.commit()
 
+        if current < 7:
+
+            for stmt in SCHEMA_V7.split(";"):
+
+                stmt = stmt.strip()
+
+                if stmt:
+
+                    try:
+
+                        cur.execute(stmt)
+
+                    except sqlite3.OperationalError:
+
+                        pass  # ALTER on a DB that already carries the column
+
+            cur.execute(
+
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (7, ?)",
+
+                (_utcnow_iso(),),
+
+            )
+
+            self.conn.commit()
+
 
 
     # ------------------------------------------------------------- jobs
@@ -587,9 +624,9 @@ class HubDB:
 
                 " errorClass, errorCode, retryAttempt, partPath, checksum, finalName, ackedChunks, proxy,"
 
-                " cookies, metadata, priority, created_at, updated_at)"
+                " cookies, metadata, priority, referer, created_at, updated_at)"
 
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 
                 (
 
@@ -632,6 +669,8 @@ class HubDB:
                     json.dumps(item.get("metadata")) if item.get("metadata") else None,
 
                     item.get("priority", 50),
+
+                    item.get("referer"),
 
                     item["created_at"],
 

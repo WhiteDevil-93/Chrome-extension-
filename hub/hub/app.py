@@ -345,6 +345,29 @@ def make_app(
             return _error_response(404, "not-found", "item-unknown")
         return JSONResponse(status_code=200, content=event)
 
+    # ---------------------------------------------------------------- item state
+
+    @app.post("/items/state")
+    async def items_state(request: Request):
+        """The worker's reconcile lane: parked hub-queued rows ask the hub what
+        became of them, because the stream that settles them may have died with
+        a restart. Bulk by design — one pass, one request."""
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            raw = await request.body()
+            body = json.loads(raw)
+            item_ids = [str(i) for i in (body.get("itemIds") or [])][:200]
+        except Exception:
+            return _error_response(400, "bad-request", "items-state-invalid")
+        events = []
+        for item_id in item_ids:
+            event = jobs.item_event(item_id)
+            if event:
+                events.append(event)
+        return JSONResponse(status_code=200, content={"events": events})
+
     # ---------------------------------------------------------------- command
 
     @app.post("/command")

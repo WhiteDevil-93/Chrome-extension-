@@ -6,6 +6,7 @@ pushes the whole file in one request.
 """
 import os
 import re
+import sys
 from urllib.parse import urljoin, urlsplit
 
 import requests
@@ -285,6 +286,12 @@ def _confined_get(url: str, headers: dict, proxies, timeout: int):
                 break
             current = urljoin(current, location)
             continue
+        if resp.status_code not in (200, 206):
+            # A non-2xx on a media URL deserves a named reason in the log —
+            # path only, the query carries tokens and hashes.
+            split = urlsplit(current)
+            print(f"lane2: {resp.status_code} from {split.netloc}{split.path[:80]}",
+                  file=sys.stderr)
         break
     return resp
 
@@ -302,10 +309,22 @@ def _browser_headers(item):
 
 
 def _proxies_for(item):
-    """socks5 proxy dict for an item — its own Tor exit, env fallback."""
-    raw = item.get("proxy") or os.environ.get("ABL_HUB_SOCKS_PROXY")
+    """socks5 proxy dict for an item.
+
+    The item's own exit always wins. The hub-wide env fallback exists for
+    .onion names ONLY: a clearnet URL that rides Tor dies two ways — exit
+    nodes earn 403/429/503 everywhere, and CDNs that bind the stream URL to
+    the scraper's IP reject a Tor exit outright (Aylo's ev.phncdn hash
+    covers ip= — a Tor exit gets a 404; verified 2026-12-06 with the hub
+    itself). The extension tags onion items at enqueue; this is the floor
+    for clients that do not."""
+    raw = (item.get("proxy") or "").strip()
+    if not raw:
+        netloc = urlsplit(item.get("url") or "").netloc
+        if not netloc.lower().endswith(".onion") and ".onion" not in netloc.lower():
+            return None
+        raw = (os.environ.get("ABL_HUB_SOCKS_PROXY") or "").strip()
     if not raw:
         return None
-    raw = raw.strip()
     url = raw if raw.startswith(("socks5://", "socks5h://")) else f"socks5h://{raw}"
     return {"http": url, "https": url}

@@ -75,18 +75,22 @@ def test_create_item_persists_proxy(tmp_path):
     }
 
 
-def test_env_fallback_still_applies(monkeypatch):
-    """An item with no proxy of its own still routes through the hub-wide exit."""
+def test_env_fallback_is_onion_only(monkeypatch):
+    """The hub-wide exit exists for .onion names. A clearnet URL that rode it
+    died two ways: exit-node blocks, and IP-bound stream URLs (Aylo's CDN
+    hash covers ip= — a Tor exit earned a 404, verified 2026-12-06)."""
     monkeypatch.setenv("ABL_HUB_SOCKS_PROXY", "127.0.0.1:9123")
-    # A bare host is normalized to socks5h (resolve the target through the proxy),
-    # which is what an .onion name needs — a plain socks5:// would not resolve it.
-    assert _proxies_for({"url": "https://example.invalid/a.mp4"}) == {
+    # an onion name rides the hub-wide exit (socks5h resolves through the proxy)
+    assert _proxies_for({"url": "http://abc.onion/a.mp4"}) == {
         "http": "socks5h://127.0.0.1:9123",
         "https": "socks5h://127.0.0.1:9123",
     }
-    # the item's own exit wins over the hub-wide one
+    # clearnet does not, even with the exit configured
+    assert _proxies_for({"url": "https://example.invalid/a.mp4"}) is None
+    # the item's own exit wins over everything, for any URL
     assert _proxies_for({
         "proxy": "socks5h://127.0.0.1:9150",
+        "url": "https://example.invalid/a.mp4",
     }) == {"http": "socks5h://127.0.0.1:9150", "https": "socks5h://127.0.0.1:9150"}
     monkeypatch.delenv("ABL_HUB_SOCKS_PROXY", raising=False)
     assert _proxies_for({"url": "https://example.invalid/a.mp4"}) is None
@@ -121,3 +125,36 @@ def test_enqueue_carries_proxy_into_the_row(tmp_hub, pair_token):
 
     assert tmp_hub.db.get_item("item-via-exit")["proxy"] == "socks5h://127.0.0.1:9150"
     assert tmp_hub.db.get_item("item-no-exit")["proxy"] is None
+
+
+def test_referer_rides_the_wire_and_survives_the_row(tmp_path):
+    """ItemInput.referer was accepted and sent but never persisted, so the
+    worker's header builder always sent none — and Referer-gated CDNs
+    (ev.phncdn.com) 404'd every hub fetch. v7 gives it a column."""
+    from hub.db import HubDB
+
+    db = HubDB(tmp_path / "hub.db")
+    now = "2026-12-06T00:00:00Z"
+    db.create_job({
+        "jobId": "job-ref",
+        "created_at": now,
+        "updated_at": now,
+        "lane": "server-safe",
+    })
+    assert db.create_item({
+        "itemId": "item-ref",
+        "jobId": "job-ref",
+        "url": "https://ev.phncdn.com/x/240P.mp4?hash=abc",
+        "lane": "server-safe",
+        "status": "queued",
+        "referer": "https://www.pornhub.com/view_video.php?viewkey=x",
+        "created_at": now,
+        "updated_at": now,
+    })
+    row = db.get_item("item-ref")
+    assert row["referer"] == "https://www.pornhub.com/view_video.php?viewkey=x"
+
+    # the header builder turns the persisted value into the header
+    from hub.lanes.lane2_direct import _browser_headers
+    headers = _browser_headers(row)
+    assert headers.get("Referer") == "https://www.pornhub.com/view_video.php?viewkey=x"

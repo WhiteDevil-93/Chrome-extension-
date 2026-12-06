@@ -86,7 +86,8 @@ function loadConsole(rows, fetchLog) {
 const ROWS = [
   { itemId: 'item-1', jobId: 'job-1', url: 'https://cdn.test/a.mp4', status: 'queued', progress: 0 },
   { itemId: 'item-2', jobId: 'job-1', url: 'https://cdn.test/b.mp4', status: 'complete', progress: 100 },
-  { itemId: 'item-3', jobId: 'job-2', url: 'https://cdn.test/c.mp4', status: 'downloading', progress: 42 }
+  { itemId: 'item-3', jobId: 'job-2', url: 'https://cdn.test/c.mp4', status: 'downloading', progress: 42 },
+  { itemId: 'item-4', jobId: 'job-2', url: 'https://cdn.test/e.mp4', status: 'failed', progress: 0 }
 ];
 
 test('a live row carries Cancel and a settled row carries nothing', async () => {
@@ -126,6 +127,26 @@ test('the enqueue box posts one item and reports acceptance', async () => {
   expect(body.items[0].url).toBe('https://cdn.test/d.mp4');
   expect(body.jobId).toMatch(/^console-/);
   expect(elements.get('enqueueState').textContent).toBe('accepted');
+});
+
+test('a failed row carries Retry and re-enqueues its own URL', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('data-retry="item-4"');
+  expect(html).toContain('data-retry-url="https://cdn.test/e.mp4"');
+  const live = elements.get('jobList').innerHTML;
+  expect(live).toContain('data-item="item-1"');
+  const listener = elements.get('jobList').listeners.click;
+  const button = { disabled: false, dataset: { retry: 'item-4', retryUrl: 'https://cdn.test/e.mp4' } };
+  await listener({ target: { closest: (selector) => (selector === '.retry-btn' ? button : null) } });
+  const enqueue = log.find(entry => String(entry.url).endsWith('/enqueue'));
+  expect(enqueue).toBeTruthy();
+  const body = JSON.parse(enqueue.options.body);
+  expect(body.items[0].url).toBe('https://cdn.test/e.mp4');
+  expect(body.jobId).toMatch(/^console-retry-/);
+  expect(body.source).toBe('console');
 });
 
 test('the enqueue box refuses a non-http URL before touching the hub', async () => {

@@ -68,6 +68,13 @@
                     ? ''
                     : `<button class="cancel-btn" type="button" `
                       + `data-item="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}">Cancel</button>`;
+                // A failed row is not a verdict: retry re-enqueues the same URL
+                // under a fresh job, because the hub dedupes per (job, item).
+                const retryBtn = (job.status === 'failed' || job.status === 'skipped')
+                    ? `<button class="retry-btn" type="button" `
+                      + `data-retry="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}" `
+                      + `data-retry-url="${escapeHtml(job.url || '').replace(/"/g, '&quot;')}">Retry</button>`
+                    : '';
                 html += `
                     <div class="job">
                         <div class="job-info">
@@ -75,6 +82,7 @@
                             <div class="job-status ${statusClass}">${statusText} ${progress > 0 ? `(${progress}%)` : ''}</div>
                         </div>
                         ${progress > 0 && progress < 100 ? `<div class="progress-bar"><div class="progress-fill" style="width: ${progress}%"></div></div>` : ''}
+                        ${retryBtn}
                         ${cancelBtn}
                     </div>
                 `;
@@ -141,9 +149,38 @@
             }
         }
 
-        // Per-row cancel, by delegation so re-renders never orphan a listener.
+        // Per-row cancel and retry, by delegation so re-renders never orphan
+        // a listener.
         document.getElementById('jobList').addEventListener('click', async (event) => {
             const target = event.target;
+            const retry = target && target.closest ? target.closest('.retry-btn') : null;
+            if (retry && retry.dataset && retry.dataset.retryUrl) {
+                retry.disabled = true;
+                try {
+                    const response = await fetch(`${HUB_URL}/enqueue`, {
+                        method: 'POST',
+                        headers: {
+                            'content-type': 'application/json',
+                            ...(token ? { authorization: `Bearer ${token}` } : {})
+                        },
+                        body: JSON.stringify({
+                            jobId: `console-retry-${Date.now()}`,
+                            items: [{
+                                itemId: `retry-${retry.dataset.retry}-${Date.now()}`,
+                                url: retry.dataset.retryUrl
+                            }],
+                            source: 'console'
+                        })
+                    });
+                    if (response.status === 401 || response.status === 403) {
+                        showTokenBar('token required');
+                    }
+                    await refreshJobs();
+                } catch (e) {
+                    retry.disabled = false;
+                }
+                return;
+            }
             const button = target && target.closest ? target.closest('.cancel-btn') : null;
             if (!button || !button.dataset || !button.dataset.item) {
                 return;

@@ -528,6 +528,19 @@ For issues, questions, or feature requests:
 
 ## Changelog
 
+### 2026-12-06 — the porn-site barrier survey, and lane2 stops dying at the door
+
+`docs/PORN_SITE_BARRIERS.md` maps what stands between a downloader and bytes on
+twelve popular sites: TLS fingerprint gates (the Aylo stack cuts bare curl at the
+socket), JS competence cookies (`fg_*`/`comp_detect`), universal age interstitials,
+reCAPTCHA on the Aylo family + xhamster, a full Cloudflare managed challenge on
+spankbang, token-gated stream URLs everywhere, JS-rendered listings, and — notably
+— **no DRM on any free tier**. motherless.com is NXDOMAIN at the TLD: dead, not
+blocked. AVN (porn.com) and xvideos share a backend. The survey drove one code
+change: hub lane2 dressed as a real Chrome UA and answers a connection-level cut
+with an optional `curl_cffi` impersonation lane instead of failing the item
+(live-verified against pornhub/redtube; 3 tests).
+
 ### 2026-12-06 — the settings door, the hub in CI, and the pack key
 
 The M-84 `updateSettings` door had no test at all; writing one caught a live

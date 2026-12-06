@@ -39,3 +39,22 @@ test('the extension id matches the manifest key (known id from the live profile)
   // The id the hub config already pairs with.
   expect(out).toBe('gofecpmebnbiioellhdpnfggeedmobgg');
 });
+
+test('a private pem derives the id from its public half, not the PKCS#8 bytes', () => {
+  // The field failure: a pem that matches manifest.key perfectly was rejected
+  // by the CRX gate because the gate hashed the private-key file bytes.
+  // Same shell-out shape as the id test above: .mjs needs a real module run.
+  const script = `
+    import { generateKeyPairSync } from 'node:crypto';
+    import { extensionIdFromKey, extensionIdFromPem } from ${JSON.stringify(`file:///${path.join(ROOT, 'scripts', 'package.mjs').replace(/\\/g, '/')}`)};
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+    const pubPem = publicKey.export({ type: 'spki', format: 'pem' });
+    const pubB64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const want = extensionIdFromKey(pubB64);
+    if (extensionIdFromPem(privPem) !== want) { console.error('private pem mismatch'); process.exit(1); }
+    if (extensionIdFromPem(pubPem) !== want) { console.error('public pem mismatch'); process.exit(1); }
+    console.log('ok');`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+  expect(out.trim()).toBe('ok');
+});

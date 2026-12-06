@@ -15,7 +15,7 @@
 // The key never lives inside the staged folder, so a CRX cannot carry it.
 
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -72,6 +72,29 @@ export function extensionIdFromKey(base64Key) {
     id += String.fromCharCode(97 + (byte & 0x0f));
   }
   return id;
+}
+
+// The id lives in the PUBLIC half of the key. A pem on disk is the private key
+// (--pack-extension-key's input); feeding its PKCS#8 bytes to
+// extensionIdFromKey hashes the wrong DER and derives a phantom id, so the
+// CRX gate then rejects a pem that matches manifest.key perfectly. Export the
+// SPKI first and derive from that.
+export function extensionIdFromPem(pemText) {
+  const text = String(pemText || '');
+  if (/BEGIN PUBLIC KEY/.test(text)) {
+    // Strip the armor: the header's letters are valid base64 alphabet and
+    // would otherwise ride into the hash as data.
+    const body = text.split(/\n/).filter((l) => !l.startsWith('-')).join('');
+    return extensionIdFromKey(body);
+  }
+  if (/BEGIN (RSA )?PRIVATE KEY/.test(text)) {
+    const spki = createPublicKey(createPrivateKey(text))
+      .export({ type: 'spki', format: 'der' })
+      .toString('base64');
+    return extensionIdFromKey(spki);
+  }
+  // Not a pem shape at all: treat it as manifest-style base64, as before.
+  return extensionIdFromKey(text);
 }
 
 // The unpacked artifact: the staged folder, zipped for distribution and loaded
@@ -146,7 +169,7 @@ function main() {
   // this gate found. So: no pem (or a matching pem) → stage and zip for
   // Load-unpacked; a pem whose public half matches → the CRX path below.
   const signingId = fs.existsSync(keyPath)
-    ? extensionIdFromKey(fs.readFileSync(keyPath, 'utf8'))
+    ? extensionIdFromPem(fs.readFileSync(keyPath, 'utf8'))
     : null;
   if (signingId && signingId !== extensionId) {
     fail(`manifest.key derives ${extensionId} but ${keyPath} derives ${signingId}; ` +

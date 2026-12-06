@@ -289,16 +289,18 @@ function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchO
   if (browserNamespace) {
     sandbox.browser = deepStub('browser');
   }
-  // Test seams for inlined lib globals the worker calls by name (the hub
-  // cancel notify is one): a fn the sandbox provides replaces the bundle's.
-  if (globals) {
-    Object.assign(sandbox, globals);
-  }
   const context = vm.createContext(sandbox);
   const script = new vm.Script(`${source}\n;({ ${EXPORT_NAMES.join(', ')} });`);
+  const api = script.runInContext(context);
+  // Test seams for inlined lib globals the worker calls by name (the hub
+  // cancel notify is one): applied AFTER the run, because the bundle's own
+  // function declarations rebind any pre-set property at script start.
+  if (globals) {
+    Object.assign(context, globals);
+  }
   // `context` is exposed so a test can inspect the page-world globals the
   // injected function writes (alert stub, suppression flag).
-  return { ...script.runInContext(context), chrome, context };
+  return { ...api, chrome, context };
 }
 
 const bg = loadBackground();

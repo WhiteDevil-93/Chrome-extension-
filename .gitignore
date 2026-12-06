@@ -100,6 +100,15 @@ keys/extension-key.pem
 # never tracked (M-02/M-62). The files sit in the worktree, untracked.
 docs/recovered-urls-*
 scripts/onion_*.txt
+# Crawler outputs and URL lists (onion_services.py seeds from these if present;
+# everything else regenerates from the crawlers). Code stays tracked; data does not.
+scripts/all_onion_*
+scripts/media_onion_sites.txt
+scripts/media_sites*.txt
+scripts/media_sites_titles.json
+scripts/onion_media_results.json
+scripts/hidden_wiki_links.txt
+scripts/onion_services.db
 
 # M-29: generated at package time with the local extension id and repo path
 dist/register-host.cmd

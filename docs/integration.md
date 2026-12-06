@@ -57,6 +57,16 @@ Manual smoke:
 - [ ] Load order is as printed: `dist/register-host.cmd` first, CRX second. The host manifest names the extension id; loading in the other order leaves `nativeMessaging` disconnected until a reload.
 - [ ] Unchanged version → one reload on install, no loop (marker rule).
 
+Verified 2026-12-06: the private half of `manifest.key` was recovered from
+`A:\HypnoForge\logs\ablierated_host_test\extension-key.pem` (its SPKI matches
+`manifest.key` and derives `gofecpmebnbiioellhdpnfggeedmobgg`) and lives at
+`keys/extension-key.pem` (gitignored). **The key is the id** — lose it and every
+rebuild registers as a different extension. Two pack paths, chosen by that file:
+with a matching pem the script signs a CRX; without it (or a mismatched one, which
+it refuses) it stages the Load-unpacked zip. The id gate derives from the pem's
+public half (`extensionIdFromPem`) — hashing the private-pem file bytes directly
+derives a phantom id and rejects a perfect match.
+
 ## Group 5 — `scraper/` and `widepipe/` coexisting
 
 Not a browser group: two Python packages in one repo, and the boundary between

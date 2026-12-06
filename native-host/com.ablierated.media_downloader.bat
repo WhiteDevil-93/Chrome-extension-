@@ -10,6 +10,12 @@ if not exist "%NODE_EXE%" set "NODE_EXE=C:\Program Files\nodejs\node.exe"
 if not exist "%NODE_EXE%" set "NODE_EXE=C:\nvm4w\nodejs\node.exe"
 if not exist "%NODE_EXE%" set "NODE_EXE=%LOCALAPPDATA%\Programs\nodejs\node.exe"
 if not exist "%NODE_EXE%" set "NODE_EXE=%ProgramFiles(x86)%\nodejs\node.exe"
+rem M-24 confinement roots. The host warns once and runs unrestricted while
+rem this is unset (host-stderr.log: roots-unconfigured). The library root in
+rem both forms — mapped drive and UNC — so realpath matches whichever form the
+rem write target resolves to. Override by defining ABLIERATED_HOST_ROOTS in the
+rem environment, or extend this list with ';' separators.
+if not defined ABLIERATED_HOST_ROOTS set "ABLIERATED_HOST_ROOTS=A:\Downloads\Ablierated;\\10.254.46.1\A\Downloads\Ablierated"
 if exist "%NODE_EXE%" goto :run
 rem Nothing found. stdout is the browser message pipe, so the reason goes to a
 rem file the human at this end of the share can read.

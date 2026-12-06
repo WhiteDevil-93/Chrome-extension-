@@ -177,3 +177,45 @@ def test_paired_origins_survive_a_restart(tmp_path):
     restarted = AuthManager("tok", paired_origin=moz, paired_origins=[chrome, moz])
     assert restarted.check_origin(chrome)
     assert restarted.check_origin(moz)
+
+
+def test_the_served_console_origin_is_accepted_and_a_stranger_is_not():
+    """The console the hub serves posts same-origin and a browser always carries
+    Origin on a POST; the hub's own origin is the one origin a foreign page
+    cannot forge. Anything else http-ish stays out."""
+    from hub.auth import AuthManager
+
+    auth = AuthManager("tok", self_origins=["http://127.0.0.1:18790"])
+    assert auth.check_origin("http://127.0.0.1:18790")
+    assert auth.check_origin("http://127.0.0.1:18790/")
+    assert not auth.check_origin("http://127.0.0.1:18791")
+    assert not auth.check_origin("http://evil.example")
+    assert not auth.check_origin("")
+
+
+def test_enqueue_from_the_served_console_passes_the_origin_gate(tmp_hub, pair_token):
+    """The live failure this pins: the console's POST /enqueue died 403
+    bad-origin because only chrome-extension:// origins were accepted, while a
+    browser always sends Origin on a same-origin POST."""
+    port = tmp_hub.config["port"]
+    r = tmp_hub.client.post(
+        "/enqueue",
+        headers={
+            "origin": f"http://127.0.0.1:{port}",
+            "authorization": f"Bearer {pair_token}"
+        },
+        json={"jobId": "console-origin", "items": [{"itemId": "item-origin", "url": "https://cdn.test/a.png"}]}
+    )
+    assert r.status_code == 200
+    assert r.json()["status"] == "accepted"
+    # A foreign page on the same port shape is still out.
+    r2 = tmp_hub.client.post(
+        "/enqueue",
+        headers={
+            "origin": "http://evil.example",
+            "authorization": f"Bearer {pair_token}"
+        },
+        json={"jobId": "console-origin-2", "items": [{"itemId": "item-origin-2", "url": "https://cdn.test/b.png"}]}
+    )
+    assert r2.status_code == 403
+    assert r2.json()["code"] == "bad-origin"

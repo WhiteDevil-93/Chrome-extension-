@@ -566,6 +566,13 @@ def make_app(
             return FileResponse(ui_path)
         return {"message": "Hub API running. UI not found."}
 
+    # Browsers ask for a favicon unprompted; a 405 on every load is a console
+    # error nobody can act on. Answer the ask with nothing.
+    @app.get("/favicon.ico")
+    async def favicon():
+        from fastapi.responses import Response
+        return Response(status_code=204)
+
     # The console script rides beside the shell. Extracted from index.html so
     # the jest suite can load it and pin the controls; public like the shell,
     # because it contains no data — every row it renders comes from the
@@ -587,7 +594,11 @@ def make_app(
         err = _check_auth(request)
         if err:
             return err
-        items = jobs.db.list_items()
+        # Newest first: the console caps its list at twenty rows, and an
+        # ascending list showed the twenty oldest and hid everything an
+        # operator just enqueued — the list answered "what is old" when it
+        # should answer "what is happening".
+        items = list(reversed(jobs.db.list_items()))
         result = []
         for item in items:
             result.append({

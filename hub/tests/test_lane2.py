@@ -198,3 +198,52 @@ def test_a_real_small_video_still_completes(tmp_hub, pair_token, origin_server):
 
     assert "error" not in result
     assert result["bytesDone"] == len(body)
+
+
+def test_a_tls_gate_cut_connection_gets_the_impersonating_lane(monkeypatch):
+    """The Aylo stack kills bare clients at the TCP/TLS level — no 403, a dead
+    socket. lane2 must answer that with a Chrome handshake, not a failed item."""
+    from hub.lanes import lane2_direct
+
+    calls = []
+
+    def dead_socket(*a, **k):
+        raise lane2_direct.requests.exceptions.ConnectionError("cut at the door")
+
+    class FakeResp:
+        status_code = 200
+        headers = {}
+        def close(self):
+            pass
+
+    def impersonate(url, headers, proxies, timeout):
+        calls.append((url, headers))
+        return FakeResp()
+
+    monkeypatch.setattr(lane2_direct.requests, "get", dead_socket)
+    monkeypatch.setattr(lane2_direct, "_impersonating_get", impersonate)
+    resp = lane2_direct._confined_get("https://www.pornhub.com/x.mp4", {}, None, 10)
+    assert resp.status_code == 200
+    assert calls and calls[0][0] == "https://www.pornhub.com/x.mp4"
+
+
+def test_without_curl_cffi_the_gate_error_propagates_by_name(monkeypatch):
+    from hub.lanes import lane2_direct
+
+    monkeypatch.setattr(lane2_direct.requests, "get",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            lane2_direct.requests.exceptions.ConnectionError("cut")))
+
+    def missing_curl_cffi(*a, **k):
+        raise ImportError("No module named 'curl_cffi'")
+
+    monkeypatch.setattr(lane2_direct, "_impersonating_get", missing_curl_cffi)
+    with pytest.raises(ImportError):
+        lane2_direct._confined_get("https://www.pornhub.com/x.mp4", {}, None, 10)
+
+
+def test_the_dressed_ua_is_a_real_browser_not_a_scanner_signature():
+    from hub.lanes import lane2_direct
+
+    assert "Chrome/" in lane2_direct.BROWSER_UA
+    assert "Windows NT" in lane2_direct.BROWSER_UA

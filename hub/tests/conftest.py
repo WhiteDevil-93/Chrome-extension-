@@ -33,8 +33,6 @@ def tmp_hub(tmp_path):
     db = HubDB(tmp_path / "hub.db")
     disk = DiskManager(Path(config["root_dir"]))
     telemetry = Telemetry(db)
-    auth = AuthManager(config["token"], None, config["nonce"])
-    app = make_app(config=config, db=db, disk=disk, telemetry=telemetry, auth=auth)
 
     # pick a free port
     import socket
@@ -42,6 +40,11 @@ def tmp_hub(tmp_path):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     config["port"] = port
+    # The hub's own origin joins the accepted set exactly as __main__ builds it:
+    # the served console posts same-origin and a browser always carries Origin.
+    auth = AuthManager(config["token"], None, config["nonce"],
+                       self_origins=[f"http://127.0.0.1:{port}", f"http://localhost:{port}"])
+    app = make_app(config=config, db=db, disk=disk, telemetry=telemetry, auth=auth)
 
     uvicorn_config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
     server = uvicorn.Server(uvicorn_config)

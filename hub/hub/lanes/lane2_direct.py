@@ -12,7 +12,12 @@ import requests
 
 from ..disk import CHUNK_SIZE
 
-BROWSER_UA = "Mozilla/5.0"
+# A bare "Mozilla/5.0" is a scanner's calling card: the Aylo stack (Pornhub,
+# RedTube, YouPorn, Tube8) cuts bare TLS clients at the door regardless of UA
+# (surveyed 2026-12-06 — ConnectionError with every non-impersonating client).
+# This is the full string the page lane's own browser presents.
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
 # Statuses an exit node earns and a home line does not.
 BLOCKED_BY_EXIT = (403, 429, 503)
@@ -238,6 +243,17 @@ def _origin_of(url: str) -> str:
     return f"{split.scheme}://{split.netloc}"
 
 
+def _impersonating_get(url: str, headers: dict, proxies, timeout: int):
+    """curl_cffi lane for hosts that cut bare TLS clients. Optional dependency:
+    without it the ConnectionError propagates and the item fails by name, which
+    is still better than a silent 403. Same manual-redirect contract as the
+    requests lane (allow_redirects=False), same header dict, same proxy dict —
+    libcurl speaks socks5h:// natively."""
+    from curl_cffi import requests as _cffi
+    return _cffi.get(url, impersonate="chrome", headers=headers, timeout=timeout,
+                     proxies=proxies, allow_redirects=False)
+
+
 def _confined_get(url: str, headers: dict, proxies, timeout: int):
     """Follow redirects by hand so the item's jar and Referer ride only while
     the origin holds (M-35). requests keeps explicit headers across a redirect
@@ -252,8 +268,16 @@ def _confined_get(url: str, headers: dict, proxies, timeout: int):
                 k: v for k, v in hop_headers.items()
                 if k.lower() not in ("cookie", "authorization", "x-api-key", "referer")
             }
-        resp = requests.get(current, headers=hop_headers, stream=True, timeout=timeout,
-                            proxies=proxies, allow_redirects=False)
+        try:
+            resp = requests.get(current, headers=hop_headers, stream=True, timeout=timeout,
+                                proxies=proxies, allow_redirects=False)
+        except requests.exceptions.ConnectionError:
+            # The TLS/UA gate speaks first with a dead socket, not a 403 (the
+            # Aylo stack does exactly this). Impersonate the handshake instead
+            # of failing the item at the door; no curl_cffi -> propagate.
+            resp = _impersonating_get(current, hop_headers, proxies, timeout)
+            if resp is None:
+                raise
         if resp.status_code in (301, 302, 303, 307, 308):
             location = resp.headers.get("Location")
             resp.close()

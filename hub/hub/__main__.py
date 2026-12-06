@@ -303,7 +303,8 @@ def main() -> None:
     db.prune_terminal()
     telemetry = Telemetry(db)
     auth = AuthManager(cfg["token"], cfg.get("paired_origin"), cfg.get("nonce"),
-                       paired_origins=cfg.get("paired_origins"))
+                       paired_origins=cfg.get("paired_origins"),
+                       self_origins=[f"http://127.0.0.1:{cfg['port']}", f"http://localhost:{cfg['port']}"])
 
     # refresh the one-shot nonce in config (rotate on every /pair attempt is handled by AuthManager)
     save_config(config_path, cfg)

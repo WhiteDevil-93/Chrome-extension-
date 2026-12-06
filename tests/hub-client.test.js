@@ -86,6 +86,16 @@ function hubHandler(calls) {
       const body = JSON.parse(init.body);
       return jsonResponse(200, { jobId: body.jobId, status: 'accepted', duplicate: false, items: body.items });
     }
+    if (parsed.pathname === '/cancel') {
+      if (authorization !== `Bearer ${TOKEN}`) {
+        return jsonResponse(403, { error: 'unauthorized', code: 'bad-token' });
+      }
+      const body = JSON.parse(init.body);
+      if (!body.itemId) {
+        return jsonResponse(400, { error: 'bad-request', code: 'cancel-missing-item' });
+      }
+      return jsonResponse(200, { itemId: body.itemId, status: 'cancelled' });
+    }
     return jsonResponse(404, { detail: 'Not Found' });
   };
 }
@@ -500,6 +510,30 @@ describe('a hub that cannot be reached says why, and stops hammering', () => {
     jest.setSystemTime(Date.now() + 70000);
     await hubSession({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
     expect(calls.filter((path) => path === '/pair').length).toBeGreaterThan(first);
+  });
+
+  test('hubCancelItem posts /cancel with the session token', async () => {
+    const calls = [];
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
+    global.fetch = hubHandler(calls);
+
+    const { hubCancelItem } = loadClient();
+    const response = await hubCancelItem('item-42');
+    expect(response.status).toBe(200);
+    const cancel = calls.find(entry => entry.path === '/cancel');
+    expect(cancel).toBeTruthy();
+    expect(JSON.parse(cancel.init.body)).toEqual({ itemId: 'item-42' });
+  });
+
+  test('hubCancelItem is a no-op without a hub and without an item id', async () => {
+    const calls = [];
+    global.chrome = makeChrome({});
+    global.fetch = hubHandler(calls);
+
+    const { hubCancelItem } = loadClient();
+    await expect(hubCancelItem('item-42')).resolves.toBeNull();
+    await expect(hubCancelItem(null)).resolves.toBeNull();
+    expect(calls).toHaveLength(0);
   });
 
   test('the stream warns once a minute, not once a retry', async () => {

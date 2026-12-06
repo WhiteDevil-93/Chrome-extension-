@@ -7598,6 +7598,7 @@ class DownloadEngine {
       this.sweepCancelledDownload(activeTask).catch(error => {
         console.warn('Cancelled download sweep failed:', error.message);
       });
+      this.notifyHubCancel(activeTask, downloadId);
       return;
     }
     // No in-flight task: either it never left the queue or it was paused, which
@@ -7609,6 +7610,7 @@ class DownloadEngine {
       if (record) {
         recordRunOutcome(record.pageUrl, record.canonicalKey, 'cancelled', null, record.url);
         noteRunSettled(record.pageUrl);
+        this.notifyHubCancel(record, downloadId);
       }
     } catch (error) {
       // Record already gone: nothing to settle.
@@ -7703,7 +7705,20 @@ class DownloadEngine {
     }
     recordRunOutcome(record.pageUrl, record.canonicalKey, 'cancelled', null, record.url);
     noteRunSettled(record.pageUrl);
+    this.notifyHubCancel(record, downloadId);
     await this.updateDownloadIgnoreMissing(downloadId, { status: 'cancelled' });
+  }
+
+  // A hub-queued row that dies locally must die at the hub too: the hub keeps
+  // fetching bytes nobody will render otherwise, and its events then land on a
+  // tombstone. The item id is deterministic (`item-<downloadId>`), so the
+  // notify carries no extra state, and a dead hub never blocks the cancel.
+  notifyHubCancel(source, downloadId) {
+    if (!source || !source.hubJobId) return;
+    if (typeof hubCancelItem !== 'function') return;
+    hubCancelItem(`item-${downloadId}`).catch(error => {
+      console.warn(`Hub cancel notify failed for ${downloadId}: ${error && error.message}`);
+    });
   }
 
   // Detached: the writer may be parked inside a chunk fetch when the cancel lands,
@@ -11477,7 +11492,9 @@ function handleMessage(request, sender, sendResponse) {
             }
           }
           if (key === 'torProxy' && typeof value === 'string' && value &&
-              !/^socks[45h]?:\/\/[^\s/]+:\d+$/.test(value)) {
+              // socks4a/socks4/socks5/socks5h — the h variant is what Tor
+              // Browser hands out, and a character-class typo once rejected it.
+              !/^socks(?:4a?|5h?):\/\/[^\s/]+:\d+$/.test(value)) {
             rejected.push(key);
             continue;
           }
@@ -14808,6 +14825,26 @@ function hubPostEnqueue(session, jobId, item, downloadRoot) {
   });
 }
 
+// Tell the hub a cancelled row is cancelled. Without this the hub keeps
+// fetching bytes nobody will ever render, and its event stream then lands on a
+// tombstone. Best-effort by contract: the row is already cancelled locally when
+// this runs, so a dead hub must not resurrect or block the cancel.
+async function hubCancelItem(itemId) {
+  const settings = await chrome.storage.local.get(['useHub', 'hubUrl', 'hubToken']);
+  if (!settings.useHub || !itemId) return null;
+  const session = await hubSession(settings);
+  if (!session) return null;
+  const send = typeof fetchWithTimeout === 'function' ? fetchWithTimeout : fetch;
+  return send(`${session.hubUrl}/cancel`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.token}`
+    },
+    body: JSON.stringify({ itemId })
+  });
+}
+
 // Read-only preview of the hub's configured targets for a URL. No job is
 // created, so repeating it changes nothing — the panel can call it on every
 // open before committing.
@@ -14987,6 +15024,7 @@ if (typeof module !== 'undefined' && module.exports) {
     hubConnectEvents,
     hubCloseEvents,
     hubEnqueue,
+    hubCancelItem,
     hubLinkPeek,
     hubFailureSummary,
     HUB_DEFAULT_URL

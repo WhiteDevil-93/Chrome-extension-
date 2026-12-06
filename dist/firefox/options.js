@@ -327,7 +327,14 @@ async function saveSettings() {
       settings.ytDlpCookiesBrowser = cookiesBrowser.value;
     }
 
-    await chrome.storage.local.set(settings);
+    // M-84: hubUrl/torProxy are the two keys the worker's door shape-gates and
+    // may refuse. A direct pre-write here would persist a refused value even
+    // after the answer names it, so the door-owned keys ride only through the
+    // message: the worker persists the subset it accepted.
+    const DOOR_OWNED = ['hubUrl', 'torProxy'];
+    const directWrite = Object.fromEntries(
+      Object.entries(settings).filter(([key]) => !DOOR_OWNED.includes(key)));
+    await chrome.storage.local.set(directWrite);
 
     try {
       const answer = await chrome.runtime.sendMessage({

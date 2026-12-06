@@ -40,10 +40,18 @@
             document.getElementById('statDownloading').textContent = data.downloading || 0;
             document.getElementById('statComplete').textContent = data.complete || 0;
             document.getElementById('statFailed').textContent = data.failed || 0;
+            const stopped = document.getElementById('statStopped');
+            if (stopped) {
+                stopped.textContent = data.stopped || 0;
+            }
         }
 
         // The statuses a settled row can be in: nothing left to cancel.
         const TERMINAL_STATUSES = ['complete', 'failed', 'cancelled', 'skipped'];
+        // The rows a pause verb bites: moving and waiting.
+        const PAUSABLE_STATUSES = ['queued', 'downloading'];
+        // Held states the Stopped card sums: nothing in flight, nothing settled.
+        const STOPPED_STATUSES = ['cancelled', 'skipped', 'paused'];
 
         function renderJobs(jobs) {
             const list = document.getElementById('jobList');
@@ -75,6 +83,15 @@
                       + `data-retry="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}" `
                       + `data-retry-url="${escapeHtml(job.url || '').replace(/"/g, '&quot;')}">Retry</button>`
                     : '';
+                // The queue breathes from the console too: a running row can be
+                // paused, a held one resumed, through /command's item verbs.
+                const ctrlVerb = PAUSABLE_STATUSES.includes(job.status) ? 'pause'
+                    : (job.status === 'paused' ? 'resume' : '');
+                const ctrlBtn = ctrlVerb
+                    ? `<button class="ctrl-btn" type="button" data-cmd="${ctrlVerb}" `
+                      + `data-item="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}">`
+                      + `${ctrlVerb === 'pause' ? 'Pause' : 'Resume'}</button>`
+                    : '';
                 html += `
                     <div class="job">
                         <div class="job-info">
@@ -83,6 +100,7 @@
                         </div>
                         ${progress > 0 && progress < 100 ? `<div class="progress-bar"><div class="progress-fill" style="width: ${progress}%"></div></div>` : ''}
                         ${retryBtn}
+                        ${ctrlBtn}
                         ${cancelBtn}
                     </div>
                 `;
@@ -133,16 +151,21 @@
                     renderJobs(jobs);
 
                     // Calculate stats
-                    let queued = 0, downloading = 0, complete = 0, failed = 0;
+                    let queued = 0, downloading = 0, complete = 0, failed = 0, stopped = 0;
                     for (const job of jobs) {
                         switch (job.status) {
                             case 'queued': queued++; break;
                             case 'downloading': downloading++; break;
                             case 'complete': complete++; break;
                             case 'failed': failed++; break;
+                            default:
+                                if (STOPPED_STATUSES.includes(job.status)) {
+                                    stopped++;
+                                }
+                                break;
                         }
                     }
-                    updateStats({ queued, downloading, complete, failed });
+                    updateStats({ queued, downloading, complete, failed, stopped });
                 }
             } catch (e) {
                 console.error('Failed to refresh jobs:', e);
@@ -178,6 +201,27 @@
                     await refreshJobs();
                 } catch (e) {
                     retry.disabled = false;
+                }
+                return;
+            }
+            const command = target && target.closest ? target.closest('.ctrl-btn') : null;
+            if (command && command.dataset && command.dataset.cmd && command.dataset.item) {
+                command.disabled = true;
+                try {
+                    const response = await fetch(`${HUB_URL}/command`, {
+                        method: 'POST',
+                        headers: {
+                            'content-type': 'application/json',
+                            ...(token ? { authorization: `Bearer ${token}` } : {})
+                        },
+                        body: JSON.stringify({ type: command.dataset.cmd, itemId: command.dataset.item })
+                    });
+                    if (response.status === 401 || response.status === 403) {
+                        showTokenBar('token required');
+                    }
+                    await refreshJobs();
+                } catch (e) {
+                    command.disabled = false;
                 }
                 return;
             }

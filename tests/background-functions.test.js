@@ -224,7 +224,7 @@ function manualTimers() {
   };
 }
 
-function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchOverride = null, indexedDB: idbOverride = null, scriptingExecute = null, dnrSessionRules = null, setTimeoutFn = null } = {}) {
+function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchOverride = null, indexedDB: idbOverride = null, scriptingExecute = null, dnrSessionRules = null, setTimeoutFn = null, globals = null } = {}) {
   if (backgroundSourceCache === null) {
     backgroundSourceCache = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
   }
@@ -288,6 +288,11 @@ function loadBackground({ browserNamespace = false, manifest = {}, fetch: fetchO
   };
   if (browserNamespace) {
     sandbox.browser = deepStub('browser');
+  }
+  // Test seams for inlined lib globals the worker calls by name (the hub
+  // cancel notify is one): a fn the sandbox provides replaces the bundle's.
+  if (globals) {
+    Object.assign(sandbox, globals);
   }
   const context = vm.createContext(sandbox);
   const script = new vm.Script(`${source}\n;({ ${EXPORT_NAMES.join(', ')} });`);
@@ -5654,8 +5659,8 @@ describe('rate-limit backoff schedules its own re-pass (M-20)', () => {
 });
 
 describe('cancel-all (one worker pass over the live rows)', () => {
-  function seededEngine(records) {
-    const bg = loadBackground();
+  function seededEngine(records, globals) {
+    const bg = loadBackground({ globals });
     const engine = bg.downloadEngine;
     // The engine's own memory store, not hand-stubbed methods: a stub over the
     // IndexedDB path misses the branches the real methods take (updateDownload
@@ -5697,6 +5702,29 @@ describe('cancel-all (one worker pass over the live rows)', () => {
     const result = await engine.cancelAll();
     expect(result.cancelled).toBe(0);
     expect(store.has('done-d')).toBe(true);
+  });
+
+  test('a hub-queued row that dies locally tells the hub to stop fetching', async () => {
+    const hubCancelItem = jest.fn(async () => ({}));
+    const { engine } = seededEngine([
+      { id: 'hub-a', status: 'hub-queued', url: 'https://cdn.test/a.mp4', hubJobId: 'job-1' },
+      { id: 'local-b', status: 'paused', url: 'https://cdn.test/b.mp4' }
+    ], { hubCancelItem });
+    await engine.cancelDownload('hub-a');
+    await engine.cancelDownload('local-b');
+    // The item id is deterministic: item-<downloadId>. A row the hub never
+    // saw carries no hubJobId and must not reach for it.
+    expect(hubCancelItem).toHaveBeenCalledTimes(1);
+    expect(hubCancelItem).toHaveBeenCalledWith('item-hub-a');
+  });
+
+  test('the tombstone path tells the hub too', async () => {
+    const hubCancelItem = jest.fn(async () => ({}));
+    const { engine } = seededEngine([
+      { id: 'hub-c', status: 'hub-queued', url: 'https://cdn.test/c.mp4', hubJobId: 'job-2' }
+    ], { hubCancelItem });
+    await engine.cancelQueuedToTombstone('hub-c');
+    expect(hubCancelItem).toHaveBeenCalledWith('item-hub-c');
   });
 
   test('retryAllFailed re-queues failed rows and skips the URL-less', async () => {
@@ -5761,5 +5789,64 @@ describe('the yt-dlp progress chain feeds the record (UX pass 5)', () => {
     await expect(bg.handleYtDlpEvent('ghost', { state: 'downloading', percent: 90 }))
       .rejects.toThrow(/ghost not found/);
     expect(engine.storage.memory.downloads.has('ghost')).toBe(false);
+  });
+});
+
+describe('the settings door refuses to re-point the network (M-84)', () => {
+  test('a non-http hubUrl is named in the refusal and never persisted', async () => {
+    const bg = loadBackground();
+    const written = {};
+    bg.chrome.storage.local.set = async (values) => { Object.assign(written, values); };
+    const replies = [];
+    bg.handleMessage(
+      { action: 'updateSettings', settings: { hubUrl: 'ftp://evil.example', chunkSize: 5 } },
+      {}, (response) => replies.push(response));
+    // The door awaits storage writes and a settings reload before answering;
+    // let the microtask queue drain fully.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(replies.length).toBe(1);
+    expect(replies[0].rejected).toContain('hubUrl');
+    expect(written.hubUrl).toBeUndefined();
+    // The accepted half of the same message still lands.
+    expect(written.chunkSize).toBe(5);
+  });
+
+  test('a torProxy that is not socks-shaped is refused, a socks URL passes', async () => {
+    const bg = loadBackground();
+    const written = {};
+    bg.chrome.storage.local.set = async (values) => { Object.assign(written, values); };
+    const replies = [];
+    bg.handleMessage(
+      { action: 'updateSettings', settings: { torProxy: 'socks4://host:notaport/extra' } },
+      {}, (response) => replies.push(response));
+    // The door awaits storage writes and a settings reload before answering;
+    // let the microtask queue drain fully.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(replies[0].rejected).toContain('torProxy');
+    expect(written.torProxy).toBeUndefined();
+
+    bg.handleMessage(
+      { action: 'updateSettings', settings: { torProxy: 'socks5h://127.0.0.1:9050' } },
+      {}, (response) => replies.push(response));
+    // The door awaits storage writes and a settings reload before answering;
+    // let the microtask queue drain fully.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(replies[1].rejected).not.toContain('torProxy');
+    expect(written.torProxy).toBe('socks5h://127.0.0.1:9050');
+  });
+
+  test('an unknown key is refused without touching storage', async () => {
+    const bg = loadBackground();
+    const written = {};
+    bg.chrome.storage.local.set = async (values) => { Object.assign(written, values); };
+    const replies = [];
+    bg.handleMessage(
+      { action: 'updateSettings', settings: { plantedKey: 'x' } },
+      {}, (response) => replies.push(response));
+    // The door awaits storage writes and a settings reload before answering;
+    // let the microtask queue drain fully.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(replies[0].rejected).toContain('plantedKey');
+    expect(written.plantedKey).toBeUndefined();
   });
 });

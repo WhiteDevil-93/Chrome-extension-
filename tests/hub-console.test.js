@@ -87,7 +87,10 @@ const ROWS = [
   { itemId: 'item-1', jobId: 'job-1', url: 'https://cdn.test/a.mp4', status: 'queued', progress: 0 },
   { itemId: 'item-2', jobId: 'job-1', url: 'https://cdn.test/b.mp4', status: 'complete', progress: 100 },
   { itemId: 'item-3', jobId: 'job-2', url: 'https://cdn.test/c.mp4', status: 'downloading', progress: 42 },
-  { itemId: 'item-4', jobId: 'job-2', url: 'https://cdn.test/e.mp4', status: 'failed', progress: 0 }
+  { itemId: 'item-4', jobId: 'job-2', url: 'https://cdn.test/e.mp4', status: 'failed', progress: 0 },
+  { itemId: 'item-5', jobId: 'job-2', url: 'https://cdn.test/f.mp4', status: 'paused', progress: 12 },
+  { itemId: 'item-6', jobId: 'job-2', url: 'https://cdn.test/g.mp4', status: 'cancelled', progress: 0 },
+  { itemId: 'item-7', jobId: 'job-2', url: 'https://cdn.test/h.mp4', status: 'skipped', progress: 0 }
 ];
 
 test('a live row carries Cancel and a settled row carries nothing', async () => {
@@ -127,6 +130,41 @@ test('the enqueue box posts one item and reports acceptance', async () => {
   expect(body.items[0].url).toBe('https://cdn.test/d.mp4');
   expect(body.jobId).toMatch(/^console-/);
   expect(elements.get('enqueueState').textContent).toBe('accepted');
+});
+
+test('a running row carries Pause and a held one carries Resume', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('data-cmd="pause" data-item="item-1"');
+  expect(html).toContain('data-cmd="pause" data-item="item-3"');
+  expect(html).toContain('data-cmd="resume" data-item="item-5"');
+  // settled rows breathe nothing
+  expect(html).not.toContain('data-cmd="pause" data-item="item-2"');
+  expect(html).not.toContain('data-cmd="resume" data-item="item-6"');
+});
+
+test('the Pause button posts /command with the item verb', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  const listener = elements.get('jobList').listeners.click;
+  const button = { disabled: false, dataset: { cmd: 'pause', item: 'item-3' } };
+  await listener({ target: { closest: (selector) => (selector === '.ctrl-btn' ? button : null) } });
+  const command = log.find(entry => String(entry.url).endsWith('/command'));
+  expect(command).toBeTruthy();
+  expect(JSON.parse(command.options.body)).toEqual({ type: 'pause', itemId: 'item-3' });
+  expect(command.options.headers.authorization).toBe('Bearer tok');
+});
+
+test('the Stopped card sums cancelled, skipped and paused', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  expect(elements.get('statStopped').textContent).toBe('3');
+  expect(elements.get('statQueued').textContent).toBe('1');
+  expect(elements.get('statFailed').textContent).toBe('1');
 });
 
 test('a failed row carries Retry and re-enqueues its own URL', async () => {

@@ -86,9 +86,14 @@ describe('native host protocol', () => {
     [...hostSource.matchAll(/\bcase\s+'([a-zA-Z][a-zA-Z0-9-]*)'\s*:/g)].map((m) => m[1])
   );
 
-  test('host switch implements exactly the documented seventeen actions', () => {
+  // Seventeen became fifteen: `probe` and `decrypt` were host-side actions no
+  // sender in the tree ever reached — the extension probes in-page and decrypts
+  // CENC with WebCrypto — so they came out with their handlers, same verdict as
+  // the nine dispatcher handlers the README calls dead weight. A confined
+  // handler with no owner is exposure, not feature.
+  test('host switch implements exactly the documented fifteen actions', () => {
     expect(hostActions).toEqual(
-      new Set(['ping', 'probe', 'download', 'remux', 'convertGif', 'mux', 'decrypt', 'cancel',
+      new Set(['ping', 'download', 'remux', 'convertGif', 'mux', 'cancel',
         'fetchArticle', 'widevine', 'widepipe-acquire', 'widepipe-targets',
         'moveFile', 'libraryTarget', 'logEvent', 'statFile', 'openFolder'])
     );

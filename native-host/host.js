@@ -972,101 +972,6 @@ function sameFile(left, right) {
 // bitstream. Decode a window and require a silent run: on real content a wrong
 // key prints h264 errors while the right one prints nothing (measured on a
 // packager-produced CENC asset). No ffmpeg, no verification.
-async function verifyDecode(pathToFile) {
-  if (!FFMPEG_PATH || !fs.existsSync(FFMPEG_PATH)) {
-    return { ok: true, verified: false };
-  }
-  const { code, stderr } = await runProcess(FFMPEG_PATH,
-    ['-v', 'error', '-i', pathToFile, '-t', '30', '-f', 'null', '-']);
-  if (code === 0 && !String(stderr || '').trim()) {
-    return { ok: true, verified: true };
-  }
-  return { ok: false, verified: true, error: (stderr || '').trim().split('\n')[0].replace(/\r$/, '') || 'output does not decode' };
-}
-
-async function handleDecrypt(message) {
-  if (!message.input || !message.output) {
-    sendMessage({ requestId: message.requestId, success: false, error: 'decrypt requires input and output' });
-    return;
-  }
-  const inputConfined = confinePath(message.input, 'decrypt input');
-  const outputConfined = confinePath(message.output, 'decrypt output');
-  if (!inputConfined.ok || !outputConfined.ok) {
-    sendMessage({
-      requestId: message.requestId,
-      success: false,
-      error: inputConfined.ok ? outputConfined.error : inputConfined.error
-    });
-    return;
-  }
-  message = { ...message, input: inputConfined.resolved, output: outputConfined.resolved };
-  const pairs = (Array.isArray(message.keys) ? message.keys : [])
-    .filter((entry) => entry && entry.kid && entry.key)
-    .map((entry) => `${String(entry.kid).replace(/-/g, '')}:${entry.key}`);
-  if (!pairs.length) {
-    sendMessage({ requestId: message.requestId, success: false, error: 'decrypt requires at least one kid:key pair' });
-    return;
-  }
-  if (!fs.existsSync(message.input)) {
-    sendMessage({ requestId: message.requestId, success: false, error: `decrypt input not found: ${message.input}` });
-    return;
-  }
-  if (sameFile(message.input, message.output)) {
-    sendMessage({ requestId: message.requestId, success: false, error: 'decrypt output must not be its input' });
-    return;
-  }
-
-  // mp4decrypt has no file/stdin option for keys: --key on the command line is
-  // the only way to pass them, so the key material is visible to any process
-  // listing the process table. This is a tool limitation, not a choice — the
-  // alternative is a wrapper that still carries the keys on its own command line.
-  const args = [];
-  for (const pair of pairs) {
-    args.push('--key', pair);
-  }
-  args.push(message.input, message.output);
-
-  const { code, stderr } = await runProcess(MP4DECRYPT_PATH, args);
-  if (code === 0 && fs.existsSync(message.output)) {
-    const check = await verifyDecode(message.output);
-    if (check.ok) {
-      // Keys never go in the reply by default; the caller already has them.
-      sendMessage({
-        requestId: message.requestId,
-        success: true,
-        code,
-        verified: check.verified,
-        files: [message.output]
-      });
-      return;
-    }
-    try {
-      fs.rmSync(message.output, { force: true });
-    } catch (error) {
-      // Cleanup is best-effort.
-    }
-    sendMessage({
-      requestId: message.requestId,
-      success: false,
-      code,
-      classified: 'bad-key-or-corrupt',
-      error: check.error
-    });
-    return;
-  }
-  try {
-    fs.rmSync(message.output, { force: true });
-  } catch (error) {
-    // Cleanup is best-effort.
-  }
-  sendMessage({
-    requestId: message.requestId,
-    success: false,
-    code,
-    error: (stderr || '').trim().split('\n').pop() || 'mp4decrypt failed'
-  });
-}
-
 async function handleMux(message) {
   const rawInputs = Array.isArray(message.inputs) ? message.inputs.filter(Boolean) : null;
   if (!rawInputs || rawInputs.length < 2 || !rawInputs[0] || !rawInputs[1] || !message.output) {
@@ -1156,81 +1061,6 @@ function addExtractorRuntimeArgs(args) {
   // Ten pages in a row is a burst; tube sites answer it with 429. One request
   // per second is enough to stop that without stalling a single download.
   args.push('--sleep-requests', '1', '--sleep-interval', '1');
-}
-
-// Lists what a page or playlist would download, without downloading anything.
-async function handleProbe(message) {
-  if (!message.url) {
-    sendMessage({ requestId: message.requestId, success: false, error: 'probe requires url' });
-    return;
-  }
-
-  const socksUrl = await resolveProxy(message);
-  const args = ['--no-update'];
-  addExtractorRuntimeArgs(args);
-  if (socksUrl) {
-    args.push('--proxy', socksUrl);
-  }
-  args.push('--dump-single-json', '--flat-playlist');
-  if (message.playlist === false) {
-    args.push('--no-playlist');
-  }
-  if (message.cookiesBrowser && /^\**[A-Za-z0-9_-]+(:[A-Za-z0-9._ -]+)?$/.test(String(message.cookiesBrowser))) {
-    args.push('--cookies-from-browser', message.cookiesBrowser);
-  } else if (message.cookiesBrowser) {
-    logDiag('cookies-browser-rejected', String(message.cookiesBrowser).slice(0, 100));
-  }
-  args.push(message.url);
-
-  const { code, stdout, stderr } = await runProcess(YTDLP_PATH, args);
-  let direct = false;
-  let finalCode = code;
-  let finalOut = stdout;
-  let finalErr = stderr;
-  if (code !== 0 && socksUrl && proxyBlocked(`${stderr}\n${stdout}`)) {
-    const retry = await runProcess(YTDLP_PATH, withoutProxyFlag(args));
-    direct = true;
-    finalCode = retry.code;
-    finalOut = retry.stdout;
-    finalErr = retry.stderr;
-  }
-  if (finalCode !== 0) {
-    sendMessage({
-      requestId: message.requestId,
-      success: false,
-      retriedDirect: direct,
-      error: `yt-dlp exited with code ${finalCode}: ${(finalErr || finalOut).slice(-500)}`
-    });
-    return;
-  }
-
-  let data;
-  try {
-    data = JSON.parse(finalOut.trim().split(/\r?\n/).pop());
-  } catch (error) {
-    sendMessage({ requestId: message.requestId, success: false, error: 'Could not parse yt-dlp output' });
-    return;
-  }
-
-  const rawEntries = Array.isArray(data.entries) ? data.entries : [];
-  const entries = rawEntries.filter(Boolean).map((entry) => ({
-    id: entry.id || null,
-    title: entry.title || null,
-    url: entry.webpage_url || entry.url || null,
-    duration: entry.duration || null
-  }));
-
-  sendMessage({
-    requestId: message.requestId,
-    success: true,
-    retriedDirect: direct,
-    title: data.title || null,
-    id: data.id || null,
-    extractor: data.extractor || null,
-    isPlaylist: rawEntries.length > 0,
-    count: entries.length || 1,
-    entries: entries.slice(0, 500)
-  });
 }
 
 function rememberDestination(destinations, line) {
@@ -2160,10 +1990,6 @@ function handleMessage(message) {
       return handleLogEvent(message);
     case 'mux':
       return handleMux(message);
-    case 'decrypt':
-      return handleDecrypt(message);
-    case 'probe':
-      return handleProbe(message);
     case 'download':
       return handleDownload(message);
     case 'widevine':

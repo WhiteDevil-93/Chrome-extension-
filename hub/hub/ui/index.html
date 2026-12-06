@@ -17,7 +17,7 @@
         .status { padding: 8px 16px; border-radius: 20px; font-size: 14px; }
         .status.live { background: #4CAF50; color: #fff; }
         .status.offline { background: #f44336; color: #fff; }
-        .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 20px; }
+        .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; margin-bottom: 20px; }
         .stat-card { background: #16213e; padding: 16px; border-radius: 8px; text-align: center; }
         .stat-card .value { font-size: 32px; font-weight: bold; color: #4CAF50; }
         .stat-card .label { font-size: 14px; color: #aaa; margin-top: 4px; }
@@ -49,6 +49,10 @@
         .retry-btn { background: transparent; border: 1px solid #4caf50; color: #4caf50;
           border-radius: 4px; cursor: pointer; padding: 2px 10px; font-size: 12px; }
         .retry-btn:disabled { opacity: 0.5; cursor: default; }
+        .ctrl-btn { background: transparent; border: 1px solid #2196F3; color: #2196F3;
+          border-radius: 4px; cursor: pointer; padding: 2px 10px; font-size: 12px; }
+        .ctrl-btn:disabled { opacity: 0.5; cursor: default; }
+        .job-status.paused { color: #ff9800; }
         .job { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
         .job-info { flex: 1; min-width: 200px; }
     </style>
@@ -88,6 +92,10 @@
         <div class="stat-card">
             <div id="statFailed" class="value">0</div>
             <div class="label">Failed</div>
+        </div>
+        <div class="stat-card" title="cancelled, skipped and paused">
+            <div id="statStopped" class="value">0</div>
+            <div class="label">Stopped</div>
         </div>
     </div>
     

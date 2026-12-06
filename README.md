@@ -2,7 +2,7 @@
 
 A Chrome MV3 extension that sniffs and downloads web media through chunked, HLS, DASH and yt-dlp lanes — with side surfaces (context menus, panel, omnibox, shortcuts), an optional local native host, a token-gated coordination hub, and a widepipe acquisition path for authorized Widevine testing. See docs/integration.md for the surface and install runbooks.
 
-**Build status (verified 2026-12-02):** every npm workflow passes at version `2.5.5` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`lint` + `test`; Jest, 28 suites / 721 tests that load the real `background.js`, popup and panel scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: on this box `npm install fake-indexeddb` had to be run first, because that devDependency is declared in `package.json` but was missing from `node_modules`, and without it `tests/hash-index-idb.test.js` has no IndexedDB to load; `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on, so plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment, and note that the Chromium build this box actually runs is the unpacked source tree on the share, not the `dist/` artifact `npm run build` produces.
+**Build status (verified 2026-12-02; counts refreshed 2026-12-06):** every npm workflow passes at version `2.5.5` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`lint` + `test`; Jest, 34 suites / 817 tests that load the real `background.js`, popup and panel scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: on this box `npm install fake-indexeddb` had to be run first, because that devDependency is declared in `package.json` but was missing from `node_modules`, and without it `tests/hash-index-idb.test.js` has no IndexedDB to load; `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on, so plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment, and note that the Chromium build this box actually runs is the unpacked source tree on the share, not the `dist/` artifact `npm run build` produces.
 
 ## Features
 
@@ -527,6 +527,24 @@ For issues, questions, or feature requests:
 - Consult the API documentation in the source code
 
 ## Changelog
+
+### 2026-12-06 — the settings door, the hub in CI, and the pack key
+
+The M-84 `updateSettings` door had no test at all; writing one caught a live
+bug immediately: its `socks[45h]?` class accepted `socks4`/`socks5`/`socksh`
+but **rejected `socks5h://`** — the exact scheme Tor Browser hands out — so a
+pinned `torProxy` in that shape was refused on save. The class is now
+`socks(?:4a?|5h?)?`, pinned by three tests (refusal is named in the answer and
+never persisted; an accepted half of the same message still lands). The options
+page no longer pre-writes the two door-owned keys to storage, so a refused
+`hubUrl`/`torProxy` cannot persist behind the refusal. The hub's 89-test suite,
+which CI never ran (the same debt the scraper package carried), now runs as a
+CI step. `package.mjs` derives the CRX id from the pem's public half — hashing
+the private-pem file directly derived a phantom id and rejected a perfect
+match — and the recovered private key now lives at `keys/extension-key.pem`.
+Verified 2026-12-06: 34 Jest suites / 817 tests, 89 hub pytest, lint clean,
+`npm run build` + build-consistency green, signed CRX for the live id
+`gofecpmebnbiioellhdpnfggeedmobgg`.
 
 ### 2026-12-06 — the tor download path, verified against a live Tor daemon
 

@@ -477,10 +477,9 @@ MediaDetector = class MediaDetector {
     // Filter out common UI words that indicate buttons/links, not titles.
     const text = String(container.textContent || '').replace(/\s+/g, ' ').trim();
     if (text && text.length <= 160) {
-      // M-139: two literal  bytes (word-boundary anchors) written as  below; pinned inline so
-      // the global no-control-regex rule can stay on.
-      // eslint-disable-next-line no-control-regex
-      const uiWords = /(add|remove|favourite|favorites|bookmark|share|download|play|pause|next|prev|close|menu|settings)/i;
+      // M-139: these were two raw backspace bytes where word boundaries were
+      // intended — the pattern never matched a word edge. Restored as \b.
+      const uiWords = /\b(add|remove|favourite|favorites|bookmark|share|download|play|pause|next|prev|close|menu|settings)\b/i;
       if (!uiWords.test(text)) {
         return text;
       }

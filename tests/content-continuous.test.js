@@ -494,3 +494,22 @@ test('isMediaForPath accepts the RedGIFs /gifs/<slug> card shape', () => {
   expect(isMediaForPath('/niches/huge-facials')).toBe(false);
   expect(isMediaForPath('/tag/loop')).toBe(false);
 });
+
+test('a card whose text is a UI word is not titled by that word (M-139)', () => {
+  const { MediaDetector, messages } = loadContent();
+  const detector = new MediaDetector();
+  // The old pattern carried two raw backspace bytes where word boundaries
+  // belonged, so "Download" sailed through the UI-word filter and became the
+  // item's title. With \b restored the filter bites again.
+  const card = {
+    textContent: 'Download',
+    querySelectorAll: () => [],
+    getAttribute: () => null
+  };
+  const video = mediaNode('https://media.test/uicard.mp4');
+  video.closest = () => card;
+
+  detector.processNode(video);
+
+  expect(messages[0].mediaInfo.itemTitle).not.toBe('Download');
+});

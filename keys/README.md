@@ -23,7 +23,7 @@ Device Blob at your own file, or fetch one of the two below.
 
 - `community-android-generic-L3.wvd`: fixture-passed 2026-12-02; cwip: non-decisive; not cleared for live authorisation.
 - `sony-L1.wvd`: fixture-passed 2026-12-02; cwip: non-decisive; not cleared for live authorisation.
-- `google_sdk_gphone_x86_64_16.0.0_a5338749_22592_l3.wvd`: fixture-passed 2026-12-03 (dry-run keyCount 0 + live keyCount 1, both exit 0); cwip: **passed** — `pywidevine test` against the public UAT proxy returned 5 CONTENT keys + 1 SIGNING, exit 0 (cwip-shaka-proxy itself not re-probed); cleared-for-operator-personal-use.
+- `google_sdk_gphone_x86_64_16.0.0_a5338749_22592_l3.wvd`: fixture-passed 2026-12-03 (dry-run keyCount 0 + live keyCount 1, both exit 0); cwip: **passed** — `pywidevine test` against the public UAT proxy returned 5 CONTENT keys + 1 SIGNING, exit 0 (cwip-shaka-proxy itself not re-probed); cleared-for-operator-personal-use. **First live service key acquisition: 2026-12-09** — JustFor.Fans (EME ClearKey, KID `b39ebe4b-068b-9cd9-1cd9-be5a5d63650c`), one CONTENT key returned by the service. The ClearKey path uses no `.wvd`; recorded here because it is the first service-issued key this repo obtained. The key itself is not written down.
 
 ## Device dump — provenance (2026-12-03)
 

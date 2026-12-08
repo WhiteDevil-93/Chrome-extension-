@@ -71,6 +71,29 @@ Use creator-provided public downloads, official download/export features, or con
 
 **Change:** None to detection behavior. Its limitations are documented here.
 
+## First live acquisition (2026-12-09)
+
+Using the operator's own JustFor.Fans subscription and the browser session
+already present in their profile, widepipe's live path completed an EME
+ClearKey exchange for one SD title and the returned key decrypted the
+downloaded DASH segments.
+
+- **Service:** JustFor.Fans (signed manifest entry, DASH MPD on `api.xvid.com`)
+- **KID:** `b39ebe4b-068b-9cd9-1cd9-be5a5d63650c`
+- **Licence shape:** `POST /ajax/video-key.php?f=DASH`, ClearKey JSON body,
+  `application/octet-stream`; response `application/json`
+- **Output:** H.264 958x540, AAC stereo 48 kHz, 5:42.93 (342.93 s)
+- **Decrypt tooling:** `mp4decrypt` decrypted the video correctly; its `cbcs`
+  audio output did not decode (AAC error rate 99.6%), so the audio track was
+  decrypted with ffmpeg's native `-decryption_key`. The remux decodes cleanly
+  (`ffmpeg -f null`) and VLC played it. The audio stall is an mp4decrypt/Bento4
+  1.6.0 `cbcs` defect, not a key or entitlement result.
+- **Key:** deliberately not recorded here.
+
+The service is ClearKey, not Widevine: `plugins/live_device.py` signs a
+Widevine challenge and would be refused by this endpoint. The ClearKey client
+is `plugins/licence_clearkey.py`.
+
 ## Remaining limitations and recommendations
 
 - Import still stores bytes without validating the device file. The corrected status now says it is unvalidated.
@@ -82,4 +105,4 @@ Use creator-provided public downloads, official download/export features, or con
 
 ## Verification
 
-Regression coverage added in `tests/options-drm.test.js` checks corrected wording, imported-blob removal, and honest reporting of removal failure. Final build/test results are recorded in the accompanying completion message. No live paid-media or real-service DRM success is claimed.
+Regression coverage added in `tests/options-drm.test.js` checks corrected wording, imported-blob removal, and honest reporting of removal failure. Final build/test results are recorded in the accompanying completion message. One live ClearKey acquisition is recorded above; a live Widevine success is not claimed.

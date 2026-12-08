@@ -65,6 +65,8 @@ hub/*.egg-info/
 scraper/*.egg-info/
 widepipe/**/__pycache__/
 widepipe/.pytest_cache/
+# Operator-local overlay: live session cookies and machine paths. Never tracked.
+widepipe/targets.local.toml
 
 # One-off backups of this file
 .gitignore.bak-*

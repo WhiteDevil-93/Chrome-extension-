@@ -6,7 +6,7 @@ Assuming you mean the daily operational workflow — browser open, media to grab
 
 1. **Install order matters:** native host first (registers its manifest), then hub (starts on 18821, self-announces), then extension (unpacked reload). The extension's self-reload marker handles version bumps, but a fresh machine goes host → hub → extension.
 2. **Verify in 30 seconds:** popup → the extension reports native host reachable + hub session live. Cell 1's boot line (`world=… device=…`) is your widepipe aliveness check. Green on all three = full toolkit; missing hub just disables one optional lane, missing host disables yt-dlp/ffmpeg/move-to-library.
-3. **Log into sites you have entitlements for, in this browser profile.** `captureSiteAuth` rides along automatically on every page visit — your session cookies *are* the download capability. This is what separates premium sex.com 1080p from the free previews; nothing in the pipeline mints entitlement it doesn't have.
+3. **Log into sites you have entitlements for, in this browser profile.** `captureSiteAuth` rides along automatically on every page visit — your session cookies *are* the download capability. This is what separates a paid 1080p stream from the free previews; nothing in the pipeline mints entitlement it doesn't have.
 
 ## Stage 1 — The page
 

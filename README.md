@@ -2,7 +2,7 @@
 
 A Chrome MV3 extension that sniffs and downloads web media through chunked, HLS, DASH and yt-dlp lanes — with side surfaces (context menus, panel, omnibox, shortcuts), an optional local native host, a token-gated coordination hub, and a widepipe acquisition path for authorized Widevine testing. See docs/integration.md for the surface and install runbooks.
 
-**Build status (verified 2026-12-02; counts refreshed 2026-12-06):** every npm workflow passes at version `2.5.5` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`lint` + `test`; Jest, 34 suites / 821 tests that load the real `background.js`, popup and panel scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: on this box `npm install fake-indexeddb` had to be run first, because that devDependency is declared in `package.json` but was missing from `node_modules`, and without it `tests/hash-index-idb.test.js` has no IndexedDB to load; `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on, so plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment, and note that the Chromium build this box actually runs is the unpacked source tree on the share, not the `dist/` artifact `npm run build` produces.
+**Build status (verified 2026-12-02; counts refreshed 2026-12-09):** every npm workflow passes at version `2.5.6` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`inline` + `lint` + `test`; Jest, 35 suites / 841 tests that load the real `background.js`, popup and panel scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: on this box `npm install fake-indexeddb` had to be run first, because that devDependency is declared in `package.json` but was missing from `node_modules`, and without it `tests/hash-index-idb.test.js` has no IndexedDB to load; `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on, so plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment, and note that the Chromium build this box actually runs is the unpacked source tree on the share, not the `dist/` artifact `npm run build` produces.
 
 ## Features
 
@@ -179,6 +179,28 @@ build" (a Tor install can therefore never hold a token to upload with).
 
 - **Storage Location**: Choose browser default or custom location
 - **Max Storage Quota**: Set limits for temporary storage usage (options slider 1024-10240 MB)
+
+## Pre-push sanitisation
+
+The origin is public, so the repo ships a pre-push gate that refuses any push
+whose outgoing commits contain private paths or session material. Enable it once
+per clone:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/install-hooks.ps1
+```
+
+The policy — private globs, public binary allowlist, secret patterns, and the
+explicit public/private decisions for the barrier docs and device blobs — lives
+in `scripts/prepush_policy.toml`. Audit the decisions at any time:
+
+```powershell
+C:/Python314/python.exe scripts/prepush_sanitize.py --audit
+```
+
+A violation exits non-zero with the path and line, and git refuses the push.
+`git config core.hooksPath` is local configuration, so re-run the installer
+after a fresh clone.
 
 ## Architecture
 
@@ -527,6 +549,132 @@ For issues, questions, or feature requests:
 - Consult the API documentation in the source code
 
 ## Changelog
+
+### 2026-12-09 — the merge lane that was never a Firefox problem: the service worker has no object URLs
+
+The field log (Dec 4–8, `native-host/host-stderr.log`) carried twenty-odd
+`mergeChunks` failures — every pmvhaven HLS manifest, plus direct mp4s from
+ahcdn/getrunpod/gayporno — all wearing the same message: *"File is too large
+for data-URL download and object URLs are unavailable … Firefox event page
+configuration."* The attribution was wrong, and the logs prove it: the stacks
+read `chrome-extension://gofecpmebnbiioellhdpnfggeedmobgg`, the id derived from
+`manifest.json`'s `key` — the live **Chrome** build, not the Gecko one — and
+the native host was answering its `logEvent` calls the whole time (only
+non-Gecko builds do that; `isTorBuild()` classifies every Gecko manifest out).
+
+The real cause is a platform fact the merge lane had mis-filed:
+`URL.createObjectURL` **does not exist in a service worker at all** ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/URL/createObjectURL_static):
+"not available in Service Workers"), while a Gecko event page has it and never
+hit this branch. So in the Chrome build every merged blob took the fallback
+chain: under 128 MB a data URL (which is also why the Dec 8 gayporno.fm row
+ended *"the download did not land in the browser folder"* — a ~100 MB `data:`
+URL handed to `downloads.download`), over the gate a hard throw, and manifests
+always threw.
+
+- **The offscreen-document lane** (`offscreen-merge.html` /
+  `offscreen-merge.js`): when the background context has no object URLs and
+  `chrome.offscreen` exists, `mergeChunks` streams the staged chunks over a
+  runtime port (structured clones, no base64) to an offscreen document, which
+  assembles the blob, mints the URL, **runs the download itself** and revokes
+  the URL when that download reaches a terminal state — URL, download and
+  revocation stay in one context, the documented offscreen pattern. The
+  worker resolves the path through its ordinary `resolveSavedPath` flow, so
+  remux/mux/relocate and cancel all keep working. Folder choice rides the
+  lane too (the document needs the final filename), including the
+  subdirectory→root retry ladder. The manifest already carried the `offscreen`
+  permission; nothing new is granted. The document closes itself once no port
+  and no download of its own is left; a failed lane falls through to the
+  data-URL / source-URL chain and logs `offscreen-merge-failed`, so the next
+  field log names the dead step instead of guessing at Firefox.
+- **The loud failure now tells the truth**: past the data-URL gate with no
+  object-URL channel, the error names whether the offscreen lane ran and died
+  (with its message) or was absent.
+- Pinned by six tests: the worker side (lane saves a 128 MB+ merge past the
+  data-URL gate from a manifest source; lane failure falls back to data URLs;
+  manifest failure names the dead lane) in `tests/background-functions.test.js`,
+  and the document side (assemble → download → terminal-state revocation →
+  close; stays open while its download runs; refused download answers with an
+  error) in the new `tests/offscreen-merge.test.js`. Suite: 35 / 841 green.
+
+Still open, unchanged: the transient `fetchWithTimeout` "Failed to fetch" on a
+chunked body (Dec 4) is the retry path working as designed, and the hub lane —
+which would have routed most of these URLs to yt-dlp server-side — was simply
+not running on Dec 8 (no hub events in the host log; it is up on 18790 again).
+
+### 2026-12-08 — the download path: a cut body survives, the move lands, the hub is up
+
+Three separate breaks sat between a queued download and a file in the library.
+Each is fixed and each is pinned:
+
+- **A mid-stream cut was the item's death** (the stall). The Dec 6 hub log
+  carries the evidence: a 305 MB ahcdn body died at 48 MB with `IncompleteRead`,
+  the exception escaped `fetch_item`, the worker failed the item, and
+  `fail_item` deleted the `.part` — so nothing could resume and a manual retry
+  restarted the whole file, whose token URL had usually expired by then. Lane 2
+  now owns the mid-stream retry (`LANE2_STREAM_ATTEMPTS = 3`): record what
+  landed, re-GET with `Range` from that offset, and fail by name
+  (`stream-broken:<Exc>`) only when the attempts run out or a retry gains no
+  bytes. A dead SOCKS exit also falls through to the direct hop instead of
+  killing the item at the connect gate. Three tests pin it: cut-at-half
+  completes via Range resume, a refused proxy lands the file with
+  `proxyBypassed=1`, and an origin that ignores Range and cuts every response
+  exhausts the attempts and names the failure. Hub suite: 103.
+- **The library move was denied by the host's own confinement** (the
+  "downloaded but nowhere" failure). `moveFile` confines both ends, and the
+  launcher's root list carried the library in both spellings but not the
+  browsers' download folders — so every finished download's move out of
+  `A:\Users\anon3\Downloads` came back `path outside configured roots` (the
+  Dec 7 `move-failed` lines). The launcher defaults now include both download
+  folders that exist on this box. Probed through the real host over the
+  length-prefixed protocol: a synthetic download-folder→library move succeeds,
+  `C:\Windows\win.ini` is still denied, and the Dec 7 straggler
+  (`A Trusted Crypto & Tokenized US Stocks Trading Platform.mp4`, 1,959,112
+  bytes) was moved to the library through the same path.
+- **The hub itself had been down since Dec 6 18:34** — no listener, a stale
+  lock whose PID was dead — so every hub-routed item died `hub-offline`.
+  Restarted headless on the config port (18790, inside the extension's probe
+  list) and proven live: a 3 MiB loopback mp4 enqueued → lane 2 → `complete`
+  in ~2 s, file landed at `A:\Downloads\Ablierated\Downloads\`.
+
+Reported, not changed: Chrome's download directory points at `D:\DWhelper` and
+another profile at `D:\Downloads`, and **D: does not exist on this machine** —
+those two profiles' saves go wherever Chrome falls back, and neither folder is
+a confinement root. `ABLIERATED_FFMPEG_PATH` in HKCU Environment overrides
+`tool-paths.txt` with the older `DownloadHelper CoApp` ffmpeg (functional, but
+it shadows the documented precedence). The Dec 6 hub ran on port 18830, which
+the extension's candidate list `[18821, 18789–18795]` never probes — start the
+hub with its config port or `settings.hubUrl` must name it. Tor (9050/9150) is
+not running: onion items fail by name until it is, clearnet items are
+unaffected because the socks fallback applies to `.onion` only.
+
+### 2026-12-08 — CI covers widepipe, and the build-status counts are re-measured
+
+The widepipe suite was the last Python package whose tests nothing in CI ran:
+the scraper and hub steps had landed, widepipe's had not. `ci.yml` now carries
+a Widepipe suite step — and wiring it exposed why "the suite passes" had only
+ever been read off one interpreter: two modules skip at import when their
+dependencies are absent, silently. `test_hub_app_auth` drives a real uvicorn
+instance of the sibling hub package, so the step installs `../hub[test]`
+alongside widepipe's own extra (depending on step order would have made those
+tests pass-or-skip by accident); `test_socks_tls` generates its TLS fixture
+with `cryptography`, now declared in widepipe's `test` extra instead of
+arriving free from whatever else a dev interpreter happens to carry. Measured
+in a venv simulating the runner: 150 passed, 12 skipped of 162 collected —
+the skips are the by-design opt-ins (7 conformance-plugin, 5 live-CDM behind
+`WIDEPIPE_ENABLE_LIVE_PATH`). The rest needs nothing special: zero runtime
+dependencies, and the CLI-contract test spawns `sys.executable -m widepipe`.
+`widepipe/uv.lock` was stale against `pyproject.toml` (the `live` extra's
+pywidevine was never in it); `uv lock` refreshed it.
+
+The build-status paragraph above had drifted from the tree: it claimed 821 Jest
+tests (the tree has 829) and described `npm run check` as `lint` + `test` when
+the script is `inline` + `lint` + `test`. Re-measured here on 2026-12-08:
+34 Jest suites / 829 tests, `npm run check` exit 0, `npm run build` green with
+`sourceDigest` unchanged (dist reproducible), hub 100 pytest, scraper 396,
+widepipe 155 passed + 7 skipped (658 collected by a root `pytest`), and the
+docker fixture smoke test run end to end on this box for the first time —
+Pong answered, cell 1 `status=200`, 393-byte licence, one content key, kid
+match.
 
 ### 2026-12-06 — the porn-site barrier survey, and lane2 stops dying at the door
 

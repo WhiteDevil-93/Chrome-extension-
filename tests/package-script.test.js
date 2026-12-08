@@ -28,6 +28,9 @@ test('the pack uses Chrome and stages only the runtime list', () => {
   expect(source).toContain("'sidepanel.html'");
   expect(source).toContain("COPY_DIRS = ['icons']");
   expect(source).toContain('register-host.cmd');
+  // popup.js fetches this marker on every open; a pack that omits it 404s in
+  // the console of every popup.
+  expect(source).toContain("'tor-build.json'");
 });
 
 test('the extension id matches the manifest key (known id from the live profile)', () => {

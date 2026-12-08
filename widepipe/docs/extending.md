@@ -38,6 +38,14 @@ operator warrants both their ToS standing and their local-law posture; core
 asserts neither in code nor in tests. An allowlist entry is a scope guardrail,
 never a grant of entitlement.
 
+## Current engines
+
+| Engine | Status | Needs |
+|---|---|---|
+| Widevine (`plugins/live_device.py`) | banked; fixture-green and public UAT proxy validated | an operator `.wvd`, `WIDEPIPE_WVD_PATH` |
+| ClearKey (`plugins/licence_clearkey.py`) | live-validated on JustFor.Fans 2026-12-09 | session Cookie + `x-csrf-token`; no device |
+| Executor (`plugins/mp4decrypt_executor.py`) | runs the constructed plan | `WIDEPIPE_EXECUTE=1`, mp4decrypt + ffmpeg |
+
 ## The interfaces
 
 ```python

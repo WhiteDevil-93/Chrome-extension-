@@ -121,3 +121,38 @@ CDM credential extraction from installed browsers/devices, Widevine challenge
 signing, content-key unwrapping, and any licence exchange with a live service.
 Those are not test doubles — they change the nature of the tool. The mock
 licence server uses locally generated synthetic key material only.
+
+## Local test servers
+
+The fixture stack's loopback ports are independent; restart only the one a
+test needs:
+
+- **14434** — `fixtures/static_server.py` manifest + gate; restart for CLI
+  acquire cells.
+- **14435** — `fixtures/docker-compose.yml` licence fixture; restart for live
+  exchange cells.
+- **8443** — local TLS page from the CDM dump walkthrough; not needed by the
+  suite, can stay down.
+
+The adversarial suite starts its own in-process loopback servers, so none of
+these are required for `pytest`. As of the 2026-12-09 sweep, 8443/14434/14435
+were down; the only survivors were the hub on `127.0.0.1:18790`, the Kimi
+browser bridge on `127.0.0.1:10086`, and Docker's backend on `0.0.0.0:8000`.
+
+## One-command JustFor.Fans acquire
+
+With `targets.local.toml` holding the session headers:
+
+```powershell
+.\run-jff.ps1 -Manifest <signed .mpd URL> -Input <encrypted.mp4>
+```
+
+The launcher sets `WIDEPIPE_ENABLE_LIVE_PATH`, `WIDEPIPE_ALLOW_DEV_TARGETS`
+and `WIDEPIPE_EXECUTE`, removes `WIDEPIPE_WVD_PATH` (ClearKey needs no
+device), runs the ClearKey acquire with `--execute`, and names the result
+into `media-out/widepipe-justforfans-<date>-<quality>.mp4`. `-Audio <encrypted-audio.mp4>`
+decrypts the audio with ffmpeg (mp4decrypt's cbcs audio output is corrupt) and
+muxes a complete file. `-Batch <file>`
+runs the sequential batch (keys, plan stage); `-PlanOnly` skips execution.
+If a 403 names `WIDEPIPE_CSRF_TOKEN`, recapture the token from the page's
+`/ajax/video-key.php` request and update `[session].headers`.

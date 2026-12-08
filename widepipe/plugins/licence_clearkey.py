@@ -31,12 +31,12 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from widepipe.guardrails import require_opt_in
-from widepipe.seams import AcquireContext, SignedMessage
+from widepipe.seams import AcquireContext, Device, SignedMessage
 
 ENV_OPT_IN = "WIDEPIPE_ENABLE_LIVE_PATH"
 ENV_CSRF = "WIDEPIPE_CSRF_TOKEN"
 
-__all__ = ["ClearKeyLicenceClient", "LICENCE_CLIENT"]
+__all__ = ["ClearKeyLicenceClient", "ClearKeyProvider", "LICENCE_CLIENT", "PROVIDER"]
 
 
 def _b64url(raw: bytes) -> str:
@@ -137,4 +137,15 @@ class ClearKeyLicenceClient:
         return SignedMessage(payload=body, keys=tuple(matching), label="clearkey")
 
 
+class ClearKeyProvider:
+    """A device-free provider: ClearKey has no CDM and needs no `.wvd`."""
+
+    name = "clearkey"
+
+    def provide(self) -> Device:
+        require_opt_in("ClearKey provider", ENV_OPT_IN)
+        return Device(handle=None, label="clearkey")
+
+
 LICENCE_CLIENT = ClearKeyLicenceClient()
+PROVIDER = ClearKeyProvider()

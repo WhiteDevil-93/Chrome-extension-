@@ -131,3 +131,10 @@ def test_refuses_without_the_opt_in(monkeypatch):
     plugin = _load_plugin()
     with pytest.raises(GuardrailError, match="WIDEPIPE_ENABLE_LIVE_PATH"):
         plugin.LICENCE_CLIENT.acquire(b"ignored", KID, _ctx("http://127.0.0.1:1/x", dry_run=True))
+
+
+def test_provider_is_device_free():
+    plugin = _load_plugin()
+    device = plugin.PROVIDER.provide()
+    assert device.handle is None
+    assert device.label == "clearkey"

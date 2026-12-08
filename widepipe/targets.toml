@@ -86,6 +86,7 @@ licence_client_path = ""
 executor_path = ""
 # Bare-name CLI aliases resolve through this table.
 live = "plugins/live_device.py"
+clearkey = "plugins/licence_clearkey.py"
 mp4decrypt = "plugins/mp4decrypt_executor.py"
 # Local paths are resolved relative to this file and must stay under it.
 # Example: provider_path = "plugins/provider.py"

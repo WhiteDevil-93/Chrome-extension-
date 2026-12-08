@@ -5,10 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import NOTICE, Session, acquire, run
-from .guardrails import GuardrailError
+from .batch import BatchLog, item_output, parse_batch, summarise
+from .guardrails import GuardrailError, redact
 from .seams import NoDeviceConfigured, NoExecutorConfigured, NoLicenceClientConfigured, PluginError
 from .targets import auth_required_for, load_targets
 
@@ -37,6 +40,90 @@ def _parse_headers(items):
     return headers
 
 
+def _session_for(manifest_url: str, headers: dict, cfg: dict) -> Session:
+    """Build a Session for one manifest URL, without mutating the shared headers."""
+    local = dict(headers)
+    parsed = urlsplit(manifest_url)
+    cookie_header = local.pop("Cookie", "")
+    auth_header = local.pop("Authorization", "")
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    return Session(
+        origin=origin,
+        cookie_header=cookie_header,
+        auth_header=auth_header,
+        referer=local.pop("Referer", ""),
+        # M-30: entitlement is asserted by presenting a session credential, not
+        # by a bare true. An origin the targets file declares public
+        # (auth_required = false) needs no credential, so it asserts none.
+        entitled=bool(cookie_header or auth_header)
+        or not auth_required_for(origin, cfg),
+        extra=local,
+    )
+
+
+def _run_batch(args, headers: dict, cfg: dict, gate_path: str) -> int:
+    """Sequential batch acquire: continue on failure, JSONL log, summary last."""
+    session_cfg = cfg.get("session", {}) or {}
+    service = args.batch_service_url or session_cfg.get("batch_service_url", "")
+    try:
+        text = Path(args.batch).read_text(encoding="utf-8")
+    except OSError as error:
+        print(json.dumps({"ok": False, "reason": f"batch file unreadable: {error}"}))
+        return 1
+
+    items, skipped = parse_batch(text.splitlines(), service)
+    log_path = args.batch_log or f"widepipe-batch-{datetime.now():%Y%m%d-%H%M%S}.jsonl"
+    acquired = failed = 0
+    with BatchLog(log_path) as log:
+        for index, item in enumerate(items, 1):
+            output = item_output(args.output, index) if len(items) > 1 else args.output
+            keys: list = []
+            try:
+                result = acquire(
+                    manifest_url=item.url,
+                    session=_session_for(item.url, headers, cfg),
+                    targets=cfg, provider_override=args.provider,
+                    client_override=args.licence_client,
+                    dry_run=not args.no_dry_run,
+                    output_path=output, input_path=args.input,
+                    execute=args.execute, executor_override=args.executor,
+                    challenge=args.challenge.encode(),
+                    licence_url=args.licence_url, pssh_b64=args.pssh_base64,
+                    gate_path=gate_path,
+                )
+                record = result.as_log()
+                record.update({"index": index, "item": item.raw})
+                ok = result.ok
+                keys = result.keys
+            except (NoDeviceConfigured, NoLicenceClientConfigured, NoExecutorConfigured,
+                    PluginError, GuardrailError) as error:
+                record = {"index": index, "item": item.raw, "ok": False,
+                          "seam": type(error).__name__, "reason": redact(str(error))}
+                ok = False
+            except Exception as error:  # noqa: BLE001 - per-item failure must not stop the batch
+                record = {"index": index, "item": item.raw, "ok": False,
+                          "reason": redact(f"{type(error).__name__}: {error}")}
+                ok = False
+
+            log.write(record)  # the log never carries key hex
+            line = dict(record)
+            if args.emit_keys:
+                line["keys"] = [
+                    {"type": "CONTENT", "kid": kid, "key": key} for kid, key in keys]
+                line["content_keys"] = [key for _, key in keys]
+            print(json.dumps(line))
+            acquired += 1 if ok else 0
+            failed += 0 if ok else 1
+
+    summary = summarise(len(items) + len(skipped), acquired, failed, len(skipped))
+    summary["log"] = str(log_path)
+    if skipped:
+        summary["skippedItems"] = [
+            {"item": raw, "reason": reason} for raw, reason in skipped]
+    print(json.dumps(summary))
+    return 0 if failed == 0 else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=NOTICE)
     sub = parser.add_subparsers(dest="command")
@@ -47,7 +134,14 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--output", default="widepipe-output.bin")
 
     acq = sub.add_parser("acquire", help="scaffolding up to the plugin seams (dry-run by default)")
-    acq.add_argument("manifest_url", help="allowlisted manifest URL")
+    acq.add_argument("manifest_url", nargs="?",
+                     help="allowlisted manifest URL (omit with --batch)")
+    acq.add_argument("--batch", metavar="FILE",
+                     help="file of manifest URLs or file_id lines; runs sequentially")
+    acq.add_argument("--batch-service-url", default=None,
+                     help="prefix for file_id lines (e.g. https://host/vl.php?)")
+    acq.add_argument("--batch-log", default=None,
+                     help="append per-item JSONL here (default: widepipe-batch-<time>.jsonl)")
     acq.add_argument("--provider", default=None,
                      help="CdmProvider entry-point name / module:Class / 'none'")
     acq.add_argument("--licence-client", default=None,
@@ -87,6 +181,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 2
+    if args.command == "acquire":
+        if args.batch and args.manifest_url:
+            print(json.dumps({"ok": False, "reason": "use either a manifest URL or --batch, not both"}))
+            return 2
+        if not args.batch and not args.manifest_url:
+            print(json.dumps({"ok": False, "reason": "a manifest URL or --batch is required"}))
+            return 2
 
     if args.command == "run":
         try:
@@ -118,25 +219,9 @@ def main(argv: list[str] | None = None) -> int:
     # An explicit --gate wins; otherwise the config decides, and /entitlement
     # stays the fixture default.
     gate_path = args.gate if args.gate is not None else session_cfg.get("gate", "/entitlement")
-    parsed = urlsplit(args.manifest_url)
-    cookie_header = headers.pop("Cookie", "")
-    auth_header = headers.pop("Authorization", "")
-    origin = f"{parsed.scheme}://{parsed.netloc}"
-    session = Session(
-        origin=origin,
-        cookie_header=cookie_header,
-        auth_header=auth_header,
-        referer=headers.pop("Referer", ""),
-        # M-30: entitlement is asserted by presenting a session credential, not
-        # by a bare true. The host used to pass --gate '' and entitled=True on
-        # every call, which made the assertion a formality; now the credential
-        # the caller actually holds is what the session validates against. An
-        # origin the targets file declares public (auth_required = false) needs
-        # no credential, so it asserts none.
-        entitled=bool(cookie_header or auth_header)
-        or not auth_required_for(origin, cfg),
-        extra=headers,
-    )
+    if args.batch:
+        return _run_batch(args, headers, cfg, gate_path)
+    session = _session_for(args.manifest_url, headers, cfg)
     try:
         result = acquire(
             manifest_url=args.manifest_url,

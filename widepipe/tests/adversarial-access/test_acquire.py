@@ -334,3 +334,44 @@ def test_execute_refuses_a_dry_run_with_no_keys(manifest_server, cfg, tmp_path, 
     )
     assert result.ok is False
     assert "execute needs content keys" in result.reason
+
+
+def test_batch_continues_on_failure_and_summarises(manifest_server, tmp_path):
+    """Two items + one unparseable line; no licence server is contacted."""
+    root = Path(__file__).resolve().parents[2]
+    targets = tmp_path / "targets.toml"
+    targets.write_text(
+        '[allow]\nloopback = ["127.0.0.1"]\n'
+        '[[dev]]\nhost = "127.0.0.1"\nauth_required = false\n'
+        '[plugins]\nprovider_path = "tests/adversarial-access/stub_plugins.py"\n'
+        'licence_client_path = "tests/adversarial-access/stub_plugins.py"\n'
+        'executor_path = "tests/adversarial-access/stub_plugins.py"\n',
+        encoding="utf-8")
+    batch = tmp_path / "batch.txt"
+    batch.write_text(
+        "# one good, one unreachable, one unparseable\n"
+        f"{manifest_server}\n"
+        "http://127.0.0.1:1/nope.mpd\n"
+        "not-a-url\n",
+        encoding="utf-8")
+    log = tmp_path / "run.jsonl"
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "widepipe", "acquire", "--batch", str(batch),
+         "--targets", str(targets), "--gate", "", "--header", f"Cookie: {VALID_COOKIE}",
+         "--batch-log", str(log),
+         "--output", str(tmp_path / "out.mp4")],
+        cwd=str(root), capture_output=True, text=True, timeout=120,
+        env={**os.environ, "PYTHONPATH": str(root)})
+    assert proc.returncode == 1, proc.stderr
+    summary = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert summary == {
+        "total": 3, "acquired": 1, "failed": 1, "skipped": 1,
+        "log": str(log),
+        "skippedItems": [{"item": "not-a-url",
+                          "reason": "not a URL and no batch service URL"}],
+    }
+    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [record["index"] for record in records] == [1, 2]
+    assert records[0]["ok"] is True
+    assert records[1]["ok"] is False

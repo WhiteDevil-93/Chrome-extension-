@@ -1,9 +1,8 @@
 # Paid-media access boundaries and DRM UI audit
 
 > **Practical companion:** `HOW_TO.md` turns this audit into a task-oriented guide
-> (install, configure, download, verify, troubleshoot) for authorized use. The
-> verbatim prohibition list is `DO_NOT_DO_LIST.md`. This document remains the
-> audit record and is not an exploitation guide.
+> (install, configure, download, verify, troubleshoot) for authorized use. This
+> document remains the audit record and is not an exploitation guide.
 
 ## Scope
 

@@ -1,8 +1,7 @@
 # HOW TO — Ablierated Media Downloader (authorized use)
 
 A task-oriented guide derived from `PAID_MEDIA_ACCESS_REPORT.md`. That report is the
-audit; this document is the operator's guide. For the verbatim list of prohibitions,
-see `DO_NOT_DO_LIST.md`.
+audit; this document is the operator's guide.
 
 Every command below assumes the repository root:
 
@@ -301,8 +300,7 @@ reproduction against your own test fixture.
 
 ## 12. Boundaries (short form)
 
-The full audit is `PAID_MEDIA_ACCESS_REPORT.md`; the verbatim prohibition list is
-`DO_NOT_DO_LIST.md`. In one line: **use your own access, your own device credentials,
+The full audit is `PAID_MEDIA_ACCESS_REPORT.md`. In one line: **use your own access, your own device credentials,
 and your own content — and stop on an authorization denial instead of escalating it.**
 
 The extension's "bypass" machinery is transport recovery (Referer/session reuse,

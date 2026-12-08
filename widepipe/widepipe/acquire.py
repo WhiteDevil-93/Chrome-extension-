@@ -17,7 +17,7 @@ from uuid import UUID
 from ._http import clear_log, request
 from .classify import classify_http
 from .decrypt import DecryptError, MuxPlan, build_plan
-from .guardrails import redact
+from .guardrails import redact, require_opt_in
 from .manifest import parse_manifest
 from .plugins import resolve
 from .pssh import extract_kids
@@ -25,6 +25,7 @@ from .seams import (
     AcquireContext,
     Device,
     NoDeviceConfigured,
+    NoExecutorConfigured,
     NoLicenceClientConfigured,
     PluginError,
     SignedMessage,
@@ -49,6 +50,9 @@ class AcquireResult:
     reason: str | None = None
     device_label: str = ""
     signed_labels: list[str] = field(default_factory=list)
+    executed: bool = False
+    output: str = ""
+    execution: dict | None = None
     # (KID hex, key hex) pairs the licence client returned. `as_log()`
     # deliberately leaves this out (the log is safe to paste); machine
     # consumers (the native host) read the field directly.
@@ -61,6 +65,8 @@ class AcquireResult:
             "kids": self.kids, "keyCount": self.key_count,
             "device": redact(self.device_label),
             "signedLabels": [redact(x) for x in self.signed_labels],
+            "executed": self.executed, "output": redact(self.output),
+            "execution": self.execution,
             "plan": self.plan, "reason": redact(self.reason),
         }
 
@@ -69,6 +75,9 @@ def acquire(*, manifest_url: str, session: Session, targets: dict | None = None,
             provider_override: str | None = None,
             client_override: str | None = None,
             dry_run: bool = True, output_path: str | Path = "widepipe-acquire.mp4",
+            input_path: str = "<encrypted-input>",
+            execute: bool = False,
+            executor_override: str | None = None,
             challenge: bytes = b"synthetic-challenge",
             init_bytes: bytes = b"",
             licence_url: str = "",
@@ -84,7 +93,15 @@ def acquire(*, manifest_url: str, session: Session, targets: dict | None = None,
     for the stream's real PSSH instead of one synthesised from the KID alone.
     ``gate_path`` — entitlement probe path; empty skips the probe (the
     caller's own requests are the gate).
+    ``input_path`` — the encrypted media the plan's mp4decrypt runs on.
+    ``execute`` — run the constructed plan through an Executor. Off by default:
+    core constructs commands, it does not execute them.
     """
+    if execute:
+        # Both gates are explicit and never inferred: the live path is one
+        # operator decision, running subprocesses is another.
+        require_opt_in("mux execution", "WIDEPIPE_EXECUTE")
+        require_opt_in("mux execution", "WIDEPIPE_ENABLE_LIVE_PATH")
     cfg = targets if targets is not None else load_targets()
     result = AcquireResult(ok=False, dry_run=dry_run)
     clear_log()
@@ -135,6 +152,7 @@ def acquire(*, manifest_url: str, session: Session, targets: dict | None = None,
         if explicit:
             assert_allowed(licence_url, cfg)
         keys: list[tuple[str, str]] = []
+        ctx: AcquireContext | None = None
         for kid in kids:
             if explicit:
                 resolved_url = licence_url
@@ -147,7 +165,8 @@ def acquire(*, manifest_url: str, session: Session, targets: dict | None = None,
                     raise UrlError("manifest declares no licence URL and targets.toml has no template")
                 resolved_url = declared[0]
                 assert_allowed(resolved_url, cfg)
-            metadata = {"kind": manifest.kind, "provider": result.device_label}
+            metadata = {"kind": manifest.kind, "provider": result.device_label,
+                        "output_path": str(output_path)}
             if pssh_b64:
                 metadata["pssh_b64"] = pssh_b64
             ctx = AcquireContext(
@@ -167,15 +186,41 @@ def acquire(*, manifest_url: str, session: Session, targets: dict | None = None,
         result.keys = list(keys)
 
         # ---- downstream: key handoff + mux plan -----------------------------
-        plan: MuxPlan = build_plan(keys, "<encrypted-input>", str(output_path))
+        if execute and not keys:
+            raise AcquireError(
+                "execute needs content keys; a dry run produces none "
+                "(use --no-dry-run)"
+            )
+        if execute and input_path in ("", "<encrypted-input>"):
+            raise AcquireError(
+                "--execute needs --input <encrypted file>: the plan has no media "
+                "to decrypt, and core does not fetch segments."
+            )
+        plan: MuxPlan = build_plan(keys, input_path, str(output_path))
         result.plan = plan.describe()
         result.stages.append("mux-plan-built")
+        if execute:
+            executor = resolve("executor", cfg, executor_override)
+            execution = executor.execute(plan, keys, ctx)
+            if execution is None:
+                raise AcquireError("Executor.execute() returned None")
+            result.executed = bool(execution.ok)
+            result.output = execution.output or ""
+            result.execution = {
+                "ok": bool(execution.ok),
+                "steps": list(execution.steps),
+                "output": redact(execution.output),
+                "reason": redact(execution.reason),
+            }
+            if not execution.ok:
+                raise AcquireError(execution.reason or "executor reported failure")
+            result.stages.append("mux-executed")
         result.ok = True
     except (AcquireError, UrlError, DecryptError, ValueError, OSError) as error:
         # M-64: the reason field is pasted into issues and logs; redact it like
         # every other surface here.
         result.reason = redact(str(error))
-    except (NoDeviceConfigured, NoLicenceClientConfigured, PluginError):
+    except (NoDeviceConfigured, NoLicenceClientConfigured, NoExecutorConfigured, PluginError):
         # Seam failures are PROPAGATED, not folded into a result. "Nothing
         # registered" is a configuration fact the CLI must surface as a
         # distinct error, not a download that quietly failed.

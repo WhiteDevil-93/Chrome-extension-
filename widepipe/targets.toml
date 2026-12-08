@@ -32,15 +32,27 @@ auth_required = false
 # entry is a guardrail, not a grant of entitlement.
 [[dev]]
 host = "www.sex.com"
-note = "operator-subscribed service origin; allowlist is a guardrail, not entitlement"
+note = "supported public service origin; not an operator subscription; allowlist is a guardrail, not entitlement"
 
 [[dev]]
 host = "videos2.sex.com"
-note = "operator-subscribed service origin; sex.com media host; guardrail, not entitlement"
+note = "supported public service media host; not an operator subscription; guardrail, not entitlement"
 
 [[dev]]
 host = "faphouse.com"
 note = "operator-subscribed service origin; page origin; media CDN host not yet observed; guardrail, not entitlement"
+
+# Operator-subscribed JustFor.Fans origin. The page, the licence POST, and the
+# signed manifest entry point all live here; the manifest itself redirects to
+# api.xvid.com (below), which is why that host is allowlisted without auth.
+[[dev]]
+host = "justfor.fans"
+note = "operator-subscribed service origin; licence + manifest host; guardrail, not entitlement"
+
+[[dev]]
+host = "api.xvid.com"
+auth_required = false
+note = "operator-subscribed service CDN; the signed manifest's redirect target; guardrail, not entitlement"
 
 # Operator-added .onion origin. A .onion name is only reachable over the SOCKS5
 # route (WIDEPIPE_SOCKS_PROXY), so this entry widens the allowlist without
@@ -71,9 +83,10 @@ licence_client_entry_point = ""
 # refuses with the fail-closed message instead of probing a device.
 provider_path = ""
 licence_client_path = ""
-# Bare-name CLI alias: --provider live / --licence-client live resolves to the
-# local path above (same module, same file). See docs/extending.md.
+executor_path = ""
+# Bare-name CLI aliases resolve through this table.
 live = "plugins/live_device.py"
+mp4decrypt = "plugins/mp4decrypt_executor.py"
 # Local paths are resolved relative to this file and must stay under it.
 # Example: provider_path = "plugins/provider.py"
 # Entry point groups: widepipe.cdm_provider and widepipe.licence_client
@@ -84,6 +97,9 @@ live = "plugins/live_device.py"
 # allowlist. Leave empty to use the manifest's declared licence URL.
 
 [licence]
+# Empty in the tracked file: core ships no live licence URL. An operator puts
+# their own template in targets.local.toml (git-ignored), which load_targets()
+# merges over this table.
 url_template = ""
 service_certificate_url = ""
 # Body wrapper for the live licence POST. Both "raw" and "octet-stream" ship
@@ -93,6 +109,19 @@ service_certificate_url = ""
 # The plugin reads this under licence.body_style; do not set it to anything
 # the service won't accept.
 body_style = "raw"
+
+# ---- session headers / entitlement gate -------------------------------------
+# Optional session headers for a browser-driven acquire. Real credentials do
+# NOT belong in this tracked file: load_targets() merges a sibling
+# targets.local.toml (git-ignored) over this table, and that is where the
+# operator's own Cookie goes. An entry here is the shape, not a secret.
+#
+# `gate` is the entitlement probe path. "/entitlement" is the loopback
+# fixture's gate; a third-party origin with no such endpoint sets "" so the
+# manifest fetch and licence POST (which carry the credential) are the gate.
+[session]
+headers = {}
+gate = "/entitlement"
 
 # ---- auth credential requirement --------------------------------------------
 # Whether a session credential must accompany the request. Fail-closed by

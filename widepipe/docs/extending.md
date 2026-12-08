@@ -127,14 +127,26 @@ manifest's declared licence URL. `[licence].service_certificate_url` triggers a
 plain allowlisted GET; core passes the bytes through `AcquireContext` and never
 parses or verifies them.
 
-## Dry run
+## Plan construction and execution
 
-`widepipe acquire` is dry-run by default. It builds the `mp4decrypt` and
-`ffmpeg` command lines, records `keyCount` and the KIDs, and returns a plan —
-no subprocess runs, no key hex is logged. `--no-dry-run` is refused by the
-core guardrail; an operator plugin supplies real execution under its own
-warrant. The mock path (`widepipe run`) stays the default regression path and
-never leaves loopback.
+`widepipe acquire` builds the `mp4decrypt` and `ffmpeg` command lines by
+default, records `keyCount` and the KIDs, and returns a plan — no subprocess
+runs, no key hex is logged. `--no-dry-run` turns the *licence* exchange live;
+it does not execute the plan. A plan's `dryRun` therefore means "commands
+constructed, not executed": it stays true even in a live run that fetched real
+keys, because core never spawns a subprocess.
+
+Execution is a separate, explicit seam. `Executor.execute(plan, keys, ctx)`
+returns an `ExecutionResult`; `--execute` refuses unless both
+`WIDEPIPE_EXECUTE=1` and `WIDEPIPE_ENABLE_LIVE_PATH=1` are set, and with no
+executor registered it raises `NoExecutorConfigured` (a `NotImplementedError`)
+naming the registration routes. The shipped operator implementation is
+`plugins/mp4decrypt_executor.py`: it runs the plan's commands with
+`shell=False`, masks key hex in every step and stderr tail, and removes the
+plan's workdir on success and failure unless the output lives inside it.
+`--input` names the encrypted media the plan decrypts; `--output` is the
+placement the hub passes. The mock path (`widepipe run`) stays the default
+regression path and never leaves loopback.
 
 ## CI
 

@@ -22,14 +22,33 @@ from typing import Any
 
 from .seams import (
     CdmProvider,
+    Executor,
     LicenceClient,
     NoDeviceConfigured,
+    NoExecutorConfigured,
     NoLicenceClientConfigured,
     PluginError,
 )
 
 PROVIDER_GROUP = "widepipe.cdm_provider"
 CLIENT_GROUP = "widepipe.licence_client"
+EXECUTOR_GROUP = "widepipe.executor"
+
+_GROUPS = {
+    "provider": PROVIDER_GROUP,
+    "licence_client": CLIENT_GROUP,
+    "executor": EXECUTOR_GROUP,
+}
+_ATTRIBUTES = {
+    "provider": "PROVIDER",
+    "licence_client": "LICENCE_CLIENT",
+    "executor": "EXECUTOR",
+}
+_PROTOCOLS = {
+    "provider": CdmProvider,
+    "licence_client": LicenceClient,
+    "executor": Executor,
+}
 
 
 def _entry_points(group: str) -> list:
@@ -106,9 +125,11 @@ def discover(kind: str, targets: dict, override: str | None = None,
              *, group: str | None = None,
              entry_points: list | None = None) -> Any | None:
     """Return a plugin instance, or None when nothing is registered."""
-    group = group or (PROVIDER_GROUP if kind == "provider" else CLIENT_GROUP)
-    attribute = "PROVIDER" if kind == "provider" else "LICENCE_CLIENT"
-    protocol = CdmProvider if kind == "provider" else LicenceClient
+    if kind not in _GROUPS:
+        raise PluginError(f"unknown plugin kind {kind!r}; expected one of {sorted(_GROUPS)}")
+    group = group or _GROUPS[kind]
+    attribute = _ATTRIBUTES[kind]
+    protocol = _PROTOCOLS[kind]
 
     if override:
         if override.lower() in ("none", "off", ""):
@@ -159,6 +180,13 @@ def resolve(kind: str, targets: dict, override: str | None = None,
                 "no CdmProvider registered — refusing to acquire. Supply one via "
                 "--provider, [plugins].provider_entry_point, [plugins].provider_path, "
                 "or a widepipe.cdm_provider entry point. Core ships no device material."
+            )
+        if kind == "executor":
+            raise NoExecutorConfigured(
+                "no Executor registered — --execute refused. Plan construction is "
+                "the default; supply an executor via --executor, "
+                "[plugins].executor_path, or a widepipe.executor entry point to run "
+                "the mp4decrypt/ffmpeg commands."
             )
         raise NoLicenceClientConfigured(
             "no LicenceClient registered — refusing to acquire. Supply one via "

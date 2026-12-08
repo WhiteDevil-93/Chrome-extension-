@@ -67,8 +67,10 @@ def test_pyproject_declares_both_entry_point_groups_and_no_implementations():
     groups = cfg["project"]["entry-points"]
     assert "widepipe.cdm_provider" in groups
     assert "widepipe.licence_client" in groups
+    assert "widepipe.executor" in groups
     assert groups["widepipe.cdm_provider"] == {}
     assert groups["widepipe.licence_client"] == {}
+    assert groups["widepipe.executor"] == {}
 
 
 def test_targets_toml_registers_no_live_origin_and_plugins_stay_fail_closed():

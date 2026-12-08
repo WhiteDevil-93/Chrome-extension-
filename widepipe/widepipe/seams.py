@@ -24,6 +24,14 @@ class NoLicenceClientConfigured(RuntimeError):
     """No LicenceClient was registered. The acquire pipeline stops here."""
 
 
+class NoExecutorConfigured(NotImplementedError):
+    """No Executor was registered while execution was requested.
+
+    Plan construction is the default. Execution is a separate opt-in, and the
+    message names every way to register an implementation.
+    """
+
+
 class PluginError(RuntimeError):
     """A plugin failed to load, or does not satisfy its Protocol."""
 
@@ -65,6 +73,15 @@ class AcquireContext:
     metadata: dict = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class ExecutionResult:
+    """What an Executor reports after running (or refusing) the mux plan."""
+    ok: bool
+    output: str = ""
+    steps: tuple[str, ...] = ()
+    reason: str = ""
+
+
 @runtime_checkable
 class CdmProvider(Protocol):
     """Supplies an operator-owned device handle.
@@ -87,8 +104,20 @@ class LicenceClient(Protocol):
                 ctx: AcquireContext) -> SignedMessage: ...
 
 
+@runtime_checkable
+class Executor(Protocol):
+    """Runs a constructed mux plan. Core judges, the operator executes.
+
+    `plan` is the core MuxPlan: `decrypt_argv`, `mux_argv`, `workdir`, and
+    `dry_run` ("commands constructed, not executed"). Implementations mask key
+    material in every log line and remove `workdir` when they own it.
+    """
+    def execute(self, plan, keys: list, ctx: AcquireContext) -> ExecutionResult: ...
+
+
 # Backwards-compatible name for the mock implementation's error type.
 __all__ = [
-    "NoDeviceConfigured", "NoLicenceClientConfigured", "PluginError",
-    "Device", "SignedMessage", "AcquireContext", "CdmProvider", "LicenceClient",
+    "NoDeviceConfigured", "NoLicenceClientConfigured", "NoExecutorConfigured",
+    "PluginError", "Device", "SignedMessage", "AcquireContext",
+    "ExecutionResult", "CdmProvider", "LicenceClient", "Executor",
 ]

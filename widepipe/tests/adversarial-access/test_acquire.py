@@ -16,8 +16,9 @@ from uuid import UUID
 
 import pytest
 from stub_plugins import STUB_KEY, STUB_KEY_2
+from widepipe.guardrails import GuardrailError
 from widepipe.pssh import WIDEVINE_SYSTEM_ID
-from widepipe.seams import NoDeviceConfigured
+from widepipe.seams import NoDeviceConfigured, NoExecutorConfigured
 from widepipe.targets import TargetDenied
 from widepipe.urls import UrlError, render_licence_url
 
@@ -48,8 +49,10 @@ def cfg(targets):
     targets["plugins"] = {
         "provider_path": "tests/adversarial-access/stub_plugins.py",
         "licence_client_path": "tests/adversarial-access/stub_plugins.py",
+        "executor_path": "tests/adversarial-access/stub_plugins.py",
         "provider_entry_point": "",
         "licence_client_entry_point": "",
+        "executor_entry_point": "",
     }
     targets["licence"] = {"url_template": "", "service_certificate_url": ""}
     return targets
@@ -269,3 +272,65 @@ def test_cli_emit_keys_matches_the_native_host_contract(manifest_server, tmp_pat
     assert [k["key"] for k in last["keys"]] == [STUB_KEY, STUB_KEY_2]
     assert {k["type"] for k in last["keys"]} == {"CONTENT"}
     assert all(len(k["kid"]) == 32 for k in last["keys"])
+
+
+def test_execute_runs_the_registered_executor(manifest_server, cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("WIDEPIPE_EXECUTE", "1")
+    monkeypatch.setenv("WIDEPIPE_ENABLE_LIVE_PATH", "1")
+    output = tmp_path / "out.mp4"
+    result = acquire(
+        manifest_url=manifest_server, session=_session(manifest_server),
+        targets=cfg, output_path=output, input_path=str(tmp_path / "encrypted.mp4"),
+        execute=True,
+    )
+    assert result.ok is True, result.reason
+    assert result.executed is True
+    assert "mux-executed" in result.stages
+    assert result.execution == {"ok": True, "steps": ["stub: exit=0"],
+                                "output": str(output), "reason": ""}
+    assert result.output == str(output)
+    assert STUB_KEY not in repr(result.as_log())
+
+
+def test_execute_without_an_executor_is_a_seam_error(manifest_server, cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("WIDEPIPE_EXECUTE", "1")
+    monkeypatch.setenv("WIDEPIPE_ENABLE_LIVE_PATH", "1")
+    cfg["plugins"]["executor_path"] = ""
+    with pytest.raises(NoExecutorConfigured, match="no Executor registered"):
+        acquire(
+            manifest_url=manifest_server, session=_session(manifest_server),
+            targets=cfg, output_path=tmp_path / "out.mp4",
+            input_path=str(tmp_path / "encrypted.mp4"), execute=True,
+        )
+
+
+def test_execute_needs_both_opt_ins(manifest_server, cfg, tmp_path, monkeypatch):
+    monkeypatch.delenv("WIDEPIPE_EXECUTE", raising=False)
+    monkeypatch.delenv("WIDEPIPE_ENABLE_LIVE_PATH", raising=False)
+    with pytest.raises(GuardrailError, match="WIDEPIPE_EXECUTE"):
+        acquire(
+            manifest_url=manifest_server, session=_session(manifest_server),
+            targets=cfg, output_path=tmp_path / "out.mp4",
+            input_path=str(tmp_path / "encrypted.mp4"), execute=True,
+        )
+    monkeypatch.setenv("WIDEPIPE_EXECUTE", "1")
+    with pytest.raises(GuardrailError, match="WIDEPIPE_ENABLE_LIVE_PATH"):
+        acquire(
+            manifest_url=manifest_server, session=_session(manifest_server),
+            targets=cfg, output_path=tmp_path / "out.mp4",
+            input_path=str(tmp_path / "encrypted.mp4"), execute=True,
+        )
+
+
+def test_execute_refuses_a_dry_run_with_no_keys(manifest_server, cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("WIDEPIPE_EXECUTE", "1")
+    monkeypatch.setenv("WIDEPIPE_ENABLE_LIVE_PATH", "1")
+    cfg["plugins"]["licence_client_path"] = (
+        "tests/adversarial-access/empty_licence_plugin.py")
+    result = acquire(
+        manifest_url=manifest_server, session=_session(manifest_server),
+        targets=cfg, output_path=tmp_path / "out.mp4",
+        input_path=str(tmp_path / "encrypted.mp4"), execute=True,
+    )
+    assert result.ok is False
+    assert "execute needs content keys" in result.reason

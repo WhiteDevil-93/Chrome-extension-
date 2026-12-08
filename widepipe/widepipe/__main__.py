@@ -8,7 +8,8 @@ import sys
 from urllib.parse import urlsplit
 
 from . import NOTICE, Session, acquire, run
-from .seams import NoDeviceConfigured, NoLicenceClientConfigured, PluginError
+from .guardrails import GuardrailError
+from .seams import NoDeviceConfigured, NoExecutorConfigured, NoLicenceClientConfigured, PluginError
 from .targets import auth_required_for, load_targets
 
 
@@ -57,8 +58,16 @@ def main(argv: list[str] | None = None) -> int:
                           "Referer feed the session; every other header travels with the requests")
     acq.add_argument("--targets", default=None, help="path to targets.toml")
     acq.add_argument("--output", default="widepipe-acquire.mp4")
+    acq.add_argument("--input", default="<encrypted-input>",
+                     help="encrypted media file the plan's mp4decrypt runs on")
+    acq.add_argument("--execute", action="store_true",
+                     help="run the constructed plan through an Executor; needs "
+                          "WIDEPIPE_EXECUTE=1 and WIDEPIPE_ENABLE_LIVE_PATH=1")
+    acq.add_argument("--executor", default=None,
+                     help="Executor entry-point name / module:Class / 'none'")
     acq.add_argument("--no-dry-run", action="store_true",
-                     help="not implemented in core; refused by the guardrail")
+                     help="perform the live licence exchange; the plan is still only "
+                          "built unless --execute is also given")
     acq.add_argument("--challenge", default="synthetic-challenge")
     acq.add_argument("--licence-url", default="",
                      help="explicit licence URL (wins over the template and the manifest declaration; "
@@ -66,9 +75,10 @@ def main(argv: list[str] | None = None) -> int:
     acq.add_argument("--pssh-base64", default="",
                      help="the stream's PSSH (base64); a live plugin signs the challenge for this "
                           "PSSH instead of one synthesised from the KID")
-    acq.add_argument("--gate", default="/entitlement",
+    acq.add_argument("--gate", default=None,
                      help="entitlement probe path; empty skips the probe — the manifest fetch and "
-                          "licence POST then carry the credential and are the gate")
+                          "licence POST then carry the credential and are the gate (default: "
+                          "[session].gate, else /entitlement)")
     acq.add_argument("--emit-keys", action="store_true",
                      help="machine output for the native host: the last stdout line carries "
                           "keys / content_keys (the as_log output never does)")
@@ -101,10 +111,16 @@ def main(argv: list[str] | None = None) -> int:
     headers = _parse_headers(args.header)
     if cookie:
         headers.setdefault("Cookie", cookie)
+    cfg = load_targets(args.targets)
+    session_cfg = cfg.get("session", {}) or {}
+    for name, value in (session_cfg.get("headers") or {}).items():
+        headers.setdefault(str(name), str(value))
+    # An explicit --gate wins; otherwise the config decides, and /entitlement
+    # stays the fixture default.
+    gate_path = args.gate if args.gate is not None else session_cfg.get("gate", "/entitlement")
     parsed = urlsplit(args.manifest_url)
     cookie_header = headers.pop("Cookie", "")
     auth_header = headers.pop("Authorization", "")
-    cfg = load_targets(args.targets)
     origin = f"{parsed.scheme}://{parsed.netloc}"
     session = Session(
         origin=origin,
@@ -127,11 +143,14 @@ def main(argv: list[str] | None = None) -> int:
             session=session,
             targets=cfg, provider_override=args.provider,
             client_override=args.licence_client, dry_run=not args.no_dry_run,
-            output_path=args.output, challenge=args.challenge.encode(),
+            output_path=args.output, input_path=args.input,
+            execute=args.execute, executor_override=args.executor,
+            challenge=args.challenge.encode(),
             licence_url=args.licence_url, pssh_b64=args.pssh_base64,
-            gate_path=args.gate,
+            gate_path=gate_path,
         )
-    except (NoDeviceConfigured, NoLicenceClientConfigured, PluginError) as error:
+    except (NoDeviceConfigured, NoLicenceClientConfigured, NoExecutorConfigured,
+            PluginError, GuardrailError) as error:
         print(json.dumps({"ok": False, "seam": type(error).__name__,
                           "error": str(error)}, indent=2))
         return 3

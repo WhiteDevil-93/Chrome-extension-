@@ -15,9 +15,16 @@ The pipeline fails closed: **no valid session, no download.**
 
 ```powershell
 cd A:\ablierated-media-downloader\widepipe
+C:/Python314/python.exe -m pip install -e "../hub[test]"
 C:/Python314/python.exe -m pip install -e ".[test]"
 C:/Python314/python.exe -m pytest tests/adversarial-access -q
 ```
+
+The `../hub[test]` line is what `test_hub_app_auth` needs: it drives a real
+uvicorn instance of the sibling hub package, and skips at import without the
+hub's dependency set. `cryptography` is in the `test` extra for the TLS
+fixture `test_socks_tls` generates. CI installs both lines for the same
+reason (`.github/workflows/ci.yml`, Widepipe suite step).
 
 Or run the tests without installing (the suite inserts the package root on
 `sys.path`).
@@ -28,6 +35,10 @@ Or run the tests without installing (the suite inserts the package root on
 widepipe/
   pyproject.toml          installable package
   targets.toml            allowlist: loopback only by default
+  plugins/
+    live_device.py        operator Widevine plugin (opt-in, `.wvd`-based)
+    licence_clearkey.py   operator ClearKey plugin (opt-in, JSON key exchange)
+    mp4decrypt_executor.py operator Executor plugin (opt-in, runs the plan)
   widepipe/
     __init__.py           scope / non-redistribution header
     targets.py            allowlist enforcement (deny wins, dev needs opt-in)
@@ -66,6 +77,31 @@ widepipe/
 Add `[[dev]] host = "staging.internal.example"` to `targets.toml` and set
 `WIDEPIPE_ALLOW_DEV_TARGETS=1`. Do not add a live service origin. An allowlist
 entry is a scope guardrail, never a grant of entitlement.
+
+## Operator-local overlay and session headers
+
+`load_targets()` merges a sibling `targets.local.toml` over `targets.toml`.
+The overlay is git-ignored: it holds the operator's own session material and
+machine-specific plugin paths, while the tracked file stays credential-free.
+Shape:
+
+```toml
+[session]
+gate = ""                       # no /entitlement endpoint on a third-party origin
+headers = { Cookie = "...", "User-Agent" = "..." }
+
+[licence]
+url_template = "https://example.com/licence"
+
+[plugins]
+provider_path = "plugins/live_device.py"
+licence_client_path = "plugins/live_device.py"
+```
+
+`[session].headers` rides every request; `Cookie` / `Authorization` / `Referer`
+feed the session object, and the rest travel as ordinary headers (a
+Cloudflare-cleared origin needs the browser's `User-Agent` too). An explicit
+`--gate` on the command line still wins over `[session].gate`.
 
 ## Reaching a `.onion` origin
 

@@ -39,9 +39,32 @@ def redirect_allower(targets):
     return _allowed
 
 
+def _merge(base: dict, override: dict) -> dict:
+    """Merge tables recursively; an override leaf replaces the base leaf.
+
+    Arrays are leaves on purpose: a local file that redefines [[dev]] is
+    saying "these are the dev entries", not "append to the tracked ones".
+    """
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
 def load_targets(path: str | Path | None = None) -> dict:
-    with open(path or DEFAULT_CONFIG, "rb") as handle:
-        return tomllib.load(handle)
+    config_path = Path(path) if path else DEFAULT_CONFIG
+    with open(config_path, "rb") as handle:
+        cfg = tomllib.load(handle)
+    # Operator-local overlay: credentials and machine paths stay out of the
+    # tracked config. The overlay sits beside whatever file was loaded.
+    local = config_path.parent / "targets.local.toml"
+    if local.is_file():
+        with open(local, "rb") as handle:
+            cfg = _merge(cfg, tomllib.load(handle))
+    return cfg
 
 
 def _host(url: str) -> str:

@@ -39,14 +39,17 @@ from .licence import LicenceError, MockLicenceClient
 from .manifest import Manifest, parse_manifest
 from .muxer import mux
 from .pipeline import run
-from .plugins import CLIENT_GROUP, PROVIDER_GROUP, discover, resolve
+from .plugins import CLIENT_GROUP, EXECUTOR_GROUP, PROVIDER_GROUP, discover, resolve
 from .pssh import WIDEVINE_SYSTEM_ID, extract_kids, pssh_from_hls, pssh_from_mp4, pssh_from_mpd
 from .seams import (
     AcquireContext,
     CdmProvider,
     Device,
+    ExecutionResult,
+    Executor,
     LicenceClient,
     NoDeviceConfigured,
+    NoExecutorConfigured,
     NoLicenceClientConfigured,
     PluginError,
     SignedMessage,
@@ -63,9 +66,10 @@ __all__ = [
     "Manifest", "parse_manifest",
     "MockLicenceClient", "LicenceError",
     "mux", "run",
-    "CdmProvider", "LicenceClient", "Device", "SignedMessage", "AcquireContext",
-    "NoDeviceConfigured", "NoLicenceClientConfigured", "PluginError",
-    "discover", "resolve", "PROVIDER_GROUP", "CLIENT_GROUP",
+    "CdmProvider", "LicenceClient", "Executor", "Device", "SignedMessage",
+    "AcquireContext", "ExecutionResult",
+    "NoDeviceConfigured", "NoLicenceClientConfigured", "NoExecutorConfigured", "PluginError",
+    "discover", "resolve", "PROVIDER_GROUP", "CLIENT_GROUP", "EXECUTOR_GROUP",
     "extract_kids", "pssh_from_mp4", "pssh_from_mpd", "pssh_from_hls", "WIDEVINE_SYSTEM_ID",
     "render_licence_url", "fetch_service_certificate",
     "build_plan", "decrypt_and_mux", "MuxPlan", "DecryptError",

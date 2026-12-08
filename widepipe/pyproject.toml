@@ -14,7 +14,12 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest>=8"]
+# cryptography: test_socks_tls generates a one-shot CA + leaf for its TLS
+# fixture; without it that module skips at import and the suite silently
+# loses the coverage. test_hub_app_auth additionally drives the real hub app
+# from the sibling package, which needs the hub's dependency set — CI installs
+# ../hub[test] alongside this extra for exactly that.
+test = ["pytest>=8", "cryptography>=42"]
 # The live device plugin (widepipe/plugins/live_device.py) is the one place the
 # "core ships no CDM" claim defers to, and it imports pywidevine inside its
 # functions so the core never needs it. An operator who opts in with
@@ -30,6 +35,7 @@ widepipe = "widepipe.__main__:main"
 # distribution so the default install still raises NoDeviceConfigured.
 [project.entry-points."widepipe.cdm_provider"]
 [project.entry-points."widepipe.licence_client"]
+[project.entry-points."widepipe.executor"]
 
 [tool.setuptools.packages.find]
 include = ["widepipe*"]

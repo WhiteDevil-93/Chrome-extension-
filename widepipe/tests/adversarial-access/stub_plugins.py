@@ -10,6 +10,7 @@ from __future__ import annotations
 from widepipe.seams import (
     AcquireContext,
     Device,
+    ExecutionResult,
     NoDeviceConfigured,
     SignedMessage,
 )
@@ -48,6 +49,22 @@ class StubLicenceClient:
         )
 
 
+class StubExecutor:
+    label = "stub-executor"
+
+    def __init__(self):
+        self.calls = []
+
+    def execute(self, plan, keys: list, ctx: AcquireContext) -> ExecutionResult:
+        self.calls.append({"plan": plan, "keys": list(keys)})
+        output = str((ctx.metadata or {}).get("output_path", ""))
+        return ExecutionResult(
+            ok=True, output=output,
+            steps=("stub: exit=0",), reason="",
+        )
+
+
 # Discovery by attribute in a local module, or by entry point object.
 PROVIDER = StubCdmProvider()
 LICENCE_CLIENT = StubLicenceClient()
+EXECUTOR = StubExecutor()

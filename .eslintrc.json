@@ -398,7 +398,10 @@
         // blocks out of the initialize() self-gate. Same cap family, same drift.
         // 11800 → 11900 for the front-door wiring and the getSentinelStreams
         // case. Same cap family, same drift.
-        "max-lines": ["error", { "max": 11900, "skipBlankLines": true, "skipComments": true }]
+        // 11900 → 12000 for the dead-link park (urlSignatureExpired + the
+        // linkExpired marker), the still-image queue guard and the offscreen
+        // merge lane's worker half. Same cap family, same drift.
+        "max-lines": ["error", { "max": 12000, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

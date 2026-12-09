@@ -27,6 +27,7 @@ const OFFSCREEN_CLOSE_GRACE_MS = 30000;
 
 const activePorts = new Set();
 const activeDownloads = new Map(); // chromeDownloadId -> { url }
+const backgroundDownloadUrls = new Set(); // no chrome.downloads here: the worker downloads
 let closeTimer = null;
 
 function scheduleClose() {
@@ -34,12 +35,12 @@ function scheduleClose() {
     clearTimeout(closeTimer);
     closeTimer = null;
   }
-  if (activePorts.size > 0 || activeDownloads.size > 0) {
+  if (activePorts.size > 0 || activeDownloads.size > 0 || backgroundDownloadUrls.size > 0) {
     return;
   }
   closeTimer = setTimeout(() => {
     closeTimer = null;
-    if (activePorts.size === 0 && activeDownloads.size === 0) {
+    if (activePorts.size === 0 && activeDownloads.size === 0 && backgroundDownloadUrls.size === 0) {
       try {
         chrome.offscreen.closeDocument();
       } catch (error) {
@@ -61,6 +62,7 @@ chrome.runtime.onConnect.addListener((port) => {
   activePorts.add(port);
   cancelClose();
   const parts = [];
+  const portBackgroundUrls = new Set();
 
   port.onMessage.addListener((message) => {
     if (!message || typeof message !== 'object') {
@@ -72,6 +74,20 @@ chrome.runtime.onConnect.addListener((port) => {
       }
       return;
     }
+    if (message.type === 'revoke') {
+      const url = message.url;
+      if (url) {
+        portBackgroundUrls.delete(url);
+        backgroundDownloadUrls.delete(url);
+        try {
+          URL.revokeObjectURL(url);
+        } catch (error) {
+          // Already revoked.
+        }
+      }
+      scheduleClose();
+      return;
+    }
     if (message.type === 'save') {
       // The bytes are staging data the worker already has in its own store;
       // keep them for a retry under a different filename, but never grow past
@@ -79,6 +95,20 @@ chrome.runtime.onConnect.addListener((port) => {
       try {
         const blob = new Blob(parts, { type: message.mime || 'application/octet-stream' });
         const url = URL.createObjectURL(blob);
+        if (!chrome.downloads || typeof chrome.downloads.download !== 'function') {
+          // Offscreen documents do not get chrome.downloads. Keep the blob URL
+          // alive here and let the service worker start the download; the
+          // worker sends {type:'revoke'} when Chrome reports a terminal state.
+          portBackgroundUrls.add(url);
+          backgroundDownloadUrls.add(url);
+          port.postMessage({
+            type: 'blob-url',
+            url,
+            filename: message.filename,
+            conflictAction: message.conflictAction || 'uniquify'
+          });
+          return;
+        }
         const options = {
           url,
           filename: message.filename,
@@ -132,6 +162,17 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onDisconnect.addListener(() => {
     activePorts.delete(port);
     parts.length = 0;
+    // The worker holds the port until the download reaches a terminal state.
+    // An unexpected disconnect means no one will revoke these; do it here.
+    for (const url of portBackgroundUrls) {
+      backgroundDownloadUrls.delete(url);
+      try {
+        URL.revokeObjectURL(url);
+      } catch (error) {
+        // Already revoked.
+      }
+    }
+    portBackgroundUrls.clear();
     scheduleClose();
   });
 });

@@ -24,6 +24,7 @@ const CANONICAL = {
   VISIBILITY: 'visibility',
   SITE_ART: 'decor/siteArt',
   SIGNATURE_EXPIRED: 'signature-expired-on-select',
+  STILL_IMAGE: 'still-image',
   AWAITING_SESSION: 'awaiting-session',
   REFERER_DEFEATED: 'referer-defeated',
   LINK_EXPIRED: 'link-expired',

@@ -48,6 +48,17 @@ function element(tag) {
       node.firstChild = node.children[0];
       return child;
     },
+    prepend: (child) => {
+      node.children.unshift(child);
+      node.firstChild = node.children[0];
+      return child;
+    },
+    append: (child) => {
+      node.children.push(child);
+      node.firstChild = node.children[0];
+      return child;
+    },
+    remove: () => {},
     insertBefore: (child) => {
       node.children.unshift(child);
       node.firstChild = node.children[0];
@@ -153,8 +164,9 @@ function boot({ streams = [PLAIN, DRM], tab = PAGE } = {}) {
   const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'media-kinds.js'), 'utf8')].join(String.fromCharCode(10));
-  new vm.Script(source).runInContext(vm.createContext(sandbox));
-  return { ready, elements, queued, messageListeners };
+  const context = vm.createContext(sandbox);
+  new vm.Script(source).runInContext(context);
+  return { ready, elements, queued, messageListeners, sandbox: context };
 }
 
 async function drain(fn) {
@@ -222,6 +234,23 @@ test('an empty page keeps the panel quiet', async () => {
   expect(count.textContent).toBe('');
   expect(list.children).toHaveLength(1);
   expect(collectText(list.children[0])).toContain('No videos detected yet');
+});
+
+test('the awaiting-session row names the site to sign in to', () => {
+  const { sandbox } = boot();
+  const row = sandbox.renderDownloadRow({
+    id: 'd1',
+    url: 'https://pmvhaven.test/video/x',
+    status: 'awaiting-session',
+    filename: 'Watch Page.mp4',
+    progress: 0,
+    bytesDone: 0,
+    totalBytes: 0
+  });
+  const text = collectText(row);
+  expect(text).toContain('Awaiting session');
+  expect(text).toContain('sign in to pmvhaven.test');
+  expect(text).toContain('starts on its own');
 });
 
 test('the worker push repaints the panel while it is open', async () => {

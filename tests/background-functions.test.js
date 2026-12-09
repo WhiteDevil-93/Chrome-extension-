@@ -657,8 +657,8 @@ describe('download record and inline-media actions', () => {
 });
 
 describe('content-hash deduplication', () => {
-  function setupDedup() {
-    const dedupBg = loadBackground();
+  function setupDedup(options = {}) {
+    const dedupBg = loadBackground(options);
     const state = {};
     const downloads = [];
     dedupBg.chrome.storage.local.get = async (keys) => {
@@ -848,6 +848,34 @@ describe('content-hash deduplication', () => {
     }
   }, 30000);
 
+  test('the offscreen document without chrome.downloads hands the blob URL to the worker', async () => {
+    const { dedupBg, storage, downloads } = setupDedup({
+      setTimeoutFn: {
+        setTimeout: (fn) => setImmediate(fn),
+        clearTimeout: (handle) => clearImmediate(handle)
+      }
+    });
+    stubOffscreenLane(dedupBg, {
+      type: 'blob-url',
+      url: 'blob:offscreen-test',
+      filename: 'merged.mp4',
+      conflictAction: 'uniquify'
+    });
+    const original = URL.createObjectURL;
+    URL.createObjectURL = () => { throw new Error('object URLs unavailable'); };
+    try {
+      await storage.saveChunk('offscreen-fallback', 0, new Uint8Array(128 * 1024 * 1024 + 1).buffer);
+      const result = await storage.mergeChunks('offscreen-fallback', 'merged.mp4', null, null,
+        'https://cdn.test/master.m3u8');
+      expect(result.chromeDownloadId).toBe(1);
+      expect(downloads).toHaveLength(1);
+      expect(downloads[0].url).toBe('blob:offscreen-test');
+      expect(downloads[0].filename).toBe('merged.mp4');
+    } finally {
+      URL.createObjectURL = original;
+    }
+  }, 30000);
+
   test('an offscreen lane that cannot start falls back to the data-URL lane', async () => {
     const { dedupBg, storage, downloads } = setupDedup();
     dedupBg.chrome.offscreen = {
@@ -1014,6 +1042,67 @@ describe('image and GIF batch queueing', () => {
     expect(queueBg.downloadEngine.downloadQueue.items).toHaveLength(100);
     expect(secondIds.every(id => id === null)).toBe(true);
     expect(queueBg.downloadEngine.downloadQueue.items).toHaveLength(100);
+  });
+});
+
+describe('the worker refuses stills on video tasks', () => {
+  function bootQueue() {
+    const bg = loadBackground();
+    const state = {};
+    bg.chrome.storage.local.get = async (keys) => {
+      if (typeof keys === 'string') {
+        return { [keys]: state[keys] };
+      }
+      return Object.fromEntries(keys.filter(key => key in state).map(key => [key, state[key]]));
+    };
+    bg.chrome.storage.local.set = async (values) => { Object.assign(state, values); };
+    bg.downloadEngine.storage.useMemoryStorage('test');
+    bg.downloadEngine.processQueue = () => {};
+    return bg;
+  }
+
+  const AVATAR = 'https://pmvhavencloud.test/profiles/67d112de1bb17bec8c2423a2_Petitejb.jpg';
+  const CLIP = 'https://pmvhavencloud.test/videos/1796347166516_uq2oe.mp4';
+
+  test('a video task pointing at a bare still is refused with a named class', async () => {
+    const bg = bootQueue();
+    const report = { junk: null };
+    const id = await bg.downloadEngine.addToQueue({
+      url: AVATAR, pageUrl: 'https://pmvhaven.test/video/x', kind: 'video', title: 'Watch Page'
+    }, report);
+    expect(id).toBeNull();
+    expect(report.junk).toBe('still-image');
+    expect(bg.downloadEngine.downloadQueue.items).toHaveLength(0);
+  });
+
+  test('a wire video claim outranks the still-shaped URL', async () => {
+    const bg = bootQueue();
+    const id = await bg.downloadEngine.addToQueue({
+      url: AVATAR, pageUrl: 'https://pmvhaven.test/video/x', kind: 'video', mimeType: 'video/mp4'
+    });
+    expect(id).toBeTruthy();
+    expect(bg.downloadEngine.downloadQueue.items).toHaveLength(1);
+  });
+
+  test('photo-first queueing is untouched: image and kindless stills pass', async () => {
+    const bg = bootQueue();
+    const image = await bg.downloadEngine.addToQueue({
+      url: AVATAR, pageUrl: 'https://photos.test/post/1', kind: 'image'
+    });
+    const kindless = await bg.downloadEngine.addToQueue({
+      url: AVATAR.replace('Petitejb', 'Other'), pageUrl: 'https://photos.test/post/2'
+    });
+    expect(image).toBeTruthy();
+    expect(kindless).toBeTruthy();
+    expect(bg.downloadEngine.downloadQueue.items).toHaveLength(2);
+  });
+
+  test('a real video on a video task is untouched', async () => {
+    const bg = bootQueue();
+    const id = await bg.downloadEngine.addToQueue({
+      url: CLIP, pageUrl: 'https://pmvhaven.test/video/x', kind: 'video'
+    });
+    expect(id).toBeTruthy();
   });
 });
 

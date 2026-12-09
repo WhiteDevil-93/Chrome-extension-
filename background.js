@@ -302,7 +302,7 @@ let hasObjectUrl = typeof URL.createObjectURL === 'function';
 // chrome.downloads id back and resolves the path through its ordinary flow.
 // The document side lives in offscreen-merge.js; Gecko builds ship no
 // chrome.offscreen and keep their working direct path.
-const OFFSCREEN_MERGE_BATCH_PARTS = 8;
+const OFFSCREEN_MERGE_BATCH_BYTES = 16 * 1024 * 1024;
 const OFFSCREEN_MERGE_ANSWER_MS = 120000;
 
 function offscreenMergeLaneAvailable() {
@@ -353,9 +353,11 @@ async function ensureOffscreenMergeDocument() {
 async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
   await ensureOffscreenMergeDocument();
   const port = chrome.runtime.connect();
+  let keepPort = false;
   try {
     return await new Promise((resolve, reject) => {
       let settled = false;
+      let backstop = null;
       const finish = (fn, value) => {
         if (settled) {
           return;
@@ -364,12 +366,64 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
         clearTimeout(timer);
         fn(value);
       };
+      const revokeRemote = (url) => {
+        try { port.postMessage({ type: 'revoke', url }); } catch (error) {
+          // The document is gone; its own disconnect cleanup revokes.
+        }
+      };
+      const startBackgroundDownload = (message) => {
+        // Offscreen documents do not expose chrome.downloads; the worker owns
+        // the download and holds the port until it reaches a terminal state so
+        // the document can keep the blob URL alive.
+        if (!chrome.downloads || typeof chrome.downloads.download !== 'function') {
+          revokeRemote(message.url);
+          finish(reject, new Error('chrome.downloads unavailable in the worker'));
+          return;
+        }
+        keepPort = true;
+        Promise.resolve().then(() => chrome.downloads.download({
+          url: message.url,
+          filename: message.filename,
+          conflictAction: message.conflictAction || 'uniquify',
+          saveAs: false
+        })).then((chromeDownloadId) => {
+          const onChange = (delta) => {
+            if (delta.id !== chromeDownloadId || !delta.state) {
+              return;
+            }
+            const state = delta.state.current;
+            if (state !== 'complete' && state !== 'interrupted') {
+              return;
+            }
+            if (backstop !== null) { clearTimeout(backstop); backstop = null; }
+            chrome.downloads.onChanged.removeListener(onChange);
+            revokeRemote(message.url);
+            try { port.disconnect(); } catch (error) { /* already closed */ }
+          };
+          if (chrome.downloads.onChanged) {
+            chrome.downloads.onChanged.addListener(onChange);
+          }
+          backstop = setTimeout(() => {
+            if (chrome.downloads.onChanged) {
+              chrome.downloads.onChanged.removeListener(onChange);
+            }
+            revokeRemote(message.url);
+            try { port.disconnect(); } catch (error) { /* already closed */ }
+          }, OBJECT_URL_BACKSTOP_MS);
+          finish(resolve, chromeDownloadId);
+        }).catch((error) => {
+          revokeRemote(message.url);
+          finish(reject, new Error(String((error && error.message) || error)));
+        });
+      };
       const onMessage = (message) => {
         if (!message || typeof message !== 'object') {
           return;
         }
         if (message.type === 'saved') {
           finish(resolve, message.chromeDownloadId);
+        } else if (message.type === 'blob-url') {
+          startBackgroundDownload(message);
         } else if (message.type === 'error') {
           finish(reject, new Error(String(message.message || 'offscreen document refused')));
         }
@@ -378,12 +432,36 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
         finish(reject, new Error(`offscreen document did not answer within ${OFFSCREEN_MERGE_ANSWER_MS}ms`));
       }, OFFSCREEN_MERGE_ANSWER_MS);
       port.onMessage.addListener(onMessage);
-      for (let i = 0; i < chunks.length; i += OFFSCREEN_MERGE_BATCH_PARTS) {
-        port.postMessage({
-          type: 'chunk-batch',
-          parts: chunks.slice(i, i + OFFSCREEN_MERGE_BATCH_PARTS)
-        });
+      // Batch by bytes, not count: eight 8 MiB chunks is a 64 MiB runtime
+      // message, which Chrome refuses before the document ever sees it.
+      let batch = [];
+      let bytes = 0;
+      const flush = () => {
+        if (!batch.length) { return; }
+        port.postMessage({ type: 'chunk-batch', parts: batch });
+        batch = [];
+        bytes = 0;
+      };
+      for (const part of chunks) {
+        const length = (part && (part.byteLength ?? part.length)) || 0;
+        if (length > OFFSCREEN_MERGE_BATCH_BYTES) {
+          flush();
+          const view = part instanceof ArrayBuffer ? new Uint8Array(part) : part;
+          for (let offset = 0; offset < view.length; offset += OFFSCREEN_MERGE_BATCH_BYTES) {
+            port.postMessage({
+              type: 'chunk-batch',
+              parts: [view.subarray(offset, offset + OFFSCREEN_MERGE_BATCH_BYTES)]
+            });
+          }
+          continue;
+        }
+        if (batch.length && bytes + length > OFFSCREEN_MERGE_BATCH_BYTES) {
+          flush();
+        }
+        batch.push(part);
+        bytes += length;
       }
+      flush();
       port.postMessage({
         type: 'save',
         mime: mime || 'application/octet-stream',
@@ -392,10 +470,12 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
       });
     });
   } finally {
-    try {
-      port.disconnect();
-    } catch (error) {
-      // A dead port is already the reason the caller is falling back.
+    if (!keepPort) {
+      try {
+        port.disconnect();
+      } catch (error) {
+        // A dead port is already the reason the caller is falling back.
+      }
     }
   }
 }
@@ -5484,6 +5564,30 @@ class DownloadEngine {
         ? `${videoId}-${shortUrlHash(primaryUrl)}`
         : videoId);
     const assetKey = assetRegistryKey(deriveSiteName(downloadOptions.pageUrl || primaryUrl), assetIdentity);
+
+    // A still is not a video. The producer-side kind filter is the first line;
+    // this is the worker's own, at the single funnel every path passes through:
+    // a task claiming video whose URL is a bare still, with no video/audio type
+    // claim from the wire, is a poster, avatar or thumbnail that leaked past a
+    // producer. The 2026-12-09 pmvhaven run saved the uploader's avatar as
+    // "Tight TikTok Teens vs Sloppy Porn PMV_1" because something upstream
+    // stamped kind='video' on a .jpg URL. A wire claim (video/*, audio/*) or a
+    // non-video kind outranks the URL: photo-first sites queue stills on purpose.
+    if (downloadOptions.kind === 'video' && isImageMedia({ url: primaryUrl })) {
+      const claim = String(downloadOptions.mimeType || '');
+      if (!/^(?:video|audio)\//i.test(claim)) {
+        console.log('Queue junk: still image on a video task:', primaryUrl.slice(0, 80));
+        logNativeEvent('queue-junk', {
+          reason: DROP_CLASSES.STILL_IMAGE,
+          key: shortKey(canonicalKey)
+        });
+        noteRunJunk(downloadOptions.pageUrl || null);
+        if (report) {
+          report.junk = DROP_CLASSES.STILL_IMAGE;
+        }
+        return null;
+      }
+    }
 
     // A card carries a hover preview beside the real stream, and both reach the
     // queue: the preview from the listing, the stream from the owner page. A
@@ -13125,6 +13229,11 @@ const DROP_CLASSES = Object.freeze({
   // worker-side queue entry
   SITE_ART: 'decor/siteArt',
   SIGNATURE_EXPIRED: 'signature-expired-on-select',
+  // A task that claims video but whose URL is a bare still — a poster, avatar
+  // or thumbnail that leaked past a producer's kind filter. Refused at the
+  // worker's single funnel, named, so no producer can make the library save a
+  // still as a clip. A wire type claim (video/*, audio/*) outranks the URL.
+  STILL_IMAGE: 'still-image',
   // dispatch-path
   AWAITING_SESSION: 'awaiting-session',
   REFERER_DEFEATED: 'referer-defeated',
@@ -14308,7 +14417,8 @@ if (typeof module !== 'undefined' && module.exports) {
     captureSiteAuth,
     authHeadersFor,
     probeSessionGatedHost,
-    resumeAwaitingSessionTasks
+    resumeAwaitingSessionTasks,
+    urlSignatureExpired
   };
 }
 // <<< lib/session-capture.js <<<

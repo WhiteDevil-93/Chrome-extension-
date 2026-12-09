@@ -115,3 +115,6 @@ scripts/onion_services.db
 
 # M-29: generated at package time with the local extension id and repo path
 dist/register-host.cmd
+
+# Windows reserved device name, created by a stray `>nul` redirect
+/nul

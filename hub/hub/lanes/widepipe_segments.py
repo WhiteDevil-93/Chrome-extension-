@@ -230,6 +230,10 @@ def choose_tracks(parsed: ParsedManifest, max_height: int | None = None,
     else:
         chosen_video = max(video, key=lambda t: (t.height, t.bandwidth))
     chosen_audio = max(audio, key=lambda t: t.bandwidth) if audio else None
+    if chosen_audio is chosen_video:
+        # Audio-only manifest: one track. Reporting it as video *and* audio
+        # downloads it twice and muxes two audio streams in with no video.
+        chosen_audio = None
     return chosen_video, chosen_audio
 
 

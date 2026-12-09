@@ -91,6 +91,64 @@ def test_quality_selection_respects_cap_and_sd_preference():
     assert choose_tracks(parsed2, max_height=540, prefer_sd=True)[0].height == 540
 
 
+def _dash_audio_only() -> str:
+    return f"""<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013" type="static">
+ <Period><AdaptationSet contentType="audio" mimeType="audio/mp4">
+  <ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc" cenc:default_KID="{KID}" />
+  <Representation id="a" bandwidth="128000">
+   <SegmentList>
+    <Initialization sourceURL="http://cdn.example/a/init.m4s" />
+    <SegmentURL media="http://cdn.example/a/seg0.m4s" />
+   </SegmentList>
+  </Representation>
+ </AdaptationSet></Period></MPD>"""
+
+
+def _dash_video_audio() -> str:
+    return f"""<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013" type="static">
+ <Period>
+  <AdaptationSet contentType="video" mimeType="video/mp4">
+   <Representation id="v" height="540" bandwidth="1000000">
+    <SegmentList>
+     <SegmentURL media="http://cdn.example/v/seg0.m4s" />
+    </SegmentList>
+   </Representation>
+  </AdaptationSet>
+  <AdaptationSet contentType="audio" mimeType="audio/mp4">
+   <Representation id="a" bandwidth="128000">
+    <SegmentList>
+     <SegmentURL media="http://cdn.example/a/seg0.m4s" />
+    </SegmentList>
+   </Representation>
+  </AdaptationSet>
+ </Period>
+</MPD>"""
+
+
+def test_audio_only_manifest_reports_one_track():
+    parsed = parse_dash(_dash_audio_only(), "https://cdn.example/audio.mpd")
+    video, audio = choose_tracks(parsed)
+    assert video is not None and video.kind == "audio"
+    assert audio is None, "one track reported twice downloads twice and muxes two audio streams in"
+
+
+def test_video_only_manifest_reports_no_audio():
+    parsed = parse_dash(_dash_list(), "https://cdn.example/master.mpd")
+    video, audio = choose_tracks(parsed)
+    assert video is not None and video.kind == "video"
+    assert audio is None
+
+
+def test_video_plus_audio_manifest_keeps_two_distinct_tracks():
+    parsed = parse_dash(_dash_video_audio(), "https://cdn.example/av.mpd")
+    video, audio = choose_tracks(parsed)
+    assert video is not None and video.kind == "video"
+    assert audio is not None and audio.kind == "audio"
+    assert audio is not video
+
+
 class _Server:
     def __init__(self, *, manifest_403=False, segment_500=False, page_has_link=True):
         self.manifest_403 = manifest_403

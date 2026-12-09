@@ -357,8 +357,9 @@ class SegmentDownloader:
                                         break
                                     except SegmentError:
                                         pass
-                        raise SegmentError("signing-expired",
-                                           f"{error.code}") from None
+                        # Keep the failure's own class: an http-500 segment
+                        # is engine-failed; only a 403 is signing-expired.
+                        raise SegmentError(error.error, error.code) from None
                     time.sleep(SEGMENT_BACKOFF_S * attempt)
             else:
                 raise SegmentError("engine-failed", f"segment failed: {_redact(url)}")

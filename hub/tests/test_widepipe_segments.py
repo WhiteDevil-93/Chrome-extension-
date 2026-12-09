@@ -150,9 +150,11 @@ def test_video_plus_audio_manifest_keeps_two_distinct_tracks():
 
 
 class _Server:
-    def __init__(self, *, manifest_403=False, segment_500=False, page_has_link=True):
+    def __init__(self, *, manifest_403=False, segment_500=False, segment_403=False,
+                 page_has_link=True):
         self.manifest_403 = manifest_403
         self.segment_500 = segment_500
+        self.segment_403 = segment_403
         self.page_has_link = page_has_link
         self.old_hits = 0
         self.port = 0
@@ -183,6 +185,8 @@ class _Server:
                 if path.startswith("/seg") and path.endswith(".m4s"):
                     if outer.segment_500 and path == "/seg1.m4s":
                         return self._send(500, b"boom", "text/plain")
+                    if outer.segment_403 and path == "/seg1.m4s":
+                        return self._send(403, b"denied", "text/plain")
                     return self._send(200, (FIXTURE / path.lstrip("/")).read_bytes(), "video/mp4")
                 if path == "/licence":
                     return self._send(200, b"{}", "application/json")
@@ -319,7 +323,20 @@ def test_segment_failure_midway_leaves_no_partial_files(tmp_hub, tmp_path):
         item_id = _enqueue(tmp_hub, url)
         item = _wait(tmp_hub, item_id, timeout=60)
         assert item["status"] == "failed"
-        assert item["errorClass"] in ("signing-expired", "engine-failed")
+        # An http-500 segment is engine-failed; only a 403 is an expiry shape.
+        assert item["errorClass"] == "engine-failed"
         assert "seg1.m4s" in (item["errorCode"] or "")
         assert not (tmp_hub.disk._dir("Downloads") / f".{item_id}-segments").exists()
         assert list(tmp_hub.disk._dir("Downloads").glob("*.part")) == []
+
+
+def test_segment_403_stays_signing_expired(tmp_hub, tmp_path):
+    engine = tmp_hub.config["widepipe"]["engines"]["127.0.0.1"]
+    engine["targets"] = str(_targets(tmp_path))
+    with _Server(segment_403=True) as server:
+        url = f"http://127.0.0.1:{server.port}/fresh.mpd"
+        item_id = _enqueue(tmp_hub, url)
+        item = _wait(tmp_hub, item_id, timeout=60)
+        assert item["status"] == "failed"
+        assert item["errorClass"] == "signing-expired"
+        assert "seg1.m4s" in (item["errorCode"] or "")

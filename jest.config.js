@@ -4,5 +4,8 @@ module.exports = {
   // Tests live only under tests/: keep Jest from globbing the rest of the tree
   // (this checkout sits on a slow network share).
   testMatch: ['**/tests/**/*.test.js'],
-  testPathIgnorePatterns: ['/node_modules/']
+  // .tmp-verify is the verify scratch a parallel session copies the repo
+  // into; a run there must not leak into this suite's testMatch (and a
+  // mid-lifecycle copy races the freshness test).
+  testPathIgnorePatterns: ['/node_modules/', '\\.tmp-verify']
 };

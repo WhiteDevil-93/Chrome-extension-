@@ -104,7 +104,9 @@ class ClearKeyLicenceClient:
             raise RuntimeError(
                 f"ClearKey licence endpoint returned {status}. A 403 usually "
                 f"means a stale {ENV_CSRF} or a rotated session; recapture from "
-                "the page's own licence request."
+                "the page's own licence request. It can also be a Cloudflare "
+                "UA/session binding: a cf_clearance captured under a different "
+                "User-Agent answers 403 even with a fresh token."
             )
 
         try:

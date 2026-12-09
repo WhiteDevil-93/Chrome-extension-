@@ -40,6 +40,22 @@ class SegmentError(Exception):
         self.code = code
 
 
+def _cf_block(response) -> bool:
+    """A Cloudflare 403 names itself: cf-mitigated on a managed challenge, or
+    a cf-ray from the edge. That shape means the cf_clearance cookie is bound
+    to a different User-Agent/session — a token refresh cannot fix it."""
+    headers = response.headers
+    if (headers.get("cf-mitigated") or "").strip():
+        return True
+    return bool((headers.get("cf-ray") or "").strip()) \
+        and (headers.get("server") or "").lower() == "cloudflare"
+
+
+def _cf_code(url: str, what: str) -> str:
+    return (f"{what} 403 behind Cloudflare — cf_clearance is bound to a "
+            f"different User-Agent/session: {_redact(url)}")
+
+
 @dataclass(frozen=True)
 class Track:
     kind: str
@@ -269,8 +285,9 @@ class SegmentDownloader:
                 current = urljoin(current, location)
                 continue
             if response.status_code == 403:
+                mitigated = _cf_block(response)
                 response.close()
-                return None, "expired"
+                return None, "cf-block" if mitigated else "expired"
             if response.status_code >= 400:
                 response.close()
                 raise SegmentError("engine-failed", f"manifest http-{response.status_code}")
@@ -295,11 +312,16 @@ class SegmentDownloader:
 
     def _load(self, item: dict, url: str):
         loaded, expired = self._fetch_manifest(item, url)
+        if expired == "cf-block":
+            # UA-bound: re-scraping the page with the same jar hits the same wall.
+            raise SegmentError("cf-block", _cf_code(url, "manifest"))
         if expired:
             fresh = self._refresh_url(item)
             if not fresh:
                 raise SegmentError("signing-expired", f"manifest 403 and no fresh token: {_redact(url)}")
             loaded, expired = self._fetch_manifest(item, fresh)
+            if expired == "cf-block":
+                raise SegmentError("cf-block", _cf_code(fresh, "refreshed manifest"))
             if expired:
                 raise SegmentError("signing-expired", f"manifest still 403 after refresh: {_redact(fresh)}")
         return loaded
@@ -309,6 +331,8 @@ class SegmentDownloader:
         response = self._get(url, headers, proxies)
         try:
             if response.status_code == 403:
+                if _cf_block(response):
+                    raise SegmentError("cf-block", _cf_code(url, "segment"))
                 raise SegmentError("signing-expired", f"segment 403: {_redact(url)}")
             if response.status_code >= 400:
                 raise SegmentError("engine-failed", f"segment http-{response.status_code}: {_redact(url)}")
@@ -341,6 +365,10 @@ class SegmentDownloader:
                     self._download_one(url, path, headers, proxies)
                     break
                 except SegmentError as error:
+                    if error.error == "cf-block":
+                        # A UA-bound 403: neither retries nor a page refresh
+                        # change the binding, so name it on the first hit.
+                        raise
                     if attempt == SEGMENT_ATTEMPTS:
                         # One refresh, then give up with the failing URL named.
                         fresh = self._refresh_url(item)

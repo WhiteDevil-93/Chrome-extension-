@@ -160,6 +160,8 @@ class Lane3Widepipe:
             except SegmentError as error:
                 if error.error == "signing-expired":
                     return {"error": "signing-expired", "code": error.code}
+                if error.error == "cf-block":
+                    return {"error": "auth-wall", "code": error.code}
                 return {"error": "engine-failed", "code": error.code}
             input_path = fetched["video"]
             manifest_url = fetched.get("manifestUrl") or url

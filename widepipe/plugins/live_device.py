@@ -180,7 +180,10 @@ class LiveLicenceClient:
                 raise RuntimeError(
                     f"licence endpoint returned {status} for the device's "
                     "challenge (refused). The refusal is the server's verdict; "
-                    "do not retry or treat any keys as present."
+                    "do not retry or treat any keys as present. A 403 can also "
+                    "be a Cloudflare UA/session binding: a cf_clearance "
+                    "captured under a different User-Agent answers 403 even "
+                    "with a valid challenge."
                 )
 
             try:

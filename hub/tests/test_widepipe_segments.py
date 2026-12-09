@@ -106,7 +106,7 @@ def _dash_audio_only() -> str:
 
 
 def _dash_video_audio() -> str:
-    return f"""<?xml version="1.0"?>
+    return """<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013" type="static">
  <Period>
   <AdaptationSet contentType="video" mimeType="video/mp4">
@@ -151,20 +151,25 @@ def test_video_plus_audio_manifest_keeps_two_distinct_tracks():
 
 class _Server:
     def __init__(self, *, manifest_403=False, segment_500=False, segment_403=False,
-                 page_has_link=True):
+                 manifest_cf403=False, segment_cf403=False, page_has_link=True):
         self.manifest_403 = manifest_403
         self.segment_500 = segment_500
         self.segment_403 = segment_403
+        self.manifest_cf403 = manifest_cf403
+        self.segment_cf403 = segment_cf403
         self.page_has_link = page_has_link
         self.old_hits = 0
+        self.seg_hits = {}
         self.port = 0
         outer = self
 
         class H(BaseHTTPRequestHandler):
-            def _send(self, status, body, ctype="application/dash+xml"):
+            def _send(self, status, body, ctype="application/dash+xml", extra=None):
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
+                for name, value in (extra or {}).items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -176,6 +181,8 @@ class _Server:
                         return self._send(403, b"expired", "text/plain")
                     return self._manifest()
                 if path == "/fresh.mpd":
+                    if outer.manifest_cf403:
+                        return self._send(403, b"challenge", "text/plain", CF_HEADERS)
                     return self._manifest()
                 if path == "/page":
                     link = f'<video src="http://127.0.0.1:{outer.port}/fresh.mpd"></video>' if outer.page_has_link else "<p>no media</p>"
@@ -183,10 +190,13 @@ class _Server:
                 if path == "/init.m4s":
                     return self._send(200, (FIXTURE / "init.m4s").read_bytes(), "video/mp4")
                 if path.startswith("/seg") and path.endswith(".m4s"):
+                    outer.seg_hits[path] = outer.seg_hits.get(path, 0) + 1
                     if outer.segment_500 and path == "/seg1.m4s":
                         return self._send(500, b"boom", "text/plain")
                     if outer.segment_403 and path == "/seg1.m4s":
                         return self._send(403, b"denied", "text/plain")
+                    if outer.segment_cf403 and path == "/seg1.m4s":
+                        return self._send(403, b"challenge", "text/plain", CF_HEADERS)
                     return self._send(200, (FIXTURE / path.lstrip("/")).read_bytes(), "video/mp4")
                 if path == "/licence":
                     return self._send(200, b"{}", "application/json")
@@ -233,6 +243,10 @@ class _Server:
     def __exit__(self, *_exc):
         self.httpd.shutdown()
         self.httpd.server_close()
+
+
+CF_HEADERS = {"cf-mitigated": "challenge", "server": "cloudflare",
+              "cf-ray": "68f0a1b2c3d4e5-EWR"}
 
 
 def _enqueue(tmp_hub, url, referer=None):
@@ -340,3 +354,33 @@ def test_segment_403_stays_signing_expired(tmp_hub, tmp_path):
         assert item["status"] == "failed"
         assert item["errorClass"] == "signing-expired"
         assert "seg1.m4s" in (item["errorCode"] or "")
+
+
+def test_cloudflare_manifest_403_names_the_ua_binding(tmp_hub, tmp_path):
+    """A cf_clearance bound to a different User-Agent answers 403 at the
+    edge: the item must name auth-wall, not signing-expired — refreshing the
+    token or re-scraping the page cannot fix the binding."""
+    engine = tmp_hub.config["widepipe"]["engines"]["127.0.0.1"]
+    engine["targets"] = str(_targets(tmp_path))
+    with _Server(manifest_cf403=True) as server:
+        url = f"http://127.0.0.1:{server.port}/fresh.mpd"
+        item_id = _enqueue(tmp_hub, url)
+        item = _wait(tmp_hub, item_id, timeout=30)
+        assert item["status"] == "failed"
+        assert item["errorClass"] == "auth-wall"
+        assert "Cloudflare" in (item["errorCode"] or "")
+        assert "cf_clearance" in (item["errorCode"] or "")
+
+
+def test_cloudflare_segment_403_fails_fast_and_named(tmp_hub, tmp_path):
+    engine = tmp_hub.config["widepipe"]["engines"]["127.0.0.1"]
+    engine["targets"] = str(_targets(tmp_path))
+    with _Server(segment_cf403=True) as server:
+        url = f"http://127.0.0.1:{server.port}/fresh.mpd"
+        item_id = _enqueue(tmp_hub, url)
+        item = _wait(tmp_hub, item_id, timeout=60)
+        assert item["status"] == "failed"
+        assert item["errorClass"] == "auth-wall"
+        assert "seg1.m4s" in (item["errorCode"] or "")
+        # Named on the first hit: no retry backoff, no page refresh.
+        assert server.seg_hits.get("/seg1.m4s") == 1

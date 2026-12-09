@@ -6103,7 +6103,17 @@ describe('a synthesized fallback title cannot override an explicit filename', ()
   test('a real title still wins', () => {
     const bg = loadBackground();
     expect(bg.pickBaseFilename('clip.mp4', 'My Great Video')).toBe('My Great Video');
-    expect(bg.pickBaseFilename('video.mp4', 'downloaded_media')).toBe('video');
+    expect(bg.pickBaseFilename('video.mp4', 'downloaded_media')).toBe('downloaded_media');
+  });
+
+  test('a manifest leaf is named by the page, not by the packaging', () => {
+    const bg = loadBackground();
+    expect(bg.pickBaseFilename('master.mp4', null,
+      'https://site.test/videos/Beta-Safe-Tracer-Vs-Sombra')).toBe('Beta Safe Tracer Vs Sombra');
+    expect(bg.pickBaseFilename('720p.mp4', 'item_1',
+      'https://site.test/videos/Really-Hard')).toBe('Really Hard');
+    // No page to name it: the placeholder, never the packaging leaf.
+    expect(bg.pickBaseFilename('master.mp4', null, null)).toBe('downloaded_media');
   });
 });
 

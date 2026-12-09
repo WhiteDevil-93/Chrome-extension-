@@ -483,6 +483,24 @@ test('a single video leaves the Download all button hidden', async () => {
   expect(elements.get('downloadAll').hidden).toBe(true);
 });
 
+test('a bulk pass over a preview-only listing queues no teasers', async () => {
+  // The library once filled with 44 ten-second "videos": a listing whose cards
+  // only exposed their hover previews passed them all as full clips because
+  // nothing full was on the page to suppress them.
+  const { ready, elements, queued } = boot([
+    { url: 'https://cdn.test/preview_240p (2).mp4', mimeType: 'video/mp4', size: 400 * 1024 },
+    { url: 'https://cdn.test/pv_09b5aba49f005cf3c3d5a55cec6cd74f.mp4', mimeType: 'video/mp4', size: 300 * 1024 }
+  ]);
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(queued).toEqual([]);
+});
+
 test('with no video on the page, stills are still what a bulk pass takes', async () => {
   const { ready, elements, queued } = boot([
     { url: 'https://cdn.test/one.jpg', mimeType: 'image/jpeg', size: 900 * 1024 },
@@ -664,7 +682,7 @@ test('sniffed and DOM-scraped assets are filtered as one page', async () => {
   expect(queued.map((item) => item.url)).toEqual(['https://cdn.test/full.mp4']);
 });
 
-test('an all-tabs pass keeps previews and posters on pages without a real video', async () => {
+test('an all-tabs pass drops teaser clips and keeps the stills beside them', async () => {
   const pageA = 'https://a.test/watch/full';
   const pageB = 'https://b.test/watch/preview-only';
   const { ready, elements, queued } = boot([], {
@@ -694,9 +712,10 @@ test('an all-tabs pass keeps previews and posters on pages without a real video'
 
   await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
 
+  // The preview clip is never a bulk item now; the poster on the page that
+  // has no real video still is, because a still is the page's content.
   expect(queued.map((item) => item.url).sort()).toEqual([
     'https://cdn.test/b-poster.jpg',
-    'https://cdn.test/b-preview.mp4',
     'https://cdn.test/full.mp4'
   ]);
   expect(queued.every((item) => Boolean(item.pageUrl))).toBe(true);
@@ -796,4 +815,59 @@ test('a multi-video page queues every detected file instead of yt-dlp', async ()
   expect(queued.length).toBe(8);
   expect(sent.some((m) => m.action === 'downloadWithYtDlp')).toBe(false);
   expect(queued.every((o) => /clip-\d+\.mp4$/.test(o.url))).toBe(true);
+});
+
+// VDH-shape output choices: picking a target container (or audio-to-MP3) rides the
+// queue contract as targetFormat / extractAudio, and the default (Source) sends
+// neither, so a plain download is byte-for-byte what it was before.
+test('an output container choice rides the queue contract as targetFormat', async () => {
+  const { ready, elements, queued } = boot([
+    { url: 'https://cdn.test/one.mp4', mimeType: 'video/mp4', size: 5 * 1024 * 1024 },
+    { url: 'https://cdn.test/two.mp4', mimeType: 'video/mp4', size: 6 * 1024 * 1024 }
+  ]);
+  await ready[0]();
+  await drain(async () => {});
+  // Click the MP4 output chip: the group's click handler reads choice.dataset.format.
+  const mp4 = element();
+  mp4.dataset = { format: 'mp4' };
+  elements.get('outputChips').listeners.click({ target: { closest: () => mp4 } });
+  await drain(async () => { elements.get('downloadAll').listeners.click(); });
+
+  expect(queued.length).toBe(2);
+  expect(queued.every((o) => o.targetFormat === 'mp4')).toBe(true);
+  expect(queued.every((o) => o.extractAudio === false)).toBe(true);
+});
+
+test('the audio-to-MP3 choice rides the queue contract as extractAudio', async () => {
+  const { ready, elements, queued } = boot([
+    { url: 'https://cdn.test/one.mp4', mimeType: 'video/mp4', size: 5 * 1024 * 1024 }
+  ]);
+  await ready[0]();
+  await drain(async () => {});
+  const audio = element();
+  audio.dataset = { audio: 'mp3' };
+  elements.get('outputChips').listeners.click({ target: { closest: () => audio } });
+  // A single video has no Download all button; use the primary with the tab scope.
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(queued.length).toBeGreaterThan(0);
+  expect(queued.every((o) => o.extractAudio === true)).toBe(true);
+});
+
+test('the default output (Source) sends no conversion on the queue contract', async () => {
+  const { ready, elements, queued } = boot([
+    { url: 'https://cdn.test/one.mp4', mimeType: 'video/mp4', size: 5 * 1024 * 1024 },
+    { url: 'https://cdn.test/two.mp4', mimeType: 'video/mp4', size: 6 * 1024 * 1024 }
+  ]);
+  await ready[0]();
+  await drain(async () => {});
+  await drain(async () => { elements.get('downloadAll').listeners.click(); });
+
+  expect(queued.length).toBe(2);
+  // Source = no conversion: the fields are absent (null/false), not a container name.
+  expect(queued.every((o) => (o.targetFormat === null || o.targetFormat === undefined))).toBe(true);
+  expect(queued.every((o) => o.extractAudio === false)).toBe(true);
 });

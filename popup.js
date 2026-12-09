@@ -637,7 +637,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Below this an image is nearly always page furniture rather than content.
   const AUTO_IMAGE_FLOOR = 25 * 1024;
   // Trailers and hover previews are what fills a "mostly 5-15 second clips" list.
-  const PREVIEW_HINT = /(preview|trailer|teaser|promo|sample|thumb|poster|sprite|heatmap|[._-]tr\d{2,4}(?![\d]))/i;
+  // pv_<hash> is pmvhaven's preview asset name; preview_240p is its rendition.
+  const PREVIEW_HINT = /(preview|trailer|teaser|promo|sample|thumb|poster|sprite|heatmap|[._-]tr\d{2,4}(?![\d])|(?:^|[/._-])pv_[0-9a-f]{8,})/i;
   // One clip on a page is content; a handful of media hrefs is a card listing.
   // Sites that need a click to render leave the static fetch with zero links,
   // so a root or niche URL only becomes a crawl once anchors prove otherwise.
@@ -878,6 +879,15 @@ document.addEventListener('DOMContentLoaded', async () => {
           if (!includePreviews && realHere && kind !== 'image' && kind !== 'gif' &&
             itemKind === 'video' && PREVIEW_HINT.test(item.url)) {
             pushFiltered(item, 'preview-present');
+            continue;
+          }
+          // A bulk pass must not fill the library with hover previews even when
+          // the page offers nothing else: a listing whose cards only expose their
+          // teasers saved 44 ten-second "videos". A single pick stays exempt —
+          // that is the reader pointing at one clip on purpose.
+          if (scope !== 'single' && !includePreviews && kind !== 'image' && kind !== 'gif' &&
+            itemKind === 'video' && PREVIEW_HINT.test(item.url)) {
+            pushFiltered(item, 'preview-clip');
             continue;
           }
           narrowed.push(item);

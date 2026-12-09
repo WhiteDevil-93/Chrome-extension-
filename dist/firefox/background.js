@@ -1830,7 +1830,7 @@ if (typeof module !== 'undefined' && module.exports) {
 
 
 
-const GENERIC_FILENAME_PATTERN = /^(downloaded_media|playlist|manifest|master|index|video|stream|media|output|out|file|track|hls|dash|chunk|seg|segment|frag|fragment|preview|trailer|sample|heatmap|thumb|thumbnail|poster|sprite|\d+|[0-9a-f]{8,})$/i;
+const GENERIC_FILENAME_PATTERN = /^(downloaded_media|playlist|manifest|master|index|video|stream|media|output|out|file|track|hls|dash|chunk|seg|segment|frag|fragment|preview|trailer|sample|heatmap|thumb|thumbnail|poster|sprite|\d+|[0-9a-f]{8,}|\d{3,4}p|\d{3,4}x\d{3,4})$/i;
 
 
 
@@ -2316,7 +2316,7 @@ async function sexComReachableMaster(url, referer) {
 
 const GENERATED_TITLE_PATTERN = /^item_\d+(?:\s*\[[^\]]+\])?$/i;
 
-function pickBaseFilename(candidateFilename, title) {
+function pickBaseFilename(candidateFilename, title, pageUrl) {
   const base = String(candidateFilename || '').replace(/\.[a-z0-9]{1,5}$/i, '');
   const cleanTitle = sanitizeFilename(title || '').slice(0, 90);
   let chosen;
@@ -2327,7 +2327,11 @@ function pickBaseFilename(candidateFilename, title) {
   } else if (base && !GENERIC_FILENAME_PATTERN.test(base)) {
     chosen = base;
   } else {
-    chosen = base || 'downloaded_media';
+    
+    
+    
+    
+    chosen = slugTitleFromUrl(pageUrl || '') || 'downloaded_media';
   }
   return chosen.replace(/[. ]+$/, '') || 'downloaded_media';
 }
@@ -6801,7 +6805,7 @@ class DownloadEngine {
     
     const urlExtension = (String(downloadTask.filename).match(/\.[a-z0-9]{1,5}$/i) || [''])[0];
     let finalName = ensureMediaExtension(
-      pickBaseFilename(downloadTask.filename, downloadTask.title) + urlExtension,
+      pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) + urlExtension,
       fileInfo.contentType
     );
     if (!KNOWN_MEDIA_EXTENSIONS.test(finalName) && !IMAGE_MEDIA_EXTENSIONS.test(finalName)) {
@@ -7165,10 +7169,10 @@ class DownloadEngine {
     downloadTask.audioSegmentCount = audioSegments.length;
     downloadTask.totalSize = 0;
     downloadTask.totalChunks = segments.length;
-    downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title) +
+    downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) +
       (audioOnly ? (isFmp4 ? '.audio.mp4' : '.audio.ts') : (isFmp4 ? '.mp4' : '.ts'));
     if (audioSegments.length > 0) {
-      downloadTask.audioFilename = pickBaseFilename(downloadTask.filename, downloadTask.title) + '.audio.ts';
+      downloadTask.audioFilename = pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) + '.audio.ts';
     }
 
     
@@ -7394,7 +7398,7 @@ class DownloadEngine {
     
     downloadTask.totalSize = savedChunks.size > 0 ? (Number(downloadTask.totalSize) || 0) : 0;
     downloadTask.downloadedChunks = savedChunks.size;
-    downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title) + '.mp4';
+    downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) + '.mp4';
     await this.updateDownloadIgnoreMissing(downloadTask.id, {
       totalChunks: segmentUrls.length,
       filename: downloadTask.filename,
@@ -7497,7 +7501,7 @@ class DownloadEngine {
     
     downloadTask.totalSize = savedChunks.size > 0 ? (Number(downloadTask.totalSize) || 0) : 0;
     downloadTask.downloadedChunks = savedChunks.size;
-    downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title) + '.ts';
+    downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) + '.ts';
     await this.updateDownloadIgnoreMissing(downloadTask.id, {
       totalChunks: urls.length,
       filename: downloadTask.filename,

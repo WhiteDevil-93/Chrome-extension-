@@ -455,14 +455,25 @@ async function clearFailedDownloadsFromLibrary() {
 }
 
 function showNotification(message, type) {
+  let stack = document.getElementById('notificationStack');
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.id = 'notificationStack';
+    stack.className = 'notification-stack';
+    document.body.appendChild(stack);
+  }
   const notification = document.createElement('div');
   notification.className = `notification ${type}`;
   notification.textContent = message;
 
-  document.body.appendChild(notification);
+  if (typeof stack.appendChild === 'function') {
+    stack.appendChild(notification);
+  }
 
   setTimeout(() => {
-    notification.remove();
+    if (typeof notification.remove === 'function') {
+      notification.remove();
+    }
   }, 3000);
 }
 

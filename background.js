@@ -1830,7 +1830,7 @@ if (typeof module !== 'undefined' && module.exports) {
 // copy: scripts/build-background.mjs inlines this file into background.js
 // between its sentinels, exactly as it does for cenc.js. Edit here, then run
 // `node scripts/build-background.mjs` (npm run build does it for you).
-const GENERIC_FILENAME_PATTERN = /^(downloaded_media|playlist|manifest|master|index|video|stream|media|output|out|file|track|hls|dash|chunk|seg|segment|frag|fragment|preview|trailer|sample|heatmap|thumb|thumbnail|poster|sprite|\d+|[0-9a-f]{8,})$/i;
+const GENERIC_FILENAME_PATTERN = /^(downloaded_media|playlist|manifest|master|index|video|stream|media|output|out|file|track|hls|dash|chunk|seg|segment|frag|fragment|preview|trailer|sample|heatmap|thumb|thumbnail|poster|sprite|\d+|[0-9a-f]{8,}|\d{3,4}p|\d{3,4}x\d{3,4})$/i;
 // Windows refuses a file whose final component ends in a dot or a space, and one
 // that is exactly a device name ("CON.mp4" is fine, "CON" written as "CON" plus an
 // extension the caller appends later is not). Both came from ordinary titles.
@@ -2316,7 +2316,7 @@ async function sexComReachableMaster(url, referer) {
 // saved as "item_1 [34736999].mp4" even though the caller passed a real name.
 const GENERATED_TITLE_PATTERN = /^item_\d+(?:\s*\[[^\]]+\])?$/i;
 
-function pickBaseFilename(candidateFilename, title) {
+function pickBaseFilename(candidateFilename, title, pageUrl) {
   const base = String(candidateFilename || '').replace(/\.[a-z0-9]{1,5}$/i, '');
   const cleanTitle = sanitizeFilename(title || '').slice(0, 90);
   let chosen;
@@ -2327,7 +2327,11 @@ function pickBaseFilename(candidateFilename, title) {
   } else if (base && !GENERIC_FILENAME_PATTERN.test(base)) {
     chosen = base;
   } else {
-    chosen = base || 'downloaded_media';
+    // A manifest's URL leaf names the packaging, not the film: master.m3u8,
+    // 720p.m3u8 and index.mpd all collapsed to "master"/"720p"/"index" and the
+    // browser numbered the repeats. The page the stream was queued from does
+    // name it, so spend that before falling back to the placeholder.
+    chosen = slugTitleFromUrl(pageUrl || '') || 'downloaded_media';
   }
   return chosen.replace(/[. ]+$/, '') || 'downloaded_media';
 }
@@ -6801,7 +6805,7 @@ class DownloadEngine {
     // often has none, so fall back to the content type and finally to .mp4.
     const urlExtension = (String(downloadTask.filename).match(/\.[a-z0-9]{1,5}$/i) || [''])[0];
     let finalName = ensureMediaExtension(
-      pickBaseFilename(downloadTask.filename, downloadTask.title) + urlExtension,
+      pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) + urlExtension,
       fileInfo.contentType
     );
     if (!KNOWN_MEDIA_EXTENSIONS.test(finalName) && !IMAGE_MEDIA_EXTENSIONS.test(finalName)) {
@@ -7165,10 +7169,10 @@ class DownloadEngine {
     downloadTask.audioSegmentCount = audioSegments.length;
     downloadTask.totalSize = 0;
     downloadTask.totalChunks = segments.length;
-    downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title) +
+    downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) +
       (audioOnly ? (isFmp4 ? '.audio.mp4' : '.audio.ts') : (isFmp4 ? '.mp4' : '.ts'));
     if (audioSegments.length > 0) {
-      downloadTask.audioFilename = pickBaseFilename(downloadTask.filename, downloadTask.title) + '.audio.ts';
+      downloadTask.audioFilename = pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) + '.audio.ts';
     }
 
     // Resume support: which chunk indices are already staged (video and audio), so
@@ -7394,7 +7398,7 @@ class DownloadEngine {
     // segment out of the record's size — and out of the quota math that reads it.
     downloadTask.totalSize = savedChunks.size > 0 ? (Number(downloadTask.totalSize) || 0) : 0;
     downloadTask.downloadedChunks = savedChunks.size;
-    downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title) + '.mp4';
+    downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) + '.mp4';
     await this.updateDownloadIgnoreMissing(downloadTask.id, {
       totalChunks: segmentUrls.length,
       filename: downloadTask.filename,
@@ -7497,7 +7501,7 @@ class DownloadEngine {
     // Seed from what is already staged — see the DASH pass above.
     downloadTask.totalSize = savedChunks.size > 0 ? (Number(downloadTask.totalSize) || 0) : 0;
     downloadTask.downloadedChunks = savedChunks.size;
-    downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title) + '.ts';
+    downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) + '.ts';
     await this.updateDownloadIgnoreMissing(downloadTask.id, {
       totalChunks: urls.length,
       filename: downloadTask.filename,

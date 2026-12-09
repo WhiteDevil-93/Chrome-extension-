@@ -1,6 +1,6 @@
 {
   "torBuild": true,
-  "version": "2.5.8",
+  "version": "2.5.9",
   "deltas": [
     "background.service_worker -> background.scripts (Gecko uses an event page)",
     "kept permission: nativeMessaging (yt-dlp host, routed through Tor SOCKS)",

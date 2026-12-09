@@ -76,10 +76,10 @@ Event matrix (types the hub emits × fields the extension reads):
 
 | # | Junction | Finding | Rating |
 |---|----------|---------|--------|
-| 4.1 | Reconnect resync | SSE drop mid-batch: `hub-client.onerror` closes, forgets the session, retries with backoff — but nothing resyncs parked rows on reopen. `reconcileHubRows()` runs **only at worker startup**. Items that reach terminal state during a disconnect window sit `hub-queued` in the store until the next worker restart. (The resync mechanism is `POST /items/state`, not `/api/jobs` — `/api/jobs` is the hub web console's.) | FINDING-OPEN (high — silent stall) |
+| 4.1 | Reconnect resync | SSE drop mid-batch: `hub-client.onerror` closes, forgets the session, retries with backoff — but nothing resyncs parked rows on reopen. `reconcileHubRows()` runs **only at worker startup**. Items that reach terminal state during a disconnect window sit `hub-queued` in the store until the next worker restart. (The resync mechanism is `POST /items/state`, not `/api/jobs` — `/api/jobs` is the hub web console's.) | FIXED (a8b986a) — every SSE open fires `onReconnected`; the worker re-runs `reconcileHubRows()`, so rows that reached terminal state during a disconnect window settle on reopen. Pinned: `tests/hub-resync.test.js` |
 | 4.2 | progress.bytesTotal | `handleHubProgressUpdate` reads `data.bytesTotal`; the hub's progress event never carries it, so every hub download renders indeterminate progress even when the total is known. | FINDING-OPEN (medium) |
-| 4.3 | snapshot ignored | The hub sends a full snapshot on connect; the extension drops it. Harmless today because reconcile covers startup — but it is the natural resync vehicle for 4.1. | FINDING-OPEN (fold into 4.1) |
-| 4.4 | telemetry-gap unhandled | M-38 promises a dropped event "leaves a mark" so a lagging UI can name the gap; the extension never handles `telemetry-gap`, so events 41–77 vanishing is invisible. | FINDING-OPEN (medium — silent) |
+| 4.3 | snapshot ignored | The hub sends a full snapshot on connect; the extension drops it. Harmless today because reconcile covers startup — but it is the natural resync vehicle for 4.1. | FIXED (folded into 4.1, a8b986a) — the snapshot payload is still unread, but reconcile-on-open now covers its purpose: every connect and reopen resyncs all rows |
+| 4.4 | telemetry-gap unhandled | M-38 promises a dropped event "leaves a mark" so a lagging UI can name the gap; the extension never handles `telemetry-gap`, so events 41–77 vanishing is invisible. | FIXED (a8b986a) — `telemetry-gap` dispatches to `onGap` → `handleHubEventGap`, which names the dropped seq and re-reconciles. Pinned: `tests/hub-resync.test.js` |
 
 ## Partnership 5 — Cookie/CSRF capture (extension) → targets.local.toml → engines
 

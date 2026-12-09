@@ -5857,20 +5857,42 @@ class DownloadEngine {
       // R4: a session-gated host is probed before dispatch. A dead session
       // queues the job with 'awaiting-session' instead of 403-spamming the
       // asset; the resume path (a capture that succeeds) picks it back up.
-      const authBlock = await probeSessionGatedHost(downloadTask).catch(() => null);
+      // A signed URL carries its own expiry — boyfriendtv's `key=<token>,end=<epoch>/`
+      // path form, phncdn's `?validto=<epoch>` query form. Past that instant every
+      // request answers 403, session alive or not, so the probe's 403 is the LINK's
+      // death certificate, not the session's: parking those re-probes the dead
+      // string every drain pass (the 2026-12-09 boyfriendtv flood — 5,511 HEADs in
+      // 70 minutes, fifteen rows at 0% for hours, not one named outcome). An
+      // expired URL is dispatched once — the ladder below the 403 path re-harvests
+      // a fresh URL when the session is alive — and marked, so a dead session parks
+      // the row once, named, instead of pinwheeling.
+      const linkAlreadyExpired = downloadTask.linkExpired && urlSignatureExpired(downloadTask.url);
+      const authBlock = linkAlreadyExpired
+        ? 'awaiting-session'
+        : await probeSessionGatedHost(downloadTask).catch(() => null);
       if (authBlock === 'awaiting-session') {
-        downloadTask.status = 'awaiting-session';
-        downloadTask.reason = 'awaiting-session';
-        funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: downloadTask.canonicalKey || downloadTask.url, kind: downloadTask.kind }, DROP_CLASSES.AWAITING_SESSION, DROP_CLASSES.AWAITING_SESSION);
-        logNativeEvent('queue-skip', {
-          reason: DROP_CLASSES.AWAITING_SESSION,
-          key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
-        });
-        this.downloadQueue.enqueue(downloadTask);
-        // Persist the state so the popup (which reads the records) shows it.
-        await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'awaiting-session', reason: 'awaiting-session' }).catch(() => {});
-        idle++;
-        continue;
+        if (!downloadTask.linkExpired && urlSignatureExpired(downloadTask.url)) {
+          downloadTask.linkExpired = true;
+          logNativeEvent('queue-expired', {
+            reason: DROP_CLASSES.LINK_EXPIRED,
+            key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
+          });
+          // Fall through to dispatch: the ladder is the link's recovery path.
+        } else {
+          const parkClass = downloadTask.linkExpired ? DROP_CLASSES.LINK_EXPIRED : DROP_CLASSES.AWAITING_SESSION;
+          downloadTask.status = 'awaiting-session';
+          downloadTask.reason = parkClass;
+          funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: downloadTask.canonicalKey || downloadTask.url, kind: downloadTask.kind }, parkClass, parkClass);
+          logNativeEvent('queue-skip', {
+            reason: parkClass,
+            key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
+          });
+          this.downloadQueue.enqueue(downloadTask);
+          // Persist the state so the popup (which reads the records) shows it.
+          await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'awaiting-session', reason: parkClass }).catch(() => {});
+          idle++;
+          continue;
+        }
       }
       idle = 0;
       downloadTask.slotHeld = true;
@@ -13106,6 +13128,11 @@ const DROP_CLASSES = Object.freeze({
   // dispatch-path
   AWAITING_SESSION: 'awaiting-session',
   REFERER_DEFEATED: 'referer-defeated',
+  // The probe's 403 is the link's own death certificate, not the session's: the
+  // signed URL is past its `end=`/`validto=` instant, so every request answers
+  // 403 whatever the session. The row parks named, once, instead of
+  // re-probing the dead string every drain pass.
+  LINK_EXPIRED: 'link-expired',
   // The server answered the download with something that is not the file (HTML,
   // JSON, an empty body) under a media content-type. Different instrument from a
   // bare 403: the link worked, the site chose not to serve it to this request.
@@ -14096,6 +14123,42 @@ async function captureSiteAuth(url, pageUrl) {
   }
 }
 
+// A signed URL carries its own death: boyfriendtv's `key=<token>,end=<epoch>/`
+// path form and phncdn's `?validto=<epoch|millis>` query form. Past the instant
+// in the URL, every request answers 403 whatever the session — so the dispatch
+// gate can name the park (LINK_EXPIRED) instead of re-probing a dead string.
+// Only the two shipped forms are read; anything else answers "not expired" and
+// the park stays the session's. Garbage answers "no", never throws: the
+// probe's fail-open contract extends to the signature read.
+function urlSignatureExpired(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  // Query form (phncdn): validto in seconds or milliseconds.
+  const validTo = parsed.searchParams.get('validto');
+  if (validTo && /^\d+$/.test(validTo)) {
+    return signatureIsPast(Number(validTo));
+  }
+  // Path form (boyfriendtv): `key=<token>,end=<epoch>`. The comma or segment
+  // boundary is what makes `end=` the signature and not part of a token —
+  // `key=abcend=123` is a token that merely contains digits.
+  const match = parsed.pathname.match(/(?:^|[/,])end=(\d+)(?=[/?#]|$)/);
+  if (match) {
+    return signatureIsPast(Number(match[1]));
+  }
+  return false;
+}
+
+// Ten digits are seconds, thirteen are milliseconds; the threshold keeps the
+// two shipped forms apart without guessing per host.
+function signatureIsPast(value) {
+  const millis = value > 1e12 ? value : value * 1000;
+  return millis < Date.now();
+}
+
 // R4: a host that previously needed auth is probed before dispatch. A 401/403
 // is the session's death certificate, not the link's, so the job is queued with
 // 'awaiting-session' instead of 403-spamming the asset. A stale jar is
@@ -14174,6 +14237,10 @@ async function resumeAwaitingSessionTasks(origin) {
       if (taskOrigin !== origin) continue;
       task.status = 'pending';
       task.reason = null;
+      // The session is alive again: the dead-link marker goes with the status,
+      // so the gate may probe and dispatch again and the ladder can re-harvest
+      // a fresh URL for the row.
+      task.linkExpired = false;
       resumed.push(task);
     }
     for (const task of resumed) {

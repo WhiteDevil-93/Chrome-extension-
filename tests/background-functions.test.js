@@ -140,6 +140,7 @@ const EXPORT_NAMES = [
   'hostFor',
   'armHostRuleForTask',
   'probeSessionGatedHost',
+  'urlSignatureExpired',
   'dedupKeysForRecord',
   'captureSiteAuth',
   'resumeAwaitingSessionTasks',
@@ -5160,6 +5161,149 @@ describe('R4: partition-aware capture + session probe', () => {
   });
 });
 
+describe('the dispatch gate tells a dead link from a dead session', () => {
+  // 2026-12-09, boyfriendtv: fifteen queued videos, every signed URL past its
+  // `end=` path-segment expiry, the session probe answering 403 — and the gate
+  // parking each one as 'awaiting-session', re-probing ~5,500 times in 70
+  // minutes while the rows sat at 0% with not one named outcome. A dead link
+  // is not a dead session: the gate dispatches an expired URL once (the ladder
+  // re-harvests a fresh one when the session is alive) and parks the row named.
+
+  const signedUrl = (offsetSeconds) => {
+    const epoch = Math.floor(Date.now() / 1000) + offsetSeconds;
+    return `https://cdn.boyfriendtv.com/key=tok+en,end=${epoch}/media=hls4A/2022-10/x.mp4.m3u8`;
+  };
+
+  test('urlSignatureExpired reads both signature forms and only the dead ones', () => {
+    const bg = loadBackground();
+    expect(bg.urlSignatureExpired(signedUrl(-3600))).toBe(true);
+    expect(bg.urlSignatureExpired(signedUrl(3600))).toBe(false);
+    // Query form (phncdn-style), seconds and millis.
+    const past = Math.floor(Date.now() / 1000) - 100;
+    expect(bg.urlSignatureExpired(`https://ev.cdn.test/v.mp4?validfrom=${past - 7200}&validto=${past}`)).toBe(true);
+    expect(bg.urlSignatureExpired(`https://ev.cdn.test/v.mp4?validto=${Date.now() + 3600000}`)).toBe(false);
+    // No expiry parameter: never "expired" — the gate's park stays the session's.
+    expect(bg.urlSignatureExpired('https://cdn.test/x.mp4')).toBe(false);
+    // Garbage answers "no", not a crash: the probe's fail-open contract.
+    expect(bg.urlSignatureExpired('not a url')).toBe(false);
+    expect(bg.urlSignatureExpired('https://cdn.test/x.mp4?end=abc')).toBe(false);
+    // A token that merely contains digits around "end=" is not the signature.
+    expect(bg.urlSignatureExpired('https://cdn.boyfriendtv.com/key=abcend=123456789/media/x.m3u8')).toBe(false);
+  });
+
+  test('an expired URL under a 403 probe dispatches once, then parks named', async () => {
+    let probeCalls = 0;
+    const bg = loadBackground({
+      globals: {
+        probeSessionGatedHost: async () => {
+          probeCalls++;
+          return 'awaiting-session';
+        }
+      }
+    });
+    // The drain net's timer never fires in here: the queue stays parked and
+    // each pass would otherwise schedule the next forever.
+    bg.context.setTimeout = () => 1;
+    const engine = bg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    const updates = [];
+    engine.updateDownloadIgnoreMissing = async (id, patch) => { updates.push(patch); };
+    const dispatched = [];
+    // The dead string 403s and the row comes back parked, the way the
+    // post-download 403 path re-enqueues it.
+    engine.startDownload = async (task) => {
+      dispatched.push(task.id);
+      task.status = 'awaiting-session';
+      task.reason = 'awaiting-session';
+      engine.downloadQueue.enqueue(task);
+      engine.releaseDispatchSlots(task);
+    };
+    const task = {
+      id: 'd-exp-1',
+      url: signedUrl(-3600),
+      pageUrl: 'https://site.test/p',
+      canonicalKey: signedUrl(-3600),
+      kind: 'media',
+      status: 'pending',
+      reason: null,
+      priority: 0
+    };
+    engine.downloadQueue.enqueue(task);
+
+    await engine.processQueue();
+    // Pass one: the probe says session-gated 403, but the URL's own signature
+    // is dead — dispatch once so the ladder can re-harvest, and mark the row.
+    expect(dispatched).toEqual(['d-exp-1']);
+    expect(task.linkExpired).toBe(true);
+
+    // Pass two: the marker is set, so the row re-parks quietly — no second
+    // probe, no second dispatch — and the park now names the link.
+    dispatched.length = 0;
+    await engine.processQueue();
+    expect(dispatched).toHaveLength(0);
+    expect(probeCalls).toBe(1);
+    const park = updates[updates.length - 1];
+    expect(park.status).toBe('awaiting-session');
+    expect(park.reason).toBe('link-expired');
+    expect(engine.downloadQueue.items).toHaveLength(1);
+  });
+
+  test('a live URL under a 403 probe still parks as awaiting-session', async () => {
+    const bg = loadBackground({
+      globals: { probeSessionGatedHost: async () => 'awaiting-session' }
+    });
+    bg.context.setTimeout = () => 1;
+    const engine = bg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    const updates = [];
+    engine.updateDownloadIgnoreMissing = async (id, patch) => { updates.push(patch); };
+    const dispatched = [];
+    engine.startDownload = async (task) => { dispatched.push(task.id); };
+    const task = {
+      id: 'd-live-1',
+      url: 'https://cdn.test/x.mp4',
+      pageUrl: 'https://site.test/p',
+      canonicalKey: 'https://cdn.test/x.mp4',
+      kind: 'media',
+      status: 'pending',
+      reason: null,
+      priority: 0
+    };
+    engine.downloadQueue.enqueue(task);
+    await engine.processQueue();
+    // No expiry parameter: the 403 is the session's, and the park is unchanged.
+    expect(dispatched).toHaveLength(0);
+    expect(task.status).toBe('awaiting-session');
+    expect(task.linkExpired).toBeUndefined();
+    expect(updates[updates.length - 1].reason).toBe('awaiting-session');
+  });
+
+  test('a successful capture clears the link-expired marker', async () => {
+    const bg = loadBackground();
+    bg.context.setTimeout = () => 1;
+    const engine = bg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    engine.processQueue = () => {};
+    const task = {
+      id: 'd-exp-2',
+      url: signedUrl(-3600),
+      pageUrl: 'https://site.test/p',
+      canonicalKey: signedUrl(-3600),
+      kind: 'media',
+      status: 'awaiting-session',
+      reason: 'link-expired',
+      linkExpired: true,
+      priority: 0
+    };
+    engine.downloadQueue.enqueue(task);
+    await bg.resumeAwaitingSessionTasks('https://cdn.boyfriendtv.com');
+    // The session is alive again: the marker goes with the status, so the gate
+    // may probe and dispatch again (and the ladder re-harvests the URL).
+    expect(task.status).toBe('pending');
+    expect(task.reason).toBeNull();
+    expect(task.linkExpired).toBe(false);
+  });
+});
 describe('F1: a 403 marks the item expired and caps the re-scrape at 1 per page', () => {
   // The first 403 on an item is recoverable (the page hands out a fresh URL);
   // a 403 on the re-resolved item means the page is not handing out a live link,

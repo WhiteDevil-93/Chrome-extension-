@@ -2,22 +2,22 @@
 
 const NATIVE_HOST_NAME = 'com.ablierated.media_downloader';
 
-// Per-tab dedup: prevents queueing the same media URL more than once per tab
+
 const seenAutoDownloadUrls = new Map();
 const autoDownloadTitles = new Map();
 
-// Safety net: a page that keeps handing out fresh URLs must not be able to queue
-// unbounded downloads on its own.
+
+
 const MAX_AUTO_DOWNLOADS_PER_TAB = 25;
 
-// --- Failure memory (R1): lives in lib/failure-memory.js (inlined here by
-// scripts/build-background.mjs). The run-ledger wrappers reference runPageKey,
-// which stays in this file.
+
+
+
 
 const DEFAULT_SETTINGS = {
   autoDownloadEnabled: true,
-  // Background completions raise a system notification; a completion while the
-  // popup is open is already visible there and stays quiet.
+  
+  
   notificationsEnabled: true,
   autoScrollFeeds: true,
   autoMergeChunks: true,
@@ -33,48 +33,48 @@ const DEFAULT_SETTINGS = {
   maxRelatedPages: 10,
   storageLocation: 'browser',
   customLocationPath: '',
-  // Filename template; empty means the built-in "Title [id]" form. Tokens: {title} {id}
-  // {site} {ext} {date} {quality} {page}
+  
+  
   namingTemplate: '',
   useYtDlp: true,
-  // Empty means "let the native host resolve the OS Downloads folder". Hardcoding a
-  // machine-specific path made every other install write nowhere useful.
+  
+  
   ytDlpOutputDir: '',
-  // Tags/cover art written into the file by yt-dlp. Off keeps the served bytes.
+  
   embedMetadata: true,
-  // Referer/Origin are what get past hotlink protection, but they also tell the CDN
-  // which page sent the request. Tor users may prefer the quieter default.
+  
+  
   sendReferer: true,
-  // yt-dlp's own name, plus the video id: without it two clips sharing a title
-  // differ only by Chrome's "(1)" counter.
+  
+  
   filenameTemplate: '%(title)s [%(id)s].%(ext)s',
-  // Every yt-dlp call is routed here so the native host never fetches from the real IP.
-  // 9050 is the hosted daemon this machine runs (GoonVault starts it); Tor
-  // Browser's 9150 is the fallback in TOR_SOCKS_CANDIDATES when this one is down.
+  
+  
+  
   torSocks: 'socks5h://127.0.0.1:9050',
-  // Tor proxy for non-browser byte paths (native host, hub lane-2).
-  // When set, all external tool calls route through this SOCKS proxy.
-  // Default null = off (use system proxy or direct).
+  
+  
+  
   torProxy: null,
-  // Download hub: when enabled and reachable, sends jobs to the hub for
-  // downloading instead of using the browser's download API. The hub can
-  // route through Tor's SOCKS proxy and use yt-dlp/ffmpeg.
-  // On by default: with no hub listening, hubEnqueue returns null and the queue
-  // downloads each item directly, so enabling it costs nothing until a hub answers.
+  
+  
+  
+  
+  
   useHub: true,
   hubUrl: 'http://127.0.0.1:18821',
-  // Widevine L3: path to the .wvd device blob and the licence-server URL to POST
-  // challenges to. Both are site-specific, so they are operator settings rather
-  // than constants.
+  
+  
+  
   widevineDevice: '',
   widevineLicenseUrl: ''
 };
 
-// Numeric settings come back from hand-editable sliders and from whatever storage
-// holds after a crash: a 'abc' concurrentDownloads stalls the queue (every numeric
-// comparison against NaN is false), chunkSize 0 used to slip through the
-// `|| DEFAULT` zero-trap and corrupt range math. Both the load path and the save
-// path coerce through this one helper, so a bad value can never be stored either.
+
+
+
+
+
 const NUMERIC_SETTING_RANGES = {
   concurrentDownloads: { min: 1, max: 8 },
   chunkSize: { min: 0.05 },
@@ -101,12 +101,12 @@ function promisifyIdb(request) {
   });
 }
 
-// Gecko builds (Firefox / Tor Browser) get this extension via tor/build.mjs. There is no
-// native messaging host in those builds, and routing media through yt-dlp would leave the
-// Tor circuit, so every native code path is refused outright.
-//
-// The Gecko manifest entry is a synchronous engine signal; current Chromium versions can
-// also expose a `browser` namespace, so its presence must not classify Chrome as Tor.
+
+
+
+
+
+
 let torBuildCache = null;
 
 function geckoEngine() {
@@ -121,43 +121,43 @@ function isTorBuild() {
   return torBuildCache;
 }
 
-// M-21: tor-build.json lands asynchronously, so the first synchronous
-// isTorBuild() call can cache the gecko-only guess before the marker exists.
-// Lane-deciding callers await torBuildReady() — the marker promise settled —
-// and only then read the cache; the synchronous form stays for callers that
-// only annotate.
+
+
+
+
+
 let torMarkerPromise = Promise.resolve(false);
 
 function torBuildReady() {
   return torMarkerPromise.then(() => isTorBuild());
 }
 
-// Every network call in this worker is bounded. An unbounded fetch in MV3 parks
-// one of the concurrentDownloads slots forever: the tab detects the media, the
-// queue never frees, and the download never starts. AbortSignal.timeout() needs
-// Chrome 103 and this manifest claims 96, so the timer is driven by hand.
-//
-// The window is measured in two halves. The first covers the request until the
-// response headers land; at that point the timer is re-armed with a fresh
-// window, so the caller's body read gets its own full budget instead of the
-// remainder of one shared deadline. A single total window was the regression:
-// a chunk that downloads fine but needs 130s of body time was killed at 120s,
-// retried four times, and the task sat 'downloading' for the better part of an
-// hour. A stalled read still dies, which is the bug this helper exists for.
-// timeoutMs rides in the RequestInit we synthesise: fetch() ignores unknown
-// members, so a call site reads as fetchWithTimeout(url, { ..., timeoutMs }).
-const FETCH_TIMEOUT_MS = 30000; // probes, manifests, license/JSON APIs
-const FETCH_PAGE_TIMEOUT_MS = 60000; // full HTML pages and listings
-const FETCH_CHUNK_TIMEOUT_MS = 120000; // ranged media chunks and cloud blobs
-const FETCH_UPLOAD_TIMEOUT_MS = 300000; // whole-file uploads to OneDrive/Drive
 
-// The per-host token bucket and the retry backoff live in lib/adaptive-throttle.js (inlined below).
 
-// A file with a single chunk used to have exactly one progress tick: the bar sat
-// at zero for the whole body, then jumped to 100. Chrome hands the body back as a
-// live stream, so reading it piecewise reports where the download actually is.
-// Ticks are wall-clock throttled because a 4 KB read loop over 60 MB is thousands
-// of reads, and every read would otherwise post its own message.
+
+
+
+
+
+
+
+
+
+
+
+
+const FETCH_TIMEOUT_MS = 30000; 
+const FETCH_PAGE_TIMEOUT_MS = 60000; 
+const FETCH_CHUNK_TIMEOUT_MS = 120000; 
+const FETCH_UPLOAD_TIMEOUT_MS = 300000; 
+
+
+
+
+
+
+
+
 const PROGRESS_TICK_MS = 250;
 
 async function readBodyWithProgress(response, onBytes) {
@@ -165,8 +165,8 @@ async function readBodyWithProgress(response, onBytes) {
     ? response.body.getReader()
     : null;
   if (!reader) {
-    // No stream to observe (cached body, non-observable body): the old path,
-    // which still returns the same ArrayBuffer.
+    
+    
     return response.arrayBuffer();
   }
   const total = Number(response.headers.get('Content-Length')) || 0;
@@ -207,9 +207,9 @@ async function readBodyWithProgress(response, onBytes) {
   return merged.buffer;
 }
 
-// A mid-download tick never claims completion: 99.9 caps at the byte count the
-// stream reported, and the byte counts ride along so the popup can draw "12.3 MB
-// of 23.2 MB" rather than a bare percentage.
+
+
+
 function tickProgress(downloadTask, progress, bytesDone, totalBytes) {
   safeSendMessage({
     action: 'downloadProgress',
@@ -222,15 +222,15 @@ function tickProgress(downloadTask, progress, bytesDone, totalBytes) {
 
 
 function fetchWindowScale() {
-  // Tor Browser routes every request over a deliberately slow circuit, so the
-  // 30s window that clears in Chrome kills a probe that Tor needs 45s for.
-  // Gecko builds (Firefox / Tor) get twice the budget on every window.
+  
+  
+  
   return geckoEngine() ? 2 : 1;
 }
 
-// The token bucket itself lives in lib/adaptive-throttle.js (inlined below):
-// paceForHost is called from fetchWithTimeout, so one check paces chunks, probes,
-// page fetches and scrapes alike. Non-http(s) URLs are left unpaced.
+
+
+
 
 async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
   await paceForHost(url);
@@ -250,7 +250,7 @@ async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
       try {
         controller.abort(new Error('fetch timed out after ' + timeoutMs + 'ms: ' + String(url).slice(0, 120)));
       } catch (error) {
-        // Body already consumed: nothing left to abort.
+        
       }
     }, timeoutMs);
   };
@@ -258,26 +258,26 @@ async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
   arm();
   options.signal = controller.signal;
   return fetch(url, options).then((response) => {
-    // Headers in hand: the body read starts here, so it gets a fresh window
-    // rather than whatever was left of the round-trip one. The timer stays
-    // armed after the read completes on purpose; aborting a finished response
-    // is a no-op and the catch above swallows it.
+    
+    
+    
+    
     arm();
-    // Streaming readers call this before each read, so a slow-but-progressing
-    // body keeps getting fresh windows instead of being killed by the one armed
-    // when its headers arrived. Frozen responses just keep the single window.
+    
+    
+    
     try {
       response.keepAlive = arm;
     } catch (error) {
-      // Nothing left to do: the response cannot take the hook.
+      
     }
     return response;
   }, (error) => {
-    // M-128: a rejected fetch settles the fetch; the armed window was for a
-    // body read that never began. Clear it instead of letting it fire into an
-    // already-settled controller. (After a settled response the armed timer
-    // stays a no-op by design: aborting a finished response cannot hurt, and
-    // the callback nulls itself when it fires.)
+    
+    
+    
+    
+    
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
@@ -286,22 +286,22 @@ async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
   });
 }
 
-// Object-URL availability in the background context. A Chrome MV3 service
-// worker has no URL.createObjectURL at all — the static lives in document
-// contexts only — while a Gecko event page does have it. So this check
-// classifies the runtime, not a "Firefox configuration": false means the
-// merged blob needs the offscreen-document lane below to become a download
-// URL, and the data-URL / source-URL chain is what is left when even that
-// lane is unavailable or fails.
+
+
+
+
+
+
+
 let hasObjectUrl = typeof URL.createObjectURL === 'function';
 
-// The offscreen-document lane: a service worker cannot mint object URLs, so
-// the merged blob is streamed over a runtime port to offscreen-merge.html —
-// a document context that can — which assembles it, starts the download and
-// revokes the URL when that download finishes; the worker gets the
-// chrome.downloads id back and resolves the path through its ordinary flow.
-// The document side lives in offscreen-merge.js; Gecko builds ship no
-// chrome.offscreen and keep their working direct path.
+
+
+
+
+
+
+
 const OFFSCREEN_MERGE_BATCH_BYTES = 16 * 1024 * 1024;
 const OFFSCREEN_MERGE_ANSWER_MS = 120000;
 
@@ -319,9 +319,9 @@ async function ensureOffscreenMergeDocument() {
     return offscreenMergeDocument;
   }
   offscreenMergeDocument = (async () => {
-    // hasDocument (Chrome 116+) reuses a document an earlier worker life left
-    // open; without it, a duplicate create is the same answer — the document
-    // is there, which is all the caller needs.
+    
+    
+    
     if (typeof chrome.offscreen.hasDocument === 'function'
         && await chrome.offscreen.hasDocument()) {
       return;
@@ -338,18 +338,18 @@ async function ensureOffscreenMergeDocument() {
       }
     }
   })().catch((error) => {
-    // A failed document must not pin the lane off for the whole worker life.
+    
     offscreenMergeDocument = null;
     throw error;
   });
   return offscreenMergeDocument;
 }
 
-// Streams the staged chunks to the offscreen document, which assembles the
-// blob, mints the object URL the service worker lacks, starts the download
-// itself and revokes the URL when that download finishes. Returns the
-// chrome.downloads id. Throws on any step — the caller falls back to the
-// data-URL / source-URL chain and logs which lane died.
+
+
+
+
+
 async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
   await ensureOffscreenMergeDocument();
   const port = chrome.runtime.connect();
@@ -368,13 +368,13 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
       };
       const revokeRemote = (url) => {
         try { port.postMessage({ type: 'revoke', url }); } catch (error) {
-          // The document is gone; its own disconnect cleanup revokes.
+          
         }
       };
       const startBackgroundDownload = (message) => {
-        // Offscreen documents do not expose chrome.downloads; the worker owns
-        // the download and holds the port until it reaches a terminal state so
-        // the document can keep the blob URL alive.
+        
+        
+        
         if (!chrome.downloads || typeof chrome.downloads.download !== 'function') {
           revokeRemote(message.url);
           finish(reject, new Error('chrome.downloads unavailable in the worker'));
@@ -398,7 +398,7 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
             if (backstop !== null) { clearTimeout(backstop); backstop = null; }
             chrome.downloads.onChanged.removeListener(onChange);
             revokeRemote(message.url);
-            try { port.disconnect(); } catch (error) { /* already closed */ }
+            try { port.disconnect(); } catch (error) {   }
           };
           if (chrome.downloads.onChanged) {
             chrome.downloads.onChanged.addListener(onChange);
@@ -408,7 +408,7 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
               chrome.downloads.onChanged.removeListener(onChange);
             }
             revokeRemote(message.url);
-            try { port.disconnect(); } catch (error) { /* already closed */ }
+            try { port.disconnect(); } catch (error) {   }
           }, OBJECT_URL_BACKSTOP_MS);
           finish(resolve, chromeDownloadId);
         }).catch((error) => {
@@ -432,8 +432,8 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
         finish(reject, new Error(`offscreen document did not answer within ${OFFSCREEN_MERGE_ANSWER_MS}ms`));
       }, OFFSCREEN_MERGE_ANSWER_MS);
       port.onMessage.addListener(onMessage);
-      // Batch by bytes, not count: eight 8 MiB chunks is a 64 MiB runtime
-      // message, which Chrome refuses before the document ever sees it.
+      
+      
       let batch = [];
       let bytes = 0;
       const flush = () => {
@@ -474,17 +474,17 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
       try {
         port.disconnect();
       } catch (error) {
-        // A dead port is already the reason the caller is falling back.
+        
       }
     }
   }
 }
 
-// M-131: a merged blob's object URL used to die on a 600 s clock whether the
-// download had finished or not — an early clock cancelled a still-reading
-// download, a late one held bytes for ten minutes. It now dies when the
-// download reaches a terminal state; the clock stays only as the backstop for
-// a download that never reports one (refused, or a build without the API).
+
+
+
+
+
 const objectUrlRevocations = new Map();
 const OBJECT_URL_BACKSTOP_MS = 600000;
 
@@ -512,62 +512,62 @@ if (chrome.downloads && chrome.downloads.onChanged) {
       try {
         URL.revokeObjectURL(url);
       } catch (error) {
-        // Already revoked; nothing left to clean.
+        
       }
     }
   });
 }
 
-// Read the build marker once at startup. Chrome ships it with torBuild: false.
 
-// Hub event stream: the transport (pairing, token, reconnects, MIME guard) lives
-// in lib/hub-client.js. This file only says what to do with an event. The stream
-// is opened from initialize(), after the inlined hub-client block has run.
+
+
+
+
 function connectHubEvents() {
   const opened = hubConnectEvents({
     onStatus: handleHubStatusUpdate,
     onProgress: handleHubProgressUpdate,
     onGap: handleHubEventGap,
-    // A stream that drops mid-batch misses terminal events; every reopen
-    // asks the hub what became of the parked rows instead of trusting the
-    // silence until the next worker restart.
+    
+    
+    
     onReconnected: () => reconcileHubRows().catch(() => ({ checked: 0, settled: 0 }))
   });
-  // The stream that settles hub rows died with the old worker; the rows it
-  // should have settled are parked. Ask once at startup, not only on events.
+  
+  
   return Promise.resolve(opened)
     .then(() => reconcileHubRows())
     .catch(() => ({ checked: 0, settled: 0 }));
 }
 
-// The hub says out loud when it dropped events for a lagging subscriber
-// (telemetry-gap). A gap means terminal states may be missing: name it in the
-// log and resync the parked rows through the same handler the stream feeds.
+
+
+
 function handleHubEventGap(data) {
   console.warn(`Hub event gap at seq ${(data && data.seq) || '?'}; resyncing hub rows`);
   reconcileHubRows().catch(() => ({ checked: 0, settled: 0 }));
 }
 
-// The hub names items "item-<downloadId>" so one job can carry several; every
-// other message in this worker keys on the bare download id.
+
+
 function hubDownloadId(data) {
   const itemId = String((data && data.itemId) || '');
   return itemId.startsWith('item-') ? itemId.slice('item-'.length) : itemId;
 }
 
-// Hub records are the source of truth for a hub-run download, so a terminal
-// event lands in the same store the popup reads - and pays the same bookkeeping
-// the direct engine pays at completion: the dedup index graduates from its
-// queue-time 'pending' promise to a receipt, a failure drops the claims so a
-// retry is possible, and the run summary's per-page tally settles. Without
-// this, hub jobs left run summaries 'unfinished' forever, their index entries
-// expired after the staleness window (inviting re-downloads), and a successful
-// download left its failure-memory marker standing. Safe to call from the event
-// stream: only opened from initialize(), after downloadEngine exists.
-// A preview kept aside by the queue rule is the fallback when the full stream
-// dies: signing, a paywall, a dead rendition. Re-queue it rather than leaving the
-// row failed with nothing on disk, and drop the skipped row so it cannot dedupe
-// the revival away.
+
+
+
+
+
+
+
+
+
+
+
+
+
 async function revivePreviewFor(record) {
   if (!record || PREVIEW_URL_PATTERN.test(record.url || '')) return;
   const ownerId = (deriveVideoId(record.url, record.pageUrl) || {}).id;
@@ -594,7 +594,7 @@ async function settleHubDownload(downloadId, { patch, status, reason, receipt })
   try {
     record = await downloadEngine.storage.getDownload(downloadId);
   } catch (error) {
-    // Already gone (removed mid-job); the store write below stays harmless.
+    
   }
   try {
     await downloadEngine.updateDownloadIgnoreMissing(downloadId, patch);
@@ -622,12 +622,12 @@ async function settleHubDownload(downloadId, { patch, status, reason, receipt })
   return record;
 }
 
-// The hub's fetch rides the cookie jar, not the page: a session-gated onion
-// host answers it with its access wall (a tiny markup body, now a named hub
-// failure). When that happens and the owning tab is still open, re-queue once
-// through the page lane — the tab's own session is what the player uses, and
-// an in-page fetch inherits it. One relay per record: the relayed row skips
-// the hub, so no hub event can come back to relay again.
+
+
+
+
+
+
 async function relayOnionToPageLane(downloadId, record) {
   if (!record || !isOnionUrl(record.url || '') || record.onionPageRelay === true) {
     return false;
@@ -657,9 +657,9 @@ async function relayOnionToPageLane(downloadId, record) {
 }
 
 async function handleHubStatusUpdate(data) {
-  // The badge is the status light: a terminal event takes its job out of the
-  // count (and a completion flashes green) before anything else runs, so the
-  // light is right even while the settle below is still awaiting storage.
+  
+  
+  
   noteHubJobSettled(data && data.state);
   const downloadId = hubDownloadId(data);
   if (!downloadId) return;
@@ -669,8 +669,8 @@ async function handleHubStatusUpdate(data) {
         status: 'complete',
         completedAt: Date.now(),
         size: data.bytesDone || null,
-        // The hub's own absolute landing path: without it the row names no
-        // folder and "show in folder" has nothing to open.
+        
+        
         savedPath: data.finalPath || null
       },
       status: 'complete',
@@ -703,16 +703,16 @@ async function handleHubStatusUpdate(data) {
   }
 }
 
-// The event stream is the only way a hub-run row settles at the worker. A
-// worker or hub restart between enqueue and settle strands the row at
-// "queued on the hub" forever: the hub finished (or lost) the item and nobody
-// asks. One pass over the parked rows, asking, settles them through the same
-// handler the stream feeds — complete, failed, expired, cancelled — and a row
-// the hub's store no longer knows is failed, not queued, because retry exists.
+
+
+
+
+
+
 async function reconcileHubRows() {
-  // The whole store, not the active view: a parked row is a storage row, and
-  // the active view is a cache the worker repopulates by its own rules — a row
-  // it never re-registers would reconcile as nothing to reconcile.
+  
+  
+  
   const rows = await downloadEngine.storage.getAllDownloads().catch(() => []);
   const parked = (rows || []).filter(row => row && row.status === 'hub-queued' && row.hubJobId);
   if (!parked.length) {
@@ -754,13 +754,13 @@ function handleHubProgressUpdate(data) {
   if (!downloadId) return;
   const bytesDone = Number(data.bytesDone) || 0;
   const bytesTotal = Number.isFinite(data.bytesTotal) ? data.bytesTotal : null;
-  // A hub tick must never claim completion: the file is not on disk yet.
+  
   const progress = bytesTotal ? Math.max(0, Math.min(99.9, (bytesDone / bytesTotal) * 100)) : undefined;
   safeSendMessage({
     action: 'downloadProgress',
     downloadId,
-    // Indeterminate-total streams must not hand the UI a bare undefined to
-    // call .toFixed on; tickProgress floors at 0 everywhere else, so match it.
+    
+    
     progress: Number.isFinite(progress) ? progress : 0,
     bytesDone,
     totalBytes: bytesTotal === null ? undefined : bytesTotal,
@@ -768,13 +768,13 @@ function handleHubProgressUpdate(data) {
   });
 }
 
-// --- Toolbar badge: the status light ---------------------------------------
-//
-// One badge, three faces, in priority order: a brief green flash when a
-// download completes (the front door's only notification — the hub panel
-// stays the detail view), then the number of active hub jobs, then the
-// number of tabs holding detected videos, then nothing. No notification
-// spam anywhere: the light answers "is anything happening?" at a glance.
+
+
+
+
+
+
+
 
 const SENTINEL_BADGE_FLASH_MS = 3000;
 const SENTINEL_BADGE_COLOR = '#1a73e8';
@@ -788,16 +788,16 @@ function hubJobTerminal(state) {
   return state === 'complete' || state === 'failed' || state === 'expired' || state === 'cancelled';
 }
 
-// Repaint the toolbar badge. Never throws: a badge is glue, and a missing
-// chrome.action (Gecko differences, stubbed harnesses) must not break a
-// queue over cosmetics.
+
+
+
 function updateActionBadge() {
   if (!chrome.action || !chrome.action.setBadgeText) return;
   let text = '';
   let color = SENTINEL_BADGE_COLOR;
-  // The flash is a flag, not a timestamp: the timer below is the only thing
-  // that ends it, so a repaint mid-flash can never outlive the window by a
-  // clock read and the harness can run the expiry on demand.
+  
+  
+  
   if (badgeFlashing) {
     text = '\u2713';
     color = SENTINEL_BADGE_DONE_COLOR;
@@ -811,19 +811,19 @@ function updateActionBadge() {
     chrome.action.setBadgeText({ text });
     chrome.action.setBadgeBackgroundColor({ color });
   } catch (error) {
-    // The badge is the least important surface in the worker.
+    
   }
 }
 
-// The hub took a job: it joins the count while it runs.
+
 function noteHubJobAccepted() {
   hubActiveJobs += 1;
   updateActionBadge();
 }
 
-// A hub event arrived: a terminal state takes the job out of the count, and a
-// completion flashes the badge green for a beat. Non-terminal states (progress
-// ticks) change nothing but cost one comparison.
+
+
+
 function noteHubJobSettled(state) {
   if (hubJobTerminal(state)) {
     hubActiveJobs = Math.max(0, hubActiveJobs - 1);
@@ -849,14 +849,14 @@ torMarkerPromise = fetchWithTimeout(chrome.runtime.getURL('tor-build.json'))
     torBuildCache = geckoEngine();
   });
 
-// The Tor SOCKS address is user-configurable. The default is the standalone daemon
-// (9050); Tor Browser's bundled 9150 stays ahead in the candidate scan so a machine
-// without the daemon still works. Resolved once per worker, then reused.
+
+
+
 let torSocksCache = null;
 
 const TOR_SOCKS_CANDIDATES = [
-  'socks5h://127.0.0.1:9150',   // Tor Browser (bundled Tor)
-  'socks5h://127.0.0.1:9050'    // standalone Tor daemon / Expert Bundle
+  'socks5h://127.0.0.1:9150',   
+  'socks5h://127.0.0.1:9050'    
 ];
 
 let torSocksInFlight = null;
@@ -865,8 +865,8 @@ async function currentTorSocks() {
   if (torSocksCache) {
     return torSocksCache;
   }
-  // Every message used to probe independently, so a burst of requests ran the
-  // same port scan N times before any of them could post.
+  
+  
   if (!torSocksInFlight) {
     torSocksInFlight = resolveTorSocks().finally(() => { torSocksInFlight = null; });
   }
@@ -876,7 +876,7 @@ async function currentTorSocks() {
 async function resolveTorSocks() {
   const configured = await configuredTorSocks();
 
-  // If the configured address works, use it and pay for no extra round trip.
+  
   if (await hostAcceptsTorSocks(configured)) {
     torSocksCache = configured;
     return configured;
@@ -893,8 +893,8 @@ async function resolveTorSocks() {
     }
   }
 
-  // Nothing answered. Return the configured value; the host will refuse the job with a
-  // clear message rather than falling back to a direct connection.
+  
+  
   return configured;
 }
 
@@ -908,9 +908,9 @@ async function configuredTorSocks() {
   }
 }
 
-// Whether the SOCKS endpoint answers can only be determined by the native host - an
-// extension cannot open a raw socket. This asks the host directly rather than going through
-// nativeRequest, which would call back into currentTorSocks and recurse.
+
+
+
 function hostAcceptsTorSocks(socksUrl) {
   return new Promise((resolve) => {
     let port;
@@ -921,10 +921,10 @@ function hostAcceptsTorSocks(socksUrl) {
       return;
     }
 
-    // M-129: a host that answers after the window is not wrong, it is late.
-    // The answer is remembered under the endpoint so the next probe to the
-    // same SOCKS URL consumes it instead of asking again and throwing the
-    // reply away.
+    
+    
+    
+    
     const late = lateNativeAnswers.get(socksUrl);
     if (late) {
       lateNativeAnswers.delete(socksUrl);
@@ -953,12 +953,12 @@ function hostAcceptsTorSocks(socksUrl) {
   });
 }
 
-// The library index walks the share, and the share is a filesystem fact the worker
-// cannot observe: no fs API, no mount table, and a mapped drive letter that only exists
-// in the session that mapped it. The native host is the only component that can answer,
-// so the destination is asked for once per session instead of typed into a settings box
-// on every machine. A dead host (Tor build, unregistered manifest, missing node) resolves
-// to null, which means "stay in the browser folder" rather than an error.
+
+
+
+
+
+
 const LIBRARY_TARGET_TTL_MS = 5 * 60 * 1000;
 let libraryTargetCache = null;
 let libraryTargetCheckedAt = 0;
@@ -977,25 +977,25 @@ async function hostLibraryTarget() {
   return libraryTargetCache;
 }
 
-// Fire and forget: the reply is the log line, and a host that cannot answer must never
-// cost the user a click. This is what makes the other machine's behaviour readable from
-// this one after the fact, which no amount of console.warn in a service worker does.
+
+
+
 function logNativeEvent(event, detail) {
   nativeRequest({ action: 'logEvent', event, detail }, 5000).catch(() => null);
 }
 
-// --- Failure log ------------------------------------------------------------------
-// console.error dies with the service worker, and the host log only carries what a
-// code path thinks to report. This writes each wired failure to storage.local with
-// the code path that threw and the stack Chrome hands back, so a problem is findable
-// from the popup without inspecting a worker nobody keeps open. The host log gets the
-// same line, so the durable record on the share matches what the popup shows.
+
+
+
+
+
+
 const FAILURE_LOG_LIMIT = 100;
 
 async function logFailure(where, error, extra) {
   const message = error && error.message ? String(error.message) : String(error);  const entry = {
     at: new Date().toISOString(), where, message,
-    // The stack is what names the line; keep the top frames only, so one failure cannot eat the storage quota.
+    
     stack: error && error.stack ? String(error.stack).split('\n').slice(0, 8).join('\n') : null,
     extra: extra || null
   };
@@ -1006,8 +1006,8 @@ async function logFailure(where, error, extra) {
     log.push(entry);
     await chrome.storage.local.set({ failureLog: log.slice(-FAILURE_LOG_LIMIT) });
   } catch (storeError) {
-    // Storage down (context invalidated mid-reload): the console and host lines
-    // above still carry the failure.
+    
+    
   }
   logNativeEvent('failure', { where, message, extra: extra || null });
   return entry;
@@ -1022,12 +1022,12 @@ async function clearFailureLog() {
   await chrome.storage.local.remove('failureLog');
 }
 
-// A card page lists hundreds of links, and one inline data: URL once turned a single
-// diagnostic line into a 6.6 MB file. The host clips the line after the fact; this
-// keeps the part worth reading in front of the cut, so a crawl stage still names the
-// page and the URLs it chose rather than a count nobody can check.
-// M-64: one redaction rule for every log emit site in the worker. A signed
-// CDN token lives in the query string; the query never enters a log line.
+
+
+
+
+
+
 function redactUrl(value) {
   const text = String(value == null ? '' : value);
   return text.replace(/\?[^\s"'<>]+/g, '?[REDACTED-QUERY]');
@@ -1042,15 +1042,15 @@ function boundedSample(values, max = 12, clip = 200) {
   return { sample, total: list.length, omitted: Math.max(0, list.length - sample.length) };
 }
 
-// --- Run summary ------------------------------------------------------------------
-// The host log carries one line per decision, so a 31-asset run is 31 lines that
-// still answer no question: how many were there, how many landed, and why did the
-// rest not? The caller reports how many it detected per page (run-start), the
-// engine tallies every terminal outcome for that page's assets, and one run-summary
-// line answers all three when the page's queue drains — or after the quiet window,
-// for a page whose work was never queued in the first place. In memory only: the
-// service worker is the only process that sees both the detection and the outcome,
-// and a worker death loses the tally, which the individual event lines still carry.
+
+
+
+
+
+
+
+
+
 const RUN_SUMMARY_QUIET_MS = 60000;
 const pageRuns = new Map();
 function runPageKey(pageUrl) {
@@ -1088,13 +1088,13 @@ function reportRunStart(pageUrl, detected) {
   entry.lastActivity = Date.now();  logNativeEvent('run-start', { page: entry.page, detected: entry.detected }); scheduleRunFlush(entry);
 }
 
-// Terminal outcome for one asset. The last word wins, so an asset that was
-// skipped, re-queued and skipped again is counted once, as its final state.
+
+
 function recordRunOutcome(pageUrl, assetKey, status, reason, url) {
   const entry = runEntryFor(pageUrl); entry.outcomes.set(String(assetKey || '(unknown)'), { status, reason: reason || null }); entry.lastActivity = Date.now(); scheduleRunFlush(entry);
-  // A completion clears the expiry marker: the marker is about the bytes, not the string.
+  
   if (status === 'complete' && assetKey) { clearFailureMemory(assetKey); }
-  // Funnel: the terminal stage. Ledger key is the canonical URL when passed, so it lines up with the popup's records.
+  
   const ledgerUrl = String(url || assetKey || ''); if (ledgerUrl) { const ledgerKey = normalizeMediaUrl(ledgerUrl) || ledgerUrl; funnelItem(pageUrl, { url: ledgerUrl, key: ledgerKey }, status, reason); funnelStage(pageUrl, status, 1); }
 }
 
@@ -1118,9 +1118,9 @@ function noteRunSettled(pageUrl) {
 
 function flushRunSummary(entry) {  if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
   pageRuns.delete(entry.page);
-  // Mirror of the quiet-window guard: a settle straggler can recreate the entry
-  // after the timer already flushed and deleted it; emitting a zero-everything
-  // summary would log a run that never happened.
+  
+  
+  
   if (entry.detected === 0 && entry.queued === 0 && entry.outcomes.size === 0) {
     return;
   }
@@ -1132,9 +1132,9 @@ function flushRunSummary(entry) {  if (entry.timer) { clearTimeout(entry.timer);
     else if (status === 'failed') { failed += 1; failedMessages.set(reason || 'unknown', (failedMessages.get(reason || 'unknown') || 0) + 1); }
     else if (status === 'cancelled') cancelled += 1;
   }
-  // Every detected item ends as exactly one of these, so the difference is the
-  // items the caller filtered out before queueing (auto's image-under-video rule,
-  // the static-asset filter, the kind filter) - reported, not left to guessing.
+  
+  
+  
   const attempted = entry.queued + entry.junk + entry.dedup;
   const summary = {
     page: entry.page, detected: entry.detected,
@@ -1145,11 +1145,11 @@ function flushRunSummary(entry) {  if (entry.timer) { clearTimeout(entry.timer);
   summary.funnel = funnelSummary(entry); logNativeEvent('run-summary', summary); if (summary.funnel) console.log('[funnel]', entry.page, JSON.stringify(summary.funnel));
 }
 
-// --- Funnel instrumentation ----------------------------------------------------------
-// One funnel per page, flushed with the run summary. The popup reports the render
-// side via funnelReport; the worker counts queued/dispatched/complete; the per-item
-// ledger records where each item stopped. In memory only - a worker death loses it,
-// which the host log line still carries.
+
+
+
+
+
 function funnelFor(pageUrl) {
   const entry = runEntryFor(pageUrl);
   if (!entry.funnel) entry.funnel = { scanned: 0, candidates: 0, postFilter: 0, dedupe: 0, rendered: 0, dispatched: 0, complete: 0, failed: 0, skipped: 0, cancelled: 0, items: new Map() };
@@ -1167,8 +1167,8 @@ function funnelItem(pageUrl, item, stage, reason) {
   if (!url) return;
   const key = String((item && item.key) || url);
   const rec = f.items.get(key) || { key, url: redactUrl(url), kind: null, stage: null, reason: null, at: null, history: [] };
-  // M-64: the funnel ledger is a log surface; the key keeps the raw URL for
-  // dedupe, the stored record carries the redacted form.
+  
+  
   rec.url = redactUrl(url);
   if (item && item.kind) rec.kind = item.kind;
   rec.stage = stage; rec.reason = reason || null; rec.at = Date.now();
@@ -1191,18 +1191,18 @@ function funnelSummary(entry) {
   const items = Array.from(f.items.values());
   const stageCounts = {};
   for (const item of items) { const s = item.stage || 'unknown'; stageCounts[s] = (stageCounts[s] || 0) + 1; }
-  // Unfinished is only what still has a worker task or is about to. Render-side
-  // outcomes (rendered, filtered, alreadyKnown, decor/siteArt, rejected, dedupe) were
-  // finished before the queue existed and are reported separately as notPursued:
-  // counting them as unfinished made a page of filtered thumbnails read as a
-  // stalled run.
+  
+  
+  
+  
+  
   const unfinished = items.filter(i => funnelStageClass(i.stage) === 'in-flight');
   const notPursued = items.filter(i => funnelStageClass(i.stage) === 'render');
   const sample = (list) => list.slice(0, 8).map(i => ({ url: i.url && i.url.length > 160 ? i.url.slice(0, 160) + '...' : i.url, kind: i.kind, stage: i.stage, reason: i.reason }));
   const unfinishedSample = sample(unfinished);
   const notPursuedSample = sample(notPursued);
-  // Why the dropped items died: one count per reason class, so the next run's
-  // funnel says why each of the 5 died instead of only how many.
+  
+  
   const filteredReasons = {};
   for (const item of items) {
     if (item.stage !== 'filtered') continue;
@@ -1212,14 +1212,14 @@ function funnelSummary(entry) {
   return { scanned: f.scanned, candidates: f.candidates, postFilter: f.postFilter, dedupe: f.dedupe, rendered: f.rendered, queued: entry.queued, dispatched: f.dispatched, complete: f.complete, failed: f.failed, skipped: f.skipped, cancelled: f.cancelled, unfinished: unfinished.length, pending: entry.pending, itemStages: stageCounts, unfinishedCount: unfinished.length, unfinishedSample, notPursued: notPursued.length, notPursuedCount: notPursued.length, notPursuedSample, filteredReasons };
 }
 
-// Resolves where downloads should be written. A browser download destination cannot be an
-// absolute path: Chrome documents that absolute paths "cause an error", and Firefox ignores
-// the directory part outside its own download tree. So the file is always *written* inside
-// the browser's download folder. What changed in 2.2.3 is what happens after it completes:
-// a drive-rooted custom location is now a real destination, reached by asking the native
-// host to move the finished file (mode 'move'), instead of being flattened into a mirror
-// folder under Downloads. No browser API can relocate a completed download, so the host
-// is the only route; without it the file stays in the download folder.
+
+
+
+
+
+
+
+
 async function pickDownloadFolder() {
   const settings = await chrome.storage.local.get(
     ['storageLocation', 'customLocationPath', 'autoLibraryTarget']
@@ -1229,8 +1229,8 @@ async function pickDownloadFolder() {
   if (settings.storageLocation === 'custom' && custom) {
     const absolute = absoluteDownloadTarget(custom);
     if (absolute) {
-      // No subdirectory: writing into a mirror of the target path and then moving
-      // the file leaves the copy double-nested when the move fails.
+      
+      
       return { mode: 'move', sub: null, absolute };
     }
     const sub = toSubdirectory(custom);
@@ -1240,12 +1240,12 @@ async function pickDownloadFolder() {
     return { mode: 'subdir', sub };
   }
 
-  // "Browser download folder" is the default nobody chose deliberately, and it is the
-  // reason a finished file can be invisible to the library: the index only walks the
-  // share. When the user has not named a location, the host's answer is the location,
-  // so downloads land where they get indexed, deduped and organised with no settings
-  // work. autoLibraryTarget:false in storage restores the old behaviour for anyone who
-  // wants the file to stay in the browser's own folder.
+  
+  
+  
+  
+  
+  
   if (settings.autoLibraryTarget !== false) {
     const target = await hostLibraryTarget();
     if (target) {
@@ -1256,9 +1256,9 @@ async function pickDownloadFolder() {
   return { mode: 'browser' };
 }
 
-// Reduces a user-typed location to a relative subdirectory of the download folder.
-// A drive-rooted path keeps only its trailing folders: "C:\Media\Video" -> "Media/Video".
-// Anything that would escape the download folder is rejected, because browsers refuse it.
+
+
+
 function toSubdirectory(input) {
   const cleaned = String(input)
     .replace(/^[A-Za-z]:/, '')
@@ -1277,8 +1277,8 @@ function toSubdirectory(input) {
   return parts.join('/');
 }
 
-// Recognises a drive-rooted destination: "C:\Media\Video", "D:/Media", "/mnt/c/Media".
-// Anything else is a folder *inside* the browser's download tree and stays a subdirectory.
+
+
 function absoluteDownloadTarget(input) {
   const raw = String(input || '').trim().replace(/[\\/]+$/, '');
   if (!raw) {
@@ -1287,20 +1287,20 @@ function absoluteDownloadTarget(input) {
   return /^(?:[A-Za-z]:[\\/]|[\\/])/.test(raw) ? raw : null;
 }
 
-// Joins a directory and a filename with the separator the directory already uses, so a
-// Windows target does not end up with a mixed "C:\Media/Video\file.mp4" path.
+
+
 function joinNativePath(dir, leaf) {
   const separator = dir.includes('\\') && !dir.includes('/') ? '\\' : '/';
   return `${dir.replace(/[\\/]+$/, '')}${separator}${leaf}`;
 }
 
-// Relocates a finished download to an absolute folder. This is the only way an extension
-// can hand a file to something outside the browser's download tree - an indexer's watch
-// folder, a library, a network drive. Neither engine can do it itself: chrome.downloads.download
-// is confined to the download folder, and Chrome's downloads API has no move method at all
-// (its schema lists removeFile, which deletes the file). The native host performs the move,
-// so a runtime without the host - or a failed move - keeps the copy in the download folder
-// rather than losing the download.
+
+
+
+
+
+
+
 async function relocateDownload(savedPath, targetDir, metadata) {
   if (!savedPath || !targetDir) {
     return null;
@@ -1318,9 +1318,9 @@ async function relocateDownload(savedPath, targetDir, metadata) {
       action: 'moveFile',
       input: savedPath,
       output: destination,
-      // The scraped record only exists in the browser's IndexedDB, which is gone
-      // the moment the profile moves or the service worker restarts. The host writes
-      // it beside the file so the library keeps a copy that outlives the browser.
+      
+      
+      
       metadata: metadata || null
     }, 120000);
     if (!response || !response.success) {
@@ -1341,10 +1341,10 @@ async function relocateDownload(savedPath, targetDir, metadata) {
   }
 }
 
-// What the library should know about a finished file once the browser forgets it.
-// thumbnail is a URL rather than bytes, so the sidecar stays small; tags are already
-// capped at 20 upstream. Kept separate from the download record because that record
-// also carries chunk data and queue state nobody wants in a library folder.
+
+
+
+
 function sidecarRecord(downloadTask) {
   return {
     title: downloadTask.title || null,
@@ -1361,9 +1361,9 @@ function sidecarRecord(downloadTask) {
   };
 }
 
-// The file extension a sidecar download should keep, read from the URL's pathname.
-// A URL with no usable extension falls back to the caller's default rather than
-// inventing one.
+
+
+
 function sidecarExtFromUrl(url, fallback) {
   try {
     const match = new URL(url).pathname.match(/\.([a-z0-9]{2,5})$/i);
@@ -1371,36 +1371,36 @@ function sidecarExtFromUrl(url, fallback) {
       return match[1].toLowerCase();
     }
   } catch {
-    // fall through to the default
+    
   }
   return fallback;
 }
 
-// A per-tab scrape is a network round trip, and a browser can hold 50+ tabs. 25 s is
-// the point where a human has already given up on the popup; past it, return what was
-// found rather than nothing.
+
+
+
 const SCRAPE_ALL_TABS_BUDGET_MS = 25000;
 
-// Chrome opens at most 6 connections per origin, so a 7th concurrent scrape just
-// waits in the browser's own queue. Six workers is the ceiling that actually helps.
+
+
 const SCRAPE_ALL_TABS_CONCURRENCY = 6;
 
 
-// Chrome caps ~6 connections per origin; beyond that the browser's own queue eats
-// the rest and the download looks frozen. A per-host gate keeps three in flight so
-// the per-host limiter is ours to own, not the browser's.
+
+
+
 const MAX_PER_HOST_CONCURRENCY = 3;
 
-// A hub-accepted job never gets a browser worker that settles it, so the hub
-// branch has to hand scheduling back itself. These constants cover the case
-// where nobody ever does: a queue holding work but making no dispatch keeps
-// prodding on a timer (instead of freezing at the first three items) until a
-// real path — recovery, resume, a finally — takes over.
+
+
+
+
+
 const QUEUE_DRAIN_MS = 5000, QUEUE_STALL_DRAINS = 6;
 
-// Tor-aware timeout and concurrency settings. When the target host is .onion
-// or the torProxy setting is active, use more conservative values to match
-// Tor's latency and bandwidth characteristics.
+
+
+
 function isTorTarget(url, torProxy) {
   try {
     const host = new URL(url).hostname;
@@ -1412,20 +1412,20 @@ function isTorTarget(url, torProxy) {
 
 function torAwareConcurrency(base, url, torProxy) {
   if (!isTorTarget(url, torProxy)) return base;
-  // Tor circuits are bandwidth-limited; reduce concurrency
+  
   return Math.max(1, Math.floor(base / 2));
 }
 
 
-// Injecting content.js into a tab that predates the extension reload makes that tab
-// re-scan its DOM and re-send mediaDetected; those messages are async round trips, so
-// the pass needs a moment before reading the sniffer back. 250 ms covers a page with
-// a handful of media elements and is paid once per dead tab, not once per pass.
+
+
+
+
 const SNIFF_SETTLE_MS = 250;
 
-// chrome.storage.session does not exist in Firefox; local storage is the fallback.
-// Firefox exposes a chrome.storage.session object in some versions but does not implement
-// its methods, so checking for the property is not enough - check the method itself.
+
+
+
 function sessionArea() {
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.session
       && typeof chrome.storage.session.set === 'function') {
@@ -1434,17 +1434,17 @@ function sessionArea() {
   return chrome.storage.local;
 }
 
-// Duplicate detection cannot rely on the download records: a successful download deletes
-// its own record after merging the chunks, and under Tor Browser's read-only IndexedDB the
-// whole store is in memory and dies with each event-page restart. So the dedup index lives
-// in chrome.storage.local, which survives both.
-const RECENT_DOWNLOAD_LIMIT = 5000;
-// v2: raised from 1000: once the library outgrew the registry, evicted keys
-// were exactly what let old assets re-download as (1)..(33) piles.
 
-// M-19: the dedup index is a read-modify-write over one storage key. Two
-// concurrent completions used to drop each other's entries. Same chain pattern
-// as the content-hash writes at the hash-chain site: one tail, ordered.
+
+
+
+const RECENT_DOWNLOAD_LIMIT = 5000;
+
+
+
+
+
+
 let recentDownloadsWriteChain = Promise.resolve();
 
 function withRecentDownloadsChain(write) {
@@ -1474,9 +1474,9 @@ async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
     const recent = await getRecentDownloadKeys();
     const previous = recent[canonicalKey] || {};
     const entry = { status, at: Date.now() };
-    // v2.2.8: the entry carries the artifact it stands for, not just a status word.
-    // A status alone can only claim "we once queued this", which is how one failed
-    // relocate left an asset waving "already have them" forever.
+    
+    
+    
     if (meta && meta.size) {
       entry.size = meta.size;
     } else if (previous.size) {
@@ -1498,10 +1498,10 @@ async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
       await chrome.storage.local.set({ recentDownloads: Object.fromEntries(ordered) });
       return;
     } catch (error) {
-      // M-127: a quota error used to swallow the hint whole. One retry at half
-      // the limit usually fits what the profile will hold; if it does not, the
-      // swallow stands — losing a dedup hint only costs a duplicate download —
-      // but the console names the loss instead of hiding it.
+      
+      
+      
+      
       const halved = Math.max(1, Math.floor(RECENT_DOWNLOAD_LIMIT / 2));
       const survivors = ordered.slice(0, halved);
       try {
@@ -1512,7 +1512,7 @@ async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
       }
     }
   } catch (error) {
-    // Losing a dedup hint only costs a duplicate download.
+    
   }
 }
 
@@ -1531,16 +1531,16 @@ async function forgetDownloadKeyWrite(canonicalKey) {
       await chrome.storage.local.set({ recentDownloads: recent });
     }
   } catch (error) {
-    // Nothing to do; the entry will age out of the cap.
+    
   }
 }
 
-// Every dedup key a record owns: its canonical key AND each batched URL. Batch
-// rows (yt-dlp page jobs, card crawls) remember one key per URL, and the
-// record's canonicalKey only covers urls[0] — removing by canonicalKey alone
-// left N-1 of a 36-video batch marked 'downloading' forever, waving those pages
-// off as already-downloaded for the life of the index. cancelYtDlp already
-// iterated the full list; this makes the other paths agree with it.
+
+
+
+
+
+
 function dedupKeysForRecord(record) {
   if (!record) return [];
   const batchUrls = Array.isArray(record.urls) && record.urls.length > 0
@@ -1551,18 +1551,18 @@ function dedupKeysForRecord(record) {
     .filter(Boolean);
 }
 
-// A `pending`/`downloading` entry is a promise about work that may have died with
-// the service worker, and a `complete` entry is a promise about a file that may
-// have been deleted, renamed, or never relocated since. Neither used to be checked,
-// so a single bad entry made an asset unqueueable for the life of the index.
-// Steal from the downloaders that ship a receipt: Video Download Helper's download
-// worker gates completion on content-length ("end_of_file" versus an error), and
-// Internet Download Manager re-stats the target before it marks a job finished.
+
+
+
+
+
+
+
 const STALE_INDEX_ENTRY_MS = 30 * 60 * 1000;
 
-// A skip is a decision about one scan, not a receipt for a file that exists. Held
-// forever, a single wrong byte-floor judgement retires an asset for the life of the
-// index and every later sweep says "already in the library" about a file nobody has.
+
+
+
 const SKIPPED_CLAIM_TTL_MS = 60 * 60 * 1000;
 
 async function indexEntryIsStale(entry) {
@@ -1571,9 +1571,9 @@ async function indexEntryIsStale(entry) {
   }
 
   if (entry.status === 'pending' || entry.status === 'downloading') {
-    // Work that has not advanced in half an hour is not running: the worker that
-    // queued it was replaced. The download record itself is the arbiter downstream,
-    // so an expired hint must not hold the queue open.
+    
+    
+    
     return (Date.now() - (entry.at || 0)) > STALE_INDEX_ENTRY_MS;
   }
 
@@ -1582,23 +1582,23 @@ async function indexEntryIsStale(entry) {
   }
 
   if (!entry.path) {
-    // Written before the artifact was recorded. Trust it: re-downloading a library
-    // the index cannot describe is worse than one stale claim.
+    
+    
     return false;
   }
 
   try {
     const stat = await nativeRequest({ action: 'statFile', path: entry.path }, 15000);
     if (!stat || !stat.success) {
-      // No host on this machine, or the host is busy. The index stays authoritative
-      // rather than turning an infrastructure gap into a re-download storm.
+      
+      
       return false;
     }
     if (stat.exists && (stat.size === null || stat.size > 0)) {
       return false;
     }
-    // exists:false or size 0 means the library does not hold this asset, whatever
-    // the index says, so the next visit is allowed to fetch it again.
+    
+    
     logNativeEvent('dedupe-stale', {
       status: entry.status,
       path: entry.path,
@@ -1607,20 +1607,20 @@ async function indexEntryIsStale(entry) {
     });
     return true;
   } catch (error) {
-    // A host that cannot answer is not evidence the file is gone.
+    
     return false;
   }
 }
 
-// M-130: the data-URL fallback gate. One V8 string plus a ~1.33x btoa inflate;
-// 128 MB stays under the practical string ceiling.
+
+
 const DATA_URL_MAX_BYTES = 128 * 1024 * 1024;
 
 async function blobToDataUrl(blob) {
   const buffer = await blob.arrayBuffer();
   const bytes = new Uint8Array(buffer);
   let binary = '';
-  const step = 0x2000; // 8KB chunks to avoid apply() argument limits
+  const step = 0x2000; 
   for (let i = 0; i < bytes.length; i += step) {
     binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
   }
@@ -1634,21 +1634,21 @@ async function hashBlob(blob) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-// The hash index used to be one chrome.storage.local key holding a whole
-// object. That has a hard ceiling: storage.local is 10 MB, the index only ever
-// grew (6k entries measured on a working profile), and each save rewrote all of
-// it. Once the quota is hit the write throws, the entry is lost, and the lost
-// entry is exactly what lets the same bytes land again as "(1)".."(N)". It now
-// lives in the same IndexedDB as the download records, keyed per hash, and the
-// oldest rows are evicted past a cap.
+
+
+
+
+
+
+
 const CONTENT_HASH_LIMIT = 20000;
-// How many rows one insert may evict, so a large backlog trims gradually
-// instead of stalling a download on a full-table sweep.
+
+
 const CONTENT_HASH_TRIM_BATCH = 500;
 
-// Still serialised: two inserts in the same tick would both see a count below
-// the cap and both skip the trim, so the table could overshoot by the number of
-// concurrent downloads.
+
+
+
 let contentHashWriteChain = Promise.resolve();
 
 async function findContentHash(hash) {
@@ -1666,23 +1666,23 @@ function safeSendMessage(message) {
   try {
     chrome.runtime.sendMessage(message).catch(() => {});
   } catch (error) {
-    // Extension context invalidated or no listener; safe to ignore.
+    
   }
   if (message && (message.action === 'downloadComplete' || message.action === 'downloadFailed')) {
     notifyOutcome(message).catch(() => {});
   }
 }
 
-// ---- Browser surfaces -------------------------------------------------------
-// Context menus, the side panel, the omnibox, shortcuts and notifications all
-// funnel into handleMessage, so a surface click behaves exactly like the popup
-// button that owns the same action. Tests swap surfaceDispatch for a recorder
-// and assert the exact (action, payload) pair each surface produces.
+
+
+
+
+
 let surfaceDispatch = (action, payload) =>
   new Promise((resolve) => handleMessage({ action, ...payload }, {}, resolve));
 
-// Exported for the surface tests only; production never replaces the seam.
-// eslint-disable-next-line no-unused-vars
+
+
 function setSurfaceDispatch(fn) {
   surfaceDispatch = fn;
 }
@@ -1693,8 +1693,8 @@ const CONTEXT_MENUS = [
   { id: 'amd-widepipe', title: 'Send to widepipe', contexts: ['video', 'link', 'page'] }
 ];
 
-// A selected URL wins over the element under the cursor: selecting the address
-// of the thing you want is the least ambiguous target a right-click can carry.
+
+
 function contextMenuTarget(info) {
   const selection = String((info && info.selectionText) || '').trim();
   if (/^https?:\/\//i.test(selection)) return selection;
@@ -1718,8 +1718,8 @@ async function onContextMenuClicked(info, tab) {
 }
 
 function installContextMenus(api) {
-  // removeAll first: every worker start re-runs this, and create() with an id
-  // that already exists throws unless the old tree is gone.
+  
+  
   api.onClicked.addListener(onContextMenuClicked);
   api.removeAll(() => {
     for (const item of CONTEXT_MENUS) api.create(item);
@@ -1741,9 +1741,9 @@ async function toggleSnifferSetting() {
   return enabled;
 }
 
-// One shortcut for both directions: pause everything while something runs,
-// otherwise resume what is paused. A single keystroke cannot ask which state
-// the user is in, so the running state decides.
+
+
+
 async function pauseOrResumeAll() {
   const active = await downloadEngine.getActiveDownloads();
   const running = active.filter(job => job.status === 'downloading' || job.status === 'pending');
@@ -1789,8 +1789,8 @@ function omniboxUrl(text) {
   return /^https?:\/\//i.test(value) ? value : '';
 }
 
-// scanLinks answers {pages: [{hls_streams, video_sources, site}]}; the omnibox
-// flattens that into one suggestion per media URL, manifest entries first.
+
+
 function flattenScanLinks(result) {
   const out = [];
   const pages = result && Array.isArray(result.pages) ? result.pages : [];
@@ -1835,9 +1835,9 @@ async function handleOmniboxEnter(text) {
   });
 }
 
-// A completion only earns a notification when the popup is not the surface the
-// user is watching. The popup heartbeats popupVisible while it is open; a
-// completion inside the grace window stays UI-only.
+
+
+
 const POPUP_VISIBLE_GRACE_MS = 10 * 1000;
 let lastPopupSeenAt = 0;
 
@@ -1865,10 +1865,10 @@ async function notifyOutcome(message) {
   });
 }
 
-// Host allowlist for the UI. The host owns the parse (targets.toml lives on
-// disk); the panel compares the pending manifest host against the answer and
-// simply hides its affordance when the host is not listed — fail closed, with
-// no loud error on sites that were never in scope.
+
+
+
+
 async function fetchWidepipeTargets() {
   try {
     const response = await nativeRequest({ action: 'widepipe-targets' }, 8000);
@@ -1892,9 +1892,9 @@ function widepipeTargetFor(url, targets) {
   return null;
 }
 
-// Secure acquire: run the widepipe pipeline for this manifest, stream its
-// progress to the panel, then queue the download with the returned keys so the
-// engine does not redo the exchange.
+
+
+
 async function startWidepipeAcquire(request) {
   const manifestUrl = String(request.manifestUrl || '');
   if (!manifestUrl) throw new Error('acquireWithWidepipe requires manifestUrl');
@@ -1935,21 +1935,21 @@ async function startWidepipeAcquire(request) {
 }
 
 
-// >>> lib/media-kinds.js (generated by scripts/build-background.mjs -- edit lib/media-kinds.js) >>>
-// lib/media-kinds.js -- what a media kind is, named once.
-//
-// Four lanes decide what counts as media: the popup classifies items under the
-// kind chips, the naming layer guesses containers from URLs, the native host
-// lists library downloads, and the hub scrapes pages for streams. They kept
-// four hand-typed extension sets that drifted apart, so a container one lane
-// knew and another did not simply vanished from the user's view. Every JS lane
-// now reads this file and the hub mirrors it in Python (it cannot import JS);
-// a name added here reaches every lane.
-//
-// Loaded three ways, same as the other lib modules: inlined into background.js
-// by scripts/build-background.mjs (its block must precede lib/media-naming.js,
-// which bridges these names), require()d by tests and the native host, and
-// loaded as a plain script by popup.html before popup.js.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 const KIND_CONTAINERS = Object.freeze({
   video: Object.freeze(['mp4', 'webm', 'm4v', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ts', 'm2ts', 'mts', 'ism', 'mss', 'm4s', 'm3u8', 'mpd']),
   image: Object.freeze(['jpg', 'jpeg', 'png', 'webp', 'avif', 'bmp', 'ico', 'svg', 'heic', 'heif', 'jxl', 'tiff', 'apng']),
@@ -1957,42 +1957,42 @@ const KIND_CONTAINERS = Object.freeze({
   audio: Object.freeze(['mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'wav', 'flac', 'mka'])
 });
 
-// The derived forms are built from the vocabulary, never retyped, so they
-// cannot drift:
-// a ".ext at the very end of a path/name" test, any case.
+
+
+
 function suffixPattern(list) {
   const extensions = list.reduce((all, kind) => all.concat(KIND_CONTAINERS[kind]), []);
   return new RegExp('\\.(?:' + extensions.join('|') + ')$', 'i');
 }
-// Per-kind tests for the popup's chips and classifyMedia.
+
 const KIND_EXTENSIONS = Object.freeze({
   video: suffixPattern(['video']),
   image: suffixPattern(['image']),
   gif: suffixPattern(['gif']),
   audio: suffixPattern(['audio'])
 });
-// "The name claims media": video, audio and stream manifests only. Deliberately
-// excludes photos and GIFs -- looksLikePageUrl and the naming layer use this to
-// tell a media file from a page, and a poster jpg on a video page must not
-// count as that claim.
+
+
+
+
 const KNOWN_MEDIA_EXTENSIONS = suffixPattern(['video', 'audio']);
-// Photo containers plus GIFs: what the naming layer treats as an image asset.
+
 const IMAGE_MEDIA_EXTENSIONS = suffixPattern(['image', 'gif']);
-// Every container: what the native host lists in the library, and what the
-// popup shows as a real filename instead of a generic stream label.
+
+
 const MEDIA_EXTENSIONS = suffixPattern(['video', 'audio', 'gif', 'image']);
-// Bare-extension test for deriveExtension: the caller already split the name,
-// so this matches the extension itself, not ".ext".
+
+
 const MEDIA_NAME_EXTENSIONS = new RegExp(
   '^(?:' +
   ['video', 'audio', 'gif', 'image'].reduce((all, kind) => all.concat(KIND_CONTAINERS[kind]), []).join('|') +
   ')$'
 );
 
-// GIF before image: image/gif is an image MIME but wants its own row. Sites
-// such as Sex.com serve the animated items on GIF listings as WebP. (.gifv
-// names are MP4 served under a GIF name; the naming layer re-labels by the
-// content type when the bytes land.)
+
+
+
+
 function classifyMedia(item) {
   const mime = String((item && item.mimeType) || '').toLowerCase();
   const stream = String((item && item.streamType) || '').toLowerCase();
@@ -2018,11 +2018,11 @@ function classifyMedia(item) {
   return null;
 }
 
-// Does the server actually claim a type? An absent or octet-stream Content-
-// Type is the server saying "bytes, unidentified" -- the payload-not-media
-// drop class is the instrument that judges an unidentified body, so an
-// unnameable item without a claim stays a candidate instead of being vetoed
-// by its name.
+
+
+
+
+
 function hasTypeClaim(item) {
   const raw = String((item && item.mimeType) || '').toLowerCase();
   if (!raw) {
@@ -2044,27 +2044,27 @@ if (typeof module !== 'undefined' && module.exports) {
     hasTypeClaim
   };
 }
-// <<< lib/media-kinds.js <<<
-// >>> lib/media-naming.js (generated by scripts/build-background.mjs -- edit lib/media-naming.js) >>>
-// lib/media-naming.js -- what a URL, a filename and a container *are*.
-//
-// Extracted from background.js so this can be require()d directly instead of
-// reached through a whole-sandbox VM load. Both browser targets still get one
-// copy: scripts/build-background.mjs inlines this file into background.js
-// between its sentinels, exactly as it does for cenc.js. Edit here, then run
-// `node scripts/build-background.mjs` (npm run build does it for you).
+
+
+
+
+
+
+
+
+
 const GENERIC_FILENAME_PATTERN = /^(downloaded_media|playlist|manifest|master|index|video|stream|media|output|out|file|track|hls|dash|chunk|seg|segment|frag|fragment|preview|trailer|sample|heatmap|thumb|thumbnail|poster|sprite|\d+|[0-9a-f]{8,})$/i;
-// Windows refuses a file whose final component ends in a dot or a space, and one
-// that is exactly a device name ("CON.mp4" is fine, "CON" written as "CON" plus an
-// extension the caller appends later is not). Both came from ordinary titles.
+
+
+
 const WINDOWS_ILLEGAL_FINAL_CHARS = /[. ]+$/;
 const WINDOWS_RESERVED_NAME = /^(CON|PRN|AUX|CLOCK\$|NUL|COM[0-9]|LPT[0-9])$/i;
-// A literal "null"/"undefined"/"NaN"/"alt=" is not a name: it is the absence of
-// one. The sanitizer rejects these so the cascade falls through to the next tier
-// instead of naming a file "null.mp4".
+
+
+
 const JUNK_LITERALS = /^(null|undefined|nan|empty\s*string|alt\s*=|n\/a|none|nil|void|nothing|no\s*title|missing)$/i;
-// slice() counts UTF-16 code units, so a title with an emoji could be cut in half
-// a pair and hand the downloads API a lone surrogate.
+
+
 function truncateOnCodePoint(name, maxCodePoints) {
   const codePoints = Array.from(name);
   return codePoints.length <= maxCodePoints ? name : codePoints.slice(0, maxCodePoints).join('');
@@ -2079,12 +2079,12 @@ function sanitizeFilename(name) {
     return '';
   }
   let cleaned = String(name)
-    // M-139: the control-character class is the point of the strip — pinned
-    // inline so the global no-control-regex rule can stay on.
-    // eslint-disable-next-line no-control-regex
-    // M-139: control-character class is the point of the sanitizer; pinned
-    // inline so the global rule can stay on.
-    // eslint-disable-next-line no-control-regex
+    
+    
+    
+    
+    
+    
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -2094,12 +2094,12 @@ function sanitizeFilename(name) {
   }
   return cleaned || '';
 }
-// Tokenised media URLs hide the real id at the end of the path
-// (/get_file/5/<hash>/14843703.mp4) or in a query parameter. That id is what
-// keeps two different videos sharing a page title apart on disk.
-// Returns { id, fromPage }. `fromPage` matters: an id carried by the page URL is the
-// same string for every asset on that page, so the caller has to mix in the asset's own
-// hash or five images become one name and one dedup identity.
+
+
+
+
+
+
 function deriveVideoId(url, pageUrl) {
   const candidates = [url, pageUrl].filter(Boolean);
   for (const candidate of candidates) {
@@ -2108,12 +2108,12 @@ function deriveVideoId(url, pageUrl) {
       for (const key of ['viewkey', 'videoid', 'video_id', 'gif', 'id']) {
         const found = params.get(key);
         if (found && /^[A-Za-z0-9_-]{3,}$/.test(found)) {
-          // A query id names this exact resource, so it is always leaf-grade.
+          
           return { id: found, fromPage: candidate === pageUrl, fromLeaf: true };
         }
       }
     } catch (error) {
-      // Not a parseable URL; fall through to the path scan.
+      
     }
   }
   for (const candidate of candidates) {
@@ -2121,27 +2121,27 @@ function deriveVideoId(url, pageUrl) {
       const segments = new URL(candidate).pathname.split('/').filter(Boolean);
       for (let i = segments.length - 1; i >= 0; i--) {
         const segment = segments[i].replace(/\.[a-z0-9]{1,5}$/i, '');
-        // Long lowercase slugs (/v2/gifs/celebratedpotablelizard/hd.m3u8) identify one
-        // asset just as well as a numeric id does.
+        
+        
         if (/^\d{3,}$/.test(segment) || /^[0-9a-f]{8,}$/i.test(segment) || /^[a-z]{8,}$/.test(segment)) {
-          // fromLeaf says whether the id names THIS file or a directory above it.
-          // /album/9f8e7d6c/1.mp4 and /album/9f8e7d6c/2.mp4 both yield the post id,
-          // which is the right name for a post's assets but the wrong identity: as a
-          // dedupe key it makes every file in the directory the same asset, so the
-          // second one onward is waved off as already downloaded. Callers that build a
-          // claim key must add their own discriminator when fromLeaf is false.
+          
+          
+          
+          
+          
+          
           return { id: segment, fromPage: candidate === pageUrl, fromLeaf: i === segments.length - 1 };
         }
       }
     } catch (error) {
-      // Not a parseable URL.
+      
     }
   }
   return null;
 }
-// The file is named its item title. The asset id stays available through the {id}
-// template token, and buildDownloadFilename adds it to later same-title feed items.
-// A generic title ("video", "download") alone falls back to the id.
+
+
+
 function composeTitleWithId(title, videoId) {
   const base = sanitizeFilename(title || '').slice(0, 90);
   const cleanId = videoId ? sanitizeFilename(String(videoId)).slice(0, 40) : '';
@@ -2150,14 +2150,14 @@ function composeTitleWithId(title, videoId) {
   }
   return base.replace(/[. ]+$/, '');
 }
-// Derives a short site label for template use: "www.pvvstream.pro" -> "pvvstream".
-// Returns '' when there is nothing usable, so an empty token stays empty rather than
-// inheriting sanitizeFilename's "downloaded_media" fallback.
+
+
+
 function deriveSiteName(url) {
   try {
     const host = new URL(url).hostname.replace(/^www\./i, '');
-    // An IP literal has no registrable label, so splitting it on dots leaves "0" for
-    // 127.0.0.1. Keep the whole address instead.
+    
+    
     if (/^[\d.]+$/.test(host) || host.startsWith('[')) {
       return host;
     }
@@ -2167,24 +2167,24 @@ function deriveSiteName(url) {
     }
     let label = parts[0];
     if (parts.length >= 2) {
-      // Two-part public suffixes ("co.uk", "com.au") would otherwise yield "co".
+      
       const twoPart = /^(co|com|org|net|gov|ac|edu)\.[a-z]{2}$/i.test(parts.slice(-2).join('.'));
       const index = twoPart && parts.length >= 3 ? parts.length - 3 : parts.length - 2;
       label = parts[index] || parts[0];
     }
-    // M-139: control-char strip — the point of the replace; pinned inline.
-    // eslint-disable-next-line no-control-regex
-    // M-139: control-character class is the point of the sanitizer; pinned
-    // inline so the global rule can stay on.
-    // eslint-disable-next-line no-control-regex
+    
+    
+    
+    
+    
     return String(label).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '').trim().slice(0, 40);
   } catch (error) {
     return '';
   }
 }
-// Bridge to lib/media-kinds.js: Node require()s the sibling file; the bundles
-// (background.js and popup.html) read the inlined module's globals instead.
-// Read lazily so a regenerated block can never land before its declarations.
+
+
+
 function mediaKinds() {
   if (typeof module !== 'undefined' && module.exports) {
     const kinds = require('./media-kinds.js');
@@ -2205,30 +2205,30 @@ function deriveExtension(urlOrName) {
   if (!text) {
     return '';
   }
-  // The path is the one place the extension lives: a query parameter value like
-  // "q=.jpg" is a parameter, not a container. A non-URL text is treated as a path.
+  
+  
   let path = text;
   try {
     path = new URL(text).pathname;
   } catch (error) {
-    // Not a URL: strip the query/fragment by hand and treat the rest as a path.
+    
     path = text.split('#')[0].split('?')[0];
   }
   const match = path.match(/\.([a-z0-9]{2,5})$/i);
   const ext = match ? match[1].toLowerCase() : '';
-  // Photo containers and manifests count too: the URL guess is the pre-download
-  // placeholder, and a webp photo must not fall back to the mp4 default.
+  
+  
   return mediaKinds().mediaNameExtensions.test(ext) ? ext : '';
 }
-// The observed content-type is the one authority the naming layer cannot trust
-// before the bytes land. Mapped through EXTENSION_BY_CONTENT_TYPE, which covers
-// photo containers and manifests too, so a webp photo named .mp4 by the URL
-// guess re-labels honestly at confirm stage.
+
+
+
+
 function extensionFromContentType(contentType) {
   const ext = EXTENSION_BY_CONTENT_TYPE[String(contentType || '').split(';')[0].trim().toLowerCase()];
   return ext ? ext.replace(/^\./, '') : '';
 }
-// The content-type noun: the fallback name tier when no real metadata survives.
+
 function contentTypeNoun(contentType) {
   const type = String(contentType || '').split(';')[0].trim().toLowerCase();
   if (/^video\//.test(type)) return 'video';
@@ -2237,11 +2237,11 @@ function contentTypeNoun(contentType) {
   if (/mpegurl|dash\+xml/i.test(type)) return 'stream';
   return 'media';
 }
-// One enriched entry, read by the naming pipeline. The cascade is the only place
-// a name is decided: figcaption/figure context, then alt, aria-label, dataset.name,
-// JSON-LD name, the plain item title, page-title-with-index, content-type-derived
-// fallback, and a sequential counter as the always-legal final tier. Every branch
-// returns a non-empty sanitised name — never '', undefined, NaN or an unsortable string.
+
+
+
+
+
 function resolveItemTitle(sources, index) {
   const i = Number.isFinite(index) ? Math.max(0, Math.floor(index)) : 0;
   const s = sources || {};
@@ -2254,10 +2254,10 @@ function resolveItemTitle(sources, index) {
   }
   return `item_${i + 1}`;
 }
-// Expands a user template into a filename. Unknown tokens are left visible rather than
-// silently removed, so a typo in the template is obvious instead of quietly producing a
-// blank name. Every substituted value is sanitised, so a title containing ".." or a slash
-// cannot escape the download folder.
+
+
+
+
 function expandFilenameTemplate(template, fields) {
   const raw = String(template || '').trim();
   if (!raw) {
@@ -2278,12 +2278,12 @@ function expandFilenameTemplate(template, fields) {
     if (!(key in values)) {
       return whole;
     }
-    // A field with no value must expand to nothing. sanitizeFilename maps empty input to
-    // "downloaded_media", which would otherwise be pasted into the middle of the name.
+    
+    
     const value = String(values[key]).trim();
     return value ? sanitizeFilename(value) : '';
   })
-    // Tokens that resolved to nothing leave separator noise like "Title []" or " - ".
+    
     .replace(/\[\s*\]|\(\s*\)/g, '')
     .replace(/\s*-\s*(?=-|$)/g, '')
     .replace(/[\\/]+/g, '-')
@@ -2293,11 +2293,11 @@ function expandFilenameTemplate(template, fields) {
     .trim();
   return expanded || null;
 }
-// The last two parts of a URL path, decoded. Naming needs both: a shared
-// directory is not an asset identity, and the file's own stem is.
+
+
 function pathParts(url) {
   try {
-    // Relative paths occur (a URL stub from a card); parse against a base.
+    
     const segments = new URL(String(url || ''), 'https://local.invalid').pathname.split('/').filter(Boolean);
     return {
       file: segments.length > 0 ? decodeURIComponent(segments[segments.length - 1]) : '',
@@ -2307,12 +2307,12 @@ function pathParts(url) {
     return { file: '', parent: '' };
   }
 }
-// Builds the name to save under, honouring the user's template when one is set.
+
 function buildDownloadFilename(fields) {
-  // The enriched entry feeds one name: when sources are present, the cascade
-  // decides the base title before anything else reads it — the active tab title
-  // survives only as the indexed shared fallback, and the sequential counter
-  // is the always-legal final tier.
+  
+  
+  
+  
   const resolvedTitle = fields.sources
     ? resolveItemTitle(fields.sources, fields.index)
     : fields.title;
@@ -2323,20 +2323,20 @@ function buildDownloadFilename(fields) {
       return expanded;
     }
   }
-  // Identity for the bracket. A path segment like "/2024/" is a poor id: many
-  // different images on one page resolve to it and all land under the same name.
-  // For images, and for a coarse all-numeric id generally, the URL hash is the
-  // only thing that distinguishes one asset from the next.
-  //
-  // A directory name is the same problem in a worse form: every icon under
-  // /cthumbnails/ resolved to the id "cthumbnails", so a 30-icon batch landed as
-  // "Title [cthumbnails]" plus browser counters. The id can sit at any directory
-  // level, not just the parent: a JustFor.Fans album photo
-  // (.../media/8/1/9/<postkey>/<album>/0001-<uuid>.jpeg) derives its id from the
-  // postkey two levels up, so a nine-photo album landed under one name and the
-  // browser resolved the clash with "(1)".."(8)". Where the id is a directory,
-  // the file's own stem carries the identity — with the hash behind it, because
-  // two files may share a stem.
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
   const parts = pathParts(fields.url);
   const idString = String(fields.id || '');
   let sharedDirectory = false;
@@ -2349,7 +2349,7 @@ function buildDownloadFilename(fields) {
         .map(segment => decodeURIComponent(segment));
       sharedDirectory = directories.includes(idString);
     } catch (error) {
-      // Not a parseable URL; nothing shared to detect.
+      
     }
   }
   const coarseId = sharedDirectory || !fields.id || /^\d{1,6}$/.test(idString);
@@ -2359,15 +2359,15 @@ function buildDownloadFilename(fields) {
       .replace(/\.[a-z0-9]{1,5}$/i, '')
       .replace(/[^A-Za-z0-9_-]+/g, '-')
       .replace(/^-+|-+$/g, '');
-    // A one- or two-letter stem ("a.jpg") adds nothing; go straight to the hash.
+    
     identity = sharedDirectory && stem.length >= 3
       ? `${stem.slice(0, 6)}-${shortUrlHash(fields.url)}`
       : shortUrlHash(fields.url);
   }
   const base = composeTitleWithId(resolvedTitle, fields.id);
   if (base) {
-    // A generic base collides with every other generic asset, so it always takes
-    // the hash: otherwise the browser resolves the clash with "(1)", "(2)".
+    
+    
     const genericBase = base === 'downloaded_media';
     const wantsSuffix = fields.uniqueSuffix || genericBase || isImageMedia({ url: fields.url || '' });
     if (wantsSuffix && identity && (genericBase || base !== String(identity))) {
@@ -2379,20 +2379,20 @@ function buildDownloadFilename(fields) {
     return base;
   }
   let fallback = sanitizeFilename(fields.fallback || 'downloaded_media');
-  // The fallback itself was junk: the URL is the last thing that identifies the
-  // asset, so the name falls through to a hash rather than an empty string.
+  
+  
   if (!fallback) {
     fallback = fields.url ? `downloaded_media [${shortUrlHash(fields.url)}]` : 'downloaded_media';
   }
-  // Last resort: without a hash every field-less asset becomes "downloaded_media"
-  // and the browser resolves the clash with "(1)", "(2)".
+  
+  
   if (fallback === 'downloaded_media' && fields.url) {
     return `${fallback} [${shortUrlHash(fields.url)}]`;
   }
   return fallback;
 }
-// Sites append " - SiteName" to their titles. The hostname is the reliable
-// source for that suffix, since og:site_name is often absent.
+
+
 function stripSiteSuffix(title, pageUrl) {
   const raw = String(title || '').trim();
   if (!raw) {
@@ -2402,11 +2402,11 @@ function stripSiteSuffix(title, pageUrl) {
   try {
     label = new URL(pageUrl).hostname.replace(/^www\./i, '').split('.')[0].toLowerCase();
   } catch (error) {
-    // No usable page URL; the raw title still stands.
+    
   }
-  // Sites append their brand with any of several separators: "Title - host",
-  // "Title | RedGIFs", "Title — Brand". Only strip when the tail really is the site,
-  // so a genuine "Artist - Track" title keeps its second half.
+  
+  
+  
   const match = raw.match(/^(.*?)\s+[-|—–·]\s+([^-|—–·]+)$/);
   if (match && label) {
     const tail = match[2].trim().toLowerCase().replace(/\s+/g, '');
@@ -2424,45 +2424,45 @@ function filenameFromUrl(url) {
   try {
     const pathname = new URL(url).pathname;
     const raw = decodeURIComponent(pathname.split('/').pop() || '');
-    // M-139: control-char strip — the point of the replace; pinned inline.
-    // eslint-disable-next-line no-control-regex
-    // M-139: control-character class is the point of the sanitizer; pinned
-    // inline so the global rule can stay on.
-    // eslint-disable-next-line no-control-regex
+    
+    
+    
+    
+    
     const cleaned = raw.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 120);
     if (cleaned && /\.[a-z0-9]{2,5}$/i.test(cleaned)) {
       return cleaned;
     }
   } catch (error) {
-    // fall through to default
+    
   }
   return 'downloaded_media';
 }
-// Title-first: the page's title is the human-meaningful name, and a URL basename
-// is only trusted when it is not a generic or opaque token. The title already
-// carries its "[id]" suffix by the time it reaches here (see addToQueue).
-// A card page's URL slug is the per-asset identity when the page <title> is the
-// site's one generic headline. A 60-card Faphouse gallery is titled "Faphouse Gay
-// VR Porn Videos" on every card, so the queue handed 60 items one name and only
-// the browser's "(1)".."(60)" told them apart. The slug is what the site itself
-// uses per asset: "/videos/amazing-gay-vr-12345" is "Amazing gay vr". Numbers-only
-// and boilerplate slugs ("video", "watch") are rejected so a stub URL still falls
-// through to the page title and its identity suffix.
+
+
+
+
+
+
+
+
+
+
 const GENERIC_SLUG_WORDS = /^(videos?|watch|post|posts|item|items|index|home|page|p|media|download|gallery|galleries|embed|share|view)$/i;
 const SLUG_ACRONYM = /^(vr|ar|hd|fhd|uhd|4k|8k|pmv|xxx|ts|pov|bbw)$/i;
 function slugTitleFromUrl(url) {
   let raw = '';
   try {
-    // Relative paths occur (a URL stub from a card); parse against a base.
+    
     const segments = new URL(String(url || ''), 'https://local.invalid').pathname.split('/').filter(Boolean);
     raw = decodeURIComponent(segments[segments.length - 1] || '');
   } catch (error) {
     return '';
   }
-  // A file URL's own extension is container, not name.
+  
   raw = raw.replace(/\.[a-z0-9]{2,5}$/i, '');
-  // Sites suffix the human slug with a database id: strip it, the id still rides
-  // in the bracket suffix the caller adds.
+  
+  
   raw = raw.replace(/[-_]+\d{3,}$/, '');
   raw = raw
     .replace(/[-_+]+/g, ' ')
@@ -2477,11 +2477,11 @@ function slugTitleFromUrl(url) {
   )).join(' ');
   return titled.slice(0, 80);
 }
-// A hover preview is a short mp4 cut from the film, served from the CDN as
-// ".../<two-char>/<id>/preview/big-720-x.mp4". A listing page never starts a
-// player, so the queue sees only these and saves eight-second files with the
-// listing's name. The path's id is the film's own page id, so the owner page
-// can be rebuilt from it: <origin>/videos/<id>.
+
+
+
+
+
 function previewOwnerUrl(mediaUrl, pageUrl) {
   let origin = '';
   try {
@@ -2502,11 +2502,11 @@ function previewOwnerUrl(mediaUrl, pageUrl) {
   return id ? `${origin}/videos/${id}` : '';
 }
 
-// sex.com serves the same master from two hosts and only one answers per video:
-// the plain host 403s on some ids, the premium- one on others, and the page
-// names whichever is live for that video. Nothing is signed, so probing costs
-// two ranged GETs and saves the yt-dlp exits that came from queueing the dead
-// one blind. Any other URL passes through untouched.
+
+
+
+
+
 const SEXCOM_MASTER_URL = /^https?:\/\/videos2\.sex\.com\/([^/]+)\/(video[^/]*)\.m3u8(?:\?[^#]*)?$/i;
 
 async function sexComReachableMaster(url, referer) {
@@ -2534,9 +2534,9 @@ async function sexComReachableMaster(url, referer) {
   }
   return (await answers(other)) ? other : current;
 }
-// A synthesized last-resort title (`item_1`, `item_1 [hash]`) must never beat
-// an explicit filename from the caller. Without this, a URL with no metadata is
-// saved as "item_1 [34736999].mp4" even though the caller passed a real name.
+
+
+
 const GENERATED_TITLE_PATTERN = /^item_\d+(?:\s*\[[^\]]+\])?$/i;
 
 function pickBaseFilename(candidateFilename, title) {
@@ -2554,23 +2554,23 @@ function pickBaseFilename(candidateFilename, title) {
   }
   return chosen.replace(/[. ]+$/, '') || 'downloaded_media';
 }
-// The known-media and image-container tests live in lib/media-kinds.js, read
-// through mediaKinds(): ThisVid-style thumbnail URLs lie about the container
-// that arrives, so the image set must stay a single definition everywhere.
-// v2: one identity per asset, not per URL. Token churn, quality swaps and
-// re-opens of the same page collapse onto one registry key, which is how
-// revisits stop becoming (1)..(N) download piles.
+
+
+
+
+
+
 function assetRegistryKey(site, videoId) {
   if (!site || !videoId) {
     return null;
   }
   return 'v2:' + site + ':' + videoId;
 }
-// A gallery page gives every asset the same page title, and often no id at all,
-// so a title-only filename is identical for all of them and the browser resolves
-// the clash with "(1)".."(100)". The asset already has a unique identity — the
-// registry key — so the fix is to spend it on the name when the item is an image
-// (gallery content) rather than a titled video, which keeps its clean name.
+
+
+
+
+
 function galleryAssetNeedsSuffix(downloadOptions, canonicalKey, assetKey) {
   if (!assetKey) {
     return false;
@@ -2578,12 +2578,12 @@ function galleryAssetNeedsSuffix(downloadOptions, canonicalKey, assetKey) {
   if (downloadOptions.kind === 'gif' || isImageMedia({ url: canonicalKey })) {
     return true;
   }
-  // An untitled queue entry falls back to a generated name, which is exactly the
-  // case where two assets collapse; a real title is trusted to be distinct.
+  
+  
   return !downloadOptions.title;
 }
-// A scrape result with no file extension (e.g. /shorts/twink-middle-GpYts4)
-// is a page, not a file: the browser engine gets text/html back for it.
+
+
 function looksLikePageUrl(url) {
   let path = '';
   try {
@@ -2594,7 +2594,7 @@ function looksLikePageUrl(url) {
   if (mediaKinds().knownMediaExtensions.test(path)) {
     return false;
   }
-  // Stream endpoints are media URLs, not pages to scrape.
+  
   if (/^\/stream\//i.test(path)) {
     return false;
   }
@@ -2614,10 +2614,10 @@ const EXTENSION_BY_CONTENT_TYPE = {
   'audio/ogg': '.ogg',
   'audio/opus': '.opus',
   'audio/wav': '.wav',
-  // Photo containers belong here for the same reason the video ones do: without
-  // an entry, `ensureMediaExtension` has nothing to correct the name with and the
-  // caller appends ".mp4". That is how WebP bytes came to sit on disk as
-  // "downloaded_media (2).mp4" and "…RedGIFs (7).mp4".
+  
+  
+  
+  
   'image/webp': '.webp',
   'image/jpeg': '.jpg',
   'image/png': '.png',
@@ -2627,42 +2627,42 @@ const EXTENSION_BY_CONTENT_TYPE = {
   'application/x-mpegurl': '.m3u8',
   'application/dash+xml': '.mpd'
 };
-// A media-looking URL says nothing about what the server actually sent. These
-// sites answer a video request with their HTML page when the request is blocked,
-// logged out, or missing a session, and a 200 HTML response written to disk is
-// junk named like a video. Reject page payloads; images are media now — photo-first
-// sites (OnlyFans posts) save photos, and the signature gate below still keeps
-// blocked requests and tracking pixels out.
+
+
+
+
+
+
 function isMediaContentType(contentType) {
   const type = (contentType || '').split(';')[0].trim().toLowerCase();
   if (!type) {
-    // No content type at all: let the size and range checks judge it.
+    
     return true;
   }
-  // A DASH manifest is served as application/xml by some CDNs (api.xvid.com does):
-  // XML is not automatically an interstitial, and the payload guard below decides
-  // what it actually was.
+  
+  
+  
   if (/^(application|text)\/xml$/i.test(type)) {
     return true;
   }
   return !/^(text\/|application\/(json|javascript|xml))/i.test(type);
 }
-// A media content-type header is a claim, not proof: blocked requests come back
-// as 200 with `video/mp4` and a JSON or HTML body. The first bytes of a real
-// download have to look like a container, or the file is junk named like a video.
+
+
+
 const MEDIA_SIGNATURES = [
-  { name: 'mp4', offset: 4, bytes: [0x66, 0x74, 0x79, 0x70] }, // ....ftyp
+  { name: 'mp4', offset: 4, bytes: [0x66, 0x74, 0x79, 0x70] }, 
   { name: 'matroska', offset: 0, bytes: [0x1a, 0x45, 0xdf, 0xa3] },
   { name: 'ogg', offset: 0, bytes: [0x4f, 0x67, 0x67, 0x53] },
   { name: 'flv', offset: 0, bytes: [0x46, 0x4c, 0x56] },
   { name: 'asf', offset: 0, bytes: [0x30, 0x26, 0xb2, 0x75] },
   { name: 'mpeg-ps', offset: 0, bytes: [0x00, 0x00, 0x01, 0xba] },
   { name: 'mpeg-ts', offset: 0, bytes: [0x47] },
-  // Photo containers: image content types pass now, so real JPEG/PNG magic
-  // bytes must gate them; GIF stays excluded (1x1 tracking pixels, see below).
+  
+  
   { name: 'jpeg', offset: 0, bytes: [0xff, 0xd8, 0xff] },
   { name: 'png', offset: 0, bytes: [0x89, 0x50, 0x4e, 0x47] },
-  // Audio that arrives without an ID3 tag: MPEG frame sync, FLAC, ADTS AAC.
+  
   { name: 'mp3', offset: 0, bytes: [0xff, 0xfb] },
   { name: 'mp3', offset: 0, bytes: [0xff, 0xfa] },
   { name: 'mp3', offset: 0, bytes: [0xff, 0xf3] },
@@ -2670,27 +2670,27 @@ const MEDIA_SIGNATURES = [
   { name: 'flac', offset: 0, bytes: [0x66, 0x4c, 0x61, 0x43] },
   { name: 'adts', offset: 0, bytes: [0xff, 0xf1] },
 ];
-// GIF is excluded by default because 1x1 tracking pixels are GIFs, so it must not
-// pass as a video. When the target is explicitly an image it is exactly what we want.
+
+
 function looksLikeMediaPayload(bytes, { allowGif = false } = {}) {
   if (!bytes || bytes.byteLength === 0) {
     return false;
   }
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  // Playlists are text by design; a manifest is a legitimate download target.
+  
   const head = new TextDecoder().decode(view.subarray(0, 512));
   if (head.startsWith('#EXTM3U')) {
     return true;
   }
-  // A DASH manifest is XML, so the "a leading < means interstitial" rule below
-  // must not swallow it. Tokenised MPD URLs (justfor.fans/blurred/<token>) carry
-  // no .mpd suffix, and this is the only thing between such a manifest and
-  // "Server sent a non-media body" — which is what made those videos fail while
-  // every other client simply saved the XML.
+  
+  
+  
+  
+  
   if (/^[^<]*<(?:\?xml[\s\S]{0,200}?<)?MPD[\s>]/i.test(head)) {
     return true;
   }
-  // JSON, HTML and XML bodies are error or interstitial pages, never media.
+  
   let i = 0;
   while (i < view.length && (view[i] === 9 || view[i] === 10 || view[i] === 13 || view[i] === 32)) {
     i++;
@@ -2699,20 +2699,20 @@ function looksLikeMediaPayload(bytes, { allowGif = false } = {}) {
   if (first === 0x7b || first === 0x3c || first === 0x5b) {
     return false;
   }
-  // "GIF89a" starts with 0x47, the byte an MPEG-TS packet syncs on, so the GIF
-  // test has to come first — a tracking pixel must never pass as a video.
+  
+  
   if (view.length >= 4 && view[0] === 0x47 && view[1] === 0x49 && view[2] === 0x46) {
     return allowGif;
   }
-  // A lone 0x47 proves nothing; require the next TS packet header at 188 bytes.
+  
   if (view[0] === 0x47) {
     return view.length >= 189 && view[188] === 0x47;
   }
-  // RIFF containers: size field then 'AVI '/'WEBP'/'WAVE'.
+  
   if (view.length >= 12 && view[0] === 0x52 && view[1] === 0x49 && view[2] === 0x46 && view[3] === 0x46) {
     return true;
   }
-  // ID3-tagged audio.
+  
   if (view.length >= 3 && view[0] === 0x49 && view[1] === 0x44 && view[2] === 0x33) {
     return true;
   }
@@ -2723,20 +2723,20 @@ function looksLikeMediaPayload(bytes, { allowGif = false } = {}) {
     return sig.every((byte, n) => view[offset + n] === byte);
   });
 }
-// What a payload actually is, judged by walking the top-level boxes in its first
-// bytes. looksLikeMediaPayload answers "is this media at all"; this answers
-// "which container", which is what decides whether an MPEG-TS → MP4 remux is
-// even the right instrument. A fragmented MP4 capture (styp/moof, no moov) is
-// the case that used to be named .ts and handed to ffmpeg: a fragment has no
-// init segment, so ffmpeg's "trun track id unknown, no tfhd was found" was the
-// truth about the file, not a broken remux.
+
+
+
+
+
+
+
 function sniffContainer(bytes) {
   if (!bytes || bytes.byteLength === 0) {
     return null;
   }
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  // MPEG-TS first: packet sync must repeat at 188 bytes, and a leading 0x47 also
-  // reads as a box size in the walk below.
+  
+  
   if (view.length >= 189 && view[0] === 0x47 && view[188] === 0x47) {
     return 'mpegts';
   }
@@ -2758,8 +2758,8 @@ function sniffContainer(bytes) {
     else if (type === 'moov') sawMoov = true;
     else if (type === 'moof') sawMoof = true;
     else if (type === 'styp') sawStyp = true;
-    // A size below 8 is either "to end of file" (0) or a 64-bit size (1);
-    // neither can be walked from here.
+    
+    
     if (size < 8) break;
     offset += size;
   }
@@ -2772,12 +2772,12 @@ function sniffContainer(bytes) {
   return null;
 }
 
-// A DASH/HLS init segment is ftyp + moov with NO media data at all. It is a
-// legitimate thing to fetch when reconstructing a stream, but saving it alone
-// produces a 786-byte "complete video" that plays nothing.
-// Deliberately conservative: the box walk must consume the WHOLE body and the
-// body must be small. A real MP4 with faststart moov at the front keeps its
-// mdat in later chunks, so the first chunk must never be judged init-only.
+
+
+
+
+
+
 function isInitOnlyMp4(bytes) {
   if (!bytes || bytes.byteLength === 0 || bytes.byteLength > 64 * 1024) {
     return false;
@@ -2799,15 +2799,15 @@ function isInitOnlyMp4(bytes) {
     if (size < 8 || offset + size > view.length) return false;
     offset += size;
   }
-  // Trailing bytes we could not walk means this is a prefix of something larger.
+  
   return offset === view.length && sawFtyp && sawMoov && !sawData;
 }
 
-// Whether a saved file should go through the ffmpeg remux, and what to tell the
-// user when it should not. Pure: the inputs are the landed path and the
-// container the first chunk proved. Only MPEG-TS (or a body still named .ts whose
-// container is unknown) has anything to gain; asking ffmpeg to open a fragment
-// produced the "no tfhd was found" failure that read as a broken remux.
+
+
+
+
+
 function remuxPlan({ path, container } = {}) {
   if (!/\.ts$/i.test(String(path || ''))) {
     return { mode: 'skip', note: null };
@@ -2828,10 +2828,10 @@ function remuxPlan({ path, container } = {}) {
   return { mode: 'remux', note: null };
 }
 
-// The video pages linked from a page — the "Related Videos" grid and anything
-// shaped like it. ThisVid cards are <a class="tumbpu" href="/videos/<slug>/">.
-// Share links point at other hosts and the page's own video is skipped, so one
-// click can hand the whole set to yt-dlp without re-fetching what is on screen.
+
+
+
+
 const SHARE_HOST_PATTERN = /(?:blogger|twitter|reddit|tumblr|stumbleupon|plus\.google|facebook|pinterest|telegram|whatsapp|linkedin|addtoany|sharethis|vk)\./i;
 function decodeEntities(text) {
   return String(text || '')
@@ -2841,37 +2841,37 @@ function decodeEntities(text) {
     .replace(/&quot;/g, '"')
     .replace(/&#0?39;|&apos;/g, "'");
 }
-// The ordered set of scraping methods a context should run, in the order in
-// which they should run. Pure: no chrome.* globals, no async, no side effects.
-// The caller runs each method in order and may skip any whose context is
-// missing; the plan only says which methods exist, not which ones will find
-// anything. `exclude` drops methods the caller knows it cannot use (a Tor
-// build, a crawl that must stay in-extension).
+
+
+
+
+
+
 function planScraping({ pageUrl, tabId, exclude = [], order = null } = {}) {
   const plan = [];
   const skip = new Set(exclude);
-  // The sniffer is the only method that needs nothing but a tab: it is the
-  // only source of media for a page that never rendered its player.
+  
+  
   if (tabId !== undefined && tabId !== null && !skip.has('sniff')) {
     plan.push({ method: 'sniff', tabId });
   }
-  // The page's own resource timeline covers the case the sniffer structurally
-  // cannot - a tab opened before the worker started.
+  
+  
   if (tabId !== undefined && tabId !== null && !skip.has('harvest')) {
     plan.push({ method: 'harvest', tabId });
   }
-  // The HTML scrape is the only method that works without a live tab. When a
-  // tab exists it rides along, so the scrape can read the page in-context
-  // instead of through a SW fetch.
+  
+  
+  
   if (pageUrl && !skip.has('scrape')) {
     plan.push({ method: 'scrape', pageUrl, ...(tabId !== undefined && tabId !== null ? { tabId } : {}) });
   }
-  // The native host parses best (manifests, paywalled DOM) and is optional.
+  
   if (pageUrl && !skip.has('native')) {
     plan.push({ method: 'native', pageUrl });
   }
-  // The caller may name the order it wants; anything not named keeps its
-  // canonical position.
+  
+  
   if (order) {
     const rank = new Map(order.map((method, index) => [method, index]));
     plan.sort((a, b) => (rank.get(a.method) ?? 99) - (rank.get(b.method) ?? 99));
@@ -2888,10 +2888,10 @@ function isListingPageUrl(pageUrl) {
     return false;
   }
 }
-// Eporner hands out download links as /login/<base64 of the path>. yt-dlp's
-// generic extractor cannot parse those ("Unsupported URL"), and the extension
-// loses the extension it needs for classification and naming. The payload is
-// just the file path, so decode it and use that.
+
+
+
+
 function epornerDirectUrl(url) {
   const match = String(url || '').match(/eporner\.com\/login\/([A-Za-z0-9+/=]+)/i);
   if (!match) {
@@ -2915,16 +2915,16 @@ function isVideoPageUrl(url) {
   if (/^\/watch\b/i.test(path)) {
     return true;
   }
-  // RedGIFs gif pages are /gifs/<slug> (its categories live under /niches/ and
-  // /users/), so a card listing's anchors only crawl if this shape is a page.
+  
+  
   if (/^\/gifs\/[^/]+\/?$/i.test(path)) {
     return true;
   }
   if (url.searchParams.has('v') || url.searchParams.has('viewkey')) {
     return true;
   }
-  // Eporner wraps the file path in /login/<base64>; decode it to tell whether a
-  // link names media at all (it has no extension to match on).
+  
+  
   if (epornerDirectUrl(url.toString())) {
     return true;
   }
@@ -2979,9 +2979,9 @@ function extractVideoPageLinks(rawHtml, pageUrl) {
   }
   return links;
 }
-// A stable, short discriminator for a media URL. Used when a URL carries no id
-// of its own, so two different assets on one page can never collapse onto the
-// same filename — the failure that shows up as "Title.mp4", "Title (1).mp4", …
+
+
+
 function shortUrlHash(url) {
   const text = normalizeMediaUrl(String(url || ''));
   let hash = 0;
@@ -2990,16 +2990,16 @@ function shortUrlHash(url) {
   }
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
-// Tokenised media URLs carry parameters that are regenerated on every page load,
-// so one video looks like a new URL each time and dedup never fires. Stripping
-// them is what stops a single video being fetched dozens of times over.
+
+
+
 const VOLATILE_QUERY_PARAMS = /^(rnd|rand|random|token|ts|time|timestamp|_|license_code|expire|expires|expiry|signature|sig|auth|nonce|sign|exp|acl|auth_key|authmod|ipoverride|hmac|md5|policy|hdnts|keypairid|key_pair_id|key-pair-id|x-amz-credential|x-amz-date|x-amz-expires|x-amz-security-token|x-goog-credential|x-goog-date|x-goog-expires)$/i;
 function normalizeMediaUrl(url) {
   try {
     const parsed = new URL(url);
-    // A signed URL's parameters are one credential: dropping `Signature` beside
-    // `Policy` and `Key-Pair-Id` (CloudFront) leaves a URL that answers 403. Only
-    // unsigned URLs get the volatile-parameter treatment.
+    
+    
+    
     const keys = new Set([...parsed.searchParams.keys()].map(key => key.toLowerCase()));
     const cloudFrontSigned = keys.has('policy') && keys.has('signature') && keys.has('key-pair-id');
     const signed = cloudFrontSigned || keys.has('x-amz-signature') || keys.has('x-goog-signature');
@@ -3016,28 +3016,28 @@ function normalizeMediaUrl(url) {
     return url;
   }
 }
-// yt-dlp calls this clean_ext. These stems describe a *fragment or manifest* the
-// URL pointed at, not the container that arrived: ".m4s" is an ISO fragmented-MP4
-// segment, ".ism"/".mss" Smooth Streaming, ".mpd"/".m3u8" a manifest. Leaving one
-// on the base name and then appending the container default is what produced
-// "Title.m4s.mp4" in the library.
+
+
+
+
+
 const STREAM_STEM_EXTENSIONS = /\.(m4s|ism|mss|m2ts|mpd|m3u8)$/i;
 function ensureMediaExtension(filename, contentType) {
   const baseType = (contentType || '').split(';')[0].trim().toLowerCase();
   const extension = EXTENSION_BY_CONTENT_TYPE[baseType];
-  // A name ending in an image extension describes the SOURCE URL (a thumbnail),
-  // not the container that arrived. Video arriving under "…jpg.mp4" was Chrome
-  // stacking extensions because we handed it the stale .jpg name — strip first.
+  
+  
+  
   if (extension && mediaKinds().imageMediaExtensions.test(filename)) {
     return filename.replace(/\.[a-z0-9]{1,5}$/i, '') + extension;
   }
-  // Stream names are not containers: a ".m3u8"/".ism"/".m4s" suffix describes
-  // the playlist or segment the bytes were cut from, so it may not vouch for
-  // the name here; the stem branch below strips it before the default lands.
+  
+  
+  
   if (mediaKinds().knownMediaExtensions.test(filename) && !STREAM_STEM_EXTENSIONS.test(filename)) {
-    // A media extension on the name is only trustworthy when it agrees with what
-    // the server actually sent. "downloaded_media.mp4" carrying image/webp is
-    // the name lying about the bytes: the header is the authority, so re-label.
+    
+    
+    
     const current = (filename.match(/\.[a-z0-9]{1,5}$/i) || [''])[0].toLowerCase();
     if (extension && current && current !== extension) {
       return filename.slice(0, filename.length - current.length) + extension;
@@ -3047,36 +3047,36 @@ function ensureMediaExtension(filename, contentType) {
   if (extension) {
     return filename.replace(/\.[a-z0-9]{1,5}$/i, '') + extension;
   }
-  // Type unmappable (octet-stream etc.). If the type itself says image, the
-  // .jpg/.png name is honest and stays; otherwise an image suffix describes
-  // a thumbnail URL and cannot be trusted — drop it so the caller appends
-  // the container default exactly once, instead of Chrome stacking .jpg.mp4.
+  
+  
+  
+  
   if (mediaKinds().imageMediaExtensions.test(filename) && !/^image\//i.test(baseType)) {
     return filename.replace(/\.[a-z0-9]{1,5}$/i, '');
   }
-  // A stream stem is not a container either, and the caller is about to append
-  // ".mp4" because the name still does not look like media. Strip the fragment
-  // marker so the container lands exactly once instead of stacking.
+  
+  
+  
   if (STREAM_STEM_EXTENSIONS.test(filename)) {
     return filename.replace(/\.[a-z0-9]{1,5}$/i, '');
   }
   return filename;
 }
 function isImageMedia(media) {
-  // Strip query/fragment by hand: the vocabulary tests anchor at the very end,
-  // and the old pattern matched names at a URL end the same way.
+  
+  
   return /^image\//i.test(media.mimeType || '') ||
     mediaKinds().imageMediaExtensions.test(String(media.url || '').split('#')[0].split('?')[0]);
 }
-// The two ways a direct file can land: one body straight to chrome.downloads,
-// or chunked in the worker. The chunk engine buffers the whole body in the
-// worker's heap (a 2 GB file is a 2 GB ArrayBuffer, before the merge Blob and
-// the SHA-256 pass copy it again), and a worker OOM dies mid-download with
-// nothing on disk. Past this threshold the URL goes straight to chrome.downloads:
-// the browser process streams it to disk.
+
+
+
+
+
+
 const DIRECT_STREAM_MIN_BYTES = 256 * 1024 * 1024;
-// Onion URLs require page-context fetch: direct HTTP from the service worker
-// lacks the browser's session/cookies and gets HTML error pages back.
+
+
 function isOnionUrl(url) {
   try {
     return new URL(url).hostname.endsWith('.onion');
@@ -3085,7 +3085,7 @@ function isOnionUrl(url) {
   }
 }
 
-// A manifest is not a file to save: it is the thing that points at the files.
+
 function isHlsUrl(url) {
   return /\.m3u8([?#]|$)/i.test(url || '');
 }
@@ -3093,11 +3093,11 @@ function isHlsUrl(url) {
 function isDashUrl(url) {
   return /\.mpd([?#]|$)/i.test(url || '');
 }
-// The single download method a task should use. Pure: no chrome.* globals, no
-// async, no side effects. Unlike the scraping plan — which runs every entry in
-// order — a download task runs exactly one method, so the plan always carries
-// at most one entry. An explicit segment list is a segments job by definition;
-// a manifest is a manifest; everything else is a direct file.
+
+
+
+
+
 function planDownload({ url, urls = null, exclude = [] } = {}) {
   const plan = [];
   const skip = new Set(exclude);
@@ -3121,10 +3121,10 @@ function planDownload({ url, urls = null, exclude = [] } = {}) {
   }
   return plan;
 }
-// How a direct file should land, given the probe's answers. Pure: the inputs
-// are the answers, never the probe itself. A non-Range host answers the whole
-// file in one body; past the threshold that body must not be buffered in the
-// worker.
+
+
+
+
 function planHttpMode({ supportsRange, size } = {}) {
   if (!supportsRange && size >= DIRECT_STREAM_MIN_BYTES) {
     return 'direct';
@@ -3132,14 +3132,14 @@ function planHttpMode({ supportsRange, size } = {}) {
   return 'chunked';
 }
 
-// A live stream is a playlist that never ends: no EXT-X-ENDLIST means the
-// window keeps rolling. Pure: the input is the playlist text.
+
+
 function isLivePlaylist(text) {
   return !/#EXT-X-ENDLIST/i.test(String(text || ''));
 }
-// A live manifest is a rolling window: no mediaPresentationDuration (VOD
-// manifests always carry it), a timeShiftBufferDepth, or a dynamic type. Pure:
-// the input is the MPD text.
+
+
+
 function isDashLive(mpdText) {
   const text = String(mpdText || '');
   if (/type="dynamic"/i.test(text)) {
@@ -3153,23 +3153,23 @@ function isDashLive(mpdText) {
   }
   return false;
 }
-// The subtitle rendition to pick from a master's EXT-X-MEDIA list: DEFAULT=YES
-// wins, then the first declared, else null. Pure.
+
+
 function pickSubtitleRendition(renditions) {
   const list = Array.isArray(renditions) ? renditions : [];
   return list.find(r => r && r.isDefault) || list[0] || null;
 }
 
-// Only defined in Node. In the service worker this whole file is inlined and
-// `module` does not exist, so the block is skipped there.
-// Detect quality variants from a base URL. Sites like pedohub serve different
-// qualities at /stream/ID/80p, /stream/ID/240p, etc. Given one variant URL,
-// try to discover higher quality variants by probing common quality suffixes.
+
+
+
+
+
 async function discoverQualityVariants(url) {
   const qualities = ['80p', '144p', '240p', '360p', '480p', '720p', '1080p', '1440p', '2160p'];
   const variants = [];
   
-  // Try to find the quality segment in the URL
+  
   let base = url;
   let foundQuality = null;
   for (const q of qualities) {
@@ -3184,7 +3184,7 @@ async function discoverQualityVariants(url) {
     return { variants: [url], best: url };
   }
   
-  // Probe higher qualities
+  
   for (const q of qualities) {
     if (qualities.indexOf(q) <= qualities.indexOf(foundQuality)) {
       continue;
@@ -3199,7 +3199,7 @@ async function discoverQualityVariants(url) {
         variants.push({ url: candidate, quality: q });
       }
     } catch (e) {
-      // Quality not available
+      
     }
   }
   
@@ -3266,32 +3266,32 @@ if (typeof module !== 'undefined' && module.exports) {
     SEXCOM_MASTER_URL
   };
 }
-// <<< lib/media-naming.js <<<
 
-// --- Scraping methods: one helper per method, dispatched through scrapeByMethod.
-// The plan (lib/media-naming.js planScraping) says which methods exist for a
-// context; the call site runs each in order and the helpers say what each one
-// does. sniff/harvest are the tab-local sources; scrape works without a tab;
-// native is the optional host parse.
 
-// The sniffer's captured media for a tab: the only source of media for a page
-// that never rendered its player.
+
+
+
+
+
+
+
+
 function sniffMedia(tabId) {
   return getDetectedMediaForTab(tabId);
 }
 
-// The page's own resource timeline: the case the sniffer structurally cannot
-// see (a tab opened before the worker started). Returns how many items were
-// added.
+
+
+
 async function harvestPageHistory(tabId) {
   return harvestTabHistory(tabId);
 }
 
-// The in-extension HTML scrape: the only method that works without a live tab.
-// When a tab exists it is the primary HTML source (a same-origin read with the
-// page's own session), with the SW fetch as fallback.
-// Page-level paywall verdict, keyed by page URL for this session. The scrape is
-// the one place a page's HTML is already in hand.
+
+
+
+
+
 const pagePaywall = new Map();
 
 function notePaywall(pageUrl, html) {
@@ -3306,8 +3306,8 @@ async function scrapePageHtml(pageUrl, tabId) {
   return videoScraper.scrapeVideoPage(pageUrl, tabId).catch(() => []);
 }
 
-// The native host's parse: manifests and paywalled DOM, optional and disabled
-// in the Tor build.
+
+
 async function nativeScan(pageUrl) {
   const site = await getSiteAuthMap();
   return nativeRequest({
@@ -3318,8 +3318,8 @@ async function nativeScan(pageUrl) {
   }, 45000);
 }
 
-// Run one planned method. The plan entry carries its own parameters, so the
-// dispatcher only has to pick the helper that matches.
+
+
 async function scrapeByMethod(method) {
   switch (method.method) {
     case 'sniff': return sniffMedia(method.tabId);
@@ -3330,9 +3330,9 @@ async function scrapeByMethod(method) {
   }
 }
 
-// Run one planned download method. The plan entry carries its own method, so
-// the dispatcher only has to pick the helper that matches; the engine is passed
-// explicitly because the download helpers are instance methods on it.
+
+
+
 async function runDownloadByMethod(engine, planEntry, downloadTask) {
   switch (planEntry.method) {
     case 'segments': return engine.runSegmentsDownload(downloadTask);
@@ -3351,8 +3351,8 @@ function expandSegmentTemplate(template, representationId, number) {
 }
 
 function parseIsoDuration(iso) {
-  // ISO 8601 durations: days and months/years are not seconds-only, and a
-  // bare PT... match would silently drop them (P1DT2H is 93600, not 7200).
+  
+  
   const match = String(iso || '').trim().match(
     /^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?)?$/
   );
@@ -3369,10 +3369,10 @@ function parseIsoDuration(iso) {
     parseFloat(seconds || '0');
 }
 
-// Ported from Video Download Helper 10.7.1.2: it orders renditions by resolution
-// first and bitrate only as the tiebreak. Bandwidth alone is wrong here, because a
-// variant that omits BANDWIDTH (common on preview-only masters) would otherwise
-// rank below a 360p variant that bothers to declare one.
+
+
+
+
 function rankRenditions(renditions) {
   return renditions.slice().sort((a, b) => {
     const heightA = a.height || 0;
@@ -3416,26 +3416,26 @@ async function parseHlsVariants(playlistUrl) {
           : (bandwidthMatch ? `${Math.round(parseInt(bandwidthMatch[1], 10) / 1000)} kbps` : 'Variant')
       });
     } catch {
-      // skip malformed variant line
+      
     }
   }
 
   return rankRenditions(variants);
 }
 
-// Chunks at or above this index belong to a separate rendition (the EXT-X-MEDIA
-// audio track), so one download can stage video and audio in one chunk store
-// without the index ranges colliding.
+
+
+
 const AUDIO_SEGMENT_BASE = 1000000;
 
-// A live stream never ends: no EXT-X-ENDLIST means the window keeps rolling.
-// Record the window until the budget elapses, then finalize with what it has.
+
+
 const LIVE_RECORD_BUDGET_MS = 30000;
 const LIVE_POLL_MS = 2000;
 
-// EXT-X-MEDIA renditions of a master playlist, keyed by GROUP-ID. Only AUDIO
-// renditions carrying a URI participate, and within a group the DEFAULT=YES
-// rendition wins over whichever line came first. URIs resolve against the master.
+
+
+
 function parseHlsAudioRenditions(playlistText, playlistUrl) {
   const readAttr = (line, name) => {
     const match = line.match(new RegExp(`${name}=("[^"]*"|[^,]+)`));
@@ -3467,18 +3467,18 @@ function parseHlsAudioRenditions(playlistText, playlistUrl) {
     try {
       groups.set(groupId, { uri: new URL(uri, playlistUrl).href, isDefault });
     } catch {
-      // skip malformed rendition URI
+      
     }
   }
   return groups;
 }
 
-// EXT-X-MEDIA renditions of a master playlist that carry subtitles or closed
-// captions. Unlike audio, every rendition is returned (not keyed by group) so
-// the caller can pick with pickSubtitleRendition; URIs resolve against the master.
-// Media segments of a playlist, in order, tracking the current EXT-X-KEY and
-// the current EXT-X-BYTERANGE. Shared by the main path and the live-window
-// poll, which re-parses the same playlist as it grows.
+
+
+
+
+
+
 function parseHlsSegments(playlistText, playlistUrl) {
   const sequenceMatch = playlistText.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/);
   let sequenceIndex = sequenceMatch ? parseInt(sequenceMatch[1], 10) : 0;
@@ -3509,7 +3509,7 @@ function parseHlsSegments(playlistText, playlistUrl) {
       }
       segments.push({ url, key: currentKey, sequence: sequenceIndex, range: pendingRange });
     } catch {
-      // skip malformed lines
+      
     }
     pendingRange = null;
     sequenceIndex++;
@@ -3549,23 +3549,23 @@ function parseHlsSubtitleRenditions(playlistText, playlistUrl) {
         isDefault
       });
     } catch {
-      // skip malformed rendition URI
+      
     }
   }
   return renditions;
 }
 
-// ---- Widevine / CENC ---------------------------------------------------------
-// A DASH manifest or HLS playlist can declare DRM instead of AES-128. Both name
-// the same things: a KID and the PSSH box a CDM needs to build a challenge.
+
+
+
 const WIDEVINE_SYSTEM_ID = 'edef8ba979d64acea3c827dcd51d21ed';
 
-// Pulls the Widevine PSSH payload (base64) out of a DASH ContentProtection node
-// or an HLS EXT-X-KEY URI="data:text/plain;base64,..." attribute.
-// ClearKey carries its key inside the manifest, so there is no licence server to
-// talk to. The key and its KID are base64url; both become hex, which is what the
-// CENC decryptor indexes by. This is the one DRM scheme that needs no CDM, no
-// device blob and no configured licence URL.
+
+
+
+
+
+
 function base64UrlToHex(value) {
   const padded = String(value || '').replace(/-/g, '+').replace(/_/g, '/');
   const binary = atob(padded + '==='.slice((padded.length + 3) % 4));
@@ -3600,9 +3600,9 @@ async function clearKeysFromManifest(text, pageUrl) {
     return map;
   }
 
-  // Most ClearKey manifests carry no key at all, only a <clearkey:Laurl>: a key
-  // server that answers the same JSON. Fetching it means a stream that needs no
-  // CDM, no device blob and no configured licence URL.
+  
+  
+  
   const laurl = String(text || '').match(/<clearkey:Laurl[^>]*>\s*([^<]+?)\s*<\/clearkey:Laurl>/i);
   if (!laurl) {
     return map;
@@ -3617,8 +3617,8 @@ async function clearKeysFromManifest(text, pageUrl) {
       return map;
     }
     const bytes = new Uint8Array(await response.arrayBuffer());
-    // Two shapes are in use: a JSON body, and the bare key as 16 octets keyed by
-    // the KID in the request (api.xvid.com answers exactly that).
+    
+    
     if (bytes.length === 16) {
       const fromQuery = (url.match(/[?&]kid=([0-9a-f]{32})/i) || [])[1];
       const fromManifest = (String(text).match(/default_KID=["']([0-9a-f]{32})["']/i) || [])[1];
@@ -3635,30 +3635,30 @@ async function clearKeysFromManifest(text, pageUrl) {
   return map;
 }
 
-// The manifest's own licence endpoint, when the packager declares one. This is
-// the standard place a player learns the URL from, and it is per-stream, so it
-// beats the operator setting. Same shape as the ClearKey Laurl reader.
+
+
+
 function widevineLaurlFromManifest(text) {
   const match = String(text || '').match(/<widevine:Laurl[^>]*>\s*([^<]+?)\s*<\/widevine:Laurl>/i);
   return match ? match[1].replace(/&amp;/g, '&').trim() : null;
 }
 
-// What a licence POST looks like on the wire: an octet-stream body to a path
-// that says what it is. Used only to remember the URL a player just called.
-// M-139: these were two raw backspace bytes where word boundaries were
-// intended — the /wv/ and /drm/ hints never matched. Restored as \b.
+
+
+
+
 const LICENSE_REQUEST_HINT = /(licen[cs]e|\/wv\b|widevine|playready|clearkey|\/drm\b|cenc)/i;
 const LAST_LICENSE_TTL_MS = 10 * 60 * 1000;
 const MAX_LICENSE_CANDIDATES = 64;
 const lastLicenseRequest = new Map();
-// The body is only visible to onBeforeRequest and the headers only to
-// onBeforeSendHeaders (requestBody is not an allowed extraInfoSpec there), so a
-// request is confirmed across the two listeners by its id.
+
+
+
 const licenseCandidates = new Map();
 
-// Anything big enough to be a challenge is parked; the send-headers listener
-// decides whether it really is one. Legitimate challenges run a few hundred
-// bytes, so the floor is deliberately low.
+
+
+
 function noteLicenseCandidate(details) {
   if (details.method !== 'POST' || !details.requestBody) {
     return;
@@ -3707,8 +3707,8 @@ function rememberLicenseRequest(details) {
   lastLicenseRequest.set(origin, { url: candidate.url, at: Date.now() });
 }
 
-// Most one-time tokens live in the query string and expire, so a stale capture
-// is worse than none: after ten minutes the setting wins again.
+
+
 function recentLicenseRequest(pageUrl) {
   try {
     const entry = lastLicenseRequest.get(new URL(pageUrl).origin);
@@ -3724,20 +3724,20 @@ function recentLicenseRequest(pageUrl) {
 function widevinePsshFromManifest(text) {
   const source = String(text || '');
 
-  // HLS: URI="data:text/plain;base64,<pssh>"
+  
   const hls = source.match(/URI="data:[^;]*;base64,([A-Za-z0-9+/=]+)"/);
   if (hls) {
     return hls[1];
   }
 
-  // DASH: <cenc:pssh>BASE64</cenc:pssh>
+  
   const dash = source.match(/<cenc:pssh[^>]*>([A-Za-z0-9+/=\s]+)<\/cenc:pssh>/i);
   if (dash) {
     return dash[1].replace(/\s+/g, '');
   }
 
-  // DASH without a pssh child: the systemId alone identifies Widevine but carries
-  // no key ids, which is still enough to report DRM rather than guess.
+  
+  
   if (source.toLowerCase().includes(WIDEVINE_SYSTEM_ID)) {
     return null;
   }
@@ -3750,11 +3750,11 @@ function manifestDeclaresDrm(text) {
     /com\.widevine\.alpha|com\.microsoft\.playready|com\.apple\.fairplay|<clearkey/i.test(source);
 }
 
-// Asks the native host to run the licence exchange. Returns [{kid,key,type}] or
-// [] when no device blob / licence URL is configured, so a DRM stream degrades to
-// the existing "use yt-dlp" message instead of failing obscurely.
-// The licence POST as a page runs it: same session, same Origin, no host. Used
-// on Gecko, where every native path is refused.
+
+
+
+
+
 async function postLicenseInPage(url, bodyBase64, headerPairs, tabId) {
   const { injection } = (await chrome.scripting.executeScript({
     target: { tabId },
@@ -3784,19 +3784,19 @@ async function postLicenseInPage(url, bodyBase64, headerPairs, tabId) {
   return injection && injection.result ? injection.result : { ok: false, status: 0 };
 }
 
-// Licence destination trust model: the URL is whatever the stream or player
-// most recently declared (stream manifest, player's last request on this
-// site, or the operator setting) — choosing it is not re-checked here. What
-// is sent to it is the device-identity challenge plus the page's own headers
-// (cookies, Origin/Referer). Web-only builds post in the page with page
-// credentials. Native builds hand the payload to the native host, which runs
-// it through widepipe: the destination and any redirects have to pass the
-// targets.toml allowlist, and a refusal comes back classified.
-// M-05: the device blob is key-adjacent material. It used to live in
-// chrome.storage.local forever; it now lives for the worker's life, like the
-// content keys do, and storage keeps only a parse fingerprint for the status
-// line. A worker restart costs one re-import — the alternative was a durable
-// copy of device identity on disk with no reader that needed it to be durable.
+
+
+
+
+
+
+
+
+
+
+
+
+
 let widevineDeviceMemory = null;
 
 async function takeWidevineDeviceBlob() {
@@ -3808,8 +3808,8 @@ async function takeWidevineDeviceBlob() {
   if (!b64) {
     return '';
   }
-  // Legacy migration: a blob stored by an older build moves into memory once
-  // and leaves the disk behind it.
+  
+  
   widevineDeviceMemory = b64;
   await chrome.storage.local.remove('widevineDeviceB64').catch(() => {});
   return b64;
@@ -3817,20 +3817,20 @@ async function takeWidevineDeviceBlob() {
 
 async function requestWidevineKeys(psshBase64, licenseUrl, manifestUrl, headers, pageUrl, tabId) {
   const settings = await chrome.storage.local.get(['widevineDevice', 'widevineLicenseUrl']);
-  // A stored blob (bytes) works everywhere; the path only works where a host can
-  // read it, which on Gecko is nowhere.
+  
+  
   const device = (settings.widevineDevice || '').trim();
   const deviceB64 = await takeWidevineDeviceBlob();
-  // Most specific first: this stream's own manifest, then what the player just
-  // called on this site, then the operator setting.
+  
+  
   const license = (licenseUrl || recentLicenseRequest(pageUrl) ||
     settings.widevineLicenseUrl || '').trim();
   if ((!device && !deviceB64) || !license) {
     return { keys: [], reason: 'no device blob or licence URL configured' };
   }
-  // M-22: a manifest- or player-declared destination carries the device
-  // challenge with the page's credentials; it is trusted only when it shares
-  // the page's origin. The operator's explicit setting is always allowed.
+  
+  
+  
   if (license !== (settings.widevineLicenseUrl || '').trim() && pageUrl) {
     let licenseOrigin = null;
     let pageOrigin = null;
@@ -3845,13 +3845,13 @@ async function requestWidevineKeys(psshBase64, licenseUrl, manifestUrl, headers,
   }
   const webOnly = (await torBuildReady()) || (geckoEngine() && !device);
   try {
-    // The licence POST is made from the native host, which has no browser
-    // session: cookies and the page's Origin/Referer have to travel with it or
-    // token-gated endpoints answer 401/403.
+    
+    
+    
     let requestHeaders = headers || [];
     if (requestHeaders.length === 0 && pageUrl) {
       const merged = await mediaHeadersFor(license, pageUrl);
-      // A POST from a page always carries Origin, and some endpoints insist.
+      
       if (sendRefererHeaders && merged.Referer && !merged.Origin) {
         merged.Origin = new URL(pageUrl).origin;
       }
@@ -3894,13 +3894,13 @@ async function requestWidevineKeys(psshBase64, licenseUrl, manifestUrl, headers,
   }
 }
 
-// One #EXT-X-KEY line: { method, keyUrl, iv|null }. METHOD=NONE yields null;
-// SAMPLE-AES and non-identity key formats are refused with an explicit error,
-// because letting an encrypted segment pose as the finished file is the
-// silent-corruption failure this code path exists to prevent.
-// #EXT-X-BYTERANGE:<len>[@<offset>]. An omitted offset continues from the previous
-// sub-range of the same resource — how RedGifs and most fMP4 packagers address one
-// .m4s file. Ignoring these makes every segment download the whole file.
+
+
+
+
+
+
+
 function parseByteRange(value, previousEnd) {
   const [lenText, offsetText] = String(value || '').split('@');
   const length = parseInt(lenText, 10);
@@ -3956,8 +3956,8 @@ function parseHlsKey(line, playlistUrl) {
   return { method, keyUrl, iv };
 }
 
-// HLS IV when EXT-X-KEY carries no IV: the segment's media sequence number as a
-// 128-bit big-endian integer (sequence numbers well under 2^53, so the low bytes).
+
+
 function sequenceIvU8(sequence) {
   const iv = new Uint8Array(16);
   let value = sequence;
@@ -3968,14 +3968,14 @@ function sequenceIvU8(sequence) {
   return iv;
 }
 
-// One AES-128-CBC decryption. WebCrypto pads and unpads PKCS7 automatically, but
-// wild streams occasionally ship an unpadded final segment; when unpadding fails,
-// the ciphertext is extended by one extra block chosen so extended decryption ends
-// in a full padding block, and the surplus block is dropped on the floor.
+
+
+
+
 async function decryptAesCbc(data, keyBytes, ivBytes) {
-  // Both usages: the decrypt below, and the encrypt used to synthesise a full pad block
-  // in the fallback. Importing with ['decrypt'] alone makes that fallback throw
-  // "key.usage" for every unpadded segment.
+  
+  
+  
   const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-CBC' }, false, ['encrypt', 'decrypt']);
   try {
     return await crypto.subtle.decrypt({ name: 'AES-CBC', iv: ivBytes }, key, data);
@@ -3991,7 +3991,7 @@ async function decryptAesCbc(data, keyBytes, ivBytes) {
     for (let i = 0; i < 16; i++) {
       xored[i] = lastBlock[i] ^ padBlock[i];
     }
-    // E(C_last XOR pad-16): the block a full-block-padded ciphertext would append.
+    
     const wrapped = new Uint8Array(await crypto.subtle.encrypt(
       { name: 'AES-CBC', iv: zeroIv }, key, xored
     ));
@@ -4023,9 +4023,9 @@ class AdFilterEngine {
 
   async applyRules(settings) {
     try {
-      // Firefox has no dynamic declarativeNetRequest rule API. There, the same
-      // domains ship as two static rulesets (rules/ads.json, rules/tracking.json)
-      // and toggling them is all that is needed.
+      
+      
+      
       const dnr = chrome.declarativeNetRequest;
       if (!dnr || typeof dnr.updateDynamicRules !== 'function') {
         if (!dnr || typeof dnr.updateEnabledRulesets !== 'function') {
@@ -4067,9 +4067,9 @@ class AdFilterEngine {
 
       const rules = domains.map(buildRule);
 
-      // Dynamic rules persist across service worker restarts, but our
-      // in-memory appliedRuleIds does not. Fetch the live rule set so we
-      // always remove exactly what exists before adding, avoiding ID clashes.
+      
+      
+      
       const existingRules = await dnr.getDynamicRules();
       const removeRuleIds = existingRules.map(rule => rule.id);
 
@@ -4095,35 +4095,35 @@ class AdFilterEngine {
   }
 }
 
-// IndexedDB schema (dbVersion 3), the dedup anchors and the staging area:
-//   downloads � one record per download task, keyPath 'id'. Holds the status,
-//     filename, canonicalKey/assetKey (dedup keys), and the run outcome. This is
-//     what a re-open of the library compares against, so it must outlive the file.
-//   chunks    � keyPath ['downloadId', 'chunkIndex'], index byDownloadId. Staging
-//     data for split downloads; deleted once the merge lands.
-//   hashes    � keyPath 'hash', index byAt (insertion time). Drives the eviction
-//     cursor; oldest insertion is evicted first.
-// A schema change must bump dbVersion and add the new store/index in onupgradeneeded
-// without dropping the existing ones � bumping the version without a migration is
-// how a library silently forgets every file it has ever downloaded.
-// The in-memory fallback is mirrored into chrome.storage.local: RAM alone dies with
-// the background page, and in permanent private browsing that happens often. The
-// mirror is keys + base64 (JSON-safe everywhere), and it is only ever used while
-// IndexedDB is read-only - the normal path never touches it.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 const MEM_DL_PREFIX = 'mem.dl.';
 const MEM_DLS_KEY = 'mem.dls';
 const MEM_CHUNK_PREFIX = 'mem.chunk.';
 const MEM_CHUNK_INDEX_PREFIX = 'mem.chunkidx.';
-// M-45: per-chunk mirror ceiling (base64 chars). storage.local quota eviction
-// drops every row in the zone, so one huge chunk must not take the mirrors.
+
+
 const MAX_MIRROR_CHUNK_CHARS = 8 * 1024 * 1024;
 
-// A huge transfer can lawfully outrun the fixed 120 s landing window: null then
-// read as "failed to land" while Chrome was still writing the file, failing a
-// download that later completed - with its dedup claims dropped and its chunks
-// already swept. Scale the window by byte count at an assumed ~2 MB/s with
-// headroom, floored at the original window, capped at 30 minutes so a wedged
-// download still resolves eventually.
+
+
+
+
+
+
 function saveDeadlineForBytes(sizeBytes) {
   const DEFAULT_MS = 120000;
   const CAP_MS = 30 * 60 * 1000;
@@ -4141,27 +4141,27 @@ class DownloadStorage {
     this.db = null;
     this.usingMemory = false;
     this.memory = null;
-    // Per-record write chains; see updateDownload.
+    
     this.recordWrites = new Map();
   }
 
-  // Tor Browser runs in permanent private browsing, where IndexedDB is opened read-only.
-  // The first mutation then throws "a database that did not allow mutations", which would
-  // otherwise break every download. Fall back to an in-memory store so the extension still
-  // works; chunked downloads are limited by available RAM instead of disk.
+  
+  
+  
+  
   useMemoryStorage(reason) {
     if (this.usingMemory) {
       return;
     }
     if (this.db) {
-      try { this.db.close(); } catch (error) { /* closing a dead handle is fine */ }
+      try { this.db.close(); } catch (error) {   }
     }
     this.db = null;
     this.memory = DownloadStorage.createMemoryStore();
     this.usingMemory = true;
     console.warn('IndexedDB unavailable, using in-memory storage:', reason);
-    // The popup says so: a session-only chunk store is the difference between a
-    // download that survives a worker cycle and one that vanishes with it.
+    
+    
     Promise.resolve()
       .then(() => chrome.storage.local.set({ storageMemory: true }))
       .catch(() => {});
@@ -4179,7 +4179,7 @@ class DownloadStorage {
     try {
       await chrome.storage.local.set({ [key]: value });
     } catch (error) {
-      // A mirror failure must never fail the download it mirrors.
+      
     }
   }
 
@@ -4196,7 +4196,7 @@ class DownloadStorage {
     try {
       await chrome.storage.local.remove(key);
     } catch (error) {
-      // Same.
+      
     }
   }
 
@@ -4229,11 +4229,11 @@ class DownloadStorage {
   }
 
   async initialize() {
-    // The worker takes messages before this resolves — Gecko's IndexedDB open
-    // is slow enough that a popup's first getActiveDownloads used to race it
-    // and crash on `this.db is null` (TB console, 2026-12-06). The promise is
-    // remembered so every db-touching method can wait for the open — or for
-    // the memory fallback inside it — instead of reading a half-built store.
+    
+    
+    
+    
+    
     if (!this.readyPromise) {
       this.readyPromise = this._initializeImpl();
     }
@@ -4242,7 +4242,7 @@ class DownloadStorage {
 
   async whenReady() {
     if (this.readyPromise && !this.db && !this.usingMemory) {
-      try { await this.readyPromise; } catch { /* _initializeImpl falls back to memory */ }
+      try { await this.readyPromise; } catch {   }
     }
   }
 
@@ -4252,10 +4252,10 @@ class DownloadStorage {
         const request = indexedDB.open(this.dbName, this.dbVersion);
 
         request.onerror = () => reject(request.error);
-        // A page still holding an older version of this database blocks the open
-        // until it closes. With no handler here the promise hung forever, so
-        // initialize() never reached recoverPendingDownloads and every download
-        // sat in the queue with nothing wrong visible in the UI.
+        
+        
+        
+        
         request.onblocked = () => reject(new Error('IndexedDB open blocked by another connection'));
         request.onsuccess = () => {
           this.db = request.result;
@@ -4276,7 +4276,7 @@ class DownloadStorage {
             chunksStore.createIndex('byDownloadId', 'downloadId', { unique: false });
           }
 
-          // byAt drives the eviction cursor: oldest insertion goes first.
+          
           if (!db.objectStoreNames.contains('hashes')) {
             const hashStore = db.createObjectStore('hashes', { keyPath: 'hash' });
             hashStore.createIndex('byAt', 'at', { unique: false });
@@ -4288,13 +4288,13 @@ class DownloadStorage {
       return;
     }
 
-    // A writable database is the normal case again: drop the session-only notice.
+    
     Promise.resolve()
       .then(() => chrome.storage.local.remove('storageMemory'))
       .catch(() => {});
 
-    // An upgrade on a read-only database reports success and only fails when written to,
-    // so probe with a harmless write rather than trusting the open.
+    
+    
     try {
       await new Promise((resolve, reject) => {
         const transaction = this.db.transaction(['downloads'], 'readwrite');
@@ -4346,18 +4346,18 @@ class DownloadStorage {
   }
 
   async updateDownload(downloadId, patch) {
-    // The immediate write is read-modify-write with the read and write in
-    // SEPARATE transactions, so two interleaved patches both read the same
-    // 'existing' and the later put silently dropped the earlier's fields - a
-    // pause flip could be overwritten by the very progress write it raced.
-    // Serialize per record; the chain orders the memory-store path too.
+    
+    
+    
+    
+    
     const previous = this.recordWrites.get(downloadId) || Promise.resolve();
     const run = previous.then(() => this.updateDownloadImmediate(downloadId, patch));
     const tail = run.catch(() => {});
     this.recordWrites.set(downloadId, tail);
     tail.then(() => {
-      // Self-clean, but only while this chain is still the tail: a queued
-      // successor keeps the slot alive.
+      
+      
       if (this.recordWrites.get(downloadId) === tail) {
         this.recordWrites.delete(downloadId);
       }
@@ -4365,8 +4365,8 @@ class DownloadStorage {
     return run;
   }
 
-  // The serialized tail of updateDownload: runs only after every earlier patch
-  // for this id has landed.
+  
+  
   async updateDownloadImmediate(downloadId, patch) {
     await this.whenReady();
     if (this.usingMemory) {
@@ -4403,12 +4403,12 @@ class DownloadStorage {
         data: bytes,
         timestamp: Date.now()
       });
-      // M-45: the mirror is a convenience, not the source of truth. An
-      // enormous chunk must not balloon storage.local until quota eviction
-      // drops every row in it, so past the cap the mirror is skipped and the
-      // memory map keeps the bytes for this worker life. The base64 length is
-      // 4 * ceil(N/3); checking it before encoding skips the per-byte encoding
-      // loop for chunks the mirror would skip anyway.
+      
+      
+      
+      
+      
+      
       if (Math.ceil(bytes.length / 3) * 4 > MAX_MIRROR_CHUNK_CHARS) {
         logNativeEvent('mirror-skipped', {
           downloadId, chunkIndex, bytes: bytes.length, reason: 'mirror-cap'
@@ -4450,9 +4450,9 @@ class DownloadStorage {
     return chunks.sort((a, b) => a.chunkIndex - b.chunkIndex);
   }
 
-  // One staged segment, by composite key. A resumed Widevine DASH download has to
-  // read the init segment back to learn the track KIDs without pulling every
-  // staged segment into memory.
+  
+  
+  
   async getChunk(downloadId, chunkIndex) {
     await this.whenReady();
     if (this.usingMemory) {
@@ -4471,8 +4471,8 @@ class DownloadStorage {
     return chunk ? chunk.data : null;
   }
 
-  // Index-only scan for resume: which chunk indices are already staged, without
-  // pulling their bytes. Runs once when a paused or interrupted download restarts.
+  
+  
   async getChunkIndices(downloadId) {
     await this.whenReady();
     if (this.usingMemory) {
@@ -4492,9 +4492,9 @@ class DownloadStorage {
     return keys.map(key => key[1]);
   }
 
-  // One staged segment, by composite key. Used to drop bytes staged by a longer
-  // earlier pass (a resumed download that shrinks) so stale chunks never reach
-  // the merge.
+  
+  
+  
   async deleteChunk(downloadId, chunkIndex) {
     await this.whenReady();
     if (this.usingMemory) {
@@ -4509,15 +4509,15 @@ class DownloadStorage {
     );
   }
 
-  // Resolves where a chrome.downloads item actually landed on disk. The extension
-  // previously discarded this, which is why there was no way to tell where a finished
-  // download went.
+  
+  
+  
   async resolveSavedPath(chromeDownloadId, timeoutMs = 120000) {
     const deadline = Date.now() + timeoutMs;
-    // M-20: the slot rides this poll, so a stalled transfer must not hold it
-    // for the whole byte-scaled cap. Three seconds at the same byte count is a
-    // stalled transfer, not a slow one — a real transfer moves bytes between
-    // half-second polls at every rate saveDeadlineForBytes budgets for.
+    
+    
+    
+    
     let lastBytes = -1;
     let stillBytes = 0;
     while (Date.now() < deadline) {
@@ -4577,7 +4577,7 @@ class DownloadStorage {
     if (this.usingMemory) {
       this.memory.hashes.set(hash, row);
       if (this.memory.hashes.size > CONTENT_HASH_LIMIT) {
-        // Map preserves insertion order, so the first key is the oldest.
+        
         for (const oldest of this.memory.hashes.keys()) {
           this.memory.hashes.delete(oldest);
           if (this.memory.hashes.size <= CONTENT_HASH_LIMIT) {
@@ -4597,7 +4597,7 @@ class DownloadStorage {
       });
       await this.trimHashes();
     } catch (error) {
-      // A missing index entry only means a later identical item can be saved again.
+      
     }
   }
 
@@ -4608,8 +4608,8 @@ class DownloadStorage {
     if (count <= CONTENT_HASH_LIMIT) {
       return;
     }
-    // A quarter of the cap per pass, capped, so the table drains over a few
-    // downloads instead of one long sweep blocking the merge.
+    
+    
     const excess = Math.min(count - CONTENT_HASH_LIMIT, CONTENT_HASH_TRIM_BATCH);
     await new Promise((resolve) => {
       const transaction = this.db.transaction(['hashes'], 'readwrite');
@@ -4671,18 +4671,18 @@ class DownloadStorage {
 
     let downloadUrl;
     let objectUrl = null;
-    // M-131: declared beside the URL so the finally can reach the download id
-    // the merged blob was handed to.
+    
+    
     let result;
     try {
-      // Object URLs are the only way to download large files: data URLs
-      // hit the JavaScript string length limit (~1 GB) and fail with
-      // 'Invalid string length'. A Chrome service worker has no object URLs
-      // at all, so the offscreen-document lane mints the URL first; the
-      // data-URL and source-URL chain below is what is left when that lane
-      // is unavailable or fails.
-      // Check object URL availability at runtime, not just startup:
-      // URL.createObjectURL may be defined but fail.
+      
+      
+      
+      
+      
+      
+      
+      
       let runtimeHasObjectUrl = hasObjectUrl;
       if (runtimeHasObjectUrl) {
         try {
@@ -4695,9 +4695,9 @@ class DownloadStorage {
       }
       let offscreenFailure = null;
       if (!runtimeHasObjectUrl && offscreenMergeLaneAvailable()) {
-        // The offscreen lane runs the whole save — folder choice included,
-        // because the document needs the final download filename — and comes
-        // back with the same result shape startDownload returns.
+        
+        
+        
         try {
           result = await this.saveViaOffscreenLane(
             chunks.map(chunk => chunk.data), filename, blob.size, metadata);
@@ -4709,18 +4709,18 @@ class DownloadStorage {
         }
       }
       if (!result) {
-        // M-130: blobToDataUrl concatenates into one V8 string and btoa inflates
-        // it ~1.33x; 128 MB stays under the practical string ceiling, 500 MB does
-        // not. Past the gate the caller gets the named refusal below.
+        
+        
+        
         if (!downloadUrl && blob.size < DATA_URL_MAX_BYTES) {
           downloadUrl = await blobToDataUrl(blob);
         } else if (!downloadUrl) {
-          // No object-URL channel and the file is too large for a data URL:
-          // when the source is a direct media file, hand the browser the
-          // original URL and let it fetch the CDN itself — the chunks are
-          // staging, so no object URL is needed. A manifest URL (HLS/DASH) is
-          // not the media: the browser would download the playlist and save it
-          // as the video, so those stay loud.
+          
+          
+          
+          
+          
+          
           if (sourceUrl && !isHlsUrl(sourceUrl) && !isDashUrl(sourceUrl)) {
             downloadUrl = sourceUrl;
           } else {
@@ -4733,8 +4733,8 @@ class DownloadStorage {
           }
         }
 
-        // `filename` is always relative to the browser's download folder. A subdirectory is
-        // the only portable way to steer it; an absolute path makes Chrome error out.
+        
+        
         const folder = await pickDownloadFolder();
         const leaf = String(filename).replace(/^[\\/]+/, '');
 
@@ -4746,15 +4746,15 @@ class DownloadStorage {
             result = null;
           }
 
-          // Subdirectory rejected for any reason. Rather than lose the file, retry at the
-          // root of the download folder.
+          
+          
           if (!result || !result.savedPath) {
             result = await this.startDownload(downloadUrl, leaf, null, null, null, blob.size);
             result.fellBackFrom = folder.sub;
           }
         } else {
-          // mode 'move': write at the download root, then relocate to the absolute
-          // destination once the file is complete (see startDownload).
+          
+          
           result = await this.startDownload(downloadUrl, leaf, null, folder.absolute || null, metadata, blob.size);
         }
       }
@@ -4762,9 +4762,9 @@ class DownloadStorage {
       await this.rememberHash(hash, filename, result.savedPath);
       return result;
     } catch (error) {
-      // Large-file merge failures are hard to diagnose from the message alone.
-      // Log the stack so the exact source of 'Invalid string length' or similar
-      // RangeErrors can be identified.
+      
+      
+      
       if (error && typeof error === 'object' && error.stack) {
         console.error('mergeChunks failed:', error.message, error.stack);
       }
@@ -4772,19 +4772,19 @@ class DownloadStorage {
     } finally {
       contentHashesInFlight.delete(hash);
       if (objectUrl) {
-        // M-131: the terminal download event revokes it; the clock is the
-        // backstop for a download that never reports one.
+        
+        
         scheduleObjectUrlRevocation(
           (result && result.chromeDownloadId) || null, objectUrl);
       }
     }
   }
 
-  // The offscreen-document lane of mergeChunks: folder choice, the document
-  // round-trip and the path resolve, mirroring startDownload's shape. The
-  // header pairs startDownload computes are skipped on purpose — the document
-  // downloads a blob: URL, so no CDN request ever leaves the machine and
-  // hotlink headers have nothing to attach to.
+  
+  
+  
+  
+  
   async saveViaOffscreenLane(chunks, filename, expectedBytes, metadata) {
     const leaf = String(filename).replace(/^[\\/]+/, '');
     const folder = await pickDownloadFolder();
@@ -4803,28 +4803,28 @@ class DownloadStorage {
         console.warn(`Offscreen download into "${folder.sub}" was rejected (${error.message}); retrying in the download folder root`);
         result = null;
       }
-      // Subdirectory rejected for any reason. Rather than lose the file, retry
-      // at the root of the download folder — the same ladder startDownload runs.
+      
+      
       if (!result || !result.savedPath) {
         result = await save(leaf);
         result.fellBackFrom = folder.sub;
       }
       return Object.assign(result, { absoluteTarget: null, metadata });
     }
-    // mode 'move': write at the download root, then relocate to the absolute
-    // destination once the file is complete (the engine owns that move).
+    
+    
     result = await save(leaf);
     return Object.assign(result, { absoluteTarget: folder.absolute || null, metadata });
   }
 
   async startDownload(url, filename, pageUrl = null, absoluteTarget = null, metadata = null, expectedBytes = null) {
-    // Whether chrome.downloads was reached at all is the question nobody can answer from
-    // the UI: a scrape that found nothing and a download Chrome refused look identical
-    // on screen, and only the machine that ran it has the answer.
+    
+    
+    
     logNativeEvent('download-start', { url: redactUrl(url), filename, absoluteTarget: redactUrl(absoluteTarget) });
-    // A hotlink-protected URL handed straight to chrome.downloads used to leave
-    // with the extension's own referer and no cookie, which is the commonest cause
-    // of a stream that plays in the tab returning 403 on disk.
+    
+    
+    
     const pairs = await downloadHeaderPairs(url, pageUrl);
     const ruleId = await applyDownloadHeaders(url, pairs);
     const options = {
@@ -4840,15 +4840,15 @@ class DownloadStorage {
     try {
       chromeDownloadId = await chrome.downloads.download(options);
     } catch (error) {
-      // The retry below fails for the SAME reason as often as not (an illegal
-      // filename rejects both shapes), and its error used to replace the
-      // original in the logs. Diagnose the first attempt before losing it.
+      
+      
+      
       logNativeEvent('download-retry', {
         reason: error.message,
         filename: String(filename).slice(0, 200)
       });
-      // Older runtimes reject the headers member outright; the session rule still
-      // carries them, so retrying without it keeps the download alive.
+      
+      
       try {
         chromeDownloadId = await chrome.downloads.download({
           url,
@@ -4859,15 +4859,15 @@ class DownloadStorage {
       } catch (retryError) {
         const combined = new Error(
           `${retryError.message} (the initial attempt with headers also failed: ${error.message})`);
-        try { combined.cause = error; } catch (ignored) { /* older runtimes */ }
+        try { combined.cause = error; } catch (ignored) {   }
         throw combined;
       }
     }
     try {
-      // Wait for it to land so the caller can report the real path. A timeout here only
-      // costs the path, not the file. The relocate is deferred to the completion block:
-      // the file is remuxed/muxed locally first, so the library receives the finished
-      // bytes, never a pre-remux copy (staging policy: write, remux, relocate).
+      
+      
+      
+      
       const savedPath = await this.resolveSavedPath(chromeDownloadId, saveDeadlineForBytes(expectedBytes));
       logNativeEvent('download-complete', {
         chromeDownloadId,
@@ -4879,8 +4879,8 @@ class DownloadStorage {
     }
   }
 
-  // Chunks are only staging data: once merged they are dead weight. The download record
-  // itself must survive, because it is what the dedup check compares against later.
+  
+  
   async deleteChunks(downloadId) {
     await this.whenReady();
     if (this.usingMemory) {
@@ -4904,8 +4904,8 @@ class DownloadStorage {
 
   async deleteDownload(downloadId) {
     await this.whenReady();
-    // The departed record's chain slot would linger; ids are UUIDs, so no
-    // successor reuses it.
+    
+    
     this.recordWrites.delete(downloadId);
     if (this.usingMemory) {
       this.memory.downloads.delete(downloadId);
@@ -4963,15 +4963,15 @@ class DownloadStorage {
   }
 
   async clearAll() {
-    // Whole-library wipe: records and staging together. This is never the right
-    // surface for a statistics reset — the records are the dedup anchors, so only
-    // user hooks that really mean "forget this library" should reach here.
+    
+    
+    
     if (this.usingMemory) {
       this.memory.downloads.clear();
       this.memory.chunks.clear();
-      // M-45: the mirrors are storage.local rows; clearing only memory leaves
-      // them to reappear on the next worker life, which is exactly the
-      // "rows reappear after a restart" complaint. Wipe them with the library.
+      
+      
+      
       try {
         const all = await chrome.storage.local.get(null);
         const doomed = Object.keys(all).filter((key) =>
@@ -4997,10 +4997,10 @@ class DownloadStorage {
   }
 
   async getStats() {
-    // The counters are derived from the records themselves — there is no separate
-    // counter store. A statistics reset therefore persists only this marker and
-    // excludes everything created before it; deleting the records (the dedup
-    // anchors for files already on disk) must stay out of a statistics clear.
+    
+    
+    
+    
     let statsResetAt = 0;
     try {
       const stored = await chrome.storage.local.get('statsResetAt');
@@ -5029,7 +5029,7 @@ class DownloadStorage {
 
   async checkStorageQuota() {
     try {
-      // Memory storage is not subject to the disk quota, and swapping releases nothing.
+      
       if (this.usingMemory) {
         const downloads = await this.getAllDownloads();
         return {
@@ -5085,9 +5085,9 @@ class DownloadStorage {
       let spaceNeeded = currentUsageBytes - (maxQuotaBytes * 0.8);
       let reclaimedCount = 0;
 
-      // Only the chunk staging is reclaimable under quota pressure. A completed
-      // record is the dedup anchor for a file that already sits on disk; deleting
-      // the record would make the next scrape re-download it from scratch.
+      
+      
+      
       for (const download of cleanable) {
         if (spaceNeeded <= 0) {
           break;
@@ -5117,10 +5117,10 @@ class PriorityQueue {
     this.items = [];
   }
 
-  // Re-queueing an id that is already waiting replaces the old copy. resumeDownload
-  // works from a record read out of storage, so without this a resumed task sat in
-  // the queue twice: once as the copy just read, once as the stale 'paused' object
-  // that nothing could ever start again.
+  
+  
+  
+  
   enqueue(element) {
     if (element && element.id !== undefined) {
       this.items = this.items.filter(item => item.id !== element.id);
@@ -5146,13 +5146,13 @@ class PriorityQueue {
   }
 }
 
-// Hosts that publish both manifest forms and are cheaper as HLS. Listed so the
-// twin is taken directly instead of spending a request on a probe.
+
+
 const MPD_TO_M3U8_HOSTS = new Set(['justfor.fans']);
 
-// True for the responses that mean "this URL is stale or refused us", as opposed to
-// "this URL is bad". Only the former is worth re-resolving from the page: a 404 or a
-// dead host will still be dead, and re-fetching the page for one costs a request.
+
+
+
 function isRateLimited(error) {
   const message = String((error && error.message) || error);
   return /\b(?:status:|HTTP)\s*429\b/i.test(message) ||
@@ -5161,27 +5161,27 @@ function isRateLimited(error) {
 
 function isExpiredOrBlocked(error) {
   const message = String((error && error.message) || error);
-  // A marked payload failure needs no message archaeology: the throw site already
-  // proved the response was not the file (see payloadMismatch).
+  
+  
   if (error && error.blocked === true) {
     return true;
   }
-  // 404 is the S3 signature for an expired pre-signed URL: the object is still
-  // there, its token is not. It walks the same ladder a 403 does — the page hands
-  // out a fresh string — instead of failing outright the way it used to.
-  // 429 is handled separately (rate-limit backoff, not re-resolve).
-  // A rate-limited signed URL is exactly the one that a fresh page visit
-  // will hand out again with a new token — but we should wait for the
-  // rate-limit window to expire first.
+  
+  
+  
+  
+  
+  
+  
   return /\b(?:status:|HTTP)\s*(401|403|404|410)\b/i.test(message) ||
     /\b(unauthorized|forbidden|gone)\b/i.test(message);
 }
 
-// A 200 that is not the file is the commonest "blocked" shape: the CDN answers an
-// HTML login page, a JSON stub or an empty body, often under a video
-// content-type. The throw sites mark it, because the R1 ladder (page
-// re-harvest, DOM witness, yt-dlp escalation) is the right response and the
-// message alone cannot be told apart from a disk or quota failure.
+
+
+
+
+
 function payloadMismatch(message) {
   const error = new Error(message);
   error.blocked = true;
@@ -5189,10 +5189,10 @@ function payloadMismatch(message) {
   return error;
 }
 
-// A blocked/mismatched response is the commonest terminal failure: the site
-// answered with an HTML page instead of media. The raw message ("Server
-// returned text/html instead of a media segment") is honest but tells the user
-// nothing about what to do next; this is the one-liner that does.
+
+
+
+
 function friendlyTerminalMessage(error) {
   if (error && error.blocked === true && /server returned/i.test(error.message || '')) {
     const type = (String(error.message).match(/server returned ([^ ]+)/i) || [])[1] || 'an unexpected response';
@@ -5201,9 +5201,9 @@ function friendlyTerminalMessage(error) {
   return error && error.message ? error.message : String(error);
 }
 
-// The DASH parse: pick the best representation, then enumerate its segment
-// URLs plus the init URL. Pure: the input is the manifest text plus the task
-// (its live budget). The init segment is NOT yet included in the segment list.
+
+
+
 function parseDashManifest(mpdText, downloadTask) {
   const resolveUrl = (raw, base) => {
     if (!raw) { return null; }
@@ -5233,8 +5233,8 @@ function parseDashManifest(mpdText, downloadTask) {
     return best ? { best, container } : null;
   };
 
-  // Prefer the highest-bandwidth video representation; fall back to any
-  // representation (some manifests are muxed or lack explicit MIME types).
+  
+  
   const videoResult = collectBestRepresentation(true);
   const result = videoResult || collectBestRepresentation(false);
   if (!result) { throw new Error('No representations found in MPD'); }
@@ -5290,8 +5290,8 @@ function parseDashManifest(mpdText, downloadTask) {
         const timescale = parseInt((templateAttrs.match(/timescale="(\d+)"/) || [])[1] || '1', 10);
         const durationAttr = (mpdText.match(/mediaPresentationDuration="([^"]+)"/) || [])[1];
         const totalSeconds = parseIsoDuration(durationAttr);
-        // Live manifests carry no mediaPresentationDuration: use the window the
-        // manifest offers (timeShiftBufferDepth), else the recording budget.
+        
+        
         const windowAttr = (mpdText.match(/timeShiftBufferDepth="([^"]+)"/) || [])[1];
         const windowSeconds = totalSeconds > 0 ? totalSeconds : windowAttr ? parseIsoDuration(windowAttr) : ((downloadTask && downloadTask.liveBudgetMs) ? downloadTask.liveBudgetMs / 1000 : LIVE_RECORD_BUDGET_MS / 1000);
         const count = duration > 0 ? Math.ceil((windowSeconds * timescale) / duration) : 0;
@@ -5302,7 +5302,7 @@ function parseDashManifest(mpdText, downloadTask) {
       }
     }
   } else if (repBase) {
-    // Single-file representation: BaseURL is the media itself.
+    
     const url = resolveUrl(repBase, null);
     if (url) { segmentUrls.push(url); }
   }
@@ -5310,18 +5310,18 @@ function parseDashManifest(mpdText, downloadTask) {
   return { initUrl, segmentUrls };
 }
 
-// Download via the hub: the transport and the authentication gate live in
-// lib/hub-client.js. /enqueue is authenticated — without a bearer token the hub
-// answers 403, and an unrelated app on the same port answers 404 or 200 HTML.
-// Returning null means "no hub", and the queue falls back to a direct download.
-// A throw here is worse than a null: startDownload takes its browser and per-host
-// slots before calling this, so an escaping error would leak both and leave nobody
-// to schedule the rest of the queue. Swallow it and let the fallback lane run.
+
+
+
+
+
+
+
 async function downloadViaHub(downloadTask) {
   try {
-    // The onion page-lane relay sets this after the hub lane failed the item
-    // without a session: the page lane is the stronger soldier for a
-    // session-gated host, so it never goes back to the hub.
+    
+    
+    
     if (downloadTask && downloadTask.hubSkipped === true) {
       return null;
     }
@@ -5340,7 +5340,7 @@ class DownloadEngine {
     this.maxRetryAttempts = DEFAULT_SETTINGS.retryAttempts;
     this.activeDownloads = new Map();
     this.hostActive = new Map();
-    this.rateLimitedUntil = {};  // host -> timestamp when rate-limit expires
+    this.rateLimitedUntil = {};  
     this.queueDrainScheduled = false;
     this.idleDrains = 0;
     this.storage = new DownloadStorage();
@@ -5355,12 +5355,12 @@ class DownloadEngine {
     await this.recoverPendingDownloads();
   }
 
-  // storage.local held the whole hash index before it moved into this database.
-  // Import it once so an upgrade does not forget every file already downloaded —
-  // a forgotten hash is a re-download.
-  // The shipped yt-dlp template used to carry no id, so everything from that path
-  // landed as "Title.mp4", "Title (1).mp4". Anyone still on the old default is
-  // moved over; a customised template is left alone.
+  
+  
+  
+  
+  
+  
   async migrateFilenameTemplate() {
     try {
       const stored = await chrome.storage.local.get('filenameTemplate');
@@ -5370,15 +5370,15 @@ class DownloadEngine {
         });
       }
     } catch (error) {
-      // Keeping the old template only costs the id token.
+      
     }
   }
 
-  // The hub lane used to ship off, so an operator running a hub still had to find
-  // the tick. Enabling it is now the safe default (a dead port falls back to the
-  // browser engine), so a profile still sitting at the old value is moved once and
-  // stamped; after the stamp an explicit opt-out means "off" rather than "untouched"
-  // and stays off.
+  
+  
+  
+  
+  
   async migrateHubDefault() {
     try {
       const stored = await chrome.storage.local.get(['useHub', 'hubDefaultOn']);
@@ -5389,7 +5389,7 @@ class DownloadEngine {
       }
       await chrome.storage.local.set(values);
     } catch (error) {
-      // Leaving the stored value alone only costs the hub being off until ticked.
+      
     }
   }
 
@@ -5410,14 +5410,14 @@ class DownloadEngine {
     try {
       await chrome.storage.local.remove('contentHashIndex');
     } catch (error) {
-      // Leaving the old key behind only costs the quota it already used.
+      
     }
     console.log(`Migrated ${rows.length} content hashes into the download database`);
   }
 
-  // After a service worker restart, queued/in-flight tasks only exist in
-  // IndexedDB. Re-enqueue them so downloads resume instead of sitting at 0%.
-  // Idempotent: tasks already queued or active are skipped.
+  
+  
+  
   async recoverPendingDownloads() {
     try {
       const known = new Set([
@@ -5427,19 +5427,19 @@ class DownloadEngine {
 
       const downloads = await this.storage.getAllDownloads();
 
-      // yt-dlp rows are host-owned, not chunk-engine work. Re-enqueuing one
-      // made the chunk engine fetch the page URL itself, clobber the row with
-      // progress from a doomed HTML download, and left it never clearing.
-      // After a service-worker restart the job's events are gone for good
-      // (nativeJobs is per-worker), so mark such rows failed exactly once —
-      // the process may still finish writing to the output folder. Fresh rows
-      // are skipped until sendNativeJob has registered the job.
+      
+      
+      
+      
+      
+      
+      
       const recoverable = []; const strandedYtDlp = [];
       for (const record of downloads) {
-        // 'awaiting-session' rows persisted before a restart have no in-memory
-        // queue left to sit in; resumeAwaitingSessionTasks only scans the live
-        // queue, so without re-enqueueing here the row was unreachable until a
-        // coincidental capture of the same origin. The dispatch probe re-runs.
+        
+        
+        
+        
         if (!['pending', 'downloading', 'awaiting-session'].includes(record.status)) continue;
         if (record.viaYtDlp || record.jobId) {
           if (!nativeJobs.has(record.jobId) && Date.now() - (record.startTime || 0) > 15000) strandedYtDlp.push(record);
@@ -5447,14 +5447,14 @@ class DownloadEngine {
         }
         if (!known.has(record.id)) recoverable.push(record);
       }      for (const task of recoverable) {
-        // Keep the stored resume point: the chunk store is the source of truth
-        // for the actual bytes (the chunk engine re-derives downloadedChunks from
-        // it on dispatch), but the stored value is what the popup shows and what
-        // the progress writes carry, so resetting it to 0 showed a 45% download
-        // as 0% until the engine re-read the store.
+        
+        
+        
+        
+        
         task.status = 'pending';
-        // Onion URLs need a live tab for the page session. If the recovered
-        // task's tabId is stale (tab closed/navigated), resolve it from the pageUrl.
+        
+        
         if (isOnionUrl(task.url) && (!Number.isFinite(task.tabId) || task.pageUrl)) {
           const resolvedTabId = await tabIdForPageUrl(task.pageUrl || task.url).catch(() => null);
           if (resolvedTabId !== null) {
@@ -5466,8 +5466,8 @@ class DownloadEngine {
       }
 
       for (const stale of strandedYtDlp) {
-        // Forget the dedup hints so the user can retry these pages: the index
-        // counts a stale 'downloading' entry as downloaded.
+        
+        
         for (const pageUrl of (stale.urls && stale.urls.length ? stale.urls : [stale.url])) {
           const key = normalizeMediaUrl(pageUrl);
           if (key) await forgetDownloadKey(key);
@@ -5478,11 +5478,11 @@ class DownloadEngine {
       }      if (strandedYtDlp.length > 0) console.log(`Marked ${strandedYtDlp.length} stranded yt-dlp download(s) failed`);      if (recoverable.length > 0) {
         console.log(`Recovered ${recoverable.length} pending download(s)`);
       }
-      // Always re-arm: a queue that still holds live items (paused, host-capped,
-      // rate-limited, awaiting-session) has no owner once the drain net's
-      // setTimeout dies with the worker, and re-enqueuing nothing is no reason
-      // to leave it unowned. processQueue is bounded by its own breakers and
-      // skips tasks already active, so this is safe to call every wake.
+      
+      
+      
+      
+      
       Promise.resolve(this.processQueue()).catch(() => {});
     } catch (error) {
       console.error('Failed to recover pending downloads:', error);
@@ -5493,7 +5493,7 @@ class DownloadEngine {
     try {      const settings = await chrome.storage.local.get([
         'concurrentDownloads', 'chunkSize', 'retryAttempts', 'sendReferer', 'torProxy'
       ]);      this.concurrentDownloads = coerceNumericSetting(settings.concurrentDownloads, 'concurrentDownloads');
-      // Apply Tor-aware concurrency if proxy is set
+      
       if (settings.torProxy) {
         this.concurrentDownloads = torAwareConcurrency(this.concurrentDownloads, null, settings.torProxy);
       }
@@ -5505,12 +5505,12 @@ class DownloadEngine {
     }
   }
 
-  // `report` lets one caller ask *why* nothing was queued. Returning null covers
-  // both "already in the library" and a genuine failure, which is how the popup
-  // ended up claiming "already have them" for a request that never reached Chrome.
+  
+  
+  
   async addToQueue(downloadOptions, report) {
-    // A urls list built from page URLs is a malformed queue item: whatever hands
-    // it here is the producer, and the only record of which one is the stack.
+    
+    
     if (Array.isArray(downloadOptions.urls) &&
         downloadOptions.urls.some(link => looksLikePageUrl(link))) {
       logNativeEvent('queue-anomaly-urls', {
@@ -5519,11 +5519,11 @@ class DownloadEngine {
         origin: (new Error().stack || '').split('\n').slice(1, 5).join(' | ')
       });
     }
-    // Every path that reaches the queue funnels through here, so unwrapping the
-    // RedGifs JSON endpoint at this single entry point is what covers the yt-dlp
-    // row, the internal-engine fallback and cards the crawl queued. Resolving it
-    // here also means the filename, title and extension are derived from the real
-    // CDN file rather than from an API path that has no extension at all.
+    
+    
+    
+    
+    
     if (REDGIFS_JSON_URL.test(downloadOptions.url || '') ||
         (Array.isArray(downloadOptions.urls) && downloadOptions.urls.some(link => REDGIFS_JSON_URL.test(link)))) {
       const unwrapped = { ...downloadOptions };
@@ -5533,9 +5533,9 @@ class DownloadEngine {
       }
       downloadOptions = unwrapped;
     }
-    // sex.com keeps two hosts for one master and only one answers per video; the
-    // page names the live one. Probe here, the single funnel, so every caller
-    // benefits and the canonical key is built from the URL that will be fetched.
+    
+    
+    
     if (SEXCOM_MASTER_URL.test(downloadOptions.url || '')) {
       downloadOptions = {
         ...downloadOptions,
@@ -5545,9 +5545,9 @@ class DownloadEngine {
     const primaryUrl = downloadOptions.url ||
       (downloadOptions.urls && downloadOptions.urls.length > 0 ? downloadOptions.urls[0] : '');
 
-    // Every download path funnels through here, so this is the one place that can
-    // stop the same asset being queued twice — the cause of duplicate rows and of
-    // "Title (1).mp4" appearing on disk however many times a page gets scraped.
+    
+    
+    
     const canonicalKey = normalizeMediaUrl(primaryUrl) || primaryUrl;
     const derived = downloadOptions.videoId ? null
       : deriveVideoId(primaryUrl, downloadOptions.pageUrl);
@@ -5556,23 +5556,23 @@ class DownloadEngine {
       shortUrlHash(primaryUrl);
     const assetIdentity = isImageMedia({ url: primaryUrl })
       ? shortUrlHash(canonicalKey)
-      // An id taken from a directory rather than the file itself identifies the post,
-      // not this asset. Used raw it is one claim per post, so every file after the
-      // first in the directory is waved off as already downloaded. Give those a
-      // per-URL discriminator; a leaf id (or a query id) already names one file.
+      
+      
+      
+      
       : (derived && derived.fromLeaf === false
         ? `${videoId}-${shortUrlHash(primaryUrl)}`
         : videoId);
     const assetKey = assetRegistryKey(deriveSiteName(downloadOptions.pageUrl || primaryUrl), assetIdentity);
 
-    // A still is not a video. The producer-side kind filter is the first line;
-    // this is the worker's own, at the single funnel every path passes through:
-    // a task claiming video whose URL is a bare still, with no video/audio type
-    // claim from the wire, is a poster, avatar or thumbnail that leaked past a
-    // producer. The 2026-12-09 pmvhaven run saved the uploader's avatar as
-    // "Tight TikTok Teens vs Sloppy Porn PMV_1" because something upstream
-    // stamped kind='video' on a .jpg URL. A wire claim (video/*, audio/*) or a
-    // non-video kind outranks the URL: photo-first sites queue stills on purpose.
+    
+    
+    
+    
+    
+    
+    
+    
     if (downloadOptions.kind === 'video' && isImageMedia({ url: primaryUrl })) {
       const claim = String(downloadOptions.mimeType || '');
       if (!/^(?:video|audio)\//i.test(claim)) {
@@ -5589,11 +5589,11 @@ class DownloadEngine {
       }
     }
 
-    // A card carries a hover preview beside the real stream, and both reach the
-    // queue: the preview from the listing, the stream from the owner page. A
-    // preview is a fallback, so drop it whenever the same film (same id in the
-    // URL directory) is already queued, running or landed. An explicit click or
-    // retry is `force` and keeps its preview.
+    
+    
+    
+    
+    
     const isPreviewUrl = PREVIEW_URL_PATTERN.test(primaryUrl);
     const ownerMediaId = (deriveVideoId(primaryUrl, downloadOptions.pageUrl) || {}).id || null;
     if (isPreviewUrl && !downloadOptions.force) {
@@ -5616,10 +5616,10 @@ class DownloadEngine {
       }
     }
 
-    // A page scan drags a site's logos, badges and icons into the queue beside the
-    // real media, and the sniffer cannot tell those from album art by container.
-    // Only scan-derived callers set `scan`; a row a person clicked, a retry, and
-    // anything `force`d stay intact, and the byte floor below catches the rest.
+    
+    
+    
+    
     if (downloadOptions.scan === true && !downloadOptions.force &&
         isImageMedia({ url: primaryUrl })) {
       const keyword = siteArtKeyword(primaryUrl);
@@ -5637,10 +5637,10 @@ class DownloadEngine {
       }
     }
 
-    // A URL that 403'd this session is not re-requested immediately: the retry is
-    // either a fresh URL from the re-harvest (force: true) or an expiry marker that
-    // cleared. A same-URL retry with no re-harvest between is the pinwheel this
-    // guard exists to kill.
+    
+    
+    
+    
     if (!downloadOptions.force) {
       const recentFailure = failureMemoryEntry(canonicalKey);
       if (recentFailure) {
@@ -5657,18 +5657,18 @@ class DownloadEngine {
       }
     }
 
-    // The persistent index is authoritative: it outlives both the download records (which
-    // are deleted on success) and in-memory storage (which dies with the event page).
-    // v2: identity is checked per URL *and* per site+asset-id, so tokenised
-    // re-queues of a file that already landed are waved off, not uniquified.
+    
+    
+    
+    
     const recent = await getRecentDownloadKeys();
     const indexHit = recent[canonicalKey] || (assetKey ? recent[assetKey] : null) || null;
-    // `force` is for a caller that holds a genuinely different URL for an asset
-    // that is already known — resolving a page to its stream, where both share
-    // the page's video id and would otherwise dedupe into nothing.
+    
+    
+    
     if (downloadOptions.force && indexHit) {
-      // The caller holds a fresh intent for an asset the index already claims. The bypass
-      // is logged because it re-queues work the path below would have waved off silently.
+      
+      
       logNativeEvent('queue-force', {
         key: shortKey(canonicalKey),
         status: indexHit.status || null
@@ -5676,8 +5676,8 @@ class DownloadEngine {
     }
     if (!downloadOptions.force && indexHit) {
       if (await indexEntryIsStale(indexHit)) {
-        // The index claimed the asset; the file or the work disagreed. Drop the
-        // claim so the fresh download can rewrite it with a real path and size.
+        
+        
         console.log('Queue dedup: index claim is stale, re-queueing', shortKey(canonicalKey), indexHit.status);
         await forgetDownloadKey(canonicalKey);
         if (assetKey) {
@@ -5688,8 +5688,8 @@ class DownloadEngine {
         }
       } else {
         console.log('Queue dedup: already downloaded', shortKey(canonicalKey));
-        // The popup now says "already in library" on this path, so the host log needs the
-        // matching line: without it a click that queued nothing leaves no trace at all.
+        
+        
         logNativeEvent('queue-dedup', {
           reason: 'index',
           key: shortKey(canonicalKey),
@@ -5706,11 +5706,11 @@ class DownloadEngine {
 
     try {
       const existing = await this.storage.getAllDownloads();
-      // A worker that died mid-download leaves a `pending`/`downloading` row
-      // forever. The old check waved every later attempt off as "already in
-      // library" — the popup read "24 detected, no downloads started". An
-      // unfinished row with no live worker is stale, not a dedup hit: retire it
-      // so the fresh request can actually run.
+      
+      
+      
+      
+      
       for (const stale of existing) {
         if (!stale || !['pending', 'downloading'].includes(stale.status)) continue;
         if (this.activeDownloads.has(stale.id)) continue;
@@ -5735,8 +5735,8 @@ class DownloadEngine {
           id: duplicate.id
         });
         noteRunDedup(downloadOptions.pageUrl || null);
-        // The id is returned so callers can point at the live record, but it is not
-        // new work: the popup must not count it as queued.
+        
+        
         if (report) { report.deduped = 'record'; }
         return duplicate.id;
       }
@@ -5745,22 +5745,22 @@ class DownloadEngine {
     }
 
     const downloadId = await this.storage.createDownload();
-    // Compose the title once so downstream filename builders get the final name.
-    // The user's template takes priority; auto-feed duplicates can add an asset suffix.
+    
+    
     const naming = await chrome.storage.local.get(['namingTemplate']);
-    // A gallery hands 100 assets the page's one title and no per-item id, so a
-    // title-only name makes every one of them the same filename and the browser
-    // resolves the collision with "(1)".."(100)". The asset registry key already
-    // distinguishes them; surfacing it as the suffix is what makes the name unique
-    // at the source instead of 100 files deep in the browser's renaming.
+    
+    
+    
+    
+    
     const needsAssetSuffix = downloadOptions.uniqueSuffix === true ||
       galleryAssetNeedsSuffix(downloadOptions, canonicalKey, assetKey);
 
-    // The enrichment sweep: ONE entry carrying every metadata source the
-    // naming cascade reads — the DOM's own sources (figure caption, JSON-LD,
-    // __NEXT_DATA__, alt), the response header's filename, and the shared tab
-    // title as the indexed last resort. The active tab title is never a shared
-    // fallback except as the indexed page-title tier.
+    
+    
+    
+    
+    
     const metadata = downloadOptions.metadata || {};
     const enriched = {
       figcaption: metadata.figcaption || null, figure: metadata.figure || null,
@@ -5772,17 +5772,17 @@ class DownloadEngine {
       title: downloadOptions.title || null,
       contentType: downloadOptions.mimeType || metadata.contentType || null
     };
-    // The observed content-type is the one authority the queue-time name cannot
-    // trust before the bytes land; the URL guess is the pre-download placeholder.
+    
+    
     const observedExt = extensionFromContentType(enriched.contentType);
     const urlExt = deriveExtension(downloadOptions.filename || primaryUrl) || 'mp4';
     const composed = buildDownloadFilename({
       template: naming.namingTemplate,
       title: downloadOptions.title,
       id: videoId,
-      // The URL is what the shared-directory check reads: without it an id
-      // that names a directory two levels up (a JustFor.Fans album postkey)
-      // is invisible, and every photo in the album collapses onto one name.
+      
+      
+      
       url: primaryUrl,
       uniqueSuffix: needsAssetSuffix,
       site: deriveSiteName(downloadOptions.pageUrl || primaryUrl),
@@ -5793,9 +5793,9 @@ class DownloadEngine {
       sources: enriched,
       index: Number.isFinite(downloadOptions.index) ? downloadOptions.index : 0
     });
-    // Arm the per-host Referer rule for the asset's host before any lane runs:
-    // the rule is scoped by the owning tab and the referencing page, so a later
-    // download (any method) runs with the host's Referer already in place.
+    
+    
+    
     await armHostRuleForTask(downloadOptions);
     const downloadTask = {
       id: downloadId,
@@ -5808,27 +5808,27 @@ class DownloadEngine {
       videoId,
       canonicalKey,
       assetKey,
-      // Scraped metadata travels with the record so the library (and any later
-      // export) knows what the file is, not just where it came from.
+      
+      
       site: downloadOptions.site || deriveSiteName(downloadOptions.pageUrl || primaryUrl),
       tags: Array.isArray(downloadOptions.tags) && downloadOptions.tags.length > 0
         ? downloadOptions.tags.slice(0, 20)
         : null,
-      // The enriched entry rides with the record: the library can read the
-      // figure caption, JSON-LD name and Content-Disposition filename, and
-      // the naming cascade can re-derive the title if the record is read later.
+      
+      
+      
       metadata: metadata && Object.keys(metadata).length > 0 ? metadata : null,
       contentDispositionName: enriched.contentDispositionName || null,
       index: Number.isFinite(downloadOptions.index) ? downloadOptions.index : null,
       pageUrl: downloadOptions.pageUrl || null,
       tabId: Number.isFinite(downloadOptions.tabId) ? downloadOptions.tabId : null,
-      // Set by the onion page-lane relay: this row must not re-enter the hub.
+      
       hubSkipped: downloadOptions.hubSkipped === true,
       thumbnail: downloadOptions.thumbnail || null,
       priority: downloadOptions.priority || 0,
       scan: downloadOptions.scan === true,
-      // Provenance: 'widepipe' marks a pipe acquisition in the library; the
-      // pre-acquired key map rides in memory only (a resume re-acquires).
+      
+      
       source: downloadOptions.fromSurface || null,
       widepipeTarget: downloadOptions.widepipeTarget || null,
       drmKeys: downloadOptions.drmKeys instanceof Map ? downloadOptions.drmKeys : null,
@@ -5844,13 +5844,13 @@ class DownloadEngine {
     }
     this.downloadQueue.enqueue(downloadTask);
     noteRunQueued(downloadTask.pageUrl);
-    // Per-item ledger: from here the item is in-flight, not render-side. Without
-    // this line a queued item still reads 'rendered' and a stalled queue would
-    // look like a page nobody pursued.
+    
+    
+    
     funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: canonicalKey || downloadTask.url, kind: downloadTask.kind }, 'queued', null);
-    // The real stream can arrive after its preview (listing card first, owner
-    // page second). Retire any preview of the same film that has not started;
-    // one already running is a second of small bytes and finishes on its own.
+    
+    
+    
     if (!isPreviewUrl && ownerMediaId) {
       const waiting = await this.storage.getAllDownloads().catch(() => []);
       for (const row of waiting) {
@@ -5882,8 +5882,8 @@ class DownloadEngine {
 
   releaseDispatchSlots(downloadTask) {
     this.activeDownloads.delete(downloadTask.id);
-    // slotHeld marks tasks that took a per-host slot in processQueue; direct callers
-    // (tests, recovery) own no slot and must not decrement a counter they never took.
+    
+    
     if (!downloadTask.slotHeld) {
       return;
     }
@@ -5897,10 +5897,10 @@ class DownloadEngine {
     }
   }
 
-  // M-20: the window's expiry is the only event that un-blocks a 429'd host,
-  // so the backoff schedules the pass that re-dispatches the host's rows.
-  // Without the timer the rows wait on unrelated traffic, and a quiet install
-  // strands them past the window.
+  
+  
+  
+  
   backOffHost(host, retryAfterMs) {
     this.rateLimitedUntil[host] = Date.now() + retryAfterMs;
     console.log(`Rate-limited by ${host}, backing off ${retryAfterMs}ms`);
@@ -5910,17 +5910,17 @@ class DownloadEngine {
   }
 
   async processQueue() {
-    // Bounded by the queue length at entry: a paused task is put straight back, and
-    // an all-paused queue must not spin in here forever.
-    // Counted so the drain net below can tell a queue that keeps spinning with
-    // nobody making progress from one that is genuinely dispatching.
+    
+    
+    
+    
     let dispatched = 0;
-    // M-20: a re-enqueue for host capacity, rate-limit or a parked session is
-    // not progress, and the old pass counter charged it anyway — a host-blocked
-    // queue spent its whole pass budget standing still and returned without
-    // dispatching. Budget is now dispatches plus queue-shrink events, with an
-    // idle-round breaker so a fully blocked queue ends the pass instead of
-    // spinning through it.
+    
+    
+    
+    
+    
+    
     const queueAtPassStart = this.downloadQueue.size();
     let idle = 0;
     let considered = 0;
@@ -5932,8 +5932,8 @@ class DownloadEngine {
         break;
       }
       considered++;
-      // A second dispatch of an owned id would double-count the host slot and
-      // race two writers into one file.
+      
+      
       if (this.activeDownloads.has(downloadTask.id)) {
         continue;
       }
@@ -5944,32 +5944,32 @@ class DownloadEngine {
       }
       const host = this.hostKeyFor(downloadTask);
       if ((this.hostActive.get(host) || 0) >= MAX_PER_HOST_CONCURRENCY) {
-        // The browser's own per-origin cap is not the thing to rely on; a host at
-        // capacity waits for a slot instead of queueing inside the browser.
+        
+        
         this.downloadQueue.enqueue(downloadTask);
         idle++;
         continue;
       }
-      // Rate-limit backoff: if this host was recently 429'd, wait until the
-      // window expires before dispatching again.
+      
+      
       if (this.rateLimitedUntil && this.rateLimitedUntil[host] &&
           Date.now() < this.rateLimitedUntil[host]) {
         this.downloadQueue.enqueue(downloadTask);
         idle++;
         continue;
       }
-      // R4: a session-gated host is probed before dispatch. A dead session
-      // queues the job with 'awaiting-session' instead of 403-spamming the
-      // asset; the resume path (a capture that succeeds) picks it back up.
-      // A signed URL carries its own expiry — boyfriendtv's `key=<token>,end=<epoch>/`
-      // path form, phncdn's `?validto=<epoch>` query form. Past that instant every
-      // request answers 403, session alive or not, so the probe's 403 is the LINK's
-      // death certificate, not the session's: parking those re-probes the dead
-      // string every drain pass (the 2026-12-09 boyfriendtv flood — 5,511 HEADs in
-      // 70 minutes, fifteen rows at 0% for hours, not one named outcome). An
-      // expired URL is dispatched once — the ladder below the 403 path re-harvests
-      // a fresh URL when the session is alive — and marked, so a dead session parks
-      // the row once, named, instead of pinwheeling.
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
       const linkAlreadyExpired = downloadTask.linkExpired && urlSignatureExpired(downloadTask.url);
       const authBlock = linkAlreadyExpired
         ? 'awaiting-session'
@@ -5981,7 +5981,7 @@ class DownloadEngine {
             reason: DROP_CLASSES.LINK_EXPIRED,
             key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
           });
-          // Fall through to dispatch: the ladder is the link's recovery path.
+          
         } else {
           const parkClass = downloadTask.linkExpired ? DROP_CLASSES.LINK_EXPIRED : DROP_CLASSES.AWAITING_SESSION;
           downloadTask.status = 'awaiting-session';
@@ -5992,7 +5992,7 @@ class DownloadEngine {
             key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
           });
           this.downloadQueue.enqueue(downloadTask);
-          // Persist the state so the popup (which reads the records) shows it.
+          
           await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'awaiting-session', reason: parkClass }).catch(() => {});
           idle++;
           continue;
@@ -6011,9 +6011,9 @@ class DownloadEngine {
       dispatched++;
     }
 
-    // Hub jobs return without a worker, so a queue holding work and making no
-    // dispatch has no owner to re-arm it. The catch-up timers are the net: one
-    // pending prod, one stall log, a bounded total for a paused backlog.
+    
+    
+    
     if (this.downloadQueue.size() > 0) {
       if (dispatched === 0) {
         this.idleDrains++;
@@ -6026,9 +6026,9 @@ class DownloadEngine {
         }
         if (!this.queueDrainScheduled) {
           this.queueDrainScheduled = true;
-          // M-132: past the stall cap, keep a slow re-arm instead of stopping
-          // outright — a host-capped queue with no completions must not stall
-          // for good once a slot frees elsewhere.
+          
+          
+          
           const drainDelay = this.idleDrains < QUEUE_STALL_DRAINS * 20
             ? QUEUE_DRAIN_MS
             : QUEUE_DRAIN_MS * 20;
@@ -6048,9 +6048,9 @@ class DownloadEngine {
   async startDownload(downloadTask) {
     this.activeDownloads.set(downloadTask.id, downloadTask);
 
-    // An onion host's session lives in its tab. Resolve it before the hub's
-    // cookie sweep and the page lane's fetch, so a row queued from a scan or a
-    // crawl card rides the session without the operator reopening the page.
+    
+    
+    
     if (isOnionUrl(downloadTask.url) && !Number.isFinite(downloadTask.tabId)) {
       const onionTabId = await tabIdForPageUrl(downloadTask.pageUrl || downloadTask.url).catch(() => null);
       if (onionTabId !== null) {
@@ -6059,18 +6059,18 @@ class DownloadEngine {
       }
     }
 
-    // Try the hub first: it can route through Tor and use yt-dlp/ffmpeg.
+    
     const hubResult = await downloadViaHub(downloadTask);
     if (hubResult) {
-      // The direct lane emits these after the hub branch returns; a hub job is
-      // dispatched work all the same, so the funnel says so at the same stage.
+      
+      
       funnelStage(downloadTask.pageUrl, 'dispatched', 1);
       funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: downloadTask.canonicalKey || downloadTask.url, kind: downloadTask.kind }, 'dispatched', null);
-      // Hub accepted the job � update status and return. The hub will
-      // download the file and we'll get notified via events.
+      
+      
       downloadTask.status = 'hub-queued';
       downloadTask.hubJobId = hubResult.jobId;
-      // The hub took the job: the badge counts it while it runs.
+      
       noteHubJobAccepted();
       await this.updateDownloadIgnoreMissing(downloadTask.id, {
         status: 'hub-queued',
@@ -6081,17 +6081,17 @@ class DownloadEngine {
         downloadId: downloadTask.id,
         hubJobId: hubResult.jobId
       });
-      // The hub does the fetching, so no browser worker will ever settle this
-      // task: we own both a browser slot (claimed at the top of startDownload)
-      // and, when dispatched from processQueue, a per-host slot. Releasing here
-      // is what lets the next queued item start; leaving either counter behind
-      // would freeze the queue at 'hub-queued' forever, with no finally block
-      // reached on this path to clean up after us.
+      
+      
+      
+      
+      
+      
       this.releaseDispatchSlots(downloadTask);
       Promise.resolve(this.processQueue()).catch(() => {});
       return true;
     }
-    // Funnel: the dispatch stage. The per-item ledger lines up with the popup's render record.
+    
     const dispatchUrl = downloadTask.url || downloadTask.canonicalKey;
     funnelStage(downloadTask.pageUrl, 'dispatched', 1); funnelItem(downloadTask.pageUrl, { url: dispatchUrl, key: normalizeMediaUrl(dispatchUrl) || dispatchUrl, kind: downloadTask.kind }, 'dispatched', null);
 
@@ -6099,13 +6099,13 @@ class DownloadEngine {
       downloadTask.status = 'downloading';
       await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'downloading' });
 
-      // The plan says which method this task should use; the dispatcher picks
-      // the helper that matches. No URL shape is decided here.
+      
+      
       const plan = planDownload({ url: downloadTask.url, urls: downloadTask.urls });
       const planEntry = plan[0];
       if (!planEntry) {
-        // Nothing survived the exclude list: fail loudly rather than silently
-        // picking a method.
+        
+        
         throw new Error('no download method available for this task');
       }
       let finished;
@@ -6117,10 +6117,10 @@ class DownloadEngine {
       }
 
       downloadTask.downloadTime = Date.now() - downloadTask.startTime;
-      // The completion claim moves to after the merge: claiming 'complete' before
-      // the bytes land on disk turned every merge failure (worker death, quota, a
-      // dropped object-URL read) into a ghost "already in library" that waved off
-      // every later retry while no file existed.
+      
+      
+      
+      
       this.activeDownloads.delete(downloadTask.id);
 
       const mergeSetting = await chrome.storage.local.get('autoMergeChunks');
@@ -6129,9 +6129,9 @@ class DownloadEngine {
       if (mergeSetting.autoMergeChunks !== false) {
         try {
           const hasAudioTrack = (downloadTask.audioSegmentCount || 0) > 0;
-          // A direct download already landed via chrome.downloads: there is no
-          // chunk store to merge, so the merge is a no-op and the path the
-          // direct path reported is the finished file.
+          
+          
+          
           const staged = await this.storage.getChunkIndices(downloadTask.id);
           const merged = staged.length === 0 && downloadTask.savedPath
             ? { chromeDownloadId: downloadTask.chromeDownloadId, savedPath: downloadTask.savedPath, absoluteTarget: downloadTask.absoluteTarget, metadata: downloadTask.metadata }
@@ -6178,7 +6178,7 @@ class DownloadEngine {
               index => index >= AUDIO_SEGMENT_BASE
             )).savedPath;
           }
-          // Keep the download record (it is the dedup anchor), drop only the chunk data.
+          
           await this.storage.deleteChunks(downloadTask.id);
           if (savedPath) {
             downloadTask.savedPath = savedPath;
@@ -6197,12 +6197,12 @@ class DownloadEngine {
             } catch (error) {
               console.warn('GIF conversion failed; original image kept:', error.message);
             }
-          // Remux any MPEG-TS output to MP4 via the native ffmpeg host.
-          // Covers HLS TS streams and direct single-file .ts downloads. ffmpeg here only
-          // touches local files, so this is safe in the Tor build too.
+          
+          
+          
           } else if (savedPath && audioSavedPath) {
-            // The stream carried separate video/audio renditions: mux both tracks into
-            // one MP4 instead of saving a video-only file (the old silent-HLS defect).
+            
+            
             try {
               const muxed = await this.muxAudioTrack(chromeDownloadId, savedPath, audioSavedPath);
               if (muxed && muxed !== savedPath) {
@@ -6214,11 +6214,11 @@ class DownloadEngine {
               console.warn('Audio mux skipped; video-only file kept:', error.message);
             }
           } else if (savedPath && /\.ts$/i.test(savedPath)) {
-            // What the bytes are decides whether ffmpeg is the right instrument.
-            // A capture that is already MP4, or a fragmented MP4 segment whose
-            // init segment was never in the stream, cannot be remuxed by anyone:
-            // ffmpeg's "trun track id unknown, no tfhd was found" was a true
-            // statement about the file, not a broken remux.
+            
+            
+            
+            
+            
             const plan = remuxPlan({ path: savedPath, container: downloadTask.container });
             if (plan.mode === 'skip') {
               if (plan.note) {
@@ -6235,8 +6235,8 @@ class DownloadEngine {
                   safeSendMessage({ action: 'downloadComplete', downloadId: downloadTask.id, savedPath: remuxed });
                 }
               } catch (error) {
-                // The file is kept whatever ffmpeg said; the note says why it was
-                // not converted, so the row does not read as a silent failure.
+                
+                
                 const note = error && error.unplayable
                   ? error.message
                   : `remux failed: ${error && error.message ? error.message : error}`;
@@ -6258,22 +6258,22 @@ class DownloadEngine {
       }
 
       if (mergeFailure) {
-        // The large-file/object-URL failure is the same class the chunk-fetch
-        // path hands to yt-dlp: the internal lanes ran out of room. The page is
-        // what yt-dlp can extract (it has extractors for pages, not one signed
-        // string), so hand it over instead of going red. Only the video merge
-        // failure escalates: the audio merge failure means the video already
-        // landed, and yt-dlp would re-download it. Other failures — quota,
-        // disk, the file not landing — stay loud: yt-dlp would hit the same
-        // quota/disk error or re-download a file that may already be arriving
-        // in chrome://downloads.
+        
+        
+        
+        
+        
+        
+        
+        
+        
         const isLargeFileFailure = /^File is too large for data-URL download/i.test(String(mergeFailure && mergeFailure.message || ''));
         if (!videoMerged && isLargeFileFailure && await escalateToYtDlp(downloadTask, mergeFailure.message)) {
           return;
         }
-        // The chunks are still in the store; what matters is that the index does
-        // not claim the asset, or every later click is waved off as downloaded
-        // with no file on disk.
+        
+        
+        
         await logFailure('mergeChunks', mergeFailure, {
           downloadId: downloadTask.id,
           url: await this.taskUrlForLog(downloadTask)
@@ -6303,9 +6303,9 @@ class DownloadEngine {
       if (downloadTask.assetKey) {
         await rememberDownloadKey(downloadTask.assetKey, 'complete');
       }
-      // A completed file from a flagged page is still a preview when it is far
-      // shorter than the page claimed. Record it, so "why is it 90 seconds?"
-      // is answered in the ledger instead of guessed at.
+      
+      
+      
       const pageWall = downloadTask.pageUrl ? pagePaywall.get(String(downloadTask.pageUrl)) : null;
       if (pageWall && looksLikePreview({
         paywalled: pageWall.paywalled,
@@ -6342,10 +6342,10 @@ class DownloadEngine {
 
       await this.downloadSidecarAssets(downloadTask);
 
-      // The staging policy's third step: relocate the finished bytes to the
-      // library target. Deferred from startDownload so the share receives the
-      // remuxed/muxed file, never a pre-remux copy. No library target configured
-      // means this is a no-op and the file stays in the browser folder.
+      
+      
+      
+      
       if (downloadTask.absoluteTarget && downloadTask.savedPath) {
         try {
           const movedTo = await relocateDownload(downloadTask.savedPath, downloadTask.absoluteTarget, downloadTask.metadata);
@@ -6365,10 +6365,10 @@ class DownloadEngine {
         }
       }
 
-      // The index stops being a promise and becomes a receipt: the path the bytes
-      // actually landed at plus their size, so a later wave-off can be checked
-      // against the file on the share instead of against a key alone. This is the
-      // point where savedPath is final - after merge, GIF conversion and mux.
+      
+      
+      
+      
       const artifactMeta = {
         size: downloadTask.totalSize || null,
         path: downloadTask.savedPath || null
@@ -6387,31 +6387,31 @@ class DownloadEngine {
       });
     } catch (error) {
       const url = await this.taskUrlForLog(downloadTask);
-      // A signed media URL is a few minutes from expiry the moment it is sniffed, so
-      // a task that waited behind the queue reaches the CDN after its token died. The
-      // page hands out a fresh one, and re-queueing from the page is the only repair:
-      // retrying the same string fails the same way. (13 of the logged failures on
-      // this install were exactly this 403.)
+      
+      
+      
+      
+      
       let terminalReason = error.message;
-      // 429 is rate-limit, not expiry: back off and retry later, don't re-resolve.
+      
       if (isRateLimited(error)) {
         const host = hostFor(downloadTask.url);
         if (host) {
           this.backOffHost(host, error.retryAfterMs || 5000);
         }
-        // Re-queue for later retry
+        
         downloadTask.status = 'queued';
         this.downloadQueue.enqueue(downloadTask);
         return;
       }
       if (isExpiredOrBlocked(error) && downloadTask.pageUrl) {
-        // M-23: 401/403/410 on a session-gated host is the session's death
-        // certificate, not the link's. The file fetch already re-harvested the
-        // jar once; walking the R1 ladder (page re-resolve, DOM witness, yt-dlp)
-        // against a dead jar is four more requests with the same credentials.
-        // Park like the dispatch gate does and let a successful capture resume
-        // the row. Non-gated 403s (hotlink, signature churn) keep the full
-        // ladder — yt-dlp is the honest last resort there.
+        
+        
+        
+        
+        
+        
+        
         const sessionDeath = /\bHTTP\s*(401|403|410)\b/.test(error.message || '');
         if (sessionDeath &&
             (await probeSessionGatedHost(downloadTask).catch(() => null)) === 'awaiting-session') {
@@ -6429,18 +6429,18 @@ class DownloadEngine {
           }).catch(() => {});
           return;
         }
-        // The canonical URL that 403'd is remembered: the next selection of it is
-        // waved off with the drop class, and the retry is either a fresh URL from
-        // the re-harvest or an expiry marker that cleared — never an immediate
-        // re-request of the same string (the 4x pinwheel).
+        
+        
+        
+        
         const canonicalKey = downloadTask.canonicalKey || normalizeMediaUrl(downloadTask.url) || downloadTask.url;
-        // The engine is armed for the host: the Referer was injected and the
-        // request still 403'd — that is 'referer-defeated', not a bare 403.
+        
+        
         const host = hostFor(downloadTask.url);
         const engineArmed = Boolean(host && hostRefererRules.has(host));
         noteFailureMemory(canonicalKey, error.dropClass
           || (engineArmed ? DROP_CLASSES.REFERER_DEFEATED : blockedReasonFor(error)), downloadTask.pageUrl);
-        // 1. Page-lane fetch: the R1 re-harvest (the strongest soldier).
+        
         if (!pageReScrapeExhausted(downloadTask.pageUrl) && !downloadTask.resolvedFromPage) {
           if (await this.retryViaPageResolution(downloadTask, downloadTask.pageUrl)) {
             notePageReScrape(downloadTask.pageUrl);
@@ -6448,17 +6448,17 @@ class DownloadEngine {
             return;
           }
         }
-        // 2. DOM-witness re-load: the browser performs the load with its own
-        // headers and posture — the one lane nothing fingerprints. A dead link
-        // fails the browser too; a live link loads. The witness is the gate that
-        // distinguishes the two before the terminal verdict.
+        
+        
+        
+        
         const tabId = Number.isFinite(downloadTask.tabId) ? downloadTask.tabId : null;
         if (tabId !== null && engineArmed && !pageReScrapeExhausted(downloadTask.pageUrl)) {
           const witness = await this.domWitnessReload(tabId, downloadTask.url).catch(() => null);
           if (witness && witness.ok) {
-            // The browser loaded the URL — the link is alive. Re-queue it,
-            // forcing past the failure-memory marker (the bytes are provably
-            // reachable).
+            
+            
+            
             await this.addToQueue({
               url: downloadTask.url,
               filename: downloadTask.filename,
@@ -6471,15 +6471,15 @@ class DownloadEngine {
             return;
           }
         }
-        // 3. The external instrument. The internal lanes have now tried the same
-        // string, a fresh URL from the page, and the browser's own load. yt-dlp
-        // runs on its own transport with its own extractor, so it is the honest
-        // last attempt — and it is what every message here used to tell the user
-        // to go do by hand.
+        
+        
+        
+        
+        
         if (await escalateToYtDlp(downloadTask, error.message)) {
           return;
         }
-        // 4. Only then terminal-fail.
+        
         terminalReason = error.dropClass
           || (pageReScrapeExhausted(downloadTask.pageUrl) ? DROP_CLASSES.UNRECOVERABLE_403 : 'expired');
       }
@@ -6496,8 +6496,8 @@ class DownloadEngine {
       });
       recordRunOutcome(downloadTask.pageUrl, downloadTask.canonicalKey, 'failed', terminalReason, downloadTask.url);
       noteRunSettled(downloadTask.pageUrl);
-      // A failure is not a download: drop it from the index so the next attempt retries
-      // instead of being waved off as already-downloaded.
+      
+      
       await forgetDownloadKey(downloadTask.canonicalKey);
       if (downloadTask.assetKey) {
         await forgetDownloadKey(downloadTask.assetKey);
@@ -6511,9 +6511,9 @@ class DownloadEngine {
       });
     } finally {
       downloadTask.writerDone = true;
-      // One call owns all the slot bookkeeping: it clears activeDownloads and,
-      // only for tasks processQueue actually dispatched, decrements the host
-      // counter (the direct test and recovery callers never took one).
+      
+      
+      
       this.releaseDispatchSlots(downloadTask);
       Promise.resolve(this.processQueue()).catch(() => {});
     }
@@ -6524,14 +6524,14 @@ class DownloadEngine {
     if (settings.remuxToMp4 === false) {
       return;
     }
-    // Belt and braces: the caller already asked remuxPlan, but this method is also
-    // reachable on its own and must never spend a minute of ffmpeg on a fragment.
+    
+    
     if (container === 'mp4' || container === 'mp4-fragment' || container === 'matroska') {
       return;
     }
 
-    // The path is already resolved after the merge, so polling is only a fallback for
-    // callers that do not have it.
+    
+    
     let inputPath = knownPath || null;
 
     if (!inputPath) {
@@ -6571,8 +6571,8 @@ class DownloadEngine {
     if (!response || !response.success) {
       const error = new Error(
         response && response.unplayable
-          // The host already read ffmpeg's stderr and knows this is not a remux
-          // problem: the file cannot be opened at all. Say that, in those words.
+          
+          
           ? 'ffmpeg could not read this capture at all: it is a truncated or init-less '
             + 'fragment, not a complete transport stream - the file was kept as .ts'
           : (response ? response.error : 'No response from native host')
@@ -6607,9 +6607,9 @@ class DownloadEngine {
     return response.output;
   }
 
-  // HLS masters with an EXT-X-MEDIA audio rendition stage video and audio as two
-  // merged TS files; the native host muxes them into one MP4. A failed mux keeps
-  // the video-only file and logs why — it no longer pretends the sound arrived.
+  
+  
+  
   async muxAudioTrack(chromeDownloadId, videoPath, audioPath) {
     if (!videoPath || !audioPath) {
       return videoPath;
@@ -6620,18 +6620,18 @@ class DownloadEngine {
       return videoPath;
     }
 
-    // ffmpeg must never write over one of its own inputs: `-y` truncates the
-    // output before the demuxer has finished reading it, and the failure path in
-    // the host unlinks the output — which for an fMP4 stream *was* the video.
-    // fMP4/fCMAF HLS stages its video as `.mp4`, so the `.ts` → `.mp4` replace
-    // above was a no-op and the mux destroyed the file it was merging.
+    
+    
+    
+    
+    
     const replaced = videoPath.replace(/\.(ts|m2ts)$/i, '.mp4');
     let outputPath = (replaced === videoPath || replaced === audioPath)
       ? `${videoPath.replace(/\.[^./\\]*$/, '')}.muxed.mp4`
       : replaced;
-    // The naive `.ts`->`.mp4` rewrite can name a DIFFERENT task's finished file
-    // (two videos whose stems agree): ffmpeg runs with -y and would destroy an
-    // unrelated library file silently. Verify, and disambiguate by id if taken.
+    
+    
+    
     if (outputPath !== audioPath && outputPath !== videoPath && chromeDownloadId != null) {
       const stat = await nativeRequest({ action: 'statFile', path: outputPath }, 15000).catch(() => null);
       const occupied = stat && stat.success && stat.exists && (stat.size === null || stat.size > 0);
@@ -6655,9 +6655,9 @@ class DownloadEngine {
     return response.output;
   }
 
-  // Sidecar downloads: the thumbnail and the best subtitle track, saved beside the
-  // main file. They never fail the task — a missing thumbnail or a broken subtitle
-  // URL is a console.warn, not a failed download.
+  
+  
+  
   async downloadSidecarAssets(downloadTask) {
     try {
       const leaf = String(downloadTask.filename || '').replace(/^[\\/]+/, '');
@@ -6747,9 +6747,9 @@ class DownloadEngine {
         return await readBodyWithProgress(response, onBytes || null);
       } catch (error) {
         lastError = error;
-        // A marked payload mismatch is deterministic -- the same dead URL answers
-        // the same HTML page every time. Retrying just burns 1-3s per attempt and
-        // delays the recovery ladder; bail out so the ladder runs on the same error.
+        
+        
+        
         if (error && error.blocked === true) {
           throw error;
         }
@@ -6761,10 +6761,10 @@ class DownloadEngine {
     throw lastError;
   }
 
-  // One range-read, three verdicts. The old two-way probe called every leading
-  // '<' an image, so a hotlink login page retired the asset as "image under a
-  // video name" — a silent skip that never reached the recovery ladder. That is
-  // the "non-media body / use yt-dlp" failure in the field logs.
+  
+  
+  
+  
   async classifyPayloadByMagic(url, pageUrl, downloadTask) {
     let b = null;
     if (isOnionUrl(url) && downloadTask && Number.isFinite(downloadTask.tabId)) {
@@ -6792,8 +6792,8 @@ class DownloadEngine {
     if (this.isRealImageHead(b) || this.isSvgHead(b)) {
       return 'image';
     }
-    // Markup or JSON under a media URL is a blocked/expired/hotlink response,
-    // not a file. Mark it so the R1 ladder runs instead of writing junk.
+    
+    
     if (this.isMarkupHead(b) || this.isJsonHead(b)) {
       return 'markup';
     }
@@ -6801,11 +6801,11 @@ class DownloadEngine {
   }
 
   isRealImageHead(b) {
-    if (b[0] === 0xff && b[1] === 0xd8) return true;                 // JPEG
-    if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return true; // PNG
-    if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return true; // GIF
+    if (b[0] === 0xff && b[1] === 0xd8) return true;                 
+    if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return true; 
+    if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return true; 
     return b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
-      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50;  // WEBP
+      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50;  
   }
 
   isSvgHead(b) {
@@ -6823,8 +6823,8 @@ class DownloadEngine {
     return (await this.classifyPayloadByMagic(url, pageUrl, downloadTask)) === 'image';
   }
 
-  // v2: SVG ships as text; a leading '<' after any whitespace is the only
-  // practical signature (binary video never starts with markup).
+  
+  
   isMarkupHead(b) {
     for (let i = 0; i < Math.min(b.length, 16); i++) {
       const c = b[i];
@@ -6837,17 +6837,17 @@ class DownloadEngine {
   }
 
   async runHttpDownload(downloadTask) {
-    // A preview-only queue (a listing hands out hover trailers, since it never
-    // starts a player) would save eight-second cuts. The preview URL names its
-    // owner page, so resolve to the film's own media once before the bytes.
+    
+    
+    
     if (PREVIEW_URL_PATTERN.test(downloadTask.url) && !downloadTask.ownerPageTried) {
       downloadTask.ownerPageTried = true;
       const owner = previewOwnerUrl(downloadTask.url, downloadTask.pageUrl);
       if (owner && owner !== downloadTask.pageUrl) {
-        // Spend ownerPageTried, not the general resolvedFromPage one-shot: a
-        // failed owner-page attempt used to lock the later non-media recovery
-        // out of the ladder, collapsing the task straight to 'throw' with the
-        // ladder's strongest remaining rung unused.
+        
+        
+        
+        
         const wasResolved = downloadTask.resolvedFromPage;
         try {
           if (await this.retryViaPageResolution(downloadTask, owner)) {
@@ -6859,20 +6859,20 @@ class DownloadEngine {
       }
     }
     let fileInfo = await this.getFileMetadata(downloadTask.url, downloadTask);
-    // A 401/403/410 is the session's death certificate, not the link's: re-harvest
-    // the live jar before declaring the URL dead, or an expired cookie turns a
-    // perfectly good link into a hard failure.
+    
+    
+    
     if (fileInfo.status === 401 || fileInfo.status === 403 || fileInfo.status === 410) {
       try {
         await captureSiteAuth(downloadTask.url, downloadTask.pageUrl);
       } catch (error) {
-        // Best effort: the live jar may be empty, in which case the retry
-        // simply answers the same status and the caller sees the real reason.
+        
+        
       }
       fileInfo = await this.getFileMetadata(downloadTask.url, downloadTask);
     }
-    // Say what actually went wrong: an expired or re-hosted signed link answers
-    // 403 with an XML body, which otherwise reads as a content-type complaint.
+    
+    
     if (fileInfo.status >= 400) {
       throw new Error(
         `HTTP ${fileInfo.status} for ${downloadTask.url.slice(0, 80)} — ` +
@@ -6880,15 +6880,15 @@ class DownloadEngine {
       );
     }
     if (!isMediaContentType(fileInfo.contentType)) {
-      // A page or manifest was queued as if it were the file. Read it and queue
-      // what it points at instead of failing: this is how a scraped post URL, a
-      // site.webmanifest or an .html permalink becomes a video.
-      //
-      // A stream *endpoint* (…/stream/mpy) answers HTML to anything that is not
-      // the player, so the owning page is what gets re-read — re-reading the
-      // endpoint just fetches this wrapper again. Only when the page names
-      // nothing does the wrapper's own markup get a look, because some carry the
-      // file in a meta refresh or a hidden <source>.
+      
+      
+      
+      
+      
+      
+      
+      
+      
       if (downloadTask.pageUrl && String(downloadTask.pageUrl) !== String(downloadTask.url) &&
           await this.retryViaPageResolution(downloadTask, downloadTask.pageUrl)) {
         return false;
@@ -6907,13 +6907,13 @@ class DownloadEngine {
       if (await this.retryViaPageResolution(downloadTask)) {
         return false;
       }
-      // Content type says HTML but the payload might still be real media — some
-      // servers lie about the content type or wrap the media in a meta refresh.
-      // Check the magic bytes before giving up.
+      
+      
+      
       const verdict = await this.classifyPayloadByMagic(
         downloadTask.url, downloadTask.pageUrl, downloadTask);
       if (verdict === 'media' || verdict === 'image' || verdict === 'unknown') {
-        // The payload is real media (or we can't tell); proceed with the download.
+        
         console.log('Non-media content type but payload looks like media; downloading anyway:', redactUrl(downloadTask.url).slice(0, 80));
       } else {
         throw new Error(
@@ -6922,9 +6922,9 @@ class DownloadEngine {
         );
       }
     }
-    // A manifest served from a URL with no .mpd suffix (justfor.fans/blurred/
-    // <token>) is a DASH stream, not a file to save: parse it and pull the
-    // representations. A lying content type falls back to the plain path.
+    
+    
+    
     if (/application\/dash\+xml/i.test(fileInfo.contentType || '')) {
       try {
         return await this.runDashDownload(downloadTask);
@@ -6936,8 +6936,8 @@ class DownloadEngine {
     downloadTask.totalSize = fileInfo.size;
     downloadTask.supportsRange = fileInfo.supportsRange;
 
-    // The extension is taken from the original URL, which for tokenised media
-    // often has none, so fall back to the content type and finally to .mp4.
+    
+    
     const urlExtension = (String(downloadTask.filename).match(/\.[a-z0-9]{1,5}$/i) || [''])[0];
     let finalName = ensureMediaExtension(
       pickBaseFilename(downloadTask.filename, downloadTask.title) + urlExtension,
@@ -6948,12 +6948,12 @@ class DownloadEngine {
     }
     downloadTask.filename = finalName;
 
-    // The bytes themselves have the final say — and the verdict has three
-    // outcomes, not two. An image under a video name is preview spam (skip);
-    // an HTML/JSON body is a blocked or expired link (payload mismatch, which
-    // walks the re-harvest -> DOM witness -> yt-dlp ladder); real media proceeds.
-    // Collapsing the second into the first is what made hotlink-gated videos
-    // read as a silent "skipped" row with no reason.
+    
+    
+    
+    
+    
+    
     if (!IMAGE_MEDIA_EXTENSIONS.test(finalName)) {
       const verdict = await this.classifyPayloadByMagic(
         downloadTask.url, downloadTask.pageUrl, downloadTask);
@@ -6966,10 +6966,10 @@ class DownloadEngine {
         await this.updateDownloadIgnoreMissing(downloadTask.id, {
           status: 'skipped', skipReason: 'image-under-video-name'
         });
-        // Drop the queue-time claim instead of writing a 'skipped' one. This is
-        // a verdict on the bytes of this response, not proof the library holds
-        // the asset; a claim here makes the skip permanent, and a misread magic
-        // header would retire a real file for the life of the index.
+        
+        
+        
+        
         await forgetDownloadKey(downloadTask.canonicalKey);
         if (downloadTask.assetKey) {
           await forgetDownloadKey(downloadTask.assetKey);
@@ -6982,9 +6982,9 @@ class DownloadEngine {
       }
     }
 
-    // Mirror case of the block above: the name says image, and the probe says light.
-    // Only the scan-derived queue is held to this floor, and a server that hides
-    // Content-Length answers size 0, which saves rather than guesses.
+    
+    
+    
     if (downloadTask.scan === true && IMAGE_MEDIA_EXTENSIONS.test(finalName) &&
         fileInfo.size > 0 && fileInfo.size < MIN_SCANNED_IMAGE_BYTES &&
         !PINIMG_MAX_PATH.test(downloadTask.url)) {
@@ -7040,8 +7040,8 @@ class DownloadEngine {
           'within 2 minutes; it may still be finishing in chrome://downloads');
       }
       downloadTask.savedPath = result.savedPath;
-      // Carry the relocate context so the completion block can relocate after the
-      // file is fully processed (remuxed/muxed), not before.
+      
+      
       downloadTask.chromeDownloadId = result.chromeDownloadId;
       downloadTask.absoluteTarget = result.absoluteTarget;
       downloadTask.metadata = result.metadata;
@@ -7056,10 +7056,10 @@ class DownloadEngine {
     }
     downloadTask.totalChunks = totalChunks;
 
-    // A pause or interruption leaves finished chunks staged in storage; seed
-    // progress from them and skip their indices instead of refetching from zero.
-    // Chunks from a longer earlier pass are stale: drop them so they never reach
-    // the merge.
+    
+    
+    
+    
     const allIndices = await this.storage.getChunkIndices(downloadTask.id);
     for (const i of allIndices) {
       if (i >= totalChunks) {
@@ -7104,8 +7104,8 @@ class DownloadEngine {
     return mediaLinksInPage(pageUrl);
   }
 
-  // Escalation ladder (R2c): lives in lib/page-acquisition.js; the seam stays
-  // here so the callers and the tests keep naming an engine method.
+  
+  
   async retryViaPageResolution(downloadTask, pageOverride) {
     return retryViaPageResolution(this, downloadTask, pageOverride);
   }
@@ -7114,13 +7114,13 @@ class DownloadEngine {
     let playlistUrl = downloadTask.url;
     let playlistText = await this.fetchTextWithRetry(playlistUrl, this.maxRetryAttempts, downloadTask.pageUrl);
 
-    // The task's kind decides whether the audio rendition is the main source:
-    // a video task wants the video (with the audio muxed in), an audio task wants
-    // the audio alone.
+    
+    
+    
     const audioOnly = downloadTask.kind === 'audio';
 
-    // Subtitles: the master carries them; keep the best URI for the sidecar
-    // download after the merge. Parsed before the master reassigns playlistText.
+    
+    
     let subtitleUri = null;
     let subtitleLanguage = null;
     if (playlistText.includes('#EXT-X-MEDIA:')) {
@@ -7134,8 +7134,8 @@ class DownloadEngine {
     downloadTask.subtitleUri = subtitleUri;
     downloadTask.subtitleLanguage = subtitleLanguage;
 
-    // Master playlist: pick the highest-bandwidth variant plus the audio rendition
-    // its AUDIO= group references (EXT-X-MEDIA), so the muxed-in MP4 has sound.
+    
+    
     let audioPlaylistUrl = null;
     if (playlistText.includes('#EXT-X-STREAM-INF')) {
       const audioRenditions = parseHlsAudioRenditions(playlistText, playlistUrl);
@@ -7157,8 +7157,8 @@ class DownloadEngine {
             } catch {
               continue;
             }
-            // Same precedence as rankRenditions: resolution wins, bandwidth only breaks
-            // a tie. A 1080p variant with no BANDWIDTH must not lose to a 360p one.
+            
+            
             if (!best
               || variantHeight > best.height
               || (variantHeight === best.height && bandwidth > best.bandwidth)) {
@@ -7175,8 +7175,8 @@ class DownloadEngine {
         const rendition = bestAudioGroup ? audioRenditions.get(bestAudioGroup) : null;
         audioPlaylistUrl = rendition ? rendition.uri : null;
         if (audioOnly && audioPlaylistUrl) {
-          // An audio task wants the audio rendition as the main source: no video,
-          // no mux. A stream with no audio group falls back to the video.
+          
+          
           playlistUrl = audioPlaylistUrl;
         } else {
           playlistUrl = best.url;
@@ -7185,12 +7185,12 @@ class DownloadEngine {
       }
     }
 
-    // Media playlist: collect segment URLs in order, tracking the current EXT-X-KEY
-    // so AES-128 playlists get decrypted instead of saved as ciphertext.
+    
+    
     const segments = parseHlsSegments(playlistText, playlistUrl);
 
-    // A live stream never ends: no EXT-X-ENDLIST means the window keeps
-    // rolling. Poll until the budget elapses, then finalize with what it has.
+    
+    
     if (isLivePlaylist(playlistText)) {
       const seen = new Set(segments.map(s => s.sequence));
       const deadline = Date.now() + (downloadTask.liveBudgetMs ?? LIVE_RECORD_BUDGET_MS);
@@ -7211,11 +7211,11 @@ class DownloadEngine {
       }
     }
 
-    // fMP4 streams need the init segment first (EXT-X-MAP). Init segments are
-    // conventionally left unencrypted. Attributes may be single- or double-quoted
-    // and in any order, so the line is parsed attribute by attribute rather than
-    // by one anchored regex — a missed EXT-X-MAP drops the init segment and the
-    // merged file is bare media segments (ffmpeg: "no tfhd found").
+    
+    
+    
+    
+    
     const mapLine = playlistText.split(/\r?\n/).map(line => line.trim()).find(line => /^#EXT-X-MAP:/i.test(line));
     const mapAttr = name => {
       if (!mapLine) { return null; }
@@ -7234,7 +7234,7 @@ class DownloadEngine {
           range: mapRange ? parseByteRange(mapRange, 0) : null
         });
       } catch {
-        // skip broken init segment
+        
       }
     }
 
@@ -7242,9 +7242,9 @@ class DownloadEngine {
       throw new Error('No segments found in HLS playlist');
     }
 
-    // The audio rendition downloads after the video segments. Its chunks live at
-    // AUDIO_SEGMENT_BASE + i so they cannot collide with video indices, and a
-    // stream missing its audio track is refused rather than shipped silent.
+    
+    
+    
     const audioSegments = [];
     if (audioPlaylistUrl && !audioOnly) {
       let audioText;
@@ -7281,7 +7281,7 @@ class DownloadEngine {
           }
           audioSegments.push({ url, key: audioKey, sequence: audioSequence, range: audioRange });
         } catch {
-          // skip malformed lines
+          
         }
         audioRange = null;
         audioSequence++;
@@ -7293,8 +7293,8 @@ class DownloadEngine {
 
     downloadTask.isHls = true;
     downloadTask.isFmp4 = isFmp4;
-    // Declared, not sniffed: an fMP4 rendition is MP4 fragments (no init segment
-    // in any single one), so the remux step must never be reached for it.
+    
+    
     downloadTask.container = isFmp4 ? 'mp4-fragment' : 'mpegts';
     downloadTask.hasAudioTrack = audioSegments.length > 0;
     downloadTask.audioSegmentCount = audioSegments.length;
@@ -7306,9 +7306,9 @@ class DownloadEngine {
       downloadTask.audioFilename = pickBaseFilename(downloadTask.filename, downloadTask.title) + '.audio.ts';
     }
 
-    // Resume support: which chunk indices are already staged (video and audio), so
-    // a paused or interrupted pass continues where it left off. Chunks from a
-    // longer earlier pass are stale: drop them so they never reach the merge.
+    
+    
+    
     const allIndices = await this.storage.getChunkIndices(downloadTask.id);
     const stale = allIndices.filter(i =>
       (i < AUDIO_SEGMENT_BASE && i >= segments.length) ||
@@ -7331,8 +7331,8 @@ class DownloadEngine {
       audioFilename: downloadTask.audioFilename || null
     });
 
-    // AES-128 key bytes are fetched once per key URI; each segment then decrypts
-    // with the key's explicit IV, or the sequence number when none is declared.
+    
+    
     const keyCache = new Map();
     const decryptSegment = async (data, key, sequence) => {
       let keyBytes = keyCache.get(key.keyUrl);
@@ -7360,9 +7360,9 @@ class DownloadEngine {
       [...savedChunks].filter(i => i >= lo && i < hi).length;
     let completedWork = countSaved(0, segments.length) +
       countSaved(AUDIO_SEGMENT_BASE, AUDIO_SEGMENT_BASE + audioSegments.length);
-    // `partial` is how far into the current segment body the stream has read, so
-    // a long segment moves the bar inside itself instead of leaving it frozen until
-    // the segment lands.
+    
+    
+    
     const sendProgress = (partial = 0) => {
       downloadTask.downloadedChunks = completedWork;
       const worked = completedWork + (partial > 0 ? Math.min(0.999, partial) : 0);
@@ -7416,12 +7416,12 @@ class DownloadEngine {
 
 
   async runDashDownload(downloadTask) {
-    // Sites that publish both manifests are cheaper to serve as HLS: no DASH
-    // parse, no representation pick, and the segment muxer already handles it.
-    // One probe of the .m3u8 twin before committing to the MPD.
+    
+    
+    
     const hlsTwin = downloadTask.url.replace(/\.mpd([?#]|$)/i, '.m3u8$1');
     if (hlsTwin !== downloadTask.url && MPD_TO_M3U8_HOSTS.has(new URL(downloadTask.url).hostname)) {
-      // Known to serve the pair: skip the probe, go straight to the twin.
+      
       downloadTask.url = hlsTwin;
       return this.runHlsDownload(downloadTask);
     }
@@ -7434,7 +7434,7 @@ class DownloadEngine {
           return this.runHlsDownload(downloadTask);
         }
       } catch (error) {
-        // No twin: keep the MPD.
+        
       }
     }
 
@@ -7444,8 +7444,8 @@ class DownloadEngine {
     let initUrl = parsed.initUrl;
     let segmentUrls = parsed.segmentUrls;
 
-    // Live: a rolling window. Poll until the budget elapses, appending new
-    // segments as the manifest grows; finalize with what it has.
+    
+    
     if (isDashLive(mpdText)) {
       const seen = new Set(segmentUrls);
       const deadline = Date.now() + (downloadTask.liveBudgetMs ?? LIVE_RECORD_BUDGET_MS);
@@ -7471,10 +7471,10 @@ class DownloadEngine {
       segmentUrls.unshift(initUrl);
     }
 
-    // DRM: ask the CDM for keys before any segment is fetched, so a stream that
-    // cannot be decrypted fails with the reason rather than saving ciphertext.
-    // A widepipe "Secure acquire" already holds the keys for this manifest;
-    // only fall back to the in-worker exchange when it did not supply them.
+    
+    
+    
+    
     let drmKeys = downloadTask.drmKeys instanceof Map && downloadTask.drmKeys.size > 0
       ? downloadTask.drmKeys
       : null;
@@ -7506,7 +7506,7 @@ class DownloadEngine {
             '— set the device blob and licence URL in Options, or use Download with yt-dlp');
         }
         drmKeys = keysByKidFromLicense(result.keys);
-        drmTracks = null; // parsed from the init segment once it is downloaded
+        drmTracks = null; 
         console.log('DASH: obtained', result.keys.length, 'content key(s)');
       }
     }
@@ -7514,9 +7514,9 @@ class DownloadEngine {
     downloadTask.isDash = true;
     downloadTask.totalChunks = segmentUrls.length;
 
-    // Resume support: skip segment indices already staged from a previous pass.
-    // Chunks from a longer earlier pass are stale: drop them so they never reach
-    // the merge.
+    
+    
+    
     const allIndices = await this.storage.getChunkIndices(downloadTask.id);
     for (const i of allIndices) {
       if (i >= segmentUrls.length) {
@@ -7524,9 +7524,9 @@ class DownloadEngine {
       }
     }
     const savedChunks = new Set(allIndices.filter(i => i < segmentUrls.length));
-    // What is already staged is part of the finished file. The loop below adds only
-    // the bytes it fetches now, so zeroing the total here left every pre-pause
-    // segment out of the record's size — and out of the quota math that reads it.
+    
+    
+    
     downloadTask.totalSize = savedChunks.size > 0 ? (Number(downloadTask.totalSize) || 0) : 0;
     downloadTask.downloadedChunks = savedChunks.size;
     downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title) + '.mp4';
@@ -7536,11 +7536,11 @@ class DownloadEngine {
       isDash: true
     });
 
-    // Resume: the loop below skips every index already staged, including the init
-    // segment at index 0 — and that skip is where the track table was parsed. A
-    // resumed Widevine download therefore had no idea any track was encrypted and
-    // staged every later segment as ciphertext: a paid-for licence and a file that
-    // plays nothing. Read the staged init segment back instead.
+    
+    
+    
+    
+    
     if (drmKeys && savedChunks.has(0)) {
       const initBytes = await this.storage.getChunk(downloadTask.id, 0);
       if (!initBytes) {
@@ -7560,9 +7560,9 @@ class DownloadEngine {
         continue;
       }
 
-      // Segment sizes are declared nowhere in a DASH playlist, so the byte totals
-      // here are running estimates: bytes staged so far plus what this segment
-      // says it weighs. The percentage uses the segment count, which is exact.
+      
+      
+      
       const dashTick = (bytes, streamTotal) => {
         const whole = downloadTask.totalChunks > 0 ? downloadTask.totalChunks : 1;
         const partial = streamTotal > 0 ? Math.min(0.999, bytes / streamTotal) : 0;
@@ -7573,13 +7573,13 @@ class DownloadEngine {
       let data = await this.fetchArrayBufferWithRetry(segmentUrls[i], this.maxRetryAttempts, null,
         downloadTask.pageUrl, dashTick);
 
-      // The init segment (index 0) declares each track's KID; decrypt every
-      // following segment with the matching content key.
+      
+      
       if (drmKeys) {
         if (i === 0) {
-          // A null here means the init box was not understood; that must not
-          // take the download down, so it becomes "no encrypted tracks" and the
-          // segments are saved as they arrive.
+          
+          
+          
           drmTracks = parseInitSegment(new Uint8Array(data)) || [];
           console.log('DASH: init segment declares', drmTracks.length, 'encrypted track(s)');
         } else if (drmTracks && drmTracks.length) {
@@ -7611,17 +7611,17 @@ class DownloadEngine {
     return downloadTask.status === 'downloading';
   }
 
-  // Download an explicit list of segment URLs in order, then merge them into
-  // one file. Used for reconstructed streams where no playlist URL exists.
+  
+  
   async runSegmentsDownload(downloadTask) {
     const urls = downloadTask.urls;
 
     downloadTask.isSegments = true;
     downloadTask.totalChunks = urls.length;
 
-    // Resume support: skip segment indices already staged from a previous pass.
-    // Chunks from a longer earlier pass are stale: drop them so they never reach
-    // the merge.
+    
+    
+    
     const allIndices = await this.storage.getChunkIndices(downloadTask.id);
     for (const i of allIndices) {
       if (i >= urls.length) {
@@ -7629,7 +7629,7 @@ class DownloadEngine {
       }
     }
     const savedChunks = new Set(allIndices.filter(i => i < urls.length));
-    // Seed from what is already staged — see the DASH pass above.
+    
     downloadTask.totalSize = savedChunks.size > 0 ? (Number(downloadTask.totalSize) || 0) : 0;
     downloadTask.downloadedChunks = savedChunks.size;
     downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title) + '.ts';
@@ -7647,8 +7647,8 @@ class DownloadEngine {
         continue;
       }
 
-      // Same reasoning as the DASH pass: the count is exact, the byte totals
-      // are what the arriving segment declares.
+      
+      
       const segmentTick = (bytes, streamTotal) => {
         const whole = downloadTask.totalChunks > 0 ? downloadTask.totalChunks : 1;
         const partial = streamTotal > 0 ? Math.min(0.999, bytes / streamTotal) : 0;
@@ -7682,8 +7682,8 @@ class DownloadEngine {
     let lastError = null;
     for (let attempt = 0; attempt <= attempts; attempt++) {
       try {
-        // Manifests sit behind the same session and hotlink guard as the media
-        // itself: without credentials and the page referer they answer 403.
+        
+        
         const response = await fetchWithTimeout(url, {
           headers: await mediaHeadersFor(url, pageUrl),
           credentials: 'include'
@@ -7715,14 +7715,14 @@ class DownloadEngine {
           throw error;
         }
         if (attempt < this.maxRetryAttempts) {
-          // Symmetry rule (R2): a 403 on the SW lane escalates to the page lane
-          // before the same lane is retried - the page's own session is the
-          // stronger soldier against a hostile host.
+          
+          
+          
           if (isExpiredOrBlocked(error) && Number.isFinite(downloadTask.tabId)) {
             downloadTask.pageLaneEscalated = true;
           }
-          // Exponential with jitter (non-zero variance: a fixed cadence is itself
-          // a bot signal), and a server-stated Retry-After always wins.
+          
+          
           await new Promise(resolve => setTimeout(resolve, retryBackoffMs(attempt, lastError && lastError.retryAfterMs)));
         }
       }
@@ -7732,9 +7732,9 @@ class DownloadEngine {
   }
 
   async downloadChunk(downloadTask, chunkIndex) {
-    // An onion host has no anonymous lane: the worker's cross-site fetch sends no
-    // SameSite=Lax session cookie and is answered with the sign-in page. Without
-    // the owning tab there is nothing to fall back to, so say why.
+    
+    
+    
     if (isOnionUrl(downloadTask.url) && !Number.isFinite(downloadTask.tabId)) {
       throw new Error('onion site needs the page session — reopen the page in a tab, then Retry');
     }
@@ -7742,23 +7742,23 @@ class DownloadEngine {
     const startByte = chunkIndex * this.chunkSize;
     const endByte = Math.min(startByte + this.chunkSize - 1, downloadTask.totalSize - 1);
 
-    // Page-context lane first (R2): the asset is fetched inside the owning tab —
-    // same session, same posture as the player. The SW fetch is the fallback.
+    
+    
     const tabId = Number.isFinite(downloadTask.tabId) ? downloadTask.tabId : null;
     if (tabId !== null && !downloadTask.pageLaneBlocked) {
       const page = await this.fetchBytesInPageContext(tabId, downloadTask.url, startByte, endByte).catch(() => null);
-      // A page-lane status 0 is the in-page fetch being rejected (CORS/hotlink),
-      // not a verdict on the URL: change lane instead of failing the chunk.
+      
+      
       if (page && !(page.ok === false && page.status === 0)) {
         return this.savePageChunk(downloadTask, chunkIndex, page, isRanged, startByte);
       }
-      // CORS is a property of the URL, not of this attempt: stop paying the
-      // round trip on every retry and leave the SW lane as the only option.
+      
+      
       if (page && page.ok === false && page.status === 0) {
         downloadTask.pageLaneBlocked = true;
       }
-      // The SW lane already proved itself incapable in this attempt: do not
-      // fall back to it again — the page lane is the stronger soldier.
+      
+      
       if (downloadTask.pageLaneEscalated && !downloadTask.pageLaneBlocked) {
         const error = new Error('HTTP error! status: 403 — page-lane fetch unavailable after escalation');
         throw error;
@@ -7778,8 +7778,8 @@ class DownloadEngine {
 
     if (!response.ok) {
       const error = new Error(`HTTP error! status: ${response.status}`);
-      // A 429/5xx with Retry-After states the exact price of the next attempt;
-      // a constant-interval retry is both ruder and a fingerprint.
+      
+      
       const retryAfter = response.headers.get('Retry-After');
       let retryAfterMs = 0;
       if (retryAfter) {
@@ -7796,8 +7796,8 @@ class DownloadEngine {
       throw error;
     }
 
-    // A Range request answered 200 means the server ignored the range and sent
-    // the whole file: stitching every chunk would duplicate the body N times.
+    
+    
     if (isRanged && response.status !== 206) {
       throw payloadMismatch(
         `Server ignored the byte range (answered ${response.status} instead of 206) — use yt-dlp for this URL`);
@@ -7814,17 +7814,17 @@ class DownloadEngine {
       );
     }
 
-    // Byte-accurate for a ranged request, which already knows its own file offset:
-    // finished chunks plus the bytes of this one give the popup a bar that creeps
-    // while the body arrives, not only when a whole chunk lands.
+    
+    
+    
     const onBytes = (bytes, streamTotal) => {
       const overall = downloadTask.totalSize > 0 ? downloadTask.totalSize : streamTotal;
       if (overall > 0) {
         const done = Math.min(startByte + bytes, overall);
         tickProgress(downloadTask, (done / overall) * 100, done, overall);
       } else {
-        // Nothing declares a total length, so bytes are all that can honestly be
-        // shown; the percentage stays at its floor instead of inventing progress.
+        
+        
         tickProgress(downloadTask,
           (chunkIndex / Math.max(1, downloadTask.totalChunks)) * 100, startByte + bytes, 0);
       }
@@ -7832,16 +7832,16 @@ class DownloadEngine {
 
     const chunkData = await readBodyWithProgress(response, onBytes);
 
-    // A 200 with no body passes every header check and then merges into a
-    // 0-byte file the reader only discovers in their downloads folder. Segments
-    // that answer this way are usually a range request the CDN ignored.
+    
+    
+    
     if (chunkData.byteLength === 0) {
       throw payloadMismatch('Server returned an empty body (0 bytes) for this chunk');
     }
 
-    // The header can claim video/mp4 over a JSON or login-page body, which is
-    // exactly how 436-byte "videos" ended up on disk. Only the first chunk can
-    // be judged this way, and a real container has a signature there.
+    
+    
+    
     if (chunkIndex === 0 && !looksLikeMediaPayload(chunkData, {
       allowGif: IMAGE_MEDIA_EXTENSIONS.test(downloadTask.filename)
     })) {
@@ -7850,13 +7850,13 @@ class DownloadEngine {
         'so nothing was saved — use Download with yt-dlp for this page'
       );
     }
-    // What the bytes actually are, recorded once: the remux decision after the
-    // merge reads it, instead of asking ffmpeg to find out.
+    
+    
     if (chunkIndex === 0) {
       downloadTask.container = sniffContainer(chunkData);
-      // A lone init segment (ftyp/moov, no mdat) is not a video. Walking the
-      // ladder gets a fresh URL or yt-dlp instead of writing a 786-byte file
-      // that reads as "complete" but plays nothing.
+      
+      
+      
       if (!isRanged && isInitOnlyMp4(chunkData)) {
         throw payloadMismatch(
           'Server returned only a DASH init segment (no media data) — this is not a playable video');
@@ -7879,9 +7879,9 @@ class DownloadEngine {
     });
   }
 
-  // The page-context lane's chunk: the bytes already arrived base64-encoded, so
-  // the same gates run — media content type, range discipline, non-empty body,
-  // first-chunk payload sniff — then the chunk lands and progress ticks.
+  
+  
+  
   async savePageChunk(downloadTask, chunkIndex, page, isRanged, startByte) {
     if (!page.ok) {
       const error = new Error(`HTTP error! status: ${page.status}`);
@@ -7951,17 +7951,17 @@ class DownloadEngine {
   }
 
   async getFileMetadata(url, downloadTask) {
-    // An onion host answers the worker's anonymous HEAD with the sign-in page. The
-    // probe is what decides whether media is on the other side at all, so it has to
-    // wear the same session the transfer will: probe inside the page first.
+    
+    
+    
     if (isOnionUrl(url) && downloadTask && Number.isFinite(downloadTask.tabId)) {
       const pageProbe = await probeMediaInPage(downloadTask.tabId, url).catch(() => null);
       if (pageProbe && pageProbe.status !== 0) {
         return pageProbe;
       }
     }
-    // HEAD dies with 403/405 (or no Content-Length) on plenty of sites that happily
-    // serve GET; a dead probe must not kill the download before a byte is sent.
+    
+    
     try {
       const response = await fetchWithTimeout(url, { method: 'HEAD', credentials: 'include' });
       const contentLength = response.headers.get('Content-Length');
@@ -7977,13 +7977,13 @@ class DownloadEngine {
         };
       }
     } catch {
-      // Fall through to the ranged GET probe.
+      
     }
     return this.getFileMetadataByRange(url);
   }
 
-  // Same credential posture as downloadChunk so the probe looks like the download
-  // it stands in for, not a bare cross-origin hit a hotlink guard would eat.
+  
+  
   async getFileMetadataByRange(url) {
     try {
       const response = await fetchWithTimeout(url, {
@@ -7997,14 +7997,14 @@ class DownloadEngine {
         return { status: response.status, size: 0, supportsRange: false, contentType };
       }
       if (response.status === 206) {
-        // 'Content-Range: bytes 0-0/TOTAL' is the only truthful size when HEAD lied.
+        
         const total = (response.headers.get('Content-Range') || '').match(/\/(\d+)\s*$/);
         if (total) {
           return { size: parseInt(total[1], 10), supportsRange: true, contentType };
         }
       }
 
-      // A bare 200 means Range was ignored; the single-chunk path needs no size.
+      
       return { size: 0, supportsRange: false, contentType };
     } catch {
       return { size: 0, supportsRange: false, contentType: '' };
@@ -8017,16 +8017,16 @@ class DownloadEngine {
       downloadTask.status = 'paused';
       await this.storage.updateDownload(downloadId, {
         status: 'paused',
-        // Persist progress so the resumed pass (and the library list) know how far
-        // the staged chunks go even before they are recounted.
+        
+        
         downloadedChunks: downloadTask.downloadedChunks || 0
       });
       this.activeDownloads.delete(downloadId);
     } else {
-      // A task still waiting its turn is not in activeDownloads. Without flipping
-      // the queued copy as well, processQueue picked it up a moment later and
-      // overwrote the persisted 'paused' with 'downloading' — pausing in the queue
-      // was a no-op.
+      
+      
+      
+      
       const queued = this.downloadQueue.find(downloadId);
       if (queued) {
         queued.status = 'paused';
@@ -8047,10 +8047,10 @@ class DownloadEngine {
     }
   }
 
-  // The in-memory task is what the failure event reports, but a task whose URL
-  // never reached memory (or was rewritten in flight) logs url:null while the
-  // persisted record carries it. The record is the last word: read it before
-  // giving the failure log a blank.
+  
+  
+  
+  
   async taskUrlForLog(downloadTask) {
     const inMemory = downloadTask.url ||
       (Array.isArray(downloadTask.urls) && downloadTask.urls[0]) || null;
@@ -8066,9 +8066,9 @@ class DownloadEngine {
     }
   }
 
-  // The running writer's own bookkeeping must not explode when its record was
-  // removed under it (cancel tombstone, history clear mid-write). Only the
-  // not-found case is swallowed; real storage errors still propagate.
+  
+  
+  
   async updateDownloadIgnoreMissing(downloadId, patch) {
     try {
       await this.storage.updateDownload(downloadId, patch);
@@ -8079,10 +8079,10 @@ class DownloadEngine {
     }
   }
 
-  // handleMessage reaches the record store through the engine for the three record
-  // actions (retry, remove, clear finished). deleteDownload lives on
-  // DownloadStorage, and without this delegation each of those calls was a
-  // TypeError — "Clear finished" answered success having deleted nothing.
+  
+  
+  
+  
   deleteDownload(downloadId) {
     return this.storage.deleteDownload(downloadId);
   }
@@ -8091,10 +8091,10 @@ class DownloadEngine {
     const activeTask = this.activeDownloads.get(downloadId);
     this.downloadQueue.remove(downloadId);
     if (activeTask) {
-      // Tombstone: removing the record now would make the still-running writer's
-      // next updateDownload throw and orphan the staged chunks. Flip both copies
-      // to 'cancelled' (every loop stops on status !== 'downloading'), and sweep
-      // the staging and drop the record only once the writer has released the task.
+      
+      
+      
+      
       activeTask.status = 'cancelled';
       await this.updateDownloadIgnoreMissing(downloadId, { status: 'cancelled' });
       recordRunOutcome(activeTask.pageUrl, activeTask.canonicalKey, 'cancelled', null, activeTask.url);
@@ -8105,10 +8105,10 @@ class DownloadEngine {
       this.notifyHubCancel(activeTask, downloadId);
       return;
     }
-    // No in-flight task: either it never left the queue or it was paused, which
-    // drops it from activeDownloads while its writer may still be parked in a
-    // fetch. Nothing else deletes staged chunks on this path, so a paused-then-
-    // cancelled download left its whole staging set behind in IndexedDB.
+    
+    
+    
+    
     try {
       const record = await this.storage.getDownload(downloadId);
       if (record) {
@@ -8117,17 +8117,17 @@ class DownloadEngine {
         this.notifyHubCancel(record, downloadId);
       }
     } catch (error) {
-      // Record already gone: nothing to settle.
+      
     }
     await this.storage.deleteChunks(downloadId);
     await this.storage.deleteDownload(downloadId);
   }
 
-  // Cancel-everything, in one worker pass: the popup had pause-all and
-  // resume-all but no way to stop the whole list without walking the rows.
-  // Live rows only — complete/failed/cancelled/skipped records are history and
-  // stay until the operator clears them. yt-dlp rows ride the kill path the
-  // per-row Stop uses, so a cancelled job's process dies with the row.
+  
+  
+  
+  
+  
   async cancelAll() {
     const records = await this.storage.getAllDownloads().catch(() => []);
     const live = records.filter(record => record &&
@@ -8150,11 +8150,11 @@ class DownloadEngine {
     return result;
   }
 
-  // Retry-everything-failed, in one worker pass: the per-row Retry exists but
-  // a dead session fails a whole page's rows at once and N clicks is N clicks.
-  // Mirrors retryDownload's shape exactly — force past the dedup index, drop
-  // the dead row only once the retry is queued — so a failed row never sits
-  // beside its own successor. Rows with no URL left are skipped, not failed.
+  
+  
+  
+  
+  
   async retryAllFailed() {
     const records = await this.storage.getAllDownloads().catch(() => []);
     const failed = records.filter(record => record && record.status === 'failed');
@@ -8189,11 +8189,11 @@ class DownloadEngine {
     return result;
   }
 
-  // Tombstone, not delete: a cancelled queued row is the list's answer to
-  // "what happened to my queue", and cancel-all used to erase that answer —
-  // the rows vanished and the toast count was the only trace. Same settle
-  // path as cancelDownload's non-active branch (staging goes, dedup hints are
-  // the retry's business), minus the record.
+  
+  
+  
+  
+  
   async cancelQueuedToTombstone(downloadId) {
     this.downloadQueue.remove(downloadId);
     let record = null;
@@ -8213,10 +8213,10 @@ class DownloadEngine {
     await this.updateDownloadIgnoreMissing(downloadId, { status: 'cancelled' });
   }
 
-  // A hub-queued row that dies locally must die at the hub too: the hub keeps
-  // fetching bytes nobody will render otherwise, and its events then land on a
-  // tombstone. The item id is deterministic (`item-<downloadId>`), so the
-  // notify carries no extra state, and a dead hub never blocks the cancel.
+  
+  
+  
+  
   notifyHubCancel(source, downloadId) {
     if (!source || !source.hubJobId) return;
     if (typeof hubCancelItem !== 'function') return;
@@ -8225,8 +8225,8 @@ class DownloadEngine {
     });
   }
 
-  // Detached: the writer may be parked inside a chunk fetch when the cancel lands,
-  // so wait for startDownload's finally flag instead of guessing its progress.
+  
+  
   async sweepCancelledDownload(downloadTask) {
     const deadline = Date.now() + 120000;
     while (!downloadTask.writerDone && Date.now() < deadline) {
@@ -8249,7 +8249,7 @@ class DownloadEngine {
 
   cleanupFinishedTasks() {
     for (const [id, task] of this.activeDownloads.entries()) {
-      // hub-queued owns no browser fetch: the hub's event stream settles those.
+      
       if (task.status === 'complete' || task.status === 'failed' ||
           task.status === 'cancelled' || task.status === 'hub-queued') {
         this.activeDownloads.delete(id);
@@ -8288,16 +8288,16 @@ class VideoScraper {
   async scrapeVideoPage(pageUrl, tabId = null) {
     try {
       console.log(`Scraper: Retrieving ${pageUrl}`);
-      // Primary: read the live page in-context. A same-origin read with the
-      // page's own session beats a SW fetch, which is what 403'd on x.com.
-      // For onion URLs, page-context is mandatory (SW fetch gets HTML errors).
+      
+      
+      
       let rawHtml = null;
       if (tabId !== null && tabId !== undefined || isOnionUrl(pageUrl)) {
         if (tabId !== null && tabId !== undefined) {
           rawHtml = await fetchHtmlInPageContext(tabId).catch(() => null);
         }
-        // Onion URLs without a tabId cannot be scraped via SW fetch � fail
-        // clearly instead of returning an HTML error page as media.
+        
+        
         if (!rawHtml && isOnionUrl(pageUrl)) {
           throw new Error(`Cannot scrape onion URL without tab context: ${pageUrl}`);
         }
@@ -8340,8 +8340,8 @@ class VideoScraper {
         }
       });
 
-      // The page's own title for every item, same contract as the regex scraper:
-      // related pages queue through here and must not inherit the open tab's name.
+      
+      
       const docPageTitle = stripSiteSuffix(
         doc.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
         doc.title || '', pageUrl);
@@ -8351,8 +8351,8 @@ class VideoScraper {
           url: src,
           kind: 'media',
           scan: true,
-          // On a listing page the page title describes the list, so stamp it
-          // only when this page holds exactly one media element.
+          
+          
           title: videoElements.size === 1 ? this.extractTitle(doc, src) : null,
           pageTitle: docPageTitle,
           thumbnail: this.extractThumbnail(doc, src),
@@ -8378,14 +8378,14 @@ class VideoScraper {
   scrapeHtmlWithRegex(rawHtml, pageUrl) {
     const videos = [];
     const seen = new Set(this.seenUrls);
-    // Framework-rendered grids put their media in escaped props:
-    // sources="[{&quot;src&quot;:&quot;https://…/preview.mp4&quot;}". Leaving the
-    // entities in means the URL regexes see `[{&quot;src` and miss every card.
+    
+    
+    
     const html = decodeEntities(String(rawHtml || ''));
 
     const srcPattern = /(?:src|data-src)\s*=\s*["']([^"']+)["']/gi;
     const hrefPattern = /href\s*=\s*["']([^"']*(?:\/video\/|\/watch\?v=|\/embed\/|\/shorts\/|\.(?:mp4|webm|m4v|mkv|mov|m3u8|mpd))[^"']*)["']/gi;
-    // The same media, but as a JSON prop after unescaping: {"src":"https://…"}
+    
     const jsonSrcPattern = /"src"\s*:\s*"([^"]+)"/gi;
     const ogTitleMatch = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
     const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
@@ -8397,10 +8397,10 @@ class VideoScraper {
       ? keywordsMatch[1].split(',').map(tag => tag.trim()).filter(tag => tag && tag.length <= 60).slice(0, 20)
       : [];
 
-    // The scraped page's own title, attached to every media item below. Related
-    // pages queue through this same scrape, and their items must not fall back to
-    // the open tab's title — that is what made every related short inherit the
-    // page video's name.
+    
+    
+    
+    
     const pageTitle = stripSiteSuffix(
       (ogTitleMatch && ogTitleMatch[1]) || (titleMatch && titleMatch[1]) || '', pageUrl);
 
@@ -8433,15 +8433,15 @@ class VideoScraper {
       }
     }
 
-    // Short-site cards ship preview mp4s next to the real file; when the real
-    // file is present too, drop the previews so the queue holds actual videos
-    // rather than the "cached video previews" the cards carry.
+    
+    
+    
     const fullMedia = videos.filter((video) => !PREVIEW_URL_PATTERN.test(video.url));
     const result = fullMedia.length > 0 ? fullMedia : videos;
 
-    // Only claim the page title when this page holds a single media URL. On a
-    // listing page the title describes the whole list, so stamping it on every
-    // item is what produced files sharing one name and picking up "(1)", "(2)".
+    
+    
+    
     if (result.length === 1 && pageTitle) {
       result[0].title = pageTitle;
     }
@@ -8496,7 +8496,7 @@ class VideoScraper {
           }
         }
       } catch {
-        // Malformed JSON-LD is common; the meta tags above already cover most sites.
+        
       }
     }
 
@@ -8704,8 +8704,8 @@ class VideoScraper {
         throw new Error('Google Drive access token not found');
       }
 
-      // The file is fetched from the same host the player used, so the same
-      // hotlink/auth headers have to go out or the fetch 403s.
+      
+      
       const headers = await mediaHeadersFor(fileUrl, pageUrl);
       const response = await fetchWithTimeout(fileUrl, {
         timeoutMs: FETCH_CHUNK_TIMEOUT_MS,
@@ -8749,8 +8749,8 @@ class VideoScraper {
     }
   }
 
-  // Links on a listing/gallery/pagination page worth crawling one level deep:
-  // video detail pages, gallery items, and ?page=N style pagination links.
+  
+  
   findListingLinks(doc, pageUrl, kinds = ['video', 'gallery', 'page']) {
     const selectorGroups = {
       video: [
@@ -8811,10 +8811,10 @@ const memoryManager = new MemoryManager(downloadEngine);
 const detectedMediaByTab = new Map();
 const MAX_MEDIA_PER_TAB = 100;
 
-// The worker is torn down constantly, which used to silently discard every
-// detection the moment it slept, leaving the popup reporting "no media detected"
-// on a page that was actively playing. Mirror the map into session storage,
-// which outlives worker restarts but not the browser session.
+
+
+
+
 let persistMediaTimer = null;
 
 function scheduleDetectedMediaPersist() {
@@ -8828,7 +8828,7 @@ function scheduleDetectedMediaPersist() {
       serialised[tabId] = Array.from(tabMedia.values());
     }
     sessionArea().set({ detectedMediaByTab: serialised }).catch(() => {
-      // Session storage is a cache; losing it only costs a re-scan.
+      
     });
   }, 500);
 }
@@ -8847,7 +8847,7 @@ async function restoreDetectedMedia() {
       detectedMediaByTab.set(Number(tabId), new Map(entries.map(entry => [entry.url, entry])));
     }
   } catch (error) {
-    // Nothing cached yet on a cold start.
+    
   }
 }
 
@@ -8865,8 +8865,8 @@ function isMediaResponse(details) {
   if (contentType.includes('mpegurl') || contentType.includes('dash+xml')) {
     return true;
   }
-  // Photo sites (OnlyFans posts) serve their media as image/* — count real
-  // photo extensions, not GIF: tracking pixels flood every page.
+  
+  
   if (/^image\//i.test(contentType) && /\.(jpe?g|png|webp|avif)([?#]|$)/i.test(url)) {
     return true;
   }
@@ -8898,8 +8898,8 @@ function recordMediaResponse(details) {
     contentType: (contentTypeHeader && contentTypeHeader.value) || null,
     size: contentLengthHeader ? parseInt(contentLengthHeader.value, 10) : (existing.size || null),
     contentDispositionName: contentDispositionName || existing.contentDispositionName || null,
-    // The DOM's poster frame and card label outrank a bare sniffer record:
-    // webRequest sees the same URL a moment later and must not erase them.
+    
+    
     thumbnail: existing.thumbnail || null,
     itemTitle: existing.itemTitle || null,
     pageUrl: existing.pageUrl || null,
@@ -8925,8 +8925,8 @@ chrome.webRequest.onResponseStarted.addListener(
 );
 
 
-// Remember the licence endpoint the player is calling right now. The body,
-// which only onBeforeRequest can see, is what makes this a licence POST.
+
+
 chrome.webRequest.onBeforeRequest.addListener(
   noteLicenseCandidate,
   { urls: ['<all_urls>'] },
@@ -8939,9 +8939,9 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
   ['requestHeaders']
 );
 
-// The player's own requests carry the freshest credentials — record the auth
-// header per origin (only on change) so queued downloads reuse exactly what
-// the site accepts right now.
+
+
+
 chrome.webRequest.onBeforeSendHeaders.addListener(
   (details) => {
     const auth = (details.requestHeaders || []).find(
@@ -8983,12 +8983,12 @@ function isSegmentMedia(media) {
     /mp2t/i.test(media.mimeType || '');
 }
 
-// The digit run that orders a reconstructed stream. Matching on the path only,
-// because a query string is allowed to contain a slash (`?Signature=a/b`), and the
-// original lookahead then found no digits at all for every segment in the stream —
-// every index became MAX_SAFE_INTEGER and the merge fell back to a string compare
-// that puts seg-10 before seg-2. A token URL whose id lives in the query
-// (/seg.php?i=42) still resolves, via the fallback.
+
+
+
+
+
+
 function segmentNumber(url) {
   const withoutQuery = String(url || '').split('?')[0];
   const inPath = withoutQuery.match(/(\d+)(?=[^/]*$)/);
@@ -9003,9 +9003,9 @@ const lastHarvestScanned = new Map();
 
 async function harvestTabHistory(tabId) {
   let injection = null;
-  // allFrames first: a player parked in an embedded iframe is the common case
-  // on photo-first and clip-first sites. One inaccessible frame rejects the
-  // whole call, so fall back to the top frame rather than losing the harvest.
+  
+  
+  
   for (const allFrames of [true, false]) {
     try {
       injection = await chrome.scripting.executeScript({
@@ -9031,8 +9031,8 @@ async function harvestTabHistory(tabId) {
   if (collected.length === 0) {
     return 0;
   }
-  // The funnel reads this raw count before any size/class filter, so the
-  // scanned stage names the blind eye rather than the filtered one.
+  
+  
   lastHarvestScanned.set(tabId, collected.length);
 
   let tabMedia = detectedMediaByTab.get(tabId);
@@ -9044,8 +9044,8 @@ async function harvestTabHistory(tabId) {
   let added = 0;
   for (const item of collected) {
     const url = String(item.url || '');
-    // A blob: or data: URL is an in-page object, not a request the downloads API
-    // can fetch; turning those into files is the MSE hook's job, not this one's.
+    
+    
     if (!/^https?:/i.test(url)) continue;
     if (tabMedia.has(url)) continue;
     if (tabMedia.size >= MAX_MEDIA_PER_TAB) break;
@@ -9065,10 +9065,10 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
 
   const all = Array.from(tabMedia.values())
     .sort((a, b) => b.timestamp - a.timestamp)
-    // The 1 KB floor exists for tracking pixels (1x1 GIFs), not for video.
-    // Applying it to every entry hid legitimate short clips, audio stubs and
-    // any stream whose CDN reported Content-Length in the low hundreds. The
-    // payload guard at download time is the right place to reject junk bytes.
+    
+    
+    
+    
     .filter(media => !isImageMedia(media) ||
       media.size === null || media.size === 0 || media.size >= 1024);
   const images = all.filter(isImageMedia);
@@ -9076,13 +9076,13 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
   const manifestEntries = streams.filter(isManifestMedia);
   const segmentEntries = streams.filter(isSegmentMedia);
 
-  // X and other DASH/HLS hosts expose separate audio (32000/128000 bitrate
-  // folders) and video (720x1090, 320x484) renditions for ONE post. Every one
-  // is video/mp4, so the popup used to queue all of them: five files per post,
-  // four of them audio-only or low-quality duplicates. Group by the post id in
-  // the path and keep one downloadable item per post.
-  // Only long numeric ids shared as a DIRECTORY group anything; URLs without
-  // one (a gallery of /clip-01.mp4 ... /clip-24.mp4) pass through untouched.
+  
+  
+  
+  
+  
+  
+  
   const postKeyFor = (url) => {
     try {
       const parts = new URL(url).pathname.split('/').filter(Boolean);
@@ -9090,7 +9090,7 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
         const segment = parts[i].replace(/\.[a-z0-9]{1,5}$/i, '');
         if (/^\d{10,}$/.test(segment)) return segment;
       }
-    } catch (error) { /* not parseable: no grouping */ }
+    } catch (error) {   }
     return null;
   };
   const isAudioRendition = (url) => {
@@ -9113,8 +9113,8 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
     if (group.length < 2) { consolidated = consolidated.concat(group); continue; }
     const manifests = group.filter(media => isManifestMedia(media));
     if (manifests.length > 0) {
-      // A manifest is parsed into the full stream with its audio muxed, so the
-      // loose rendition URLs beside it are duplicates.
+      
+      
       consolidated = consolidated.concat(manifests);
       continue;
     }
@@ -9125,12 +9125,12 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
   }
 
   if (manifestEntries.length > 0) {
-    // One manifest means one adaptive stream; it does NOT mean every other
-    // video on the page is that stream's fragment. The old >= 50 MB gate kept
-    // only the manifest and retired every normal-sized video alongside it —
-    // "only 1 video detected" on multi-video pages. Keep the manifests, keep
-    // every complete non-segment stream, and let the size/preview ranking
-    // below decide what the popup puts first.
+    
+    
+    
+    
+    
+    
     const otherStreams = consolidated.filter(media =>
       !isSegmentMedia(media) && !isManifestMedia(media));
     return manifestEntries
@@ -9140,9 +9140,9 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
   }
 
   if (segmentEntries.length >= 3) {
-    // No manifest was sniffed (tokenized/untyped playlist URL), but the
-    // segment trail is unmistakable. Reconstruct: one synthetic entry that
-    // downloads all segments in order and merges them into one file.
+    
+    
+    
     const sorted = segmentEntries.slice().sort((a, b) => segmentNumber(a.url) - segmentNumber(b.url) || a.url.localeCompare(b.url));
     const totalBytes = sorted.reduce((sum, s) => sum + (s.size || 0), 0);
     const synthetic = {
@@ -9153,18 +9153,18 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
     return streams.filter(media => !isSegmentMedia(media)).concat([synthetic], images);
   }
 
-  // Use the rendition-consolidated list for the remaining ranking too, so a
-  // page with no manifest still yields one item per post rather than five.
+  
+  
   const rankingPool = consolidated;
   const bySize = rankingPool.slice().sort((a, b) => (b.size || 0) - (a.size || 0));
   const hasRealCandidate = bySize.some(media => (media.size || 0) >= 5 * 1024 * 1024);
   const ranked = hasRealCandidate ? bySize.filter(media => !PREVIEW_URL_PATTERN.test(media.url)) : bySize;
 
-  // One or two segments never reach the reconstruction threshold above, and a lone
-  // fragment used to win this ranking: the user got "<title>.ts" on disk - one 8-10
-  // second piece of the stream, named after the page - and read it as a missing or
-  // broken download. Prefer any complete stream over fragments, and when fragments
-  // are all the tab ever asked for, keep them but say they are partial.
+  
+  
+  
+  
+  
   const complete = ranked.filter(media => !isSegmentMedia(media));
   if (complete.length > 0) {
     return complete.concat(images);
@@ -9178,59 +9178,59 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
     .concat(images);
 }
 
-// Trailer and preview assets are short clips; `_tr288.mp4` is a 288p trailer,
-// which is what "20 second clips" look like on disk. `_240p` is deliberately not
-// matched: that is the full video at lower quality, not a clip.
-// Site icons/favicons are not media content � filter them out.
+
+
+
+
 const SITE_ICON_PATTERN = /\/icons?\/|\/favicon\.|\/site\.(webp|png|jpe?g|ico|svg|webm|mp4)|\/static\/.*\.(webp|png|jpe?g|ico|svg|webm|mp4)$/i;
 const PREVIEW_URL_PATTERN = /(preview|trailer|teaser|sample|promo|thumb|poster|sprite|heatmap|[._-]tr\d{2,4}(?![\d])|\/pv\/)/i;
-// Site manifests and config files are never media content.
+
 const MANIFEST_URL_PATTERN = /manifest\.webmanifest|site\.manifest|app\.manifest/i;
 
-// v2.0.1: sites like ThisVid hand gallery animations as bare .gif or .gif.mp4
-// endpoints; a media candidate *ending* in an image container is an inline
-// gallery asset, never the page's stream. The double-extension arm covers
-// the ".gif.mp4" naming disease these sites ship.
+
+
+
+
 const IMAGE_ENDPOINT_PATTERN = /\.(gif|jpe?g|png|webp|avif)(\.[a-z0-9]{2,5})?$/i;
 
-// v2.0.1: the gallery scrape keeps photo albums (a JPG/PNG on a page is the
-// content), but a GIF endpoint on a busy page is an inline animation preview.
+
+
 const GIF_ENDPOINT_PATTERN = /\.(gif(\.[a-z0-9]{2,5})?)$/i;
 
-// Site art reaches the queue from page scans because the sniffer cannot tell a
-// logo from an album photo by container alone. The name is the only tell, so it is
-// matched as a whole path segment: `/gallery/logo-b.jpg` and `/icons/x.png` are
-// brand chrome, while an album photo merely filed under `/photos/logo2/` is not.
-// `gallery` and `media` stay out of the list — on a photo-first site those
-// directories *are* the content.
+
+
+
+
+
+
 const SITE_ART_PATTERN = /(^|[/._-])(logos?|icons?|favicon|badges?|avatars?|banners?|placeholders?|sprites?|thumbs?(?:nails?)?|posters?|widgets?|emotes?|emojis?|stickers?|profilepics?|profiles?)([/_?.-]|$)/i;
 
-// A size-variant name (`_small.jpg`) is deliberately absent above: `small-dog.jpg`
-// is a real photo. Weight catches those instead, and also the GUID-named
-// thumbnails that carry no name tell at all (`90D8C4D7-...jpg`). The gate runs where
-// the existing size probe has already answered, so a light image is waved off
-// before a single byte is written. Scans only: an image a person targeted keeps its
-// bytes whatever they weigh.
+
+
+
+
+
+
 const MIN_SCANNED_IMAGE_BYTES = 100 * 1024;
 
-// Pinterest serves each image at fixed public sizes; /736x/ and /originals/ are
-// the largest the CDN will hand out, so a light file from those paths is the full
-// image, not a preview of something bigger. The byte floor exists to shed the
-// smaller variants, and it must not eat the top tier.
+
+
+
+
 const PINIMG_MAX_PATH = /i\.pinimg\.com\/(?:736x|originals)\//i;
 
-// Log keys keep the end of the URL, not the start. The origin is identical for
-// every asset on a page, while the identity — file stem, album token — sits at
-// the tail. A head slice of a media CDN URL shows only the host and the first
-// directory, so the log line could not be matched to the file it described.
+
+
+
+
 function shortKey(key) {
   const text = String(key || '');
   return text.length <= 80 ? text : '…' + text.slice(-80);
 }
 
-// The Content-Disposition filename is the one authoritative name the server
-// hands out, and it is the one thing a network-layer path cannot get from the DOM.
-// Both `filename=` and `filename*=UTF-8''…` are honoured, quoted or not.
+
+
+
 function contentDispositionFilename(header) {
   const text = String(header || '');
   const starMatch = text.match(/filename\*\s*=\s*([^;]+)/i);
@@ -9244,17 +9244,17 @@ function contentDispositionFilename(header) {
   return (match[1] || match[2] || '').trim().replace(/^['"]|['"]$/g, '').trim() || null;
 }
 
-// Returns the offending word so the host log and the row label can name it, or null.
+
 function siteArtKeyword(url) {
   const match = SITE_ART_PATTERN.exec(String(url || ''));
   return match ? match[2] : null;
 }
 
-// Chooses the most complete stream captured for a tab. A sniffed manifest always
-// wins, because it reconstructs the whole video; otherwise a captured file that
-// is decisively larger than the DOM source wins, since a DOM <video src> is
-// frequently only a trailer. Deliberately conservative: when the DOM candidate's
-// size was never seen, only an obviously preview-named URL is replaced.
+
+
+
+
+
 function preferFullStream(tabId, candidateUrl) {
   if (!candidateUrl || tabId == null) {
     return candidateUrl;
@@ -9293,10 +9293,10 @@ function preferFullStream(tabId, candidateUrl) {
   return candidateUrl;
 }
 
-// One yt-dlp escalation per page per session. The internal lanes have given up by
-// the time this runs, and yt-dlp's own "Unsupported URL" path re-queues the
-// internal engine (fallbackToInternalEngine), so without a cap the two would hand
-// the same page back and forth forever.
+
+
+
+
 const ytDlpEscalations = new Map();
 
 function ytDlpEscalated(pageUrl) {
@@ -9308,12 +9308,12 @@ function noteYtDlpEscalation(pageUrl) {
   ytDlpEscalations.set(key, (ytDlpEscalations.get(key) || 0) + 1);
 }
 
-// The last instrument. yt-dlp parses the page with its own extractors and its own
-// transport, which is exactly what a hotlink-gated, signature-churned or
-// payload-swapped asset needs. Every error message in the direct lane used to end
-// with "use Download with yt-dlp" and leave the user to go click it; this runs it.
-// Returns true when the job was handed over, so the caller stops and lets the
-// yt-dlp row own the download.
+
+
+
+
+
+
 async function escalateToYtDlp(downloadTask, reason) {
   try {
     const settings = await chrome.storage.local.get(['useYtDlp']);
@@ -9321,32 +9321,32 @@ async function escalateToYtDlp(downloadTask, reason) {
       return false;
     }
     if (await torBuildReady()) {
-      // The Gecko/Tor build ships no host by design: yt-dlp would leave the circuit.
+      
       return false;
     }
-    // yt-dlp has an extractor for pages, not for one signed CDN string, so the
-    // page is what gets handed over. A task with no page has no escalation.
+    
+    
     const page = downloadTask.pageUrl;
     if (!page || !/^https?:/i.test(page) || page === downloadTask.url) {
       return false;
     }
-    // An image has nothing to extract: the direct lane already held the only URL.
+    
     if (isImageMedia({ url: downloadTask.url })) {
       return false;
     }
     if (!ytDlpEscalated(page)) {
       const result = await startYtDlpDownload(page, false, true);
       if (!result || result.success === false || result.skippedAll) {
-        // Nothing was handed over, so the page stays unescalated and the failure
-        // below is recorded as itself.
+        
+        
         return false;
       }
       noteYtDlpEscalation(page);
     }
-    // Either this call handed the page over, or an earlier asset from the same
-    // page already did. A yt-dlp page job fetches every video the page carries,
-    // so this row is resolved by that job rather than dead — marking it failed
-    // would show a red row over a file that is arriving.
+    
+    
+    
+    
     await downloadEngine.updateDownloadIgnoreMissing(downloadTask.id, {
       status: 'skipped',
       skipReason: 'escalated-to-yt-dlp',
@@ -9362,7 +9362,7 @@ async function escalateToYtDlp(downloadTask, reason) {
     console.log('Direct lanes exhausted — handed the page to yt-dlp:', page);
     return true;
   } catch (error) {
-    // Escalation is best-effort; the failure path below still records the loss.
+    
     return false;
   }
 }
@@ -9394,17 +9394,17 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
     return { success: true, count: queuedProfiles, viaInternal: true };
   }
 
-  // Same index the chunked engine consults: a page scraped yesterday must not
-  // be fetched again today just because the request went through yt-dlp.
-  // A forced request is the Single button saying "this exact page, whatever the index
-  // claims": without the bypass, a page whose first attempt deduped could never reach
-  // yt-dlp again for the life of the index, because every click was waved off upstream.
+  
+  
+  
+  
+  
   const recent = force ? {} : await getRecentDownloadKeys();
   const urls = [];
   let skipped = 0;
   for (const raw of requested) {
-    // A RedGifs JSON endpoint would otherwise be handed to yt-dlp as the page URL,
-    // and its fallback would re-queue that same endpoint for the chunk engine.
+    
+    
     const url = epornerDirectUrl(raw) || (await redGifsFileFor(raw));
     const key = normalizeMediaUrl(url);
     if (key && recent[key]) {
@@ -9420,8 +9420,8 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
   const settings = await chrome.storage.local.get(['ytDlpOutputDir', 'filenameTemplate', 'ytDlpCookiesBrowser', 'embedMetadata']);
   const outputDir = settings.ytDlpOutputDir || DEFAULT_SETTINGS.ytDlpOutputDir;
   const template = settings.filenameTemplate || DEFAULT_SETTINGS.filenameTemplate;
-  // Session cookies the tab is already using, so yt-dlp reaches member streams
-  // even when the browser profile's cookie DB is locked by the running browser.
+  
+  
   const siteEntry = (await getSiteAuthMap())[new URL(urls[0]).origin];
 
   const downloadId = await downloadEngine.storage.createDownload();
@@ -9442,8 +9442,8 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
     }
   }
 
-  // The download is a separate process writing straight to disk, so it outlives
-  // this service worker; these events exist only to drive the UI.
+  
+  
   let jobId;
   try {
     jobId = await sendNativeJob({
@@ -9462,9 +9462,9 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
       });
     });
   } catch (error) {
-    // The row and its dedup entries are already written. A job the host never took
-    // has to be wound back here, or the row sits at "downloading" with no process
-    // behind it and these pages read as downloaded for good.
+    
+    
+    
     const reason = `yt-dlp could not be started: ${error.message}`;
     await downloadEngine.storage.updateDownload(downloadId, {
       status: 'failed',
@@ -9480,9 +9480,9 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
     return { success: false, error: reason, downloadId };
   }
 
-  // Recorded so the popup can stop this job: the chunk engine's cancel path
-  // knows nothing about a yt-dlp process, so without the job id there is no way
-  // to act on a running download from the UI.
+  
+  
+  
   await downloadEngine.storage.updateDownload(downloadId, { jobId });
 
   return { success: true, downloadId, jobId, outputDir, count: urls.length, skipped };
@@ -9490,8 +9490,8 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
 
 async function handleYtDlpEvent(downloadId, event) {
   if (event.state === 'item') {
-    // A batch job says which video it is on, so a row covering 36 videos still
-    // tells you what is downloading right now instead of a static count.
+    
+    
     const label = event.total > 1
       ? `${event.index || '?'}/${event.total} - ${event.title || 'video'}`
       : (event.title || null);
@@ -9516,8 +9516,8 @@ async function handleYtDlpEvent(downloadId, event) {
 
   if (event.state === 'done') {
     const files = event.files || [];
-    // Naming a 36-video job after whichever file finished last is misleading;
-    // only a single-file job gets its own name.
+    
+    
     const name = files.length === 1
       ? files[0].split(/[\\/]/).pop()
       : `yt-dlp (${files.length} videos)`;
@@ -9526,14 +9526,14 @@ async function handleYtDlpEvent(downloadId, event) {
       filename: name,
       progress: 100
     });
-    // Receipt: the batch's index entries were written as 'downloading'
-    // promises when the job started. But 'done' is not 'all delivered': a batch
-    // whose file count falls short of its URL count had partial losses, and
-    // stamping every key 'complete' would wave those pages off as downloaded
-    // forever (no path = trusted with no staleness window). Leave the keys at
-    // their 'downloading' promises; the staleness ladder keeps them retryable.
-    // Only a job whose deliveries match its requests earns receipts - single
-    // files get a stat-verifiable path, batches get the number check.
+    
+    
+    
+    
+    
+    
+    
+    
     try {
       const record = await downloadEngine.storage.getDownload(downloadId);
       const requested = (record && record.urls && record.urls.length) || (record && record.url ? 1 : 0);
@@ -9552,7 +9552,7 @@ async function handleYtDlpEvent(downloadId, event) {
         });
       }
     } catch (error) {
-      // A lost receipt costs only the stale check's evidence, not the file.
+      
     }
     safeSendMessage({
       action: 'downloadComplete',
@@ -9564,27 +9564,27 @@ async function handleYtDlpEvent(downloadId, event) {
 
   if (event.state === 'failed') {
     const message = event.error || 'yt-dlp failed';
-    // A dead proxy, a missing tool or a non-zero exit can still leave real
-    // files on the page that the sniffer already saw. Hand those to the
-    // built-in engine first; this never retries the same failing asset URL.
+    
+    
+    
     if (await fallbackToDetectedPageMedia(downloadId)) {
       return;
     }
-    // "Unsupported URL" is the no-extractor case: resolve the page to its
-    // media and give the internal engine one attempt before the failure stands.
+    
+    
     if (/Unsupported URL/i.test(message) && await fallbackToInternalEngine(downloadId)) {
       return;
     }
-    // Terminal failure: drop the 'downloading' index entries the job start
-    // wrote. Left alone they aged out only via the staleness window, during
-    // which a retry of any batched page read as still in flight.
+    
+    
+    
     try {
       const record = await downloadEngine.storage.getDownload(downloadId);
       for (const key of dedupKeysForRecord(record)) {
         await forgetDownloadKey(key);
       }
     } catch (error) {
-      // The failed row stands either way.
+      
     }
     await downloadEngine.storage.updateDownload(downloadId, {
       status: 'failed',
@@ -9594,11 +9594,11 @@ async function handleYtDlpEvent(downloadId, event) {
   }
 }
 
-// A yt-dlp job is created for the PAGE, while the sniffer holds the actual
-// files that page requested. When the job fails, those files are the honest
-// fallback — otherwise the user sees one red row and 24 untouched assets.
-// Only page-owned jobs are eligible; a bare asset URL that just failed is never
-// re-queued here.
+
+
+
+
+
 async function fallbackToDetectedPageMedia(downloadId) {
   let record;
   try {
@@ -9633,10 +9633,10 @@ async function fallbackToDetectedPageMedia(downloadId) {
   return true;
 }
 
-// Retry a job the external engine refused through the internal one. Pages are
-// resolved to their media first; the dedup key is cleared for each URL so the
-// queue does not wave off something the yt-dlp attempt already marked.
-// Returns false when there is nothing the internal engine could fetch either.
+
+
+
+
 async function fallbackToInternalEngine(downloadId) {
   let record;
   try {
@@ -9709,14 +9709,14 @@ async function fallbackToInternalEngine(downloadId) {
   return true;
 }
 
-// One long-lived native messaging port, reused for every request. Streaming job
-// events over a persistent port also keeps this service worker alive for the
-// length of a yt-dlp job, and the host process keeps writing to disk even if
-// this worker is torn down mid-download.
+
+
+
+
 let nativePort = null;
 const nativePending = new Map();
-// M-129: request ids whose probe timed out, and the answers that arrived late
-// anyway. Bounded by the number of probes in one window plus their replies.
+
+
 const lateNativeRequests = new Map();
 const lateNativeAnswers = new Map();
 const nativeJobs = new Map();
@@ -9765,8 +9765,8 @@ function handleNativeMessage(message) {
 
   const pending = message.requestId ? nativePending.get(message.requestId) : null;
   if (!pending) {
-    // M-129: a reply to a probe that already timed out is still an answer.
-    // Park it under the endpoint for the next probe to that endpoint.
+    
+    
     const lateFor = lateNativeRequests.get(message.requestId);
     if (lateFor) {
       lateNativeRequests.delete(message.requestId);
@@ -9779,11 +9779,11 @@ function handleNativeMessage(message) {
   pending.resolve(message);
 }
 
-// The yt-dlp kill path, extracted from the cancelYtDlp message case so
-// cancel-all can spend it per row. The row clears either way: the process may
-// already have ended, the host may not remember the job, or the worker died
-// with the tab. Cancel is the user's intent, so drop the record once the kill
-// is attempted (the process itself is stopped before that).
+
+
+
+
+
 async function stopYtDlpJob(jobId, downloadId) {
   let host;
   try {
@@ -9792,8 +9792,8 @@ async function stopYtDlpJob(jobId, downloadId) {
     host = { success: false, error: killError.message };
   }
   if (downloadId) {
-    // Forget the dedup hints before the record is deleted, otherwise a
-    // cancelled job's pages are skipped forever on the next retry.
+    
+    
     const record = (await downloadEngine.storage.getAllDownloads())
       .find(entry => entry && entry.id === downloadId);
     await downloadEngine.cancelDownload(downloadId);
@@ -9810,11 +9810,11 @@ async function stopYtDlpJob(jobId, downloadId) {
 }
 
 async function nativeRequest(message, timeoutMs = 30000) {
-  // The Gecko/Tor build ships no host: yt-dlp and ffmpeg are OS processes that
-  // would leave the circuit. Every call used to reach connectNative and fail
-  // with "Attempt to postMessage on disconnected port", which read as a broken
-  // install rather than a deliberate absence.
-  // M-21: the marker may not have landed yet; await the truth before choosing.
+  
+  
+  
+  
+  
   if (await torBuildReady()) {
     return Promise.reject(new Error(
       'native tools are disabled in the Tor build (yt-dlp and ffmpeg would leave the Tor circuit)'));
@@ -9830,14 +9830,14 @@ async function nativeRequest(message, timeoutMs = 30000) {
 
     const requestId = crypto.randomUUID();
 
-    // The probe can take a second or three; counting it against the request's
-    // timeout is what made a slow Tor check look like a slow host.
+    
+    
     currentTorSocks()
       .then((torSocks) => {
-        // The pending entry is published before the message is posted: a host
-        // that answers synchronously (a test port, a fast handshake) would
-        // otherwise find nothing to resolve. The timer covers only the
-        // host's answer, so it is armed after the message is on the wire.
+        
+        
+        
+        
         const pending = { resolve, reject, timer: null };
         nativePending.set(requestId, pending);
         try {
@@ -9858,10 +9858,10 @@ async function nativeRequest(message, timeoutMs = 30000) {
   });
 }
 
-// Full text for paywalled articles, cheapest source first. AMP variants and RSS
-// feeds are unauthenticated channels publishers expose for SEO; archive.ph and
-// Wayback cover pages those channels dropped. Soft (CSS) paywalls fall to a
-// plain fetch with the captured session cookies.
+
+
+
+
 const ARTICLE_HEADERS = {
   'Accept-Language': 'en-US,en;q=0.9',
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -9884,7 +9884,7 @@ function extractArticleText(html, pageUrl) {
   return text.length > 200 ? { url: pageUrl, text } : null;
 }
 
-// RSS <content:encoded> often carries the full article HTML for syndication.
+
 function extractRssItemText(xml, pageUrl) {
   const doc = new DOMParser().parseFromString(xml, 'text/xml');
   const items = [...doc.querySelectorAll('item, entry')];
@@ -9914,7 +9914,7 @@ function ampVariants(pageUrl) {
   return variants;
 }
 
-// CDNs often serve the full page to search engine bots.
+
 const BOT_USER_AGENT = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
 
 function resetMeterCookies(pageUrl) {
@@ -9929,14 +9929,14 @@ function resetMeterCookies(pageUrl) {
   ));
 }
 
-// Hard paywalls truncate server-side and hydrate the rest from an API; the
-// embed JSON in the initial HTML often carries the full body.
+
+
 function extractEmbeddedJsonText(html, pageUrl) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   for (const tag of doc.querySelectorAll('script')) {
     const src = tag.getAttribute('src') || '';
-    // Inline JSON has no src at all, so gating on the src regex skipped every
-    // script this function exists to read. Only judge a script that has one.
+    
+    
     if (src && !/article|story|content|embed/i.test(src)) {
       continue;
     }
@@ -9952,7 +9952,7 @@ function extractEmbeddedJsonText(html, pageUrl) {
         }
       }
     } catch (error) {
-      // Not JSON; the next script tag may be.
+      
     }
   }
   return null;
@@ -9960,17 +9960,17 @@ function extractEmbeddedJsonText(html, pageUrl) {
 
 async function fetchArticleText(pageUrl) {
   if (typeof DOMParser === 'undefined') {
-    // MV3 service workers have no DOMParser (crbug.com/1056354, still open).
-    // Every extractor below constructs one unguarded, so on Chromium without
-    // the native host each of the six lanes failed inside its own try, and the
-    // caller received the misleading 'No full text found in AMP, feeds,
-    // archives, meter reset, bot UA, or the page itself'. Name the real
-    // constraint instead; an offscreen-document extractor can layer on later.
-    //
-    // M-134, reviewed and held: the extractors are not dead code on Chromium —
-    // they are the Gecko lane's implementation, alive wherever DOMParser
-    // exists. The guard names the constraint for the build that lacks it;
-    // deleting the extractors would kill the working lane to shorten the file.
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
     return {
       success: false,
       error: 'in-page HTML extraction is unavailable in this build (service workers '
@@ -10014,8 +10014,8 @@ async function fetchArticleText(pageUrl) {
     }
   }
 
-  // Soft paywalls hide the rest of the DOM with CSS; the cookies captured on
-  // scrape make the plain fetch see the server-rendered full text.
+  
+  
   try {
     const response = await fetchWithTimeout(pageUrl, {
       timeoutMs: FETCH_PAGE_TIMEOUT_MS,
@@ -10037,7 +10037,7 @@ async function fetchArticleText(pageUrl) {
     console.warn('Direct article fetch failed:', error.message);
   }
 
-  // Cookie-metered sites: zero the view counter and refetch.
+  
   try {
     await resetMeterCookies(pageUrl);
     const response = await fetchWithTimeout(pageUrl, { headers: ARTICLE_HEADERS, timeoutMs: FETCH_PAGE_TIMEOUT_MS });
@@ -10051,7 +10051,7 @@ async function fetchArticleText(pageUrl) {
     console.warn('Meter-reset article fetch failed:', error.message);
   }
 
-  // CDN bot variants often carry the untruncated page.
+  
   try {
     const response = await fetchWithTimeout(pageUrl, {
       timeoutMs: FETCH_PAGE_TIMEOUT_MS,
@@ -10075,9 +10075,9 @@ async function sendNativeJob(message, onEvent) {
   const port = getNativePort();
   nativeJobs.set(jobId, { onEvent });
   const torSocks = await currentTorSocks();
-  // The port can die during the await above — its onDisconnect has already run and
-  // cleared nativePort — and postMessage on a dead port throws. Without this the
-  // job stayed registered in nativeJobs forever with no events able to arrive.
+  
+  
+  
   try {
     port.postMessage({ ...message, jobId, torSocks });
   } catch (error) {
@@ -10087,16 +10087,16 @@ async function sendNativeJob(message, onEvent) {
   return jobId;
 }
 
-// Auto-download waits briefly before choosing. The player's own source is often
-// a short preview that is visible to the sniffer before the real stream is, so
-// deciding instantly is what saved 20-second clips. Explicit user downloads are
-// never delayed or filtered by any of this.
+
+
+
+
 const AUTO_DOWNLOAD_SETTLE_MS = 3000;
 const autoDownloadTimers = new Map();
 
-// The single best candidate for a page: a manifest if one was seen (it
-// reconstructs the whole video), otherwise the largest real file. Trailers and
-// previews are excluded while any real candidate exists.
+
+
+
 function pickBestCandidate(candidates) {
   const usable = (candidates || []).filter(media =>
     media && media.url && !isSegmentMedia(media));
@@ -10114,19 +10114,19 @@ function pickBestCandidate(candidates) {
   return pool.slice().sort((a, b) => (b.size || 0) - (a.size || 0))[0];
 }
 
-// Scrape results include page links (e.g. /shorts/…); fetching one returns
-// HTML, not a file. Fetch the page and return its best real media URL —
-// full streams (manifests) rank above small preview clips via pickBestCandidate.
+
+
+
 async function resolvePageToMedia(pageUrl, tabId) {
-  // The HTML scrape is the only method that works without a live tab.
-  // For onion URLs, the tabId is required so the scrape runs in-page.
+  
+  
   const plan = planScraping({ pageUrl, tabId, exclude: ["sniff", "harvest", "native"] });
   const found = await scrapeByMethod(plan[0]);
   let media = found.filter(v => v.kind === 'media' && v.url);
   if (media.length === 0 && tabId != null) {
-    // Scrape failed (dynamic JS player). Fall back to the sniffer's detected
-    // media for this tab — it watches for elements as they mount, which the
-    // HTML scrape structurally cannot do.
+    
+    
+    
     const detected = getDetectedMediaForTab(tabId).filter(m => m.url);
     if (detected.length > 0) {
       media = detected;
@@ -10135,15 +10135,15 @@ async function resolvePageToMedia(pageUrl, tabId) {
   if (media.length === 0) {
     return null;
   }
-  // an array, not { media }: the ranking helper filters the list it is given.
+  
   const best = pickBestCandidate(media);
   return best && best.url ? best : null;
 }
 
-// ---- Site titles -------------------------------------------------------------
-// Some hosts describe the clip only in their own API. RedGifs is one: the page title
-// names the niche, and the gif's real title comes from /v2/gifs/<slug>. Resolving it
-// keeps filenames honest instead of "Niche page (3).mp4".
+
+
+
+
 const siteTitleCache = new Map();
 const siteMediaCache = new Map();
 let redGifsToken = null;
@@ -10180,15 +10180,15 @@ async function redGifsAuth() {
     throw new Error('temporary auth returned no token');
   }
   redGifsToken = body.token;
-  // The token lasts a day; refresh well before that.
+  
   redGifsTokenExpiry = Date.now() + 20 * 60 * 60 * 1000;
   return redGifsToken;
 }
 
-// `api.redgifs.com/v2/gifs/<slug>` is a JSON metadata endpoint, not the clip. The
-// sniffer sees it as the page's media because the player fetches it first, and
-// downloading it directly is what produced "Server sent a non-media body for a
-// video URL" on every RedGifs page. The JSON names the real file; return that.
+
+
+
+
 
 async function redGifsMediaUrl(url) {
   const slug = redGifsSlug(url);
@@ -10215,13 +10215,13 @@ async function redGifsMediaUrl(url) {
   return resolved;
 }
 
-// Only the JSON metadata endpoint is unwrapped: a /watch/ page URL is left alone
-// so yt-dlp keeps its own RedGifs extractor, which also carries the title.
-// 2.2.0 swapped this endpoint inside case 'download' only, which is why a RedGifs
-// row still labelled "yt-dlp" kept failing: the yt-dlp row and the internal-engine
-// fallback both reach the queue without passing that swap. Unwrapping in the queue
-// entry point covers both, and the queue is where the extension name, the title
-// and the extension are derived, so the row stops being called yt-dlp.mp4 too.
+
+
+
+
+
+
+
 const REDGIFS_JSON_URL = /api\.redgifs\.com\/v2\/gifs\//i;
 
 async function redGifsFileFor(url) {
@@ -10233,9 +10233,9 @@ async function redGifsFileFor(url) {
   return direct || url;
 }
 
-// The live tab showing a page, for a request that has no sender.tab. Exact page
-// match first, then any tab on the same host: the tab is needed for its session
-// and its resource history, not for its scroll position.
+
+
+
 async function tabIdForPageUrl(pageUrl) {
   let target = null;
   try {
@@ -10296,8 +10296,8 @@ async function resolveSiteTitle(url) {
   }
   const body = await response.json();
   const gif = (body && body.gif) || {};
-  // RedGifs has no title field; the clip is described by its tag list, which is
-  // exactly what yt-dlp uses, so both paths name a clip the same way.
+  
+  
   const described = gif.title
     ? String(gif.title).trim()
     : (Array.isArray(gif.tags) ? gif.tags.filter(Boolean).join(' ') : '');
@@ -10316,16 +10316,16 @@ async function queueBestForTab(tabId, mediaInfo) {
   const candidates = await scrapeByMethod(plan[0]);
   const domUrl = mediaInfo && mediaInfo.detectedUrl;
   if (domUrl && !candidates.some(media => media.url === domUrl)) {
-    // The DOM's own source still counts, even when the sniffer never saw it.
+    
     candidates.push({ url: domUrl, size: null, mimeType: '' });
   }
 
-  // The auto path is the only caller that does not go through the popup, so it
-  // reports its own run-start; the popup does it for the buttons. A page that
-  // keeps loading media re-reports on every batch, and the peak count stands.
+  
+  
+  
   reportRunStart(mediaInfo && mediaInfo.pageUrl, candidates.length);
-  // The auto path has no popup-side filter; the scanned stage carries the raw
-  // page count, the candidates stage the post-filter count it actually saw.
+  
+  
   funnelStage(mediaInfo && mediaInfo.pageUrl, 'scanned', lastHarvestScanned.get(tabId) || candidates.length); funnelStage(mediaInfo && mediaInfo.pageUrl, 'candidates', candidates.length);
 
   if (!seenAutoDownloadUrls.has(tabId)) {
@@ -10333,9 +10333,9 @@ async function queueBestForTab(tabId, mediaInfo) {
   }
   const seen = seenAutoDownloadUrls.get(tabId);
 
-  // A page that keeps loading more media (infinite scrolling) re-runs this pick
-  // every batch, and the overall best has usually been claimed already: each
-  // burst must take the best candidate not queued yet, up to the per-tab cap.
+  
+  
+  
   const unseen = candidates.filter((media) => {
     const candidateKey = normalizeMediaUrl(media.url);
     return candidateKey && !seen.has(candidateKey);
@@ -10356,8 +10356,8 @@ async function queueBestForTab(tabId, mediaInfo) {
   const key = normalizeMediaUrl(winner.url);
   seen.add(key);
 
-  // Prefer the item/card's own label. If two different assets in this tab still
-  // share it, the later one gets an asset suffix instead of a browser "(1)".
+  
+  
   const title = mediaInfo && mediaInfo.itemTitle || null;
   let uniqueSuffix = false;
   if (title) {
@@ -10371,7 +10371,7 @@ async function queueBestForTab(tabId, mediaInfo) {
   }
   console.log('Auto-download: chose', key.slice(0, 80), 'size', winner.size || 'unknown');
 
-  // Check for higher quality variants
+  
   let downloadUrl = winner.url;
   try {
     const variants = await discoverQualityVariants(winner.url, tabId);
@@ -10397,19 +10397,19 @@ async function queueBestForTab(tabId, mediaInfo) {
   });
 }
 
-// Two background tabs get players running without creating a large burst of
-// media requests or making the user manage a window full of cards.
+
+
 const CARD_CRAWL_POOL_SIZE = 2;
-// Slow scripts get twenty seconds to load and six to expose media; polling at
-// 300 ms catches lazy players promptly without constantly waking the worker.
+
+
 const CARD_TAB_LOAD_TIMEOUT_MS = 20000;
 const CARD_MEDIA_POLL_INTERVAL_MS = 300;
 const CARD_MEDIA_POLL_TIMEOUT_MS = 6000;
-// A little slack beyond load + poll covers the HTML fallback and queue writes.
-// Load (20 s) + poll (6 s) + queue writes, with headroom for slow pages.
+
+
 const CARD_TAB_TIMEOUT_MS = 35000;
-// Twenty cards share two tabs; four minutes bounds a pass while allowing normal
-// per-card retries. Expiry cancels the job instead of leaving workers running.
+
+
 const CARD_CRAWL_OVERALL_TIMEOUT_MS = 240000;
 const CARD_TAB_LOAD_POLL_MS = 100;
 
@@ -10464,10 +10464,10 @@ async function closeCardCrawlTabs(job) {
   await Promise.all(Array.from(job.openTabs.values(), tabState => closeCardCrawlTab(job, tabState)));
 }
 
-// Anchors the popup already read from the rendered page beat a static fetch:
-// sites that need a click to draw their cards answer the fetch with a script
-// shell and no hrefs at all. Empty supplied links fall back to the fetch, so
-// the log keeps one event name and only the via field says which route ran.
+
+
+
+
 async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
   if (max === 0) {
     return [];
@@ -10504,8 +10504,8 @@ async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
       } catch (error) {
         continue;
       }
-      // The same rules the static listing pass applies, because a page is free
-      // to advertise anything its anchors point at.
+      
+      
       if (!page || link.origin !== page.origin || SHARE_HOST_PATTERN.test(link.hostname) || !isVideoPageUrl(link)) {
         continue;
       }
@@ -10543,10 +10543,10 @@ async function waitForCardTabComplete(job, tabState) {
 
 async function detectCardMedia(job, tabState) {
   const started = Date.now();
-  // Returning on the first non-empty list was wrong: a card's preview is
-  // sniffed within the first second, so the manifest arriving a moment later was
-  // never seen and the preview got queued instead. Wait for a manifest or a
-  // non-preview video; keep the previews only as the fallback.
+  
+  
+  
+  
   let previews = [];
   while (Date.now() - started < CARD_MEDIA_POLL_TIMEOUT_MS) {
     ensureCardCrawlActive(job, tabState);
@@ -10573,17 +10573,17 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
     : videos;
   let queued = 0;
   const ids = [];
-  // Every card on the site shares one <title>, so the page title alone names
-  // the whole batch the same and the files land as "(1)".."(60)". The card
-  // page's own slug is the per-asset identity; the page title stays only as
-  // the last resort and then always takes the id suffix.
+  
+  
+  
+  
   const pageSlug = slugTitleFromUrl(pageUrl);
   for (const item of selected) {
     ensureCardCrawlActive(job, tabState);
-    // A urls list whose only entry is a page is not a segments job: the card
-    // advertised the page it crawled, so a urls of [pageUrl] would fetch HTML
-    // into the segment reader. Drop the segments and hand the page to the queue
-    // instead, which is how a page-shaped card item is meant to be queued.
+    
+    
+    
+    
     let mediaUrl = item.url;
     let segmentUrls = item.urls || null;
     if (segmentUrls && segmentUrls.length === 1 && looksLikePageUrl(segmentUrls[0])) {
@@ -10598,8 +10598,8 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
       urls: segmentUrls,
       filename: item.filename || filenameFromUrl(mediaUrl),
       title: ownTitle || pageSlug || item.pageTitle || null,
-      // Only an explicit per-item title is trusted to stand alone: a slug can
-      // repeat across cards, so it still takes the identity suffix.
+      
+      
       uniqueSuffix: !ownTitle,
       site: item.site || deriveSiteName(pageUrl),
       tags: item.tags || null,
@@ -10623,15 +10623,15 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
   return queued;
 }
 
-// pmvhaven raises a blocking window.alert from its player init ("Unable to cast.
-// Make sure you have a Chromecast on your network.") whenever its Chromecast
-// discovery finds no device. A native dialog parks the page's JavaScript until
-// someone presses OK, so the play-button click at content.js:587 never returns,
-// the real player never starts, and the sniffer is left with only the preview
-// rendition. Tor Browser has no Chromecast support at all, so this fires on
-// every card there, which is a second reason Tor detection can come back empty.
-// Content scripts run in an isolated world and cannot shadow a page's alert, so
-// the stub has to be installed in the page's own world (world: 'MAIN').
+
+
+
+
+
+
+
+
+
 async function suppressPageDialogs(tabId) {
   try {
     await chrome.scripting.executeScript({
@@ -10642,19 +10642,19 @@ async function suppressPageDialogs(tabId) {
           return true;
         }
         globalThis.__ablieratedAlertSuppressed = true;
-        // Only alert: confirm/prompt carry return values the page depends on,
-        // and silently answering them would change site behaviour further than
-        // simply not blocking does.
+        
+        
+        
         globalThis.alert = () => {};
         return true;
       }
     });
     return true;
   } catch (error) {
-    // Runtimes that reject the world: 'MAIN' key (Chrome below 110, older Firefox
-    // builds of the scripting API) keep the blocking dialog. The crawl still
-    // runs because content.js defers the click, so this is a degradation and
-    // not a failure.
+    
+    
+    
+    
     return false;
   }
 }
@@ -10672,14 +10672,14 @@ async function crawlCardInTab(job, url) {
     ensureCardCrawlActive(job, tabState);
     const pageUrl = (loaded && loaded.url) || url;
     logNativeEvent('card-page', { pageUrl: redactUrl(pageUrl), requested: redactUrl(url), tab: tab.id });
-    // Install the page-world alert stub before the wake message, not after: the
-    // site's dialog is raised by the click inside wakeForSniff, so by the time
-    // that round trip returns the tab is already parked on the dialog.
+    
+    
+    
     const dialogs = await suppressPageDialogs(tab.id);
     ensureCardCrawlActive(job, tabState);
-    // A content script that was never injected rejects sendMessage, which this
-    // round trip used to discard; without the answer there is no way to tell a
-    // page with no player from a page whose player nobody asked to start.
+    
+    
+    
     const wake = await chrome.tabs.sendMessage(tab.id, { action: 'wakeForSniff' }).catch(() => null);
     logNativeEvent('card-wake', {
       pageUrl,
@@ -10690,10 +10690,10 @@ async function crawlCardInTab(job, url) {
     });
     ensureCardCrawlActive(job, tabState);
 
-    // The plan says which methods run for this context, in order; the helpers
-    // say what each one does. The native host is skipped (the crawl stays in-
-    // extension), and the scrape is conditional on nothing downloadable being
-    // seen.
+    
+    
+    
+    
     const plan = planScraping({ tabId: tab.id, pageUrl, exclude: ['native'] });
     let media = [];
     let downloadable = [];
@@ -10701,7 +10701,7 @@ async function crawlCardInTab(job, url) {
     let sniffed = 0;
     for (const method of plan) {
       if (method.method === 'sniff') {
-        // The polling sniff: detectCardMedia waits for a manifest before giving up.
+        
         media = await detectCardMedia(job, tabState);
         ensureCardCrawlActive(job, tabState);
         sniffed = media.length;
@@ -10709,20 +10709,20 @@ async function crawlCardInTab(job, url) {
       }
       const result = await scrapeByMethod(method);
       if (method.method === 'harvest') {
-        // The page's own resource timeline also lists requests made before this
-        // worker attached — the player's fetch is exactly that when the click
-        // landed a moment after the tab was created. Re-read the sniff after it.
+        
+        
+        
         media = await sniffMedia(method.tabId);
         downloadable = media.filter(item => item && item.url && !isImageMedia(item));
         scrapedFrom = downloadable.length === 0;
         continue;
       }
       if (method.method === 'scrape') {
-        // A card page requests 35-53 thumbnails long before it requests one frame
-        // of video, so "did the sniffer see anything at all" was never false and
-        // the scrape fallback never ran: 80 crawl tabs on this install each
-        // reported sniffed:35-53 and queued:0. The question is whether anything
-        // seen is a file to download.
+        
+        
+        
+        
+        
         if (!scrapedFrom) {
           continue;
         }
@@ -10741,9 +10741,9 @@ async function crawlCardInTab(job, url) {
     });
     ensureCardCrawlActive(job, tabState);
     if (downloadable.length === 0) {
-      // A tab that was visited, held open for the sniff window, and produced nothing
-      // gets its own line: without it a crawl that found no video and a crawl that
-      // never started look the same in the log.
+      
+      
+      
       logNativeEvent('card-empty', { pageUrl: redactUrl(pageUrl), tab: tab.id, sniffed });
     }
     return queueCardMedia(job, tabState, downloadable, pageUrl);
@@ -10817,8 +10817,8 @@ async function cancelCardCrawls(jobId) {
 
 chrome.runtime.onMessage.addListener(handleMessage);
 
-// Surfaces are wired once per worker lifetime; listener registration dies with
-// the worker and every start re-runs this block.
+
+
 if (chrome.contextMenus) {
   installContextMenus(chrome.contextMenus);
 }
@@ -10838,13 +10838,13 @@ if (chrome.omnibox) {
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === 'storageQuotaCheck') {
-    // Nothing is attached to this promise, so a rejection here is an unhandled
-    // rejection at worker level and the pass is simply lost.
+    
+    
     try {
       await downloadEngine.storage.checkStorageQuota();
       await memoryManager.checkMemoryUsage();
-      // Per-host Referer rules are idle-swept here too: a rule whose host has not
-      // flowed for N minutes is dropped even if no new arm happens in between.
+      
+      
       await gcHostRefererRules().catch(() => {});
     } catch (error) {
       console.warn('Storage quota pass failed:', error.message);
@@ -10852,27 +10852,27 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   }
 });
 
-// This extension is loaded UNPACKED from a network share, so a new version sits on disk
-// until someone presses Reload in chrome://extensions. Three separate "it is still dead"
-// reports were exactly that: the files were fixed and the worker was still running the
-// old one. onInstalled fires on install and on update, and chrome.runtime.reload() restarts
-// the extension, so the new worker is live without a manual click.
-//
-// The stored marker is what makes it safe. Chrome can fire onInstalled again after a
-// reload of an unpacked extension, and an unguarded reload() is a loop that starves the
-// download queue forever: one reload per version this worker has not already reloaded for.
-// The write is awaited before the reload so the marker is committed even if the restart
-// lands in the same tick.
-//
-// Cost, stated honestly: a reload mid-download drops this worker's in-memory task map,
-// which leaves the file in the browser download folder instead of the library. That is
-// the same shape as a worker death, and the size-and-path receipt plus statFile expiry
-// make the next pass re-queue it instead of losing it.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 async function maybeSelfReload(details) {
   const version = chrome.runtime.getManifest().version;
   const stored = await chrome.storage.local.get(['selfReloadVersion']);
   if (stored && stored.selfReloadVersion === version) {
-    // Already reloaded for this version: nothing to do, and no second reload.
+    
     return false;
   }
   await chrome.storage.local.set({ selfReloadVersion: version });
@@ -10884,24 +10884,24 @@ async function maybeSelfReload(details) {
 
 if (chrome.runtime.onInstalled && chrome.runtime.reload) {
   chrome.runtime.onInstalled.addListener((details) => {
-    // Fire and forget: a reload that fails must not leave an unhandled rejection, and
-    // the worker that is already running keeps working either way.
+    
+    
     Promise.resolve(maybeSelfReload(details)).catch(() => null);
   });
 }
 
 async function initialize() {
   try {
-    // A previous worker lifetime may have left per-host Referer session rules behind.
-    // They are wiped here so the store starts clean; fresh rules are re-armed per
-    // task by armHostRuleForTask.
+    
+    
+    
     await clearHostRules().catch(() => {});
     await downloadEngine.initialize();
     await restoreDetectedMedia();
 
-    // Seed the badge's hub count from the rows a previous worker life parked
-    // on the hub: a job the hub is still running is still a job, and the SSE
-    // stream will settle it one way or the other.
+    
+    
+    
     const parkedRows = await downloadEngine.storage.getAllDownloads().catch(() => []);
     hubActiveJobs = (parkedRows || []).filter(row => row && row.status === 'hub-queued').length;
     updateActionBadge();
@@ -10913,16 +10913,16 @@ async function initialize() {
 
     chrome.alarms.create('storageQuotaCheck', { periodInMinutes: 5 });
 
-    // Real-time hub progress/completion. It is a no-op unless the hub is enabled,
-    // it re-pairs on its own when the hub restarts or moves port, and it is not
-    // awaited: a dead hub must not hold up startup, and the probe budget across
-    // every candidate port is longer than a worker start should ever block.
+    
+    
+    
+    
     connectHubEvents().catch(() => {});
 
     console.log('Ablierated Media Downloader initialized');
-    // Which version is actually running was the fact that cost three rounds of arguing
-    // in the field, and a console.log in a service worker nobody can read. The host log
-    // survives the worker, so every later event line can be dated to a version.
+    
+    
+    
     if (!(await torBuildReady())) {
       logNativeEvent('worker-start',
         `version ${chrome.runtime.getManifest().version} host reachable`);
@@ -10932,10 +10932,10 @@ async function initialize() {
   }
 }
 
-// M-13: a well-formed file:// URL from an absolute path, or null. Backslashes
-// fold to slashes, a drive letter keeps the three-slash form, and spaces,
-// '#' and non-ASCII ride percent-encoded so the player opens the file the
-// record names and nothing beside it.
+
+
+
+
 function toFileUrl(candidate) {
   const raw = String(candidate || '').replace(/\\/g, '/');
   if (!raw) return null;
@@ -10950,13 +10950,13 @@ function handleMessage(request, sender, sendResponse) {
     try {
       sendResponse(payload);
     } catch (error) {
-      // Port closed; safe to ignore.
+      
     }
   };
 
-  // M-10: only this extension's own contexts drive the worker. A foreign
-  // sender.id (another extension that shares a connectable surface) gets
-  // nothing — no tab inference, no storage credentials, no injection.
+  
+  
+  
   if (sender && sender.id && sender.id !== chrome.runtime.id) {
     respond({ success: false, error: 'unauthorized sender' });
     return;
@@ -10968,13 +10968,13 @@ function handleMessage(request, sender, sendResponse) {
       case 'downloadComplete':
       case 'downloadFailed':
       case 'crawlCardsProgress':
-        // Self-broadcasts from the download engine; already handled by UI listeners.
+        
         respond({ success: true });
         break;
 
       case 'driveScroll': {
-        // Scroll a tab a pass so its lazy items mount; the popup sends this to the
-        // content script directly, this route exists for bulk over several tabs.
+        
+        
         const target = request.tabId || (sender && sender.tab && sender.tab.id);
         if (!target) {
           respond({ success: false, error: 'driveScroll needs a tab' });
@@ -10989,9 +10989,9 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'runStart': {
-        // The popup reports how many items it detected on a page before queueing
-        // them, so the run summary can say what was found, what landed, and why
-        // the rest did not - counts the worker alone could never see.
+        
+        
+        
         reportRunStart(request.pageUrl, request.detected);
         respond({ success: true });
         break;
@@ -11004,37 +11004,37 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'ensureSniffer': {
-        // The popup sends this before it wakes a player. Waking the tab is a
-        // direct tabs.sendMessage, which does not start this worker: on a cold
-        // worker the player's first manifest and segment requests would fly
-        // past the webRequest listener unrecorded, and the first
-        // getDetectedMedia answer — the message that does start the worker —
-        // would come back empty. Awaiting the restore makes the answer a
-        // barrier: when it lands, the listener is registered and the
-        // session-cached detections are back in memory.
+        
+        
+        
+        
+        
+        
+        
+        
         await restoreDetectedMedia();
         respond({ success: true });
         break;
       }
 
       case 'download': {
-        // `sender` is the listener's second argument; `request.sender` is always
-        // undefined, which silently disabled the trailer->full-stream upgrade.
+        
+        
         let tabId = sender && sender.tab && sender.tab.id;
         const dlOpts = request.downloadOptions || {};
-        // A popup request has no sender.tab. Without one, the page lane is never
-        // tried and an onion host has no working lane at all (its session cookie
-        // is SameSite=Lax, so the worker's cross-site fetch is anonymous). Recover
-        // the owning tab from the row's page URL before giving up on it.
+        
+        
+        
+        
         if (tabId == null && dlOpts.pageUrl) {
           tabId = await tabIdForPageUrl(dlOpts.pageUrl).catch(() => null);
         }
-        // Carry the owning tab with the task: the re-harvest needs it to re-run
-        // the history tap in that tab, and a page URL cannot be resolved to a tab.
+        
+        
         dlOpts.tabId = tabId != null ? tabId : null;
         request.downloadOptions = dlOpts;
-        // Prefer the most complete stream seen for this tab over the DOM
-        // <video src>, which is only a trailer on many of these sites.
+        
+        
         if (tabId != null) {
           const preferred = preferFullStream(tabId, dlOpts.url);
           if (preferred && preferred !== dlOpts.url) {
@@ -11043,8 +11043,8 @@ function handleMessage(request, sender, sendResponse) {
             request.downloadOptions = dlOpts;
           }
         }
-        // Resolve scraped page links to the page's real media file, so the
-        // engine fetches video bytes instead of an HTML page.
+        
+        
         if (dlOpts.url && !dlOpts.urls && /^https?:/i.test(dlOpts.url) && looksLikePageUrl(dlOpts.url)) {
           const resolved = await resolvePageToMedia(dlOpts.url, dlOpts.tabId);
           if (resolved && resolved.url) {
@@ -11056,7 +11056,7 @@ function handleMessage(request, sender, sendResponse) {
             request.downloadOptions = dlOpts;
           }
         }
-        // Eporner download links are /login/<base64> wrappers around the file.
+        
         if (dlOpts.url && !dlOpts.urls) {
           const direct = epornerDirectUrl(dlOpts.url);
           if (direct) {
@@ -11125,8 +11125,8 @@ function handleMessage(request, sender, sendResponse) {
             const extension = filename.split('.').pop();
             outputFilename = `${folder}/${title} [${shortUrlHash(url).slice(0, 8)}].${extension}`;
           }
-          // data: URLs are not accepted by downloads.download on Firefox;
-          // convert to a blob URL so both runtimes can download the file.
+          
+          
           let downloadUrl = url;
           try {
             downloadUrl = URL.createObjectURL(blob);
@@ -11147,19 +11147,19 @@ function handleMessage(request, sender, sendResponse) {
               await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
             }
           } catch (error) {
-            // A runtime that rejects the headers member still gets them from the
-            // session rule; losing the member must not lose the file.
+            
+            
             await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
           }
-          // The rule must outlive the call rather than the request: download() returns
-          // before Chrome has issued the request, so clearing here could strip the
-          // headers before they are ever sent. Session rules expire with the session.
+          
+          
+          
           setTimeout(() => clearDownloadHeaders(headerRuleId), 15000);
-          // Revoke the blob URL after a delay to give downloads.download time
-          // to start the download.
+          
+          
           if (downloadUrl !== url) {
             setTimeout(() => {
-              try { URL.revokeObjectURL(downloadUrl); } catch (error) { /* ignore */ }
+              try { URL.revokeObjectURL(downloadUrl); } catch (error) {   }
             }, 30000);
           }
           await rememberContentHash(hash, outputFilename, outputFilename);
@@ -11172,19 +11172,19 @@ function handleMessage(request, sender, sendResponse) {
 
       case 'mediaDetected': {
         const settings = await chrome.storage.local.get('autoDownloadEnabled');
-        // With `request.sender` here (always undefined) every tab shared the `-1`
-        // timer key, so a detection in one tab cancelled another tab's pending
-        // auto-download, and queueBestForTab(-1) never saw the sniffer's streams.
+        
+        
+        
         const tabId = sender && sender.tab && sender.tab.id;
         const detectedTabUrl = sender && sender.tab && sender.tab.url;
         if (detectedTabUrl) {
           captureSiteAuth(detectedTabUrl, detectedTabUrl);
         }
 
-        // The DOM knows two things the sniffer never sees: the player's poster
-        // frame and the card's own label. Fold them into the sniffer's entry so
-        // the popup row gets a thumbnail and a real name before anything is
-        // queued. This runs whether or not auto-download is on.
+        
+        
+        
+        
         const domInfo = request.mediaInfo || {};
         if (tabId != null && /^https?:/i.test(domInfo.detectedUrl || '')) {
           let domTabMedia = detectedMediaByTab.get(tabId);
@@ -11211,10 +11211,10 @@ function handleMessage(request, sender, sendResponse) {
           break;
         }
 
-        // Detections arrive per element, and the full stream usually appears a
-        // moment after the player's placeholder. Choosing instantly is what put
-        // 20-second clips on disk, so the pick is deferred and made once per
-        // page from every candidate seen in the meantime (see queueBestForTab).
+        
+        
+        
+        
         const timerKey = tabId != null ? tabId : -1;
         if (autoDownloadTimers.has(timerKey)) {
           clearTimeout(autoDownloadTimers.get(timerKey));
@@ -11242,12 +11242,12 @@ function handleMessage(request, sender, sendResponse) {
         }
         try {
           const response = await nativeRequest({ action: 'ping' }, 15000);
-          // Flat fields for new callers, plus the original nested `response`
-          // shape so the existing "Test FFmpeg Host" button keeps working.
-          // The library folder rides along on the same probe so the popup can name
-          // the destination where the user reads status. hostLibraryTarget() is cached
-          // per worker and null when the host cannot answer, which means "stay in
-          // the browser folder" rather than an error.
+          
+          
+          
+          
+          
+          
           const library = await hostLibraryTarget();
           respond({ ...response, success: response.success !== false, response, library });
         } catch (error) {
@@ -11272,10 +11272,10 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'downloadRelatedWithYtDlp': {
-        // Related videos are pages, not files: the page is read, its video links
-        // are collected, and the whole list goes to yt-dlp as one job. On sites
-        // like ThisVid only yt-dlp can reach the video behind the player, so this
-        // is the difference between "every related video" and "every preview".
+        
+        
+        
+        
         if (!request.url) {
           respond({ success: false, error: 'downloadRelatedWithYtDlp requires url' });
           break;
@@ -11302,9 +11302,9 @@ function handleMessage(request, sender, sendResponse) {
             break;
           }
 
-          // A link that already names a file (eporner's /login wrappers do, once
-          // decoded) needs no extractor: queueing it directly avoids a second
-          // round of requests — and the 429 that ten extractor fetches earn.
+          
+          
+          
           const direct = [];
           const pageLinks = [];
           for (const link of links) {
@@ -11364,8 +11364,8 @@ function handleMessage(request, sender, sendResponse) {
         break;
       }
 
-      // The row's Folder button: the host opens the directory in the platform
-      // file manager. A Gecko build has no host; the rejection is the answer.
+      
+      
       case 'openFolderNative': {
         try {
           const host = await nativeRequest({ action: 'openFolder', path: request.path }, 15000);
@@ -11396,9 +11396,9 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'logDiagnostic': {
-        // The page knows whether it actually clicked something; the worker only sees
-        // a number. content.js reports its own click through this edge and the worker
-        // forwards it to the host log unchanged.
+        
+        
+        
         logNativeEvent(request.event || 'diagnostic', request.detail || null);
         respond({ success: true });
         break;
@@ -11473,15 +11473,15 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'scanLinks': {
-        // One-level crawl of the current page: every linked video/gallery/
-        // pagination URL it lists, scraped for its media. "Page 1, get them all."
+        
+        
         if (!request.url) {
           respond({ success: false, error: 'scanLinks requires url' });
           break;
         }
         try {
-          // The caller's tab is the only context an onion host trusts; it is used
-          // for the page that tab is showing, never for a linked page.
+          
+          
           const tabId = request.tabId != null
             ? request.tabId
             : (sender && sender.tab && sender.tab.id);
@@ -11514,17 +11514,17 @@ function handleMessage(request, sender, sendResponse) {
             ? [request.url, ...[...new Set(links)].slice(0, maxLinks)]
             : [...new Set([request.url, ...links])].slice(0, maxLinks);
 
-          // The native host parses best (manifests, paywalled DOM), but it is
-          // optional. With it down this used to return nothing at all and the
-          // popup said "No videos found here" over a page full of them. The
-          // in-extension scrape always runs; the native pass stops after the
-          // first host-level failure instead of paying a timeout per page.
+          
+          
+          
+          
+          
           let useNative = true;
 
           const media = [];
           for (const url of pages) {
-            // Each crawled page can be a different host, and the popup labels every
-            // candidate it yields with the site it came from.
+            
+            
             const pageMedia = {
               pageUrl: url,
               site: deriveSiteName(url) || null,
@@ -11532,10 +11532,10 @@ function handleMessage(request, sender, sendResponse) {
               video_sources: [],
               images: []
             };
-            // The plan says which methods run for this page; the helpers say
-            // what each one does. The tab-local methods (sniff, harvest) stay
-            // excluded, but the scrape keeps the caller's tab when this is the
-            // page it is showing - that is the only in-page context available.
+            
+            
+            
+            
             const plan = planScraping({
               pageUrl: url,
               tabId: tabId != null && url === request.url ? tabId : null,
@@ -11607,8 +11607,8 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'openSidePanelPopup': {
-        // The panel's way back to the popup's controls; openPopup needs the
-        // click gesture the panel button provides.
+        
+        
         try {
           await chrome.action.openPopup();
           respond({ success: true });
@@ -11641,7 +11641,7 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'contextRelated': {
-        // Same page crawl the popup runs; the surface only supplies the page.
+        
         const pageUrl = String(request.url || request.pageUrl || '');
         if (!pageUrl) {
           respond({ success: false, error: 'contextRelated requires url' });
@@ -11675,7 +11675,7 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'contextWidepipe': {
-        // Pre-arms the panel; the panel decides once it knows the target.
+        
         const url = String(request.url || '');
         if (!url) {
           respond({ success: false, error: 'contextWidepipe requires url' });
@@ -11718,8 +11718,8 @@ function handleMessage(request, sender, sendResponse) {
         break;
 
       case 'getLibraryDownloads': {
-        // The Library tab is the full history, not the popup's short list,
-        // so it reads straight from storage: every record, newest first.
+        
+        
         const all = await downloadEngine.storage.getAllDownloads();
         all.sort((a, b) => (b.startTime || 0) - (a.startTime || 0));
         respond({ success: true, downloads: all });
@@ -11727,8 +11727,8 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'openDownload': {
-        // Open the finished file in the OS player via the browser's download entry,
-        // located by the saved path we recorded at completion.
+        
+        
         const all = await downloadEngine.storage.getAllDownloads();
         const download = all.find(entry => entry.id === request.downloadId);
         if (!download) {
@@ -11743,10 +11743,10 @@ function handleMessage(request, sender, sendResponse) {
             if (typeof chrome.downloads.open === 'function') {
               chrome.downloads.open(results[0].id);
             } else {
-              // Firefox < 109: downloads.open is not available; open via URL.
-              // M-13: re-validate the saved path — absolute shape, folded
-              // backslashes, percent-encoded — instead of pasting it raw into
-              // a URL a tab then trusts.
+              
+              
+              
+              
               const fileUrl = toFileUrl(results[0].filename);
               if (!fileUrl) {
                 respond({ success: false, error: 'saved path is not an absolute file path' });
@@ -11765,10 +11765,10 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'retryDownload': {
-        // Re-queue a failed row from its own record. The dedup index still holds
-        // the URL (forgetDownloadKey is only called on cancel), so the retry has
-        // to force past it or addToQueue answers "already downloaded" with the id
-        // of the dead record.
+        
+        
+        
+        
         const all = await downloadEngine.storage.getAllDownloads();
         const record = all.find(entry => entry.id === request.downloadId);
         if (!record) {
@@ -11786,9 +11786,9 @@ function handleMessage(request, sender, sendResponse) {
           title: record.title || null,
           site: record.site || null,
           tags: record.tags || null,
-          // A row queued before pages were stamped on items has no pageUrl, and
-          // without one no Referer goes out — the retry would 403 exactly like
-          // the original. The tab on screen is the page it came from.
+          
+          
+          
           pageUrl: record.pageUrl || (await activeTabUrl()),
           thumbnail: record.thumbnail || null,
           force: true
@@ -11797,17 +11797,17 @@ function handleMessage(request, sender, sendResponse) {
           respond({ success: false, error: 'Could not queue the retry' });
           break;
         }
-        // The failed row would otherwise sit beside its own retry.
+        
         await downloadEngine.deleteDownload(record.id).catch(() => {});
         respond({ success: true, downloadId: retried });
         break;
       }
 
       case 'removeDownload': {
-        // Remove from the list and forget the dedup entries so it can be
-        // re-downloaded. A batch is remembered under canonicalKey or under each of
-        // its urls, so forgetting only record.url left every other page of that
-        // batch marked as already downloaded.
+        
+        
+        
+        
         const all = await downloadEngine.storage.getAllDownloads();
         const download = all.find(entry => entry.id === request.downloadId);
         await downloadEngine.deleteDownload(request.downloadId);
@@ -11821,32 +11821,32 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'getActiveDownloads': {
-        // Self-heal: re-enqueue anything stalled as pending/downloading.
+        
         await downloadEngine.recoverPendingDownloads();
-        // Hub rows settle on the event stream, and the stream died with the
-        // worker that queued them. Ask the hub before rendering the list the
-        // operator is about to read, or the stranded rows render stranded.
-        // The reason travels with the response so the popup can say why rows
-        // are still parked instead of leaving them silently "Queued on hub...".
+        
+        
+        
+        
+        
         const hubReconcile = await reconcileHubRows().catch(() => null);
         const active = await downloadEngine.getActiveDownloads();
-        // This list is what the popup renders, and finished downloads used to be
-        // filtered out before display — so a failure showed as a bare "Error"
-        // with no row explaining it, and a completed file vanished silently.
-        // Active work stays first; recently finished work follows.
+        
+        
+        
+        
         const all = await downloadEngine.storage.getAllDownloads();
         const finished = all
           .filter(download => download.status !== 'pending' && download.status !== 'downloading')
           .sort((a, b) => (b.startTime || 0) - (a.startTime || 0))
           .slice(0, 8);
-        // The list is capped at 8 finished rows, so the Clear button cannot count
-        // what it can see; the total travels with the response instead.
+        
+        
         const finishedCount = all.filter(download =>
           ['complete', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
-        // The popup's tiles were counted from the capped list above, so "finished" could
-        // never pass 8 and `skipped` rows appeared in no tile at all - a session that
-        // waved off 21 duplicates read as "3 finished, 0 failed". The true totals travel
-        // with the response so the tiles can be honest about the whole store.
+        
+        
+        
+        
         const statusCounts = {};
         for (const download of all) {
           statusCounts[download.status] = (statusCounts[download.status] || 0) + 1;
@@ -11862,19 +11862,19 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'clearStatistics': {
-        // Reset counters only: getStats drops records created before statsResetAt,
-        // so the library survives with its dedup index intact (wiping recentDownloads
-        // here would re-download media whose records still block nothing else).
+        
+        
+        
         await chrome.storage.local.set({ statsResetAt: Date.now() });
         respond({ success: true });
         break;
       }
 
       case 'clearFailedDownloads': {
-        // Whole-history clear: the popup only ever renders its short list, so
-        // its Clear Failed button could previously sweep just those rows.
-        // Forget the dedup hints along the way, otherwise the failed pages
-        // stay marked as downloaded and can never be retried.
+        
+        
+        
+        
         const all = await downloadEngine.storage.getAllDownloads();
         const failed = all.filter(record =>
           record && (record.status === 'failed' || record.status === 'cancelled'));
@@ -11889,16 +11889,16 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'clearFinishedDownloads': {
-        // Clear extension records and this extension's Chrome history entries.
-        // erase() removes history only; no local file is deleted or changed.
+        
+        
         const all = await downloadEngine.storage.getAllDownloads();
         const finished = all.filter(record => record && [
           'complete', 'failed', 'cancelled', 'skipped'
         ].includes(record.status));
         let cleared = 0;
         for (const record of finished) {
-          // One unreadable record must not abort the sweep: deleteDownload throws
-          // when the record is already gone, and that used to leave the rest behind.
+          
+          
           try {
             if (record.status === 'failed' || record.status === 'cancelled') {
               for (const key of dedupKeysForRecord(record)) {
@@ -11916,8 +11916,8 @@ function handleMessage(request, sender, sendResponse) {
           item.byExtensionId === chrome.runtime.id && item.state !== 'in_progress');
         let browserCleared = 0;
         for (const item of extensionHistory) {
-          // erase() rejects when the entry is already gone (another sweep or the
-          // user cleared browsing data). One 404 must not strand the rest.
+          
+          
           try {
             await chrome.downloads.erase({ id: item.id });
             browserCleared += 1;
@@ -11934,9 +11934,9 @@ function handleMessage(request, sender, sendResponse) {
         break;
       }
 
-      // M-05: the device blob rides a message into worker memory; storage keeps
-      // the parse fingerprint only, so the status line survives a restart
-      // without the bytes doing so.
+      
+      
+      
       case 'widevineDeviceImport': {
         const b64 = String(request.bytes || '').trim();
         if (!b64) {
@@ -11958,9 +11958,9 @@ function handleMessage(request, sender, sendResponse) {
         break;
       }
       case 'widevineDeviceFingerprint': {
-        // M-05 remainder: a legacy blob sitting in storage must not wait for
-        // the next download to leave it. A status read migrates it first, so
-        // the bytes are out of storage the moment the operator looks.
+        
+        
+        
         if (!widevineDeviceMemory) {
           await takeWidevineDeviceBlob();
         }
@@ -11985,12 +11985,12 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'updateSettings': {
-        // Coerce before persisting: a bad value that survives here would be loaded
-        // verbatim by loadSettings on the next worker start.
-        // M-84: the settings surface is the key set of DEFAULT_SETTINGS — the same
-        // set loadSettings reads back. Anything else is a storage write wearing a
-        // setting's clothes: a sender that reaches the worker must not re-point
-        // hubUrl/torProxy (or plant arbitrary keys) through this door.
+        
+        
+        
+        
+        
+        
         const stored = {};
         const rejected = [];
         for (const [key, value] of Object.entries(request.settings || {})) {
@@ -11998,9 +11998,9 @@ function handleMessage(request, sender, sendResponse) {
             rejected.push(key);
             continue;
           }
-          // M-84: the two keys that re-point network destinations are shape-
-          // gated here, because a verbatim write lets a sender that reaches the
-          // worker aim the hub or the byte path anywhere.
+          
+          
+          
           if (key === 'hubUrl' && typeof value === 'string' && value) {
             let parsed = null;
             try { parsed = new URL(value); } catch { parsed = null; }
@@ -12010,8 +12010,8 @@ function handleMessage(request, sender, sendResponse) {
             }
           }
           if (key === 'torProxy' && typeof value === 'string' && value &&
-              // socks4a/socks4/socks5/socks5h — the h variant is what Tor
-              // Browser hands out, and a character-class typo once rejected it.
+              
+              
               !/^socks(?:4a?|5h?):\/\/[^\s/]+:\d+$/.test(value)) {
             rejected.push(key);
             continue;
@@ -12022,8 +12022,8 @@ function handleMessage(request, sender, sendResponse) {
           await chrome.storage.local.set(stored);
         }
         await downloadEngine.loadSettings();
-        // The resolved Tor address is cached per worker; a settings change has to drop it
-        // or the new value would not take effect until the worker restarted.
+        
+        
         if (request.settings.torSocks !== undefined) {
           torSocksCache = null;
         }
@@ -12042,10 +12042,10 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'suppressDialogs': {
-        // The popup asks the worker to install the page-world alert stub in a
-        // tab before it wakes the player, so the pmvhaven cast dialog cannot
-        // park the page. The manifest entry covers tabs that loaded after the
-        // extension updated; this covers tabs that are still open.
+        
+        
+        
+        
         if (request.tabId == null) {
           respond({ success: false, error: 'suppressDialogs requires tabId' });
           break;
@@ -12055,19 +12055,19 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'ensureContentScript': {
-        // A tab that was open before the extension reloaded has no content
-        // script, so every tabs.sendMessage to it fails and the DOM half of a
-        // scrape silently disappears. Inject on demand; content.js is written to
-        // tolerate a second injection.
+        
+        
+        
+        
         if (request.tabId == null) {
           respond({ success: false, error: 'ensureContentScript requires tabId' });
           break;
         }
         try {
-          // The shipped declaration runs content.js in every frame, so the repair has
-          // to cover frames too — a player parked in an iframe stayed dead. One
-          // inaccessible frame rejects the whole call, so fall back to the top frame
-          // rather than losing the repair altogether.
+          
+          
+          
+          
           await chrome.scripting.executeScript({
             target: { tabId: request.tabId, allFrames: true },
             files: ['content.js']
@@ -12088,16 +12088,16 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'scrapeAllTabs': {
-        // One pass over every open tab: the scraped direct files *and* the
-        // streams the sniffer captured, deduplicated across tabs by canonical
-        // URL. Queueing each item through addToQueue applies the persistent
-        // "already scraped" index, so repeat passes only fetch new media.
+        
+        
+        
+        
         const tabs = (await chrome.tabs.query({}))
           .filter(tab => /^https?:/i.test(tab.url || ''));
-        // Sequential scraping over dozens of tabs is what made "all tabs" look broken:
-        // the popup that asked for it closed long before the pass finished, and the
-        // result was thrown away. So the pass is bounded by a wall-clock budget and
-        // reports how far it got; the caller keeps whatever it collected.
+        
+        
+        
+        
         const maxTabs = Math.min(request.maxTabs || tabs.length, tabs.length);
         const budgetMs = Math.min(request.budgetMs || SCRAPE_ALL_TABS_BUDGET_MS, 60000);
         const concurrency = Math.max(1,
@@ -12108,26 +12108,26 @@ function handleMessage(request, sender, sendResponse) {
         let nextIndex = 0;
         let scanned = 0;
         let partial = false;
-        // "found 3" out of 16 tabs is not answerable from the old event line, so the
-        // two ways a tab contributes nothing get counted separately: one is a tab whose
-        // content script died with the previous worker session (fixable by injecting),
-        // the other is a tab that genuinely holds no media.
+        
+        
+        
+        
         let injectedTabs = 0;
         let emptyTabs = 0;
         let junkDropped = 0;
-        // The harvest counter is the one that answers "why was this tab empty before":
-        // media the page fetched before the extension had any listeners to hear about
-        // it. If harvestedTabs is large and found is still small, the loss is downstream
-        // (preview filter or dedup index), not in detection.
+        
+        
+        
+        
         let harvestedTabs = 0;
         let harvestedItems = 0;
 
-        // A tab opened before the extension reloaded has no content script at all, so
-        // its DOM half of the scrape is silently gone and the sniffer has nothing for
-        // it. content.js tolerates a second injection and re-sends mediaDetected on
-        // load, so injecting revives the tab instead of scoring it as empty. allFrames
-        // first because a player parked in an iframe is the common case; one
-        // inaccessible frame rejects the whole call, so retry the top frame alone.
+        
+        
+        
+        
+        
+        
         const reviveTab = async (tab) => {
           for (const allFrames of [true, false]) {
             try {
@@ -12137,8 +12137,8 @@ function handleMessage(request, sender, sendResponse) {
               });
               return true;
             } catch {
-              // Unreadable tab (chrome://, restricted frame); the next attempt or the
-              // pass itself continues regardless.
+              
+              
             }
           }
           return false;
@@ -12146,16 +12146,16 @@ function handleMessage(request, sender, sendResponse) {
 
         const scrapeOneTab = async (tab) => {
           captureSiteAuth(tab.url, tab.url);
-          // A listing page that nobody scrolled has no items in the DOM yet, so its
-          // scrape returns nothing. Drive the lazy loader first, on listing-ish pages
-          // only, where scrolling is what reveals the items.
+          
+          
+          
           if (isListingPageUrl(tab.url)) {
             await chrome.tabs.sendMessage(tab.id, { action: 'driveScroll' }).catch(() => null);
           }
-          // The plan says which methods run for this tab, in order: the resource
-          // timeline is durable (it covers the case the sniffer structurally
-          // cannot), the scrape is the fallback, and the sniffer is read last so a
-          // revived tab has settled.
+          
+          
+          
+          
           let injected = false;
           let harvested = 0;
           let scraped = [];
@@ -12177,9 +12177,9 @@ function handleMessage(request, sender, sendResponse) {
                 harvestedTabs++;
                 harvestedItems += harvested;
               }
-              // Only revive tabs the sniffer knows nothing about: a tab with media already
-              // captured has a live script, and re-injecting 16 healthy tabs is wasted
-              // work inside a 25 s budget.
+              
+              
+              
               if (getDetectedMediaForTab(tab.id).length === 0 &&
                 Date.now() - startedAt < budgetMs) {
                 injected = await reviveTab(tab);
@@ -12208,15 +12208,15 @@ function handleMessage(request, sender, sendResponse) {
           return { items: scraped.concat(sniffed), injected };
         };
 
-        // Tabs are independent network round trips, so the pool is what makes the
-        // budget useful: sequential scraping covered ~12 tabs in 25 s and the rest
-        // silently vanished. Six at a time is where a page's own connection limit
-        // (6 per origin in Chrome) stops helping, and past it the waits just queue.
+        
+        
+        
+        
         const worker = async () => {
           while (nextIndex < queue.length) {
-            // Checked before starting a tab, never mid-scrape: an in-flight scrape
-            // completes instead of being abandoned, so `partial` means "tabs nobody
-            // started", not "work thrown away".
+            
+            
+            
             if (Date.now() - startedAt > budgetMs) {
               partial = true;
               return;
@@ -12238,9 +12238,9 @@ function handleMessage(request, sender, sendResponse) {
           Array.from({ length: Math.min(concurrency, queue.length) }, () => worker())
         );
 
-        // Merged in tab order so the dedupe winner is deterministic: the earliest
-        // tab holding a URL supplies the record, whatever order the workers finished
-        // in. A Set filled during the race would make the winner depend on timing.
+        
+        
+        
         const seen = new Set();
         const videos = [];
         for (const entry of results) {
@@ -12258,14 +12258,14 @@ function handleMessage(request, sender, sendResponse) {
             if (seen.has(key)) {
               continue;
             }
-            // v2: pages crowding several media elements yield their thumbnails
-            // and gallery animations as junk, not downloads.
+            
+            
             if (tabMediaCount > 1 &&
               (PREVIEW_URL_PATTERN.test(item.url) || GIF_ENDPOINT_PATTERN.test(item.url))) {
               continue;
             }
-            // The block above needs a crowded tab before it dares drop anything;
-            // brand chrome never needs that permission.
+            
+            
             if (isImageMedia({ url: item.url }) && siteArtKeyword(item.url)) {
               junkDropped++;
               continue;
@@ -12307,8 +12307,8 @@ function handleMessage(request, sender, sendResponse) {
           break;
         }
         try {
-          // The native host runs bypass.py (requests + BeautifulSoup) for the
-          // best parsing; the in-extension fetcher is the no-Python fallback.
+          
+          
           let article = null;
           const siteEntry = (await getSiteAuthMap())[new URL(request.url).origin];
           try {
@@ -12325,7 +12325,7 @@ function handleMessage(request, sender, sendResponse) {
             article = await fetchArticleText(request.url);
           }
           if (article.success && request.mode !== 'media') {
-            // Data URL keeps it dependency-free; chrome.downloads writes it to disk.
+            
             const filename = `${deriveSiteName(request.url)}-article.txt`;
             await chrome.downloads.download({
               url: `data:text/plain;charset=utf-8,${encodeURIComponent(article.text)}`,
@@ -12347,9 +12347,9 @@ function handleMessage(request, sender, sendResponse) {
       }
 
       case 'redGifsResolve': {
-        // The clip lives behind the id; the API answers with the file. One action
-        // for both the page's own gif and a listing's ids, so the popup never
-        // has to know the API shape.
+        
+        
+        
         try {
           const slug = redGifsSlug(request.slug ? `https://www.redgifs.com/watch/${request.slug}` : request.url);
           if (!slug) {
@@ -12385,9 +12385,9 @@ function handleMessage(request, sender, sendResponse) {
         break;
       }
 
-      // The sentinel's per-tab list for the popup's "Videos on this page"
-      // panel: every stream the worker has seen this page load, newest first,
-      // each carrying its container type and the classifier's DRM verdict.
+      
+      
+      
       case 'getSentinelStreams': {
         respond({ success: true, streams: sentinelList(request.tabId) });
         break;
@@ -12455,38 +12455,38 @@ function handleMessage(request, sender, sendResponse) {
         respond({ success: false, error: `Unknown action: ${request.action}` });
     }
   })().catch(error => {
-    // Last line: whatever threw inside a handler names its action here, so a
-    // failure that no specific site wired still lands in the log with its entry point.
+    
+    
     logFailure(`message:${(request && request.action) || 'unknown'}`, error);
     respond({ success: false, error: error.message });
   });
 
-  // M-133, reviewed and held: true is returned unconditionally because every
-  // branch answers either synchronously or through respond() later, and the
-  // port stays open until the worker dies either way. Per-branch tracking
-  // would mean touching every branch boundary — a false for one of them
-  // silently drops its later answer — to save one open-port entry per message.
+  
+  
+  
+  
+  
   return true;
 }
 
-// >>> cenc.js (generated by scripts/build-background.mjs -- edit cenc.js) >>>
-// cenc.js -- MPEG-CENC / cbc1 AES-CTR decryption of fragmented MP4, in-page.
-//
-// The Widevine licence hands back content keys; this turns those keys into
-// plaintext samples. It parses the ISO-BMFF boxes it needs (moov/trak/mdia/minf/
-// stbl/stsd/encv/sinf/schm/tenc for the default KID, sinf/senc or moof/trun+saiz+
-// saio for the per-sample IVs and subsample map) and rewrites the sample data.
-//
-// Scope: 'cenc'/'cens' (AES-CTR, 8-byte IV) are the tested paths. 'cbcs' (AES-CBC,
-// 16-byte IV) uses the same walker and decrypts via WebCrypto AES-CBC, but has not
-// been exercised against a real cbcs stream — treat it as best-effort.
-//
-// No imports: this file is concatenated into background.js by the build so the
-// Gecko target can keep loading a classic script.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 const CENC_SCHEME_CTR = new Set(['cenc', 'cens']);
-// cbcs/cbc1 route through the same code path with AES-CBC, but only cenc/cens
-// are exercised by the tests, so treat them as the supported set.
+
+
 
 function readU32(bytes, offset) {
   return ((bytes[offset] << 24) >>> 0) + (bytes[offset + 1] << 16) +
@@ -12501,9 +12501,9 @@ function boxType(bytes, offset) {
   return String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
 }
 
-// Walks the boxes at one level and returns {type, start, bodyStart, end} entries.
-// Malformed lengths are clamped rather than trusted, so a lying size cannot walk
-// the parser off the end of the buffer.
+
+
+
 function walkBoxes(bytes, start, end) {
   const out = [];
   let offset = start;
@@ -12538,40 +12538,40 @@ function findPath(bytes, start, end, path) {
   return box;
 }
 
-// FullBox: version and flags live in the first 4 body bytes.
+
 function fullBoxVersion(bytes, box) {
   return bytes[box.bodyStart];
 }
 
-// tenc -> { ivSize, kid, constantIv }
-//
-// The box is version/flags(4), then four 1-byte fields (reserved or crypt/skip,
-// isProtected, ivSize) and the 16-byte KID. Implementations disagree on whether
-// one or two bytes precede isProtected in v0, so the KID is located from the end
-// of the box, which is stable across both readings.
+
+
+
+
+
+
 function parseTenc(bytes, box) {
   const body = bytes.subarray(box.bodyStart, box.end);
   if (body.length < 20) {
     return null;
   }
   const version = body[0];
-  // Layout, forward from the full box: version/flags(4), reserved(1), and for v1
-  // the crypt/skip pattern byte, then isProtected(1), ivSize(1), KID(16), and --
-  // when isProtected && ivSize == 0 -- a length-prefixed constant IV. Reading the
-  // KID back from the end of the box misreads it whenever a constant IV is
-  // present, because that IV is the last 16 bytes and looks exactly like a KID.
+  
+  
+  
+  
+  
   let cursor = 4;
   let pattern = 0;
   if (version === 1) {
     pattern = body[cursor + 1];
     cursor += 2;
   } else {
-    // v0 has one reserved byte per spec, but muxers that write two are common
-    // enough that the layout is detected instead of assumed. The box length
-    // decides when there is no constant IV: one-byte + KID = 19 body bytes past
-    // the version/flags word, two-byte = 20. With a constant IV the fields
-    // decide, and the spec-conformant one-byte reading is preferred when the
-    // fields fit it.
+    
+    
+    
+    
+    
+    
     if (body.length === 23) {
       cursor += 1;
     } else if (body.length === 24) {
@@ -12594,7 +12594,7 @@ function parseTenc(bytes, box) {
   if (isProtected === 1 && ivSize === 0 && cursor < body.length) {
     const length = body[cursor];
     constantIv = body.subarray(cursor + 1, cursor + 1 + length);
-    // ivSize stays 0: with a constant IV, senc carries only the subsample map
+    
   }
 
   return {
@@ -12607,9 +12607,9 @@ function parseTenc(bytes, box) {
   };
 }
 
-// Locates the single encryption description in an init segment. Real streams
-// carry one active KID per track; multi-KID playlists need lmsg/tenc switching,
-// which is not handled here and is reported rather than guessed at.
+
+
+
 function parseInitSegment(bytes) {
   const moov = findBox(bytes, 0, bytes.length, 'moov');
   if (!moov) return null;
@@ -12624,9 +12624,9 @@ function parseInitSegment(bytes) {
     if (!stsd) continue;
     for (const sample of walkBoxes(bytes, stsd.bodyStart + 8, stsd.end)) {
       if (sample.type !== 'encv' && sample.type !== 'enca') continue;
-      // VisualSampleEntry carries a fixed 78-byte field block before its child
-      // boxes; AudioSampleEntry carries 28. Reading from the wrong offset finds
-      // the payload half-way through and reads a KID out of video metadata.
+      
+      
+      
       const childStart = sample.type === 'encv'
         ? sample.bodyStart + 78
         : sample.bodyStart + 28;
@@ -12635,7 +12635,7 @@ function parseInitSegment(bytes) {
       const schm = findBox(bytes, sinf.bodyStart, sinf.end, 'schm');
       const schi = findBox(bytes, sinf.bodyStart, sinf.end, 'schi');
       if (!schm || !schi) continue;
-      // schm is a FullBox: version/flags(4) then the 4-byte scheme.
+      
       const scheme = String.fromCharCode(
         bytes[schm.bodyStart + 4], bytes[schm.bodyStart + 5],
         bytes[schm.bodyStart + 6], bytes[schm.bodyStart + 7]);
@@ -12656,7 +12656,7 @@ function parseInitSegment(bytes) {
   return tracks;
 }
 
-// senc -> [{ iv, subsamples: [{clear, protected}] }]
+
 function parseSenc(bytes, box, ivSize) {
   const flags = readU32(bytes, box.bodyStart) & 0xffffff;
   const sampleCount = readU32(bytes, box.bodyStart + 4);
@@ -12668,7 +12668,7 @@ function parseSenc(bytes, box, ivSize) {
     cursor += ivSize;
     const subsamples = [];
     if (flags & 0x2) {
-      // subsample_count is uint16; each entry is clear(2) + protected(4).
+      
       if (cursor + 2 > box.end) break;
       const count = (bytes[cursor] << 8) + bytes[cursor + 1];
       cursor += 2;
@@ -12689,8 +12689,8 @@ function parseSenc(bytes, box, ivSize) {
 
 function hexToBytes(hex) {
   const clean = String(hex || '').replace(/[^0-9a-f]/gi, '');
-  // Odd-length hex drops its final nibble; floor instead of letting the
-  // constructor truncate so the intent is visible and the length is explicit.
+  
+  
   const out = new Uint8Array(Math.floor(clean.length / 2));
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(clean.substr(i * 2, 2), 16);
@@ -12698,9 +12698,9 @@ function hexToBytes(hex) {
   return out;
 }
 
-// CENC places the 8-byte IV at the START of the 16-byte counter block and
-// counts blocks in the low 64 bits. Left-padding the IV instead puts it in the
-// wrong half and every block after the first decrypts to noise.
+
+
+
 function counterBlock(ivBytes) {
   const block = new Uint8Array(16);
   const slice = ivBytes.length >= 16 ? ivBytes.subarray(0, 16) : ivBytes;
@@ -12715,10 +12715,10 @@ async function aesCtrDecrypt(keyBytes, ivBytes, data) {
 }
 
 
-// WebCrypto AES-CBC strips PKCS#7 padding from the last block, which is wrong for
-// CENC: cbcs encrypts whole 16-byte blocks with no padding at all. A 16-byte-in,
-// 16-byte-out block decrypt is required, so the AES-128 core is here (content
-// keys are 16 bytes; anything else falls back to WebCrypto).
+
+
+
+
 const AES_SBOX = new Uint8Array(256);
 const AES_INV_SBOX = new Uint8Array(256);
 
@@ -12771,7 +12771,7 @@ function aes128ExpandKey(key) {
 }
 
 function aes128DecryptBlock(roundKey, input) {
-  // state[r][c] = byte r + 4c, as FIPS-197 defines it
+  
   const state = [];
   for (let c = 0; c < 4; c++) {
     state[c] = [];
@@ -12779,17 +12779,17 @@ function aes128DecryptBlock(roundKey, input) {
   }
 
   for (let round = 9; round >= 1; round--) {
-    // InvShiftRows: row r rotates right by r
+    
     const shifted = [];
     for (let c = 0; c < 4; c++) shifted[c] = state[c].slice();
     for (let r = 1; r < 4; r++) {
       for (let c = 0; c < 4; c++) shifted[(c + r) % 4][r] = state[c][r];
     }
     for (let c = 0; c < 4; c++) {
-      // InvSubBytes + AddRoundKey
+      
       for (let r = 0; r < 4; r++) state[c][r] = AES_INV_SBOX[shifted[c][r]] ^ roundKey[round * 16 + r + 4 * c];
     }
-    // InvMixColumns
+    
     for (let c = 0; c < 4; c++) {
       const a = state[c].slice();
       state[c][0] = gmul(a[0], 14) ^ gmul(a[1], 11) ^ gmul(a[2], 13) ^ gmul(a[3], 9);
@@ -12834,9 +12834,9 @@ async function aesCbcDecrypt(keyBytes, ivBytes, data) {
 }
 
 
-// cbcs pattern: only `crypt` of every `crypt + skip` 16-byte blocks are
-// encrypted; the rest travel in the clear. Each encrypted block chains from the
-// previous one, starting at the constant IV, so the chain is per sample.
+
+
+
 async function cbcPatternDecrypt(keyBytes, iv, data, crypt, skip) {
   if (!crypt || !skip) {
     return aesCbcDecrypt(keyBytes, iv.subarray(0, 16), data);
@@ -12855,15 +12855,15 @@ async function cbcPatternDecrypt(keyBytes, iv, data, crypt, skip) {
   return out;
 }
 
-// Decrypts one sample. For AES-CTR the keystream is a single stream over the
-// sample: it starts at the sample IV and advances by BYTES, continuing across
-// clear runs and across subsamples. Restarting it at block 0 for each protected
-// run (or ignoring the intra-block offset after a clear prefix) corrupts
-// everything after the first clear byte, which decodes as a broken first frame.
-//
-// Advancing by bytes is implemented by decrypting the whole sample from the IV
-// and using only the bytes that land in protected runs — the keystream position
-// is then correct by construction.
+
+
+
+
+
+
+
+
+
 async function decryptSample(sample, entry, keyBytes, scheme, _ivSize, track) {
   const isCtr = CENC_SCHEME_CTR.has(scheme);
 
@@ -12872,8 +12872,8 @@ async function decryptSample(sample, entry, keyBytes, scheme, _ivSize, track) {
     if (!entry.subsamples || entry.subsamples.length === 0) {
       return wholePlain;
     }
-    // Splice: clear runs keep the original bytes, protected runs take the
-    // decrypted byte at the same position.
+    
+    
     const out = new Uint8Array(sample.length);
     let at = 0;
     for (const sub of entry.subsamples) {
@@ -12890,8 +12890,8 @@ async function decryptSample(sample, entry, keyBytes, scheme, _ivSize, track) {
     return out;
   }
 
-  // cbcs/cbc1: each protected run is a CBC chain; the IV for the first is the
-  // sample IV, and later runs continue from the previous block's ciphertext.
+  
+  
   const constantIv = track && track.constantIv ? track.constantIv : null;
   const pattern = (track && track.pattern) || 0;
   const crypt = pattern >> 4;
@@ -12917,10 +12917,10 @@ async function decryptSample(sample, entry, keyBytes, scheme, _ivSize, track) {
       const plain = await cbcPatternDecrypt(keyBytes, iv, slice, crypt, skip);
       out.set(plain, d2);
       d2 += plain.length;
-      // The next run chains from this run's last CIPHERTEXT block. Reading it
-      // out of `out` took the plaintext, which decrypts the next run wrongly.
-      // Only take the last 16 bytes when the run actually carries them: a short
-      // run's last 16 bytes ending at protectedEnd would include clear-run bytes.
+      
+      
+      
+      
       if (slice.length >= 16) {
         iv = sample.subarray(protectedEnd - 16, protectedEnd);
       }
@@ -12933,8 +12933,8 @@ async function decryptSample(sample, entry, keyBytes, scheme, _ivSize, track) {
   return out;
 }
 
-// Decrypts a whole fragmented segment. Returns { bytes, written } where a zero
-// `written` means the segment carried no protected samples.
+
+
 async function decryptSegment(segment, initTracks, keysByKid) {
   const bytes = segment instanceof Uint8Array ? segment : new Uint8Array(segment);
   const output = new Uint8Array(bytes);
@@ -12953,9 +12953,9 @@ async function decryptSegment(segment, initTracks, keysByKid) {
       const key = keysByKid.get(track.kid);
       if (!key) continue;
 
-      // Sample data starts at tfhd's base_data_offset when present, otherwise at
-      // the moof, then trun's own data_offset shifts it. Ignoring data_offset is
-      // what pointed the reader at the mdat header and produced zero written.
+      
+      
+      
       let baseDataOffset = (tfFlags & 0x1) ? readU64(bytes, tfhd.bodyStart + 8) : moof.start;
       const senc = findBox(bytes, traf.bodyStart, traf.end, 'senc');
       if (!senc) continue;
@@ -12967,39 +12967,39 @@ async function decryptSegment(segment, initTracks, keysByKid) {
       const sampleCount = readU32(bytes, trun.bodyStart + 4);
       let pos = trun.bodyStart + 8;
       if (trFlags & 0x1) {
-        // Signed offset from baseDataOffset; a negative value is legal.
+        
         const raw = readU32(bytes, pos);
         const signed = raw & 0x80000000 ? raw - 0x100000000 : raw;
         baseDataOffset += signed;
         pos += 4;
       }
-      if (trFlags & 0x4) pos += 4;  // first_sample_flags
+      if (trFlags & 0x4) pos += 4;  
 
-      // tfhd default_sample_size, when present, applies to every sample that a
-      // trun does not size itself.
+      
+      
       let defaultSize;
       if (tfFlags & 0x10) {
-        let tfPos = tfhd.bodyStart + 4 + 4;            // version/flags + track_ID
-        if (tfFlags & 0x1) tfPos += 8;                 // base_data_offset
-        if (tfFlags & 0x2) tfPos += 4;                 // sample_description_index
-        if (tfFlags & 0x8) tfPos += 4;                 // default_sample_duration
+        let tfPos = tfhd.bodyStart + 4 + 4;            
+        if (tfFlags & 0x1) tfPos += 8;                 
+        if (tfFlags & 0x2) tfPos += 4;                 
+        if (tfFlags & 0x8) tfPos += 4;                 
         if (tfFlags & 0x10) { defaultSize = readU32(bytes, tfPos); }
       }
 
       let dataPos = baseDataOffset;
       for (let i = 0; i < sampleCount && i < entries.length; i++) {
         let size = defaultSize;
-        if (trFlags & 0x100) { pos += 4; }             // sample_duration
+        if (trFlags & 0x100) { pos += 4; }             
         if (trFlags & 0x200) { size = readU32(bytes, pos); pos += 4; }
-        if (trFlags & 0x400) { pos += 4; }             // sample_flags
-        if (trFlags & 0x800) { pos += 4; }             // sample_composition_time_offset
+        if (trFlags & 0x400) { pos += 4; }             
+        if (trFlags & 0x800) { pos += 4; }             
         if (size === undefined) break;
         const end = Math.min(dataPos + size, bytes.length);
         if (end <= dataPos) break;
         const plain = await decryptSample(
           bytes.subarray(dataPos, end), entries[i], key, track.scheme, track.ivSize, track);
-        // M-32: a truncated or mis-sized sample used to surface as a bare
-        // RangeError from output.set. Name the failure at the sample instead.
+        
+        
         if (dataPos + plain.length > output.length) {
           throw new RangeError(
             `sample at ${dataPos} decrypts to ${plain.length} bytes but only ` +
@@ -13014,7 +13014,7 @@ async function decryptSegment(segment, initTracks, keysByKid) {
   return { bytes: output, written };
 }
 
-// Convenience: derive the key map the decryptor wants from a licence result.
+
 function keysByKidFromLicense(keys) {
   const map = new Map();
   for (const entry of keys || []) {
@@ -13024,29 +13024,29 @@ function keysByKidFromLicense(keys) {
   }
   return map;
 }
-// <<< cenc.js <<<
 
-// >>> lib/adaptive-throttle.js (generated by scripts/build-background.mjs -- edit lib/adaptive-throttle.js) >>>
-// lib/adaptive-throttle.js -- per-host pacing: a token bucket plus the retry
-// backoff with jitter.
-//
-// Extracted from background.js so this can be require()d directly instead of
-// reached through a whole-sandbox VM load. Both browser targets still get one
-// copy: scripts/build-background.mjs inlines this file into background.js
-// between its sentinels, exactly as it does for lib/media-naming.js and cenc.js.
-// Edit here, then run `node scripts/build-background.mjs` (npm run build does it).
-//
-// A burst of parallel chunks against one CDN is the cheapest way to earn a 429,
-// and a 429 is the polite answer — the bucket exists so the polite answer is
-// never needed. Non-http(s) URLs (blob:, data:, extension-internal) are
-// extension-internal and are left unpaced.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 const MAX_REQUESTS_PER_SECOND_PER_HOST = 10;
 const TOKEN_BUCKET_REFILL_MS = 1000 / MAX_REQUESTS_PER_SECOND_PER_HOST;
 const hostBuckets = new Map();
-// M-118: one entry per hostname, never evicted: a long worker life against a
-// long tail of one-hit hosts grows the map without bound. Idle hosts leave
-// after ten minutes; the sweep runs at most once a minute because it is a
-// loop over the whole map and the map is the thing being bounded.
+
+
+
+
 const HOST_BUCKET_IDLE_MS = 10 * 60 * 1000;
 const HOST_BUCKET_SWEEP_MS = 60 * 1000;
 let lastBucketSweep = 0;
@@ -13088,14 +13088,14 @@ async function paceForHost(url) {
     bucket.tokens -= 1;
     return;
   }
-  // Not enough budget: wait for the next token, then consume it.
+  
   const waitMs = Math.ceil((1 - bucket.tokens) * TOKEN_BUCKET_REFILL_MS);
   await new Promise(resolve => setTimeout(resolve, waitMs));
   bucket.tokens = 0;
 }
 
-// Exponential with jitter (non-zero variance: a fixed cadence is itself a bot
-// signal), and a server-stated Retry-After always wins.
+
+
 function retryBackoffMs(attempt, retryAfterMs) {
   const base = Math.min(30000, 1000 * Math.pow(2, attempt));
   const jitter = Math.floor(Math.random() * (base / 2 + 250));
@@ -13103,8 +13103,8 @@ function retryBackoffMs(attempt, retryAfterMs) {
   return Math.max(retryAfter, base + jitter);
 }
 
-// Only defined in Node. In the service worker this whole file is inlined and
-// `module` does not exist, so the block is skipped there.
+
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     MAX_REQUESTS_PER_SECOND_PER_HOST,
@@ -13114,38 +13114,38 @@ if (typeof module !== 'undefined' && module.exports) {
     retryBackoffMs
   };
 }
-// <<< lib/adaptive-throttle.js <<<
 
-// >>> lib/failure-memory.js (generated by scripts/build-background.mjs -- edit lib/failure-memory.js) >>>
-// lib/failure-memory.js -- the R1 failure ledger: a canonical URL that 403'd/410'd
-// this session is remembered with its reason, so a re-select of the same dead link
-// can be waved off instead of re-requested — that is what generated the 4x pinwheel
-// in the live run.
-//
-// Extracted from background.js so this can be require()d directly instead of
-// reached through a whole-sandbox VM load. Both browser targets still get one
-// copy: scripts/build-background.mjs inlines this file into background.js
-// between its sentinels, exactly as it does for lib/adaptive-throttle.js and
-// lib/media-naming.js. Edit here, then run `node scripts/build-background.mjs`
-// (npm run build does it for you).
-//
-// The ledger is keyed by canonical URL (normalizeMediaUrl strips the signed
-// token), so a signed URL that rotates its token collapses onto one entry and
-// the fresh URL from a re-harvest passes through the same key. The entry clears
-// when the asset completes: the marker is about the bytes, not about the string.
-//
-// The per-page re-scrape counter lives here too: one full re-scrape cycle per
-// page per session is enough, and a second 403 on the re-resolved item means
-// the page is not handing out a live link either.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 const failureMemory = new Map();
 const reScrapeCycles = new Map();
 
-// Parses the status out of an error and returns the reason code for the ledger.
-// The roster's vocabulary is the status, not a bare 'blocked': a 410 and a 429
-// are different answers to "what happened", and the next run's funnel should be
-// able to tell them apart.
+
+
+
+
 function blockedReasonFor(error) {
-  // A throw site that already classified the failure wins over message archaeology.
+  
   if (error && error.dropClass) {
     return error.dropClass;
   }
@@ -13173,12 +13173,12 @@ function failureMemoryEntry(canonicalKey) {
   return failureMemory.get(canonicalKey) || null;
 }
 
-// One full re-scrape cycle per page per session: after that the item is
-// terminal-failed with 'unrecoverable-403'. A re-scrape is a re-harvest through
-// the owning tab, not a re-request of the same string. runPageKey is funnel
-// glue and stays in background.js: inside the inlined bundle scope the bare
-// identifier resolves there; outside the bundle (a Node require) it does not
-// exist, so derive the same key locally instead of raising a ReferenceError.
+
+
+
+
+
+
 function reScrapePageKey(pageUrl) {
   if (typeof runPageKey === 'function') return runPageKey(pageUrl);
   return String(pageUrl || '').trim() || '(no page)';
@@ -13194,8 +13194,8 @@ function pageReScrapeExhausted(pageUrl) {
   return (reScrapeCycles.get(key) || 0) >= 1;
 }
 
-// Only defined in Node. In the service worker this whole file is inlined and
-// `module` does not exist, so the block is skipped there.
+
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     failureMemory,
@@ -13208,43 +13208,43 @@ if (typeof module !== 'undefined' && module.exports) {
     pageReScrapeExhausted
   };
 }
-// <<< lib/failure-memory.js <<<
 
-// >>> lib/drop-classes.js (generated by scripts/build-background.mjs -- edit lib/drop-classes.js) >>>
-// lib/drop-classes.js -- the canonical vocabulary for why an asset stopped.
-//
-// These strings are a wire contract twice over: they are written into the host
-// log and the funnel ledger, and the popup renders them back as row labels. A
-// rename here is a rename in every log line already on disk, so the strings are
-// frozen. Add a new class by adding a key; never by editing a value.
-//
-// Loaded three ways, same as the other lib modules: inlined into background.js
-// by scripts/build-background.mjs, require()d by tests, and loaded as a plain
-// script by popup.html (popup.js runs as a classic script and reads the global).
+
+
+
+
+
+
+
+
+
+
+
+
 const DROP_CLASSES = Object.freeze({
-  // popup-side filters, applied before an item reaches the worker
+  
   BELOW_FLOOR: 'below-size-floor',
   DUPLICATE: 'dup',
   VISIBILITY: 'visibility',
-  // worker-side queue entry
+  
   SITE_ART: 'decor/siteArt',
   SIGNATURE_EXPIRED: 'signature-expired-on-select',
-  // A task that claims video but whose URL is a bare still — a poster, avatar
-  // or thumbnail that leaked past a producer's kind filter. Refused at the
-  // worker's single funnel, named, so no producer can make the library save a
-  // still as a clip. A wire type claim (video/*, audio/*) outranks the URL.
+  
+  
+  
+  
   STILL_IMAGE: 'still-image',
-  // dispatch-path
+  
   AWAITING_SESSION: 'awaiting-session',
   REFERER_DEFEATED: 'referer-defeated',
-  // The probe's 403 is the link's own death certificate, not the session's: the
-  // signed URL is past its `end=`/`validto=` instant, so every request answers
-  // 403 whatever the session. The row parks named, once, instead of
-  // re-probing the dead string every drain pass.
+  
+  
+  
+  
   LINK_EXPIRED: 'link-expired',
-  // The server answered the download with something that is not the file (HTML,
-  // JSON, an empty body) under a media content-type. Different instrument from a
-  // bare 403: the link worked, the site chose not to serve it to this request.
+  
+  
+  
   PAYLOAD_NOT_MEDIA: 'payload-not-media',
   UNRECOVERABLE_403: 'unrecoverable-403'
 });
@@ -13252,27 +13252,27 @@ const DROP_CLASSES = Object.freeze({
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { DROP_CLASSES };
 }
-// <<< lib/drop-classes.js <<<
 
-// >>> lib/funnel-classes.js (generated by scripts/build-background.mjs -- edit lib/funnel-classes.js) >>>
-// lib/funnel-classes.js -- what a funnel stage *means*, so the summary never has
-// to guess by string comparison in the middle of a flush.
-//
-// Three classes, and only three:
-//   terminal  -- the item is done: complete/failed/skipped/cancelled
-//   render    -- the popup decided about it and no worker task exists: rendered
-//                (shown, not picked), filtered, alreadyKnown, decor/siteArt, rejected,
-//                dedupe, signature-expired-on-select
-//   in-flight -- a worker task exists or is about to: queued, awaiting-session,
-//                dispatched, paused, downloading, and anything unrecognised
-//
-// Only in-flight counts as unfinished. Render-side outcomes are 'notPursued':
-// nothing is still running for them, and calling them unfinished was what let a
-// page of filtered thumbnails read as a stalled run.
-// Bridge to lib/drop-classes.js: Node require()s the sibling file; the bundles
-// inline drop-classes.js first, so the inlined scope resolves the global. Read
-// through a function so a regenerated block can never land before its
-// declarations (same pattern as lib/media-naming.js).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 function dropClasses() {
   if (typeof module !== 'undefined' && module.exports) {
     return require('./drop-classes.js').DROP_CLASSES;
@@ -13295,55 +13295,55 @@ function funnelStageClass(stage) {
   const value = String(stage || '');
   if (FUNNEL_TERMINAL_STAGES.has(value)) return 'terminal';
   if (FUNNEL_RENDER_STAGES.has(value)) return 'render';
-  // queued / dispatched / awaiting-session / paused / downloading, and an
-  // unknown stage: an unknown one may still be running, so it is not reported
-  // as finished.
+  
+  
+  
   return 'in-flight';
 }
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { FUNNEL_TERMINAL_STAGES, FUNNEL_RENDER_STAGES, funnelStageClass };
 }
-// <<< lib/funnel-classes.js <<<
 
-// >>> lib/header-engine.js (generated by scripts/build-background.mjs -- edit lib/header-engine.js) >>>
-// lib/header-engine.js -- the per-host Referer engine (R3): rules generated
-// from observed page->asset relations, the download-header rule pair, and the
-// fetch header set.
-//
-// Extracted from background.js so the engine has one home and background.js
-// stays orchestration glue. Inlined by scripts/build-background.mjs like the
-// other lib modules; edit here and run `node scripts/build-background.mjs`.
-//
-// The DNR session-rule namespace is shared by two instruments: a HOST rule
-// (coarse: one per asset host, injecting the Referer of the observed referencing
-// page, scoped by tab + initiator host, expiring when idle) and a URL rule
-// (exact: one header set for one download). Session rules live in their own
-// store, so the ad/tracker blocklist refresh - which rewrites every dynamic rule
-// id - cannot wipe them, and they die with the browser session so a captured
-// cookie cannot leak into the next one.
-//
-// authHeadersFor is session-capture and stays in background.js (its own
-// extraction next); this module references it as a bare identifier, resolved by
-// the inlined scope.
 
-// Ported from Video Download Helper 10.7.1.2 (service/main.js): it attaches the
-// headers it sniffed to the request with a declarativeNetRequest *session* rule
-// rather than a dynamic one. Session rules live in their own store, so the ad/tracker
-// blocklist refresh - which rewrites every dynamic rule id in this file - cannot
-// wipe them, and they die with the browser session so a captured cookie cannot leak
-// into the next one.
-// chrome.downloads.download also accepts a headers member, but it wants an ARRAY of
-// {name, value} pairs, not the object shape fetch accepts.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 const FORBIDDEN_DOWNLOAD_HEADERS = /^(accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|dnt|expect|keep-alive|permissions-policy|te|trailer|transfer-encoding|upgrade|via|host)$/i;
 
-// --- Per-host Referer rules (R3) ---------------------------------------------
-// The blanket URL-scoped rule below injects a Referer for one exact URL. A host
-// rule is the coarser, cheaper instrument: one rule per asset host, injecting the
-// Referer of the page that referenced it (the owner-tab observation, never a
-// constant), scoped by the owning tab and the referencing page's host. Expired
-// when no asset from the host has flowed for a while, so the store does not
-// accrete.
+
+
+
+
+
+
+
 const HOST_RULE_IDLE_MS = 5 * 60 * 1000;
 const hostRefererRules = new Map();
 let hostRuleSeq = 0;
@@ -13363,7 +13363,7 @@ async function gcHostRefererRules() {
       try {
         await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.ruleId] });
       } catch (error) {
-        // A leftover session rule expires with the session; nothing to unwind.
+        
       }
       hostRefererRules.delete(host);
     }
@@ -13394,7 +13394,7 @@ async function ensureHostRule(host, refererPageUrl, tabId) {
     try {
       await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [existing.ruleId] });
     } catch (error) {
-      // A stale rule id is harmless; the fresh rule below replaces it.
+      
     }
     hostRefererRules.delete(key);
   }
@@ -13431,16 +13431,16 @@ async function clearHostRules() {
     try {
       await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.ruleId] });
     } catch (error) {
-      // Best effort: a leftover session rule expires with the session.
+      
     }
     hostRefererRules.delete(host);
   }
 }
 
-// The page→asset relation is observed where the task is created (the queue
-// funnel): the owner tab and the referencing page are the only honest sources.
-// Arming a rule here means every downstream lane — downloads, chunked HTTP,
-// yt-dlp — runs with the host's Referer already in place.
+
+
+
+
 async function armHostRuleForTask(downloadOptions) {
   const pageUrl = downloadOptions && downloadOptions.pageUrl;
   const tabId = Number.isFinite(downloadOptions && downloadOptions.tabId) ? downloadOptions.tabId : null;
@@ -13458,14 +13458,14 @@ async function armHostRuleForTask(downloadOptions) {
 
 async function downloadHeaderPairs(url, pageUrl) {
   if (!/^https?:/i.test(String(url))) {
-    // blob: and data: handoffs are extension-internal; there is nothing to authenticate.
+    
     return [];
   }
   const merged = await mediaHeadersFor(url, pageUrl);
   const pairs = [];
   for (const [name, value] of Object.entries(merged)) {
     if (FORBIDDEN_DOWNLOAD_HEADERS.test(name)) {
-      // VDH keeps the same list: fetch forbids these and DNR rejects them outright.
+      
       continue;
     }
     if (typeof value === 'string' && value.length > 0) {
@@ -13485,8 +13485,8 @@ async function applyDownloadHeaders(url, pairs) {
   if (!dnr || typeof dnr.updateSessionRules !== 'function') {
     return null;
   }
-  // Session-rule ids are a separate namespace from the 1000+ block rules, so
-  // reusing an id here cannot collide with the filter list.
+  
+  
   const id = 9000 + (++downloadRuleSeq % 900);
   try {
     await dnr.updateSessionRules({
@@ -13495,14 +13495,14 @@ async function applyDownloadHeaders(url, pairs) {
         id,
         priority: 1,
         action: { type: 'modifyHeaders', requestHeaders: pairs },
-        // No resourceTypes on purpose: a chrome.downloads request is not a page
-        // subresource, so restricting by type would miss the very request these
-        // headers are meant for.
-        // M-72: control characters in a URL break the rule add outright, and a
-        // truncation must never land mid-escape. Strip, then clip, then escape.
-        // M-139: this class is the point of the strip — the only control-
-        // character regex in the tree, pinned here so the global rule can stay on.
-        // eslint-disable-next-line no-control-regex
+        
+        
+        
+        
+        
+        
+        
+        
         condition: { urlFilter: String(url).replace(/[\x00-\x1f]/g, '').slice(0, 1000).replace(/([*|^])/g, '\\$1') }
       }]
     });
@@ -13519,15 +13519,15 @@ async function clearDownloadHeaders(ruleId) {
   try {
     await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] });
   } catch (error) {
-    // A leftover session rule expires with the session; nothing to unwind.
+    
   }
 }
 
-// CDNs hotlink-protect by rejecting any request whose Referer is absent or points
-// at another origin. Sending none at all is the commonest cause of a media URL
-// that works in the player returning 403 (or an HTML page) to a background fetch.
-// Origin is sent too because several hosts check it as well as Referer.
-// The setting can turn both off: they identify the page you came from.
+
+
+
+
+
 let sendRefererHeaders = true;
 
 function hotlinkHeadersFor(pageUrl, mediaUrl) {
@@ -13542,19 +13542,19 @@ function hotlinkHeadersFor(pageUrl, mediaUrl) {
     if (page.origin !== media.origin) {
       headers.Origin = page.origin;
     }
-    // A page-scoped referer beats the bare origin when the guard compares the
-    // full path, which is the stricter of the two common checks.
+    
+    
     if (page.pathname && page.pathname !== '/') {
       headers.Referer = page.origin + page.pathname;
     }
   } catch (error) {
-    // Unparsable URL: send nothing rather than a malformed header.
+    
   }
   return headers;
 }
 
-// Full header set for one media request: credentials, site auth and hotlink
-// protection, merged in the order that lets the specific win over the generic.
+
+
 async function mediaHeadersFor(url, pageUrl, extra) {
   return {
     ...hotlinkHeadersFor(pageUrl, url),
@@ -13580,39 +13580,39 @@ if (typeof module !== 'undefined' && module.exports) {
     mediaHeadersFor
   };
 }
-// <<< lib/header-engine.js <<<
 
-// >>> lib/page-acquisition.js (generated by scripts/build-background.mjs -- edit lib/page-acquisition.js) >>>
-// lib/page-acquisition.js -- the page-context acquisition lane (R2): the
-// strongest soldier against hostile hosts. The service-worker fetch loses to
-// hosts that fingerprint it; the owning page shares the player's session,
-// posture and headers, and a page-history tap (performance resource entries)
-// carries the current signed token.
-//
-// Extracted from background.js: inlined by scripts/build-background.mjs like
-// the other lib modules, edit here and run `node scripts/build-background.mjs`.
-//
-// The `collectPage*` / `fetchMediaBytesInPage` / `witnessMediaLoad` bodies are
-// serialized into the page by chrome.scripting.executeScript, so they cannot
-// close over anything in this file — that is why the URL pattern is repeated
-// inside them on purpose. Everything else here runs in the worker.
-//
-// Escalation ladder (R2c), strongest first, each step only when the previous
-// returned nothing: page-lane fetch -> DOM-witness reload -> SW-fetch HTML
-// sweep -> scraper. retryViaPageResolution takes the engine because the
-// re-queue tail touches the queue and the ledger.
 
-// The page keeps its own network history. performance.getEntriesByType('resource')
-// lists every URL the document fetched, including the media it fetched *before this
-// extension existed* — and before the service worker last restarted, which is the
-// state the sniffer map cannot recover from. Reading it needs no content script, no
-// injection of content.js and no settle wait, so it covers the whole class of tab
-// that produced "found 3" out of 16 open tabs.
-// Stolen from Video Download Helper's per-tab media history (content/history.js),
-// with one difference: VDH builds that list from its own listeners, while Chrome
-// already keeps the list inside the page, so reading it is the cheaper answer.
-// Serialized into the page by chrome.scripting, so it cannot close over anything:
-// the pattern is repeated here on purpose, and the return value is plain JSON.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 function collectPageMediaHistory() {
   const found = [];
   const pattern = /\.(mp4|webm|m4v|mkv|mov|mp3|m4a|ogg|opus|m3u8|mpd|gif|jpe?g|png|webp|avif|ts|m2ts|ism)([?#]|$)/i;
@@ -13621,14 +13621,14 @@ function collectPageMediaHistory() {
     for (const entry of performance.getEntriesByType('resource')) {
       const name = entry && entry.name;
       if (name && pattern.test(name)) {
-        // transferSize is 0 for a cross-origin response without Timing-Allow-Origin,
-        // which is the common case; a null size stays "unknown" rather than becoming
-        // a 0-byte file that the size filter would then discard.
+        
+        
+        
         found.push({ url: name, size: entry.transferSize > 0 ? entry.transferSize : null });
       }
     }
   } catch (error) {
-    // Timing entries are hidden in some sandboxed frames; the DOM pass still runs.
+    
   }
 
   try {
@@ -13636,31 +13636,31 @@ function collectPageMediaHistory() {
       'video, audio, source, meta[property="og:video"], meta[property="og:video:url"], link[rel="preload"][as="video"]'
     );
     for (const node of nodes) {
-      // currentSrc is what is actually playing; src is what the markup asked for.
-      // og:video and a video preload are how a player advertises its file without
-      // having fetched it yet.
+      
+      
+      
       const value = node.currentSrc || node.src || node.content || node.href;
       if (value) found.push({ url: String(value), size: null });
     }
   } catch (error) {
-    // Malformed selector list on an odd document; the timing pass already ran.
+    
   }
 
   return found;
 }
 
-// Serialized into the page by chrome.scripting, so it cannot close over
-// anything: the pattern is repeated here on purpose, and the return value is
-// the raw HTML string, same contract as the SW fetch path.
+
+
+
 function collectPageOuterHtml() {
   return document.documentElement ? document.documentElement.outerHTML : '';
 }
 
 
-// Serialized into the page by chrome.scripting: fetches the asset in the page's
-// own context - same session, same referer posture as the player - and returns
-// the bytes as base64 plus the response headers. The SW never touches a byte of
-// media when a tab is alive; the page is the stronger soldier.
+
+
+
+
 function fetchMediaBytesInPage(url, startByte, endByte) {
   return (async () => {
     try {
@@ -13677,9 +13677,9 @@ function fetchMediaBytesInPage(url, startByte, endByte) {
         };
       }
       const blob = await response.blob();
-      // M-123: the page heap carries the whole body as a data URL and the
-      // worker atob's its own copy — a huge response is two heaps of it. The
-      // cap matches the worker's data-URL gate (M-130).
+      
+      
+      
       if (blob.size > PAGE_FETCH_MAX_BYTES) {
         return {
           ok: false,
@@ -13706,16 +13706,16 @@ function fetchMediaBytesInPage(url, startByte, endByte) {
   })();
 }
 
-// Serialized into the page by chrome.scripting: asks the browser to load the
-// asset with its own headers and posture - the one lane nothing fingerprints.
-// The probe element is removed after the verdict. Returns { ok } only.
-// M-123: same ceiling as the worker's data-URL gate (M-130).
+
+
+
+
 const PAGE_FETCH_MAX_BYTES = 128 * 1024 * 1024;
 
 function witnessMediaLoad(url) {
   return (async () => {
-    // M-124: callers filter schemes today; the probe itself is a request the
-    // page makes, so a javascript:/data:/file: URL must not reach src.
+    
+    
     let witnessProtocol = '';
     try {
       witnessProtocol = new URL(String(url || ''), document.baseURI).protocol;
@@ -13763,16 +13763,16 @@ async function fetchHtmlInPageContext(tabId) {
   return typeof result === 'string' && result ? result : null;
 }
 
-// Page-context fetch lane (R2): the asset is fetched inside the owning tab —
-// same session, same posture as the player. The SW never touches a byte of
-// media when a tab is alive. Returns null when the tab is gone or the page
-// refuses the load; the caller falls back to the SW fetch.
+
+
+
+
 async function fetchBytesInPageContext(tabId, url, startByte, endByte, budgetMs) {
   if (!Number.isFinite(tabId)) return null;
-  // The page fetch has no deadline of its own and executeScript waits on it:
-  // a hung CDN request would park a concurrency slot forever. Race the round
-  // trip against the chunk budget and treat a timeout as "lane unavailable" so
-  // the caller falls through to the SW lane, which re-fetches the same range.
+  
+  
+  
+  
   const budget = Number.isFinite(budgetMs) && budgetMs > 0
     ? budgetMs
     : FETCH_CHUNK_TIMEOUT_MS * fetchWindowScale();
@@ -13796,9 +13796,9 @@ async function fetchBytesInPageContext(tabId, url, startByte, endByte, budgetMs)
   } finally {
     clearTimeout(timer);
   }
-  // A timer can beat a promise that was a turn from resolving (a sandbox whose
-  // timers are microtasks does exactly that). Give the round trip a few turns
-  // before declaring the lane unavailable.
+  
+  
+  
   for (let turn = 0; turn < 8 && !settled; turn++) {
     await Promise.resolve();
   }
@@ -13828,10 +13828,10 @@ async function fetchBytesInPageContext(tabId, url, startByte, endByte, budgetMs)
   };
 }
 
-// The probe, taken inside the page for the same reason the bytes are: an onion
-// host answers the worker's anonymous HEAD with the sign-in page, so the probe
-// would call a live stream "text/html" and the chunk lane would never run.
-// Serialized by chrome.scripting, so it closes over nothing.
+
+
+
+
 function probeMediaHeaders(url) {
   return (async () => {
     try {
@@ -13862,9 +13862,9 @@ function probeMediaHeaders(url) {
   })();
 }
 
-/* exported probeMediaInPage */
-// The page-lane probe. Null when the tab is gone or the injection fails; a status
-// 0 answer means the page fetch itself was refused, never a verdict on the URL.
+ 
+
+
 async function probeMediaInPage(tabId, url) {
   if (!Number.isFinite(tabId)) return null;
   let injection = null;
@@ -13887,9 +13887,9 @@ async function probeMediaInPage(tabId, url) {
   };
 }
 
-// DOM-witness re-load (R3): the browser performs the load with its own
-// headers and posture — the one lane nothing fingerprints. Returns the
-// witness's verdict, or null when the tab is gone.
+
+
+
 async function domWitnessReload(tabId, url) {
   if (!Number.isFinite(tabId)) return null;
   let injection = null;
@@ -13906,10 +13906,10 @@ async function domWitnessReload(tabId, url) {
   return result && typeof result === 'object' ? result : null;
 }
 
-// Re-harvest through the page-context lane of the owning tab: the history tap
-// reads the page's own resource history, which carries the current signed token.
-// Returns the fresh URLs for the same asset (the signed URL rotates, the
-// asset-identity does not). Empty when the tab is gone or the tap finds nothing.
+
+
+
+
 async function reHarvestFromOwningTab(tabId, downloadTask) {
   let injection = null;
   try {
@@ -13928,24 +13928,24 @@ async function reHarvestFromOwningTab(tabId, downloadTask) {
   for (const item of collected) {
     const url = String(item && item.url || '');
     if (!/^https?:/i.test(url)) continue;
-    // A fresh token IS a different URL, even when it normalizes to the same
-    // canonical key: the whole point of the re-harvest is the new credential.
+    
+    
     if (url === dead || seen.has(url)) continue;
     seen.add(url);
     fresh.push({ url, size: item.size === undefined ? null : item.size, mimeType: '' });
   }
-  // Progressive files first: a manifest is usually better, but sites that sign
-  // their HLS variants per request hand out an unsigned master that then 403s,
-  // while the plain mp4 beside it just works.
+  
+  
+  
   const progressive = fresh.filter(entry => !isManifestMedia(entry));
   return progressive.length > 0 ? progressive : fresh;
 }
 
-/* exported mediaUrlInHtml */
-// The first media URL named by an HTML wrapper: meta refresh, og:video, a
-// <video>/<source> src, or a JSON-LD contentUrl. Used only when a stream
-// endpoint answered HTML and the owning page named nothing — some endpoints
-// answer a stub that carries the file instead of the player.
+ 
+
+
+
+
 async function mediaUrlInHtml(url) {
   const response = await fetchWithTimeout(url, {
     timeoutMs: FETCH_PAGE_TIMEOUT_MS,
@@ -13972,14 +13972,14 @@ async function mediaUrlInHtml(url) {
         return resolved;
       }
     } catch (error) {
-      // Next pattern.
+      
     }
   }
   return null;
 }
 
-// Absolute media links in a page body, whatever attribute syntax carries them
-// (src=, data-src=, JSON blobs). Used by the page-resolution retry only.
+
+
 async function mediaLinksInPage(pageUrl) {
   const response = await fetchWithTimeout(pageUrl, {
     timeoutMs: FETCH_PAGE_TIMEOUT_MS,
@@ -14010,39 +14010,39 @@ async function mediaLinksInPage(pageUrl) {
   return out;
 }
 
-// Resolves a queued page to the media it embeds and re-queues that, once per
-// task. Returns false when the page names nothing the engine can fetch, so the
-// caller's original failure still stands.
+
+
+
 async function retryViaPageResolution(engine, downloadTask, pageOverride) {
   if (downloadTask.resolvedFromPage) {
     return false;
   }
   downloadTask.resolvedFromPage = true;
 
-  // A signed CDN link is not a page, so the caller can name the page to read
-  // instead of the failing URL. Without this the re-resolution re-fetches the dead
-  // CDN path, which is exactly what 403'd a moment ago.
+  
+  
+  
   const page = pageOverride || downloadTask.url;
 
-  // The re-harvest runs through the page-context lane of the owning tab first:
-  // the history tap reads the page's own resource history, which carries the
-  // current signed token. A tab that is gone (closed, crashed, or navigated)
-  // falls back to the SW-fetch HTML sweep.
+  
+  
+  
+  
   const tabId = Number.isFinite(downloadTask.tabId) ? downloadTask.tabId : null;
   let found = [];
   if (tabId != null) {
     found = await engine.reHarvestFromOwningTab(tabId, downloadTask).catch(() => []);
   }
   if (found.length === 0) {
-    // The scraper skips URLs the sniffer already recorded for the tab, which is
-    // exactly the case here (the page's own preview is always sniffed). So read
-    // the page directly and sweep it for media links instead of asking the
-    // scraper, whose de-duplication would hide them.
+    
+    
+    
+    
     found = await engine.mediaLinksInPage(page).catch(() => []);
   }
   if (found.length === 0) {
-    // For onion URLs, the scraper must use tab context (SW fetch fails).
-    // For clearnet URLs, resolvePageToMedia is fine.
+    
+    
     let viaScraper = null;
     if (isOnionUrl(page) && tabId != null) {
       viaScraper = await engine.videoScraper.scrapeVideoPage(page, tabId).catch(() => null);
@@ -14054,9 +14054,9 @@ async function retryViaPageResolution(engine, downloadTask, pageOverride) {
     }
     found.push({ url: viaScraper.url, size: 0 });
   }
-  // Progressive files first: a manifest is usually better, but sites that sign
-  // their HLS variants per request (sex.com) hand out an unsigned master that
-  // then 403s, while the plain mp4 beside it just works.
+  
+  
+  
   const progressive = found.filter(entry => !isManifestMedia(entry));
   const target = (progressive.length > 0 ? progressive[0] : pickBestCandidate(found) || {}).url;
   if (!target) {
@@ -14073,8 +14073,8 @@ async function retryViaPageResolution(engine, downloadTask, pageOverride) {
   await engine.addToQueue({
     url: target,
     filename: filenameFromUrl(target),
-    // A different page means the old name was the listing's; the owner page's
-    // slug names this film instead.
+    
+    
     title: fromOwnerPage
       ? (slugTitleFromUrl(page) || downloadTask.title || null)
       : (downloadTask.title || null),
@@ -14112,37 +14112,37 @@ if (typeof module !== 'undefined' && module.exports) {
     retryViaPageResolution
   };
 }
-// <<< lib/page-acquisition.js <<<
 
-// >>> lib/session-capture.js (generated by scripts/build-background.mjs -- edit lib/session-capture.js) >>>
-// lib/session-capture.js -- the site-auth lane (R4): the logins a page is
-// already using, captured partition-aware, stored per-origin with a TTL, and
-// probed cheaply before dispatch so a dead session queues the job instead of
-// 403-spamming it.
-//
-// Extracted from background.js: inlined by scripts/build-background.mjs like
-// the other lib modules, edit here and run `node scripts/build-background.mjs`.
-//
-// Cookies ride along on fetches and yt-dlp jobs; Authorization headers and
-// localStorage tokens cover SPAs that keep their session outside cookies. A
-// captured Cookie header replaces the live jar on the request (fetch does not
-// merge the two), so past SITE_AUTH_COOKIE_TTL_MS the jar is re-captured before
-// dispatch and the live jar (credentials: 'include') carries the session in the
-// meantime; only headers the jar cannot supply keep riding from the capture.
 
-// Site auth: the logins a page is already using. Cookies ride along on fetches
-// and yt-dlp jobs; Authorization headers and localStorage tokens cover SPAs that
-// keep their session outside cookies. Stored per-origin, newest wins, capped.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 const SITE_AUTH_MAX = 12;
-// A captured Cookie header replaces the live cookie jar on the request (fetch
-// does not merge the two). Once the site rotates the session, the snapshot is
-// what 403s a logged-in user, so past this TTL the live jar (credentials:
-// 'include') carries the session instead and only headers the jar cannot
-// supply (Authorization, x-api-key) keep riding from the capture.
+
+
+
+
+
 const SITE_AUTH_COOKIE_TTL_MS = 10 * 60 * 1000;
-// M-03: captured Authorization/x-api-key headers used to ride forever. They
-// are session credentials too: one hour, then the live jar carries the session
-// and the stale capture is dropped.
+
+
+
 const SITE_AUTH_HEADER_TTL_MS = 60 * 60 * 1000;
 const lastAuthHeader = new Map();
 
@@ -14164,11 +14164,11 @@ async function saveSiteAuth(origin, patch) {
   await chrome.storage.local.set({ siteAuth: map });
 }
 
-// Gecko with First-Party Isolation refuses a getAll() that omits
-// firstPartyDomain ("First-Party Isolation is enabled..."), which silently
-// killed the whole capture lane in Tor Browser. Retry under the top-level
-// document's domain: that is the partition the page's own session lives in.
-// Chromium ignores the extra key, so the first call is the whole story there.
+
+
+
+
+
 async function getAllCookies(query, firstPartyDomain) {
   try {
     return (await chrome.cookies.getAll(query)) || [];
@@ -14181,23 +14181,23 @@ async function getAllCookies(query, firstPartyDomain) {
 async function captureSiteAuth(url, pageUrl) {
   try {
     const target = new URL(url);
-    // The partition key is the top-level page, not the asset host.
+    
     let topLevelHost = target.hostname;
     try {
       const page = pageUrl ? new URL(pageUrl) : null;
       if (page && page.hostname) topLevelHost = page.hostname;
     } catch (error) {
-      // Keep the asset host.
+      
     }
     const cookies = [];
     const seen = new Set();
     const addCookies = (list) => {
       for (const cookie of list || []) {
         if (!cookie || !cookie.name) continue;
-        // A CHIPS/Partitioned cookie is keyed by name, value and partition key:
-        // the same name can carry two values across partitions, so the dedupe
-        // must not collapse them. The flat list (no partition info) dedupes
-        // against the same cookie without a partition key.
+        
+        
+        
+        
         const key = `${cookie.name}|${cookie.value}|${cookie.partitionKey ? JSON.stringify(cookie.partitionKey) : ''}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -14205,9 +14205,9 @@ async function captureSiteAuth(url, pageUrl) {
       }
     };
     addCookies(await getAllCookies({ url }, topLevelHost));
-    // A flat getAll() can miss a partition that is only visible under its own
-    // store: iterate the stores and re-ask per store so a CHIPS partition is
-    // never dropped. Stores that do not exist answer an empty list.
+    
+    
+    
     try {
       const stores = await chrome.cookies.getAllCookieStores();
       for (const store of stores || []) {
@@ -14215,8 +14215,8 @@ async function captureSiteAuth(url, pageUrl) {
         addCookies(await getAllCookies({ url, storeId: store.id }, topLevelHost));
       }
     } catch (error) {
-      // The stores API is not available on every surface (older Chrome, the
-      // test sandbox): the flat getAll() is the fallback and is enough.
+      
+      
     }
     if (!cookies || cookies.length === 0) {
       return;
@@ -14224,21 +14224,21 @@ async function captureSiteAuth(url, pageUrl) {
     await saveSiteAuth(target.origin, {
       cookieHeader: cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
     });
-    // The session is alive again: anything queued for this host on a dead
-    // session is no longer blocked and must not sit in the queue.
+    
+    
     await resumeAwaitingSessionTasks(target.origin);
   } catch (error) {
     console.warn('Site auth capture failed:', error.message);
   }
 }
 
-// A signed URL carries its own death: boyfriendtv's `key=<token>,end=<epoch>/`
-// path form and phncdn's `?validto=<epoch|millis>` query form. Past the instant
-// in the URL, every request answers 403 whatever the session — so the dispatch
-// gate can name the park (LINK_EXPIRED) instead of re-probing a dead string.
-// Only the two shipped forms are read; anything else answers "not expired" and
-// the park stays the session's. Garbage answers "no", never throws: the
-// probe's fail-open contract extends to the signature read.
+
+
+
+
+
+
+
 function urlSignatureExpired(url) {
   let parsed;
   try {
@@ -14246,14 +14246,14 @@ function urlSignatureExpired(url) {
   } catch {
     return false;
   }
-  // Query form (phncdn): validto in seconds or milliseconds.
+  
   const validTo = parsed.searchParams.get('validto');
   if (validTo && /^\d+$/.test(validTo)) {
     return signatureIsPast(Number(validTo));
   }
-  // Path form (boyfriendtv): `key=<token>,end=<epoch>`. The comma or segment
-  // boundary is what makes `end=` the signature and not part of a token —
-  // `key=abcend=123` is a token that merely contains digits.
+  
+  
+  
   const match = parsed.pathname.match(/(?:^|[/,])end=(\d+)(?=[/?#]|$)/);
   if (match) {
     return signatureIsPast(Number(match[1]));
@@ -14261,37 +14261,37 @@ function urlSignatureExpired(url) {
   return false;
 }
 
-// Ten digits are seconds, thirteen are milliseconds; the threshold keeps the
-// two shipped forms apart without guessing per host.
+
+
 function signatureIsPast(value) {
   const millis = value > 1e12 ? value : value * 1000;
   return millis < Date.now();
 }
 
-// R4: a host that previously needed auth is probed before dispatch. A 401/403
-// is the session's death certificate, not the link's, so the job is queued with
-// 'awaiting-session' instead of 403-spamming the asset. A stale jar is
-// re-captured before the probe: a jar older than the TTL is not trusted
-// blindly - the session may have rotated while the worker slept.
-//
-// FAIL-OPEN CONTRACT, deliberate: a probe that throws (timeout, DNS, a HEAD the
-// host hates) is soft - it returns null and the upload is dispatched anyway,
-// because a probe outage must never park a good asset. The download that then
-// fails is hard: it lands in failure memory with its status reason and walks the
-// R1 ladder (page re-harvest, DOM witness, terminal). Do not 'fix' the probe
-// into fail-closed.
-//
-// Probing the asset URL itself is also deliberate: it is the only ground truth
-// for the exact headers and session as they will actually fly. A known-good
-// endpoint list would prove the session alive for a request shape the transfer
-// does not use.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 async function probeSessionGatedHost(downloadTask) {
   let origin = null;
   try { origin = new URL(downloadTask.url).origin; } catch (error) { return null; }
   const siteAuth = await getSiteAuthMap();
   const entry = origin && siteAuth[origin];
   if (!entry) {
-    return null; // not a gated host - no probe needed
+    return null; 
   }
   if (Date.now() - (entry.capturedAt || 0) >= SITE_AUTH_COOKIE_TTL_MS) {
     await captureSiteAuth(downloadTask.url).catch(() => {});
@@ -14300,12 +14300,12 @@ async function probeSessionGatedHost(downloadTask) {
     const response = await fetchWithTimeout(downloadTask.url, {
       method: 'HEAD',
       credentials: 'include',
-      // The probe must wear the same posture as the transfer it stands in for.
-      // authHeadersFor alone (Cookie + Authorization) made hotlink-guarded hosts
-      // answer 403 to a HEAD the real download answers 200: every asset from a
-      // captured origin parked as 'awaiting-session', then re-parked on each
-      // capture/resume cycle. mediaHeadersFor adds Referer/Origin, which is the
-      // difference the download itself relies on.
+      
+      
+      
+      
+      
+      
       headers: await mediaHeadersFor(downloadTask.url, downloadTask.pageUrl),
       timeoutMs: 15000
     });
@@ -14313,22 +14313,22 @@ async function probeSessionGatedHost(downloadTask) {
       return 'awaiting-session';
     }
   } catch (error) {
-    // A probe failure is not proof of a dead session - let the download try.
+    
     return null;
   }
   return null;
 }
 
-// A capture that succeeds means the session is alive again: anything queued for
-// this host on a dead session is no longer blocked and must not sit in the queue.
-// The resumed tasks are re-enqueued through the normal funnel so they pick up
-// the same ordering as a fresh queue entry.
-//
-// Re-entrancy: a capture can fire from several places at once (webRequest, a
-// scrape, the queue probe's own TTL refresh), and each one calls this. A drain
-// that a second caller re-enters inline would walk the same queue twice and
-// double-enqueue the same task. The second caller defers to the next tick
-// instead, then the deferred pass picks up whatever the running drain left.
+
+
+
+
+
+
+
+
+
+
 let sessionResumeDraining = false;
 let sessionResumeDeferred = new Set();
 async function resumeAwaitingSessionTasks(origin) {
@@ -14346,9 +14346,9 @@ async function resumeAwaitingSessionTasks(origin) {
       if (taskOrigin !== origin) continue;
       task.status = 'pending';
       task.reason = null;
-      // The session is alive again: the dead-link marker goes with the status,
-      // so the gate may probe and dispatch again and the ladder can re-harvest
-      // a fresh URL for the row.
+      
+      
+      
       task.linkExpired = false;
       resumed.push(task);
     }
@@ -14357,16 +14357,16 @@ async function resumeAwaitingSessionTasks(origin) {
     }
     Promise.resolve(downloadEngine.processQueue()).catch(() => {});
   } catch (error) {
-    // Best effort: the queue is a best-effort resume; a failure here never
-    // blocks the capture itself.
+    
+    
   } finally {
     sessionResumeDraining = false;
     if (sessionResumeDeferred.size > 0) {
       const deferred = sessionResumeDeferred;
       sessionResumeDeferred = new Set();
-      // A macrotask, not a microtask: the deferred drain must start after the
-      // running one has released every await it holds, and setTimeout survives
-      // the worker's own bookkeeping in every runtime this ships to.
+      
+      
+      
       setTimeout(() => {
         for (const deferredOrigin of deferred) {
           Promise.resolve(resumeAwaitingSessionTasks(deferredOrigin)).catch(() => {});
@@ -14389,8 +14389,8 @@ async function authHeadersFor(url) {
     }
     if (entry.authHeader &&
         Date.now() - (entry.capturedAt || 0) < SITE_AUTH_HEADER_TTL_MS) {
-      // M-03: a colon-less value once produced a header whose name was the
-      // whole string and an empty value. No colon, no header.
+      
+      
       const at = entry.authHeader.indexOf(':');
       if (at > 0) {
         const name = entry.authHeader.slice(0, at).trim();
@@ -14421,39 +14421,39 @@ if (typeof module !== 'undefined' && module.exports) {
     urlSignatureExpired
   };
 }
-// <<< lib/session-capture.js <<<
 
-// >>> lib/browser-shim.js (generated by scripts/build-background.mjs -- edit lib/browser-shim.js) >>>
-// lib/browser-shim.js -- one namespace for both engines.
-//
-// Chrome defines `chrome`; Firefox defines `browser` (and, on most pages,
-// also `chrome`, but not everywhere and not forever). This code is written
-// against `chrome`, so on a Gecko build the missing namespace is aliased at
-// the top of every entry point before the first reference. On Chromium the
-// guard is false and nothing changes.
-//
-// Loaded three ways: inlined first into background.js, and as a plain script
-// before popup.js / options.js.
+
+
+
+
+
+
+
+
+
+
+
+
 if (typeof globalThis.chrome === 'undefined' && typeof globalThis.browser !== 'undefined') {
   globalThis.chrome = globalThis.browser;
 }
-// <<< lib/browser-shim.js <<<
 
-// >>> lib/paywall-detect.js (generated by scripts/build-background.mjs -- edit lib/paywall-detect.js) >>>
-// lib/paywall-detect.js -- does this page sell access to what it is showing?
-//
-// The bypasses beat transport defences (referer, CORS, header gates, expiring
-// signatures, cookie checks) because they ride the tab's own session. None of
-// them can mint entitlement. What they *can* do is tell the difference between
-// "the page is showing me the file" and "the page is showing me a trailer and
-// wants money", so the popup can say which, and the ledger can record it when
-// a short file lands from a page that was flagged.
-//
-// Signal classes, strongest first:
-//   schema  -- JSON-LD or microdata that states the access model outright
-//   meta    -- og/paywall meta tags
-//   class   -- paywall / subscriber / member-marked containers
-// No signal means "not paywalled", never "free": absence proves nothing.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 const PAYWALL_SCHEMA_PATTERNS = [
   /"isAccessibleForFree"\s*:\s*(?:false|"False")/i,
   /"type"\s*:\s*"Paywall"/i,
@@ -14470,7 +14470,7 @@ const PAYWALL_CLASS_PATTERNS = [
   /class=["'][^"']*\b(?:paywall|paywall-content|subscriber-only|premium-content|members-only)\b/i
 ];
 
-// Player config that carries an explicit preview/teaser marker next to the source.
+
 const PREVIEW_CONFIG_PATTERNS = [
   /"isPreview"\s*:\s*true/i,
   /"preview"\s*:\s*true/i,
@@ -14479,10 +14479,10 @@ const PREVIEW_CONFIG_PATTERNS = [
 
 function paywallSignals(html) {
   const raw = String(html || '');
-  // M-73: the patterns scanned every byte, script and style included: a page
-  // whose JS merely mentioned the word paywall tripped the detector. Markup is
-  // kept — the meta tags and the JSON-LD block are signals — but ordinary
-  // script and style bodies are not copy, so they leave the scan.
+  
+  
+  
+  
   const text = raw
     .replace(/<script(?![^>]*ld\+json)[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ');
@@ -14498,8 +14498,8 @@ function paywallSignals(html) {
   return { paywalled: reasons.length > 0, preview, reasons };
 }
 
-// A file that arrives from a paywalled page and is this much smaller than the
-// player claimed is a trailer, not the scene.
+
+
 const PREVIEW_SIZE_RATIO = 0.5;
 const PREVIEW_MIN_SECONDS = 90;
 
@@ -14516,14 +14516,14 @@ function looksLikePreview({ paywalled, bytes, claimedBytes, seconds }) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { paywallSignals, looksLikePreview, PREVIEW_SIZE_RATIO, PREVIEW_MIN_SECONDS };
 }
-// <<< lib/paywall-detect.js <<<
 
-// >>> lib/aes-ecb.js (generated by scripts/build-background.mjs -- edit lib/aes-ecb.js) >>>
-// lib/aes-ecb.js -- AES-128 block encrypt/decrypt, ECB, no padding.
-//
-// WebCrypto has neither ECB nor a way to disable CBC padding, and both the CMAC
-// subkeys and the Widevine CMS key wrap need raw single-block ECB. ~90 lines of
-// textbook AES-128 is the honest answer; it is only ever fed 16-byte blocks.
+
+
+
+
+
+
+
 const SBOX = new Uint8Array([
   0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
   0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
@@ -14634,34 +14634,34 @@ function aesDecryptBlock(w, block) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { aesExpandKey, aesEncryptBlock, aesDecryptBlock };
 }
-// <<< lib/aes-ecb.js <<<
 
-// >>> lib/widevine-web.js (generated by scripts/build-background.mjs -- edit lib/widevine-web.js) >>>
-// lib/widevine-web.js -- the Widevine L3 exchange, entirely in the worker.
-//
-// The native host does this today (native-host/widevine.py) and does it well.
-// Gecko builds refuse every native path, so on Tor there was no licence
-// exchange at all and every DRM stream was "unplayable". This is the same
-// protocol translated: parse the .wvd, build and sign the challenge, unwrap the
-// session key, verify the licence, unwrap the content keys.
-//
-// What it cannot do, stated once: L3 only. An L1 device blob will parse and
-// then produce keys no CDM will accept, exactly as on the native path.
 
-// The AES core is inlined beside this file in the worker and require()d in
-// tests; there is no import in either context.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 const AES = (typeof module !== 'undefined' && module.exports)
   ? require('./aes-ecb.js')
   : { aesExpandKey, aesEncryptBlock, aesDecryptBlock };
 
 const WV_STREAMING = 1;
 const WV_LICENSE = 2;
-// The SignedMessage type for the outgoing license challenge is what pywidevine
-// and the native host build (LICENSE_REQUEST = 1); WV_LICENSE is only for the
-// incoming licence parse. They are the same varint as values, different roles.
+
+
+
 const LICENSE_REQUEST = 1;
 
-// ---- protobuf ------------------------------------------------------------
+
 
 function varint(value) {
   const out = [];
@@ -14697,7 +14697,7 @@ function concat(...parts) {
   return out;
 }
 
-// { field: [values] } — values are Uint8Array for wire 2, numbers for wire 0.
+
 function decodeMessage(buf) {
   const fields = {};
   let at = 0;
@@ -14758,7 +14758,7 @@ function firstInt(buf, field) {
   return typeof value === 'number' ? value : 0;
 }
 
-// ---- device blob ---------------------------------------------------------
+
 
 function parseDevice(raw) {
   const bytes = new Uint8Array(raw);
@@ -14780,7 +14780,7 @@ function parseDevice(raw) {
   return { type: bytes[4], level: bytes[5], der, clientId };
 }
 
-// PKCS#1 -> PKCS#8, so WebCrypto will import it.
+
 const RSA_ALGORITHM_ID = Uint8Array.from([
   0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00
 ]);
@@ -14812,7 +14812,7 @@ async function importDeviceKeys(der) {
   return { unwrap, signer };
 }
 
-// ---- challenge -----------------------------------------------------------
+
 
 function contextFor(message, label, bits) {
   const tail = new Uint8Array(4);
@@ -14836,7 +14836,7 @@ async function buildChallenge(device, psshData, keys, requestId) {
 
   const clientIdBlock = encBytes(1, device.clientId);
 
-  // key_control_nonce is a varint field (5), not a length-delimited one.
+  
   const request = concat(
     contentId,
     encInt(2, 1),
@@ -14859,7 +14859,7 @@ async function buildChallenge(device, psshData, keys, requestId) {
   return { body: signed, encContext, macContext, requestId };
 }
 
-// ---- licence -------------------------------------------------------------
+
 
 function blockEncrypt(schedule, block) {
   return AES.aesEncryptBlock(schedule, block);
@@ -14928,10 +14928,10 @@ function equal(a, b) {
   return diff === 0;
 }
 
-// CMS-style AES-ECB unwrap: the last block is the wrapping IV, not key material.
-// WebCrypto has no ECB, so each block is decrypted as a one-block CBC. A
-// one-block CBC call would return nothing (the whole block is read as padding),
-// so each call is handed the block plus a zero block and keeps the first half.
+
+
+
+
 async function unwrapKey(encKey, wrapped) {
   if (wrapped.length < 32 || wrapped.length % 16 !== 0) {
     throw new Error('wrapped key length is not a multiple of 16');
@@ -14959,8 +14959,8 @@ async function parseLicense(licenseBytes, keys, encContext, macContext, requestI
     sessionKey = new Uint8Array(await crypto.subtle.decrypt(
       { name: 'RSA-OAEP', hash: 'SHA-1' }, keys.unwrap, wrappedSession));
   } catch (e) {
-    // M-64: the wrapped session's byte prefix is key material; lengths alone
-    // say everything a diagnosis needs.
+    
+    
     console.log('DBG wrapped', wrappedSession.length,
       'payload', payload.length, 'sig', signature.length);
     throw e;
@@ -15046,26 +15046,26 @@ if (typeof module !== 'undefined' && module.exports) {
     importDeviceKeys, contextFor, randomRequestId
   };
 }
-// <<< lib/widevine-web.js <<<
 
-// >>> lib/hub-client.js (generated by scripts/build-background.mjs -- edit lib/hub-client.js) >>>
-// lib/hub-client.js -- transport for the local download hub: pairing, session,
-// event stream and job enqueue.
-//
-// A hub is never trusted because something answers on its port: a different
-// local application can return 200 HTML on every path. The client must complete
-// the hub's nonce handshake and then pass an authenticated health check before
-// any EventSource or job is allowed through.
-//
-// Extracted for scripts/build-background.mjs. Edit here, then rebuild.
+
+
+
+
+
+
+
+
+
+
+
 
 
 const HUB_DEFAULT_URL = 'http://127.0.0.1:18821';
 
-// The hub prefers 18821 and walks 18789-18795 when a port is taken, and any of
-// those ports can belong to an unrelated local app instead. Candidates are
-// probed in order, but only a responder that completes the nonce handshake and
-// then passes an authenticated /health is accepted as the hub.
+
+
+
+
 const HUB_CANDIDATE_PORTS = [18821, 18789, 18790, 18791, 18792, 18793, 18794, 18795];
 const HUB_PROBE_TIMEOUT_MS = 1500;
 const HUB_SESSION_TTL_MS = 60000;
@@ -15073,11 +15073,11 @@ const HUB_SESSION_TTL_MS = 60000;
 const HUB_EVENT_MIN_RETRY_MS = 5000;
 const HUB_EVENT_MAX_RETRY_MS = 60000;
 const HUB_WARN_MIN_INTERVAL_MS = 60000;
-// The hub's own /pair guard is 10 calls a minute; the probe walks eight ports,
-// so one honest wait is cheaper than a storm that can never succeed.
+
+
 const HUB_PAIR_COOLDOWN_MS = 65000;
 
-// A probe against a dead port must not hang the queue behind it.
+
 function hubTimeoutSignal() {
   if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
     return AbortSignal.timeout(HUB_PROBE_TIMEOUT_MS);
@@ -15087,9 +15087,9 @@ function hubTimeoutSignal() {
   return controller.signal;
 }
 
-// Reads a body as JSON only when the responder claims to be JSON. An SPA on the
-// same port answers 200 text/html for every path; treating that as a hub
-// response is how a text/html EventSource gets opened against a stranger.
+
+
+
 async function readHubJson(response) {
   const type = String(response.headers.get('content-type') || '').toLowerCase();
   if (!type.includes('application/json')) {
@@ -15102,11 +15102,11 @@ function hubLoopbackCandidates(configured) {
   try {
     const { hostname } = new URL(configured);
     if (hostname !== '127.0.0.1' && hostname !== 'localhost' && hostname !== '[::1]') {
-      // A remote hub was configured on purpose: do not probe local ports instead.
+      
       return [];
     }
   } catch (error) {
-    // An unparseable URL is only ever probed exactly as given.
+    
     return [];
   }
   return HUB_CANDIDATE_PORTS.map((port) => `http://127.0.0.1:${port}`);
@@ -15122,18 +15122,18 @@ function hubCandidates(settings) {
 }
 
 async function hubTokenFromPair(hubUrl) {
-  // M-09: the hub no longer echoes the nonce on a bad-nonce, so the client
-  // cannot bootstrap from an echo. The operator reads the current nonce from
-  // the hub's tray tooltip and enters it under Download hub in options; the
-  // stored nonce is what the handshake spends.
+  
+  
+  
+  
   const { hubNonce } = await chrome.storage.local.get(['hubNonce']);
   const nonce = String(hubNonce || '').trim();
   if (!nonce) {
     throw new Error('pairing needs the hub nonce: read it from the hub tray tooltip and enter it under Download hub in options');
   }
-  // POST, not GET: a browser extension's cross-site GET fetch carries no
-  // Origin header (verified against a live service worker), and the hub's
-  // front-runner guard requires one. Cross-site POSTs do carry it.
+  
+  
+  
   const probe = await fetch(`${hubUrl}/pair?nonce=${encodeURIComponent(nonce)}`, {
     method: 'POST',
     signal: hubTimeoutSignal()
@@ -15145,9 +15145,9 @@ async function hubTokenFromPair(hubUrl) {
     }
     return probeBody.token;
   }
-  // Every other status is its own fact. Collapsing a 429 into "not accepting
-  // pairing" is how a rate limit became indistinguishable from a dead port.
-  // A bad nonce is the operator's to fix: the tray shows the current one.
+  
+  
+  
   throw new Error(probe.status === 403 && probeBody && probeBody.code === 'bad-nonce'
     ? 'pairing nonce rejected — read the current nonce from the hub tray tooltip and re-enter it in options'
     : `pairing refused (HTTP ${probe.status}${probeBody && probeBody.code ? ` ${probeBody.code}` : ''})`);
@@ -15164,8 +15164,8 @@ async function hubHealth(hubUrl, token) {
   return health;
 }
 
-// One port, one verdict: a working session, or null. Never throws, because a
-// dead candidate is the normal case for every port but one.
+
+
 async function hubAuthenticate(hubUrl, settings) {
   const token = settings.hubToken || null;
   if (token) {
@@ -15173,13 +15173,13 @@ async function hubAuthenticate(hubUrl, settings) {
     if (health) {
       return { hubUrl, token, version: health.version || null };
     }
-    // A token for another profile, another origin or a rotated secret cannot be
-    // reused; it is replaced by a fresh handshake below.
+    
+    
   }
-  // The hub allows ten /pair calls a minute and nothing else on that route. A
-  // client that re-pairs on every probe spends that budget on its own retries
-  // and then cannot pair at all, so a refused handshake parks the whole loop
-  // instead of repeating it.
+  
+  
+  
+  
   if (Date.now() < hubPairCooldownUntil) {
     throw new Error('pairing rate-limited; cooling down before another handshake');
   }
@@ -15195,10 +15195,10 @@ async function hubAuthenticate(hubUrl, settings) {
 let hubSessionCache = null;
 let hubPairCooldownUntil = 0;
 
-// Why the last probe of every candidate failed, so the caller can say what is
-// actually wrong instead of "no authenticated hub". The old code discarded each
-// candidate's error, which is how a rate-limited pairing looked identical to a
-// dead port and cost an hour of guessing.
+
+
+
+
 let hubLastFailures = [];
 
 function hubFailureSummary() {
@@ -15206,8 +15206,8 @@ function hubFailureSummary() {
   return hubLastFailures.map((entry) => `${entry.hubUrl}: ${entry.reason}`).join('; ');
 }
 
-// Forget the cached session: the hub restarted, rotated its token, or closed a
-// stream that this session said was authorised.
+
+
 function forgetHubSession() {
   hubSessionCache = null;
 }
@@ -15232,7 +15232,7 @@ async function hubSession(settings, options) {
     } catch (error) {
       const reason = String((error && error.message) || error);
       failures.push({ hubUrl, reason });
-      // A rate-limited handshake is the hub asking for a pause, not a dead port.
+      
       if (/pairing refused \(HTTP 429|rate-limited/i.test(reason)) {
         hubPairCooldownUntil = Date.now() + HUB_PAIR_COOLDOWN_MS;
       }
@@ -15240,8 +15240,8 @@ async function hubSession(settings, options) {
     }
     if (!session) continue;
     if (hubUrl !== configured) {
-      // The hub moved, or the saved port belongs to a stranger: record where it
-      // actually answered so the next call starts there instead of re-probing.
+      
+      
       await chrome.storage.local.set({ hubUrl });
       console.warn(`Hub found at ${hubUrl}; saved it as the hub URL`);
     }
@@ -15255,13 +15255,13 @@ async function hubSession(settings, options) {
   return null;
 }
 
-// ---------------------------------------------------------------- event stream
 
-// EventSource cannot send headers, so the token rides in the query string (the
-// hub accepts ?token= for exactly this case). The stream is only opened once
-// hubSession has proved the responder is a hub: a stranger answering text/html
-// aborts the stream with a MIME error, and EventSource would then retry that
-// dead URL forever.
+
+
+
+
+
+
 
 let hubEventSource = null;
 let hubEventRetryTimer = null;
@@ -15301,9 +15301,9 @@ async function hubConnectEvents(handlers) {
   const session = await hubSession(settings);
   if (!session) {
     const summary = hubFailureSummary();
-    // One line a minute, carrying the real cause. The stream retries on its own
-    // schedule; printing per attempt turned one dead port into a page of stack
-    // trace and hid the reason it was dead.
+    
+    
+    
     const now = Date.now();
     if (now - hubEventWarnedAt >= HUB_WARN_MIN_INTERVAL_MS) {
       hubEventWarnedAt = now;
@@ -15326,12 +15326,12 @@ async function hubConnectEvents(handlers) {
   }
 
   hubEventSource.onopen = () => {
-    // A stream that opened proves the session is good: reset the backoff.
+    
     hubEventRetryDelay = HUB_EVENT_MIN_RETRY_MS;
-    // A reopened stream may have missed terminal events while it was down —
-    // the rows it should have settled are parked. Fire the caller's resync on
-    // every open (idempotent by contract), not only at startup: a hub that
-    // comes up after the worker does still settles its rows on first open.
+    
+    
+    
+    
     if (typeof hubEventHandlers.onReconnected === 'function') {
       try {
         hubEventHandlers.onReconnected();
@@ -15341,8 +15341,8 @@ async function hubConnectEvents(handlers) {
     }
   };
   hubEventSource.onerror = () => {
-    // Going back through the handshake is what lets the stream follow the hub
-    // to a new port after a restart.
+    
+    
     hubCloseEvents();
     forgetHubSession();
     hubScheduleEventRetry();
@@ -15361,9 +15361,9 @@ async function hubConnectEvents(handlers) {
     } else if (data.type === 'progress' && hubEventHandlers.onProgress) {
       hubEventHandlers.onProgress(data);
     } else if (data.type === 'telemetry-gap') {
-      // M-38's gap mark, read at last: the hub dropped events for this
-      // subscriber (its queue filled). Terminal states may be among them, so
-      // the silence gets a name here and the caller resyncs parked rows.
+      
+      
+      
       console.warn(`Hub dropped events for this subscriber (seq ${data.seq}); resyncing hub rows`);
       if (typeof hubEventHandlers.onGap === 'function') {
         try {
@@ -15377,15 +15377,15 @@ async function hubConnectEvents(handlers) {
   return session;
 }
 
-// ---------------------------------------------------------------- enqueue
 
-// The hub leg fans out over every item on a page, so one bad hub setting used to
-// print the same line dozens of times per scroll. One line a minute is enough to
-// explain why the queue fell back to a direct download.
+
+
+
+
 const hubWarnAt = new Map();
-// M-121: one key per hub|page pair, never pruned: a long worker life against a
-// crawling session grows the map without bound. Stale keys leave after the
-// TTL; past the ceiling the oldest go first.
+
+
+
 const HUB_WARN_MAX_KEYS = 256;
 const HUB_WARN_TTL_MS = 60 * 60 * 1000;
 
@@ -15412,8 +15412,8 @@ function warnHubUnreachable(downloadTask, hubUrl) {
 }
 
 function hubPostEnqueue(session, jobId, item, downloadRoot) {
-  // fetchWithTimeout is the bundle's paced fetch: a hub write to disk can take a
-  // while, so the default window applies rather than the 1.5s probe window.
+  
+  
   const send = typeof fetchWithTimeout === 'function' ? fetchWithTimeout : fetch;
   return send(`${session.hubUrl}/enqueue`, {
     method: 'POST',
@@ -15425,10 +15425,10 @@ function hubPostEnqueue(session, jobId, item, downloadRoot) {
   });
 }
 
-// Tell the hub a cancelled row is cancelled. Without this the hub keeps
-// fetching bytes nobody will ever render, and its event stream then lands on a
-// tombstone. Best-effort by contract: the row is already cancelled locally when
-// this runs, so a dead hub must not resurrect or block the cancel.
+
+
+
+
 async function hubCancelItem(itemId) {
   const settings = await chrome.storage.local.get(['useHub', 'hubUrl', 'hubToken']);
   if (!settings.useHub || !itemId) return null;
@@ -15445,11 +15445,11 @@ async function hubCancelItem(itemId) {
   });
 }
 
-// The reconcile lane: parked hub-queued rows ask what became of them. The
-// stream that settles a hub row can die with a worker or hub restart between
-// enqueue and settle; without this ask the row sits "queued on the hub"
-// forever while the hub finished (or lost) it. Returns the event-shaped rows,
-// or null when the hub is not there to answer.
+
+
+
+
+
 async function hubItemStates(itemIds) {
   if (!Array.isArray(itemIds) || itemIds.length === 0) return [];
   const settings = await chrome.storage.local.get(['useHub', 'hubUrl', 'hubToken']);
@@ -15470,9 +15470,9 @@ async function hubItemStates(itemIds) {
   return payload && Array.isArray(payload.events) ? payload.events : null;
 }
 
-// Read-only preview of the hub's configured targets for a URL. No job is
-// created, so repeating it changes nothing — the panel can call it on every
-// open before committing.
+
+
+
 async function hubLinkPeek(url) {
   const settings = await chrome.storage.local.get(['useHub', 'hubUrl', 'torProxy', 'hubToken']);
   if (!settings.useHub) return { ok: false, reason: 'hub disabled' };
@@ -15490,10 +15490,10 @@ async function hubLinkPeek(url) {
   }
 }
 
-// Placement intent for the hub protocol (downloadRoot is relative, never
-// absolute): when a target inside the library share is given, return the folder
-// under the library root so the hub writes there directly. hostLibraryTarget is
-// background-side, so the typeof guard keeps this module testable standalone.
+
+
+
+
 async function hubDownloadRoot(absoluteTarget) {
   const target = absoluteTarget;
   if (!target || typeof globalThis.hostLibraryTarget !== 'function') return null;
@@ -15510,9 +15510,9 @@ async function hubDownloadRoot(absoluteTarget) {
   if (!rootDir || targetDir.length <= rootDir.length) return null;
   if (targetDir.slice(0, rootDir.length).toLowerCase() !== rootDir.toLowerCase() ||
       targetDir[rootDir.length] !== '/') return null;
-  // M-122: the hub's _dir sanitises each segment, so nothing escapes today;
-  // normalise at the client too, so a rel carrying '.' or '..' segments never
-  // reaches the wire as something the hub has to guess about.
+  
+  
+  
   const rel = targetDir.slice(rootDir.length + 1)
     .split('/')
     .filter((seg) => seg && seg !== '.' && seg !== '..')
@@ -15520,9 +15520,9 @@ async function hubDownloadRoot(absoluteTarget) {
   return rel.length ? rel : null;
 }
 
-// Cookies the page already holds for the media host. A CloudFront-signed CDN
-// answers the master and then 403s every variant with "Missing Key-Pair-Id"
-// unless its signed cookies ride along, and the hub holds no jar of its own.
+
+
+
 async function mediaCookiesFor(url) {
   if (!chrome.cookies || !chrome.cookies.getAll) return null;
   try {
@@ -15538,8 +15538,8 @@ async function mediaCookiesFor(url) {
   }
 }
 
-// The classifier is a sibling module in the browser bundle and a require() in
-// Node tests; either way the lane decision is the same pure function.
+
+
 let drmCandidateFor = (typeof isDrmCandidate === 'function') ? isDrmCandidate : null;
 if (!drmCandidateFor && typeof require === 'function') {
   try {
@@ -15549,9 +15549,9 @@ if (!drmCandidateFor && typeof require === 'function') {
   }
 }
 
-// A DRM-shaped URL (manifest, encryption=, key endpoint) is not a file: the
-// hub routes those to the widepipe lane. Genuine non-DRM manifests keep the
-// advanced lane; everything else stays server-safe.
+
+
+
 function hubLaneTagFor(downloadTask) {
   if (typeof drmCandidateFor === 'function' && drmCandidateFor(downloadTask.url, {
     pageUrl: downloadTask.pageUrl,
@@ -15564,8 +15564,8 @@ function hubLaneTagFor(downloadTask) {
   return /\.(m3u8|mpd)([?#]|$)/i.test(String(downloadTask.url || '')) ? 'advanced' : 'server-safe';
 }
 
-// Sends one download task to the hub. Returns the hub's accepted job, or null so
-// the caller can fall back to the direct download path.
+
+
 async function hubEnqueue(downloadTask) {
   const settings = await chrome.storage.local.get(['useHub', 'hubUrl', 'torProxy', 'hubToken']);
   if (!settings.useHub) return null;
@@ -15582,21 +15582,21 @@ async function hubEnqueue(downloadTask) {
     itemId: `item-${downloadTask.id}`,
     url: downloadTask.url,
     urls: downloadTask.urls,
-    // The composed name, not the URL leaf: a manifest is otherwise "master",
-    // and a numbered rendition "720p", for every video on the site.
+    
+    
     namingHint: downloadTask.title || downloadTask.filename,
     referer: downloadTask.pageUrl,
     pageUrl: downloadTask.pageUrl,
     laneTag
   };
-  // Where the hub should route the fetch when it is not the browser doing it
+  
   if (settings.torProxy) {
     item.proxy = settings.torProxy;
   } else if (typeof isOnionUrl === 'function' && typeof currentTorSocks === 'function'
       && [downloadTask.url, ...(downloadTask.urls || [])].some(isOnionUrl)) {
-    // An .onion origin has no clearnet route at all: an untagged item's fetch
-    // dies on DNS at the hub. When the operator has not pinned a hub-wide
-    // torProxy, tag the item with the worker's resolved Tor SOCKS route.
+    
+    
+    
     const socks = await currentTorSocks().catch((routeError) => {
       console.warn('Tor route lookup failed for onion enqueue:', routeError && routeError.message);
       return null;
@@ -15609,9 +15609,9 @@ async function hubEnqueue(downloadTask) {
   if (cookies) {
     item.cookies = cookies;
   }
-  // The scraped record travels too, so the hub can write the same `.metadata`
-  // sidecar the native host writes for a browser download instead of leaving an
-  // opaque blob behind.
+  
+  
+  
   const metadata = Object.assign({}, downloadTask.metadata || {});
   if (laneTag === 'widepipe') metadata.drmCandidate = true;
   if (downloadTask.title) metadata.title = downloadTask.title;
@@ -15621,12 +15621,12 @@ async function hubEnqueue(downloadTask) {
     item.metadata = metadata;
   }
 
-  // Placement intent: the folder this task would use in the browser lane, as a
-  // path relative to the library root. pickDownloadFolder already decides where
-  // a file goes, so the hub must not decide it a second time — otherwise every
-  // hub item lands flat in the hub root, which is where the last 8 GB went.
-  // 'move' with no deeper target means the root itself, i.e. no subfolder.
-  // Both helpers are background-side, hence the globalThis lookups.
+  
+  
+  
+  
+  
+  
   const folder = typeof globalThis.pickDownloadFolder === 'function'
     ? await globalThis.pickDownloadFolder()
     : null;
@@ -15637,8 +15637,8 @@ async function hubEnqueue(downloadTask) {
   try {
     let response = await hubPostEnqueue(session, jobId, item, downloadRoot);
     if (response.status === 401 || response.status === 403) {
-      // Token for another profile or a rotated secret: drop it, re-pair, and try
-      // this download once more before giving up on the hub.
+      
+      
       await chrome.storage.local.remove('hubToken');
       session = await hubSession(Object.assign({}, settings, { hubToken: null }), { refresh: true });
       if (!session) {
@@ -15660,8 +15660,7 @@ async function hubEnqueue(downloadTask) {
   }
 }
 
-/* exported hubSession, hubTokenFromPair, forgetHubSession, hubConnectEvents,
-   hubCloseEvents, hubEnqueue, hubLinkPeek, hubFailureSummary, HUB_DEFAULT_URL */
+ 
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -15678,12 +15677,12 @@ if (typeof module !== 'undefined' && module.exports) {
     HUB_DEFAULT_URL
   };
 }
-// <<< lib/hub-client.js <<<
 
-// >>> lib/x-profile.js (generated by scripts/build-background.mjs -- edit lib/x-profile.js) >>>
-/* exported resolveXProfile */
-// X profiles are timelines, not yt-dlp video URLs. Resolve only the matching
-// open profile tab; another X tab's session/history is not this user's media.
+
+
+ 
+
+
 function xProfileName(value) {
   try {
     const url = new URL(value);
@@ -15696,17 +15695,17 @@ function xProfileName(value) {
   }
 }
 
-// Serialized into the page: no closure dependencies. X renders only the posts
-// near the viewport and fetches a video only when its post approaches the
-// screen, so a static read of the DOM sees one or two videos no matter how long
-// the timeline is. The only honest harvest is to scroll: collect, advance one
-// viewport, wait for the next slice to render, repeat until several viewports
-// in a row add nothing (end of timeline or an X "Retry" wall).
-//
-// The author check stays: recommendations, ads and quoted posts carry status
-// links to other accounts, and collecting those would turn a profile download
-// into other people's videos. Retweets wrap the original author's status, so
-// they are excluded by the same rule.
+
+
+
+
+
+
+
+
+
+
+
 async function scrollXVideoPosts(username, opts) {
   const options = Object.assign(
     { maxScrolls: 150, maxPosts: 500, idleLimit: 4, waitMs: 900 },
@@ -15724,7 +15723,7 @@ async function scrollXVideoPosts(username, opts) {
           if (match && match[1].toLowerCase() === username.toLowerCase()) {
             seen.add(`https://x.com/${match[1]}/status/${match[2]}`);
           }
-        } catch (error) { /* Ignore malformed page links. */ }
+        } catch (error) {   }
       }
       if (seen.size >= options.maxPosts) break;
     }
@@ -15739,14 +15738,14 @@ async function scrollXVideoPosts(username, opts) {
       window.scrollBy(0, Math.max(400, Math.round(window.innerHeight * 0.9)));
       await new Promise((resolve) => setTimeout(resolve, options.waitMs));
       collect();
-      // A viewport that adds nothing is progress toward the end; consecutive
-      // empty viewports mean the timeline is done or blocked.
+      
+      
       idle = seen.size === before ? idle + 1 : 0;
     }
   } finally {
-    // The scroller borrows the user's tab; leave it where it was found. The
-    // posts collected are status URLs, not DOM nodes, so virtualization
-    // discarding them afterwards costs nothing.
+    
+    
+    
     window.scrollTo(0, startY);
   }
   return [...seen];
@@ -15766,9 +15765,9 @@ async function resolveXProfile(value) {
       target: { tabId: tab.id }, func: scrollXVideoPosts, args: [username]
     });
     posts = [...new Set(frames.flatMap(frame => Array.isArray(frame.result) ? frame.result : []))];
-  } catch (error) { /* Network history may still contain playable media. */ }
-  // The scroll also makes X fetch the manifests of everything it passed, so the
-  // network tap below is a second harvest of the same pass, not a stale read.
+  } catch (error) {   }
+  
+  
   await harvestTabHistory(tab.id);
   const media = getDetectedMediaForTab(tab.id).filter(item => {
     try {
@@ -15783,46 +15782,46 @@ async function resolveXProfile(value) {
   return { posts, media, tabId: tab.id };
 }
 
-// Only defined in Node. In the service worker this whole file is inlined and
-// `module` does not exist, so the block is skipped there. Same convention as
-// lib/adaptive-throttle.js: M-126 — the file can be required for a unit test
-// without leaning on the sandbox loader alone.
+
+
+
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { xProfileName, scrollXVideoPosts, resolveXProfile };
 }
-// <<< lib/x-profile.js <<<
 
-// The vm harness loads this bundle without `self`; a real worker always has
-// it. Gating auto-initialize on that seam keeps the sandbox dormant until a
-// test drives it — the harness's deep-stub IndexedDB would otherwise hang the
-// storage layer's ready-gate (and the hub client's background flows) for the
-// life of every test in the file. Production workers initialize exactly as
-// before; this only stops the sandbox from half-initializing.
-//
-// The gate wraps ONLY the initialize() call: the inlined module blocks above
-// it stay at program root. A module worker is strict, so a function declared
-// inside this if-block would be block-scoped — invisible to every top-level
-// caller (handleMessage's sentinel reads, the hub client's DRM classifier
-// lookup) while the sloppy-mode vm harness still saw them through Annex B
-// hoisting. The lint no-undef/no-inner-declarations errors on the bundle were
-// this bug, not noise.
-// >>> lib/drm-candidates.js (generated by scripts/build-background.mjs -- edit lib/drm-candidates.js) >>>
-// lib/drm-candidates.js -- DRM-shaped URLs, classified once.
-//
-// A manifest or a key endpoint is not a file: lane 2's plain HTTP fetch cannot
-// turn it into playable media. The extension tags these at enqueue time so the
-// hub routes them to the widepipe lane instead of the normal download lane.
-// Detection only; nothing here fetches or decrypts.
-//
-// Loaded three ways: inlined into background.js by scripts/build-background.mjs,
-// require()d by tests, and available as a global in a plain-script page.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 const DRM_MANIFEST = /\.(?:mpd|m3u8)(?:[?#]|$)/i;
 const DRM_ENCRYPTION_PARAM = /[?&]encryption(?:=|&|$)/i;
 const DRM_KEY_ENDPOINT = /(?:video-key\.php|\/(?:licen[cs]e|widevine|clearkey)(?:[/?#.]|$))/i;
 const DRM_PAGE_HINT = /contentprotection|widevine|encrypted[-_ ]?media/i;
-// The stream containers a context hint may promote. Audit 1.3: the hints
-// below are the classifier's only promotion path, and promotion must not
-// turn a bare page URL into a widepipe candidate.
+
+
+
 const DRM_MEDIA_SHAPE = /\.(?:mp4|m4v|webm|mkv|mov|ts|m4s|m3u8|mpd|mp3|m4a|aac|ogg|opus|wav|flac)(?:[?#]|$)/i;
 
 function isDrmCandidate(url, context) {
@@ -15832,14 +15831,14 @@ function isDrmCandidate(url, context) {
   if (DRM_ENCRYPTION_PARAM.test(value)) return true;
   if (DRM_KEY_ENDPOINT.test(value)) return true;
 
-  // Audit 1.3: a context hint promotes a URL that could be media — the
-  // player's video.mp4 the page says is DRM — never a bare page URL. Without
-  // this shape gate, a page whose text says "Widevine" misroutes its own URL
-  // (or any extensionless link) to the widepipe lane, where it fails
-  // payload-not-media instead of lane 2's named failure. The URL-shaped rules
-  // above stay unconditional; the gate binds only the hints. No producer sets
-  // them in the tree today; when one lands it carries a media URL, which is
-  // exactly what this permits.
+  
+  
+  
+  
+  
+  
+  
+  
   if (!DRM_MEDIA_SHAPE.test(value)) return false;
   const ctx = context || {};
   if (ctx.drm === true || ctx.contentProtection === true) return true;
@@ -15849,37 +15848,37 @@ function isDrmCandidate(url, context) {
   return false;
 }
 
-/* exported isDrmCandidate */
+ 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { isDrmCandidate };
 }
-// <<< lib/drm-candidates.js <<<
 
-// >>> lib/stream-sentinel.js (generated by scripts/build-background.mjs -- edit lib/stream-sentinel.js) >>>
-// lib/stream-sentinel.js -- the passive front door: watch what the browser
-// loads, remember the video-shaped things, say nothing until asked.
-//
-// Video-DownloadHelper-style detection: a webRequest listener narrowed by
-// match-pattern filters to video manifests (.mpd, .m3u8) and direct media
-// (.mp4, .webm), so a page with no video traffic costs the browser one
-// filter-table lookup per request and the worker nothing at all. Every
-// request that does arrive is classified once, deduplicated by URL, and
-// kept in a per-tab list capped at SENTINEL_MAX_PER_TAB entries. The list
-// dies with the tab's navigation or its close.
-//
-// DRM marking delegates to the existing classifier (lib/drm-candidates.js):
-// the sentinel decides what a stream IS, never how it is fetched. Nothing
-// here fetches, decrypts, or phones home — the whole list is memory in the
-// worker, and the popup reads it over the message port.
-//
-// Loaded three ways: inlined into background.js by scripts/build-background.mjs,
-// require()d by tests, and never as a page script.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 const SENTINEL_MAX_PER_TAB = 20;
 
-// Hosts the sentinel never records: the hub, the native host's loopback, and
-// any local dev server all live here, and their traffic is this extension's
-// own plumbing, not a page's video.
+
+
+
 const SENTINEL_SKIP_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 const SENTINEL_MANIFEST_RE = /\.(?:mpd|m3u8)(?:[?#]|$)/i;
@@ -15887,11 +15886,11 @@ const SENTINEL_MEDIA_RE = /\.(?:mp4|webm)(?:[?#]|$)/i;
 const SENTINEL_MPD_RE = /\.mpd(?:[?#]|$)/i;
 const SENTINEL_WEBM_RE = /\.webm(?:[?#]|$)/i;
 
-// The webRequest filter table. Chrome matches these before the listener ever
-// runs, which is what makes the sentinel nearly free: a page serving only
-// images, scripts and HTML never enters this module at all. Query strings
-// ride along (match patterns ignore them, and the regexes below see the
-// full URL), so `master.m3u8?token=x` and `video.mp4#frag` both arrive.
+
+
+
+
+
 const SENTINEL_URL_FILTERS = [
   '*://*/*.mpd*',
   '*://*/*.m3u8*',
@@ -15899,10 +15898,10 @@ const SENTINEL_URL_FILTERS = [
   '*://*/*.webm*'
 ];
 
-// The classifier is a sibling module in the browser bundle and a require() in
-// Node tests; either way the DRM verdict is the same pure function. Fallback
-// when neither is reachable: a manifest is DRM-shaped by definition, which
-// is the classifier's own first rule.
+
+
+
+
 let sentinelDrmFor = (typeof isDrmCandidate === 'function') ? isDrmCandidate : null;
 if (!sentinelDrmFor && typeof require === 'function') {
   try {
@@ -15912,14 +15911,14 @@ if (!sentinelDrmFor && typeof require === 'function') {
   }
 }
 
-// tabId -> Map(url -> entry), insertion order = recency (re-recorded URLs are
-// deleted and re-set to the back). One Map per tab, wiped on navigation.
+
+
 const sentinelStreamsByTab = new Map();
 
-// Classify a URL without recording it: { type, drm } where type is the
-// container ('mpd' | 'm3u8' | 'mp4' | 'webm') or null when the URL is not
-// video-shaped, and drm is the existing classifier's verdict for the same
-// URLs it was written for (manifests, encryption= params, key endpoints).
+
+
+
+
 function sentinelClassify(url) {
   const value = String(url || '');
   let type = null;
@@ -15937,8 +15936,8 @@ function sentinelClassify(url) {
   return { type, drm };
 }
 
-// The recording gate: video-shaped, on a host worth watching. Loopback and
-// the extension's own plumbing are skipped before any parsing cost.
+
+
 function sentinelMatchUrl(url) {
   const value = String(url || '');
   if (!value) return null;
@@ -15953,10 +15952,10 @@ function sentinelMatchUrl(url) {
   return match.type ? match : null;
 }
 
-// Record one stream for a tab. Deduplicated by URL (a re-recorded URL moves
-// to the back, never doubles), capped at the 20 most recent, and returned as
-// the entry that now sits in the list — or null when the URL is not worth
-// recording at all.
+
+
+
+
 function sentinelRecord(tabId, url, pageUrl) {
   if (!Number.isInteger(tabId) || tabId < 0) return null;
   const match = sentinelMatchUrl(url);
@@ -15981,16 +15980,16 @@ function sentinelRecord(tabId, url, pageUrl) {
   return entry;
 }
 
-// The tab's list, newest first. A copy: the caller may render it, the list
-// keeps mutating under it.
+
+
 function sentinelList(tabId) {
   const tabStreams = sentinelStreamsByTab.get(tabId);
   if (!tabStreams) return [];
   return Array.from(tabStreams.values()).reverse();
 }
 
-// Wipe one tab's list (navigation away, tab closed) or every list (worker
-// reset, tests).
+
+
 function sentinelWipe(tabId) {
   sentinelStreamsByTab.delete(tabId);
 }
@@ -15999,8 +15998,8 @@ function sentinelClearAll() {
   sentinelStreamsByTab.clear();
 }
 
-// How many tabs currently hold at least one detected stream — the number the
-// toolbar badge shows.
+
+
 function sentinelTabCount() {
   let count = 0;
   for (const tabStreams of sentinelStreamsByTab.values()) {
@@ -16009,10 +16008,10 @@ function sentinelTabCount() {
   return count;
 }
 
-// The webRequest listener. Narrowed by the filter table above, so this runs
-// only for video-shaped URLs; the host skip and the classifier are the
-// second gate. pageUrl rides in from the main-frame record when the caller
-// keeps one; best-effort, because the popup knows the real tab URL anyway.
+
+
+
+
 function sentinelOnBeforeRequest(details) {
   const tabId = details && details.tabId;
   if (!Number.isInteger(tabId) || tabId < 0) return null;
@@ -16023,10 +16022,10 @@ function sentinelOnBeforeRequest(details) {
   return entry;
 }
 
-// Set by the worker to react to detections (badge, popup push). One
-// listener, called with (tabId, entry). webRequest listeners must not
-// propagate, so a throwing consumer is swallowed here — the record already
-// landed, and one bad badge must not mute the sniffer.
+
+
+
+
 let sentinelOnChange = null;
 
 function sentinelNotify(tabId, entry) {
@@ -16034,8 +16033,8 @@ function sentinelNotify(tabId, entry) {
   try {
     sentinelOnChange(tabId, entry);
   } catch (error) {
-    // The change listener is UI glue (badge, popup push); its failures are
-    // its own.
+    
+    
   }
 }
 
@@ -16043,8 +16042,8 @@ function sentinelSetChangeListener(fn) {
   sentinelOnChange = typeof fn === 'function' ? fn : null;
 }
 
-// Wire the listener once per worker lifetime. Guards keep the module
-// require()-able in Node (no chrome) and lazy in tests (no webRequest).
+
+
 function attachStreamSentinel() {
   if (typeof chrome === 'undefined' || !chrome.webRequest || !chrome.webRequest.onBeforeRequest) {
     return false;
@@ -16055,9 +16054,9 @@ function attachStreamSentinel() {
     []
   );
   if (chrome.tabs && chrome.tabs.onUpdated) {
-    // A main-frame load means the page navigated (or reloaded): whatever was
-    // detected belonged to the page that is gone. changeInfo.status needs no
-    // "tabs" permission; only changeInfo.url would.
+    
+    
+    
     chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
       if (changeInfo && changeInfo.status === 'loading') {
         sentinelWipe(tabId);
@@ -16074,10 +16073,7 @@ function attachStreamSentinel() {
   return true;
 }
 
-/* exported sentinelClassify, sentinelMatchUrl, sentinelRecord, sentinelList,
-   sentinelWipe, sentinelClearAll, sentinelTabCount, sentinelOnBeforeRequest,
-   sentinelSetChangeListener, attachStreamSentinel, SENTINEL_MAX_PER_TAB,
-   SENTINEL_URL_FILTERS */
+ 
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -16095,20 +16091,20 @@ if (typeof module !== 'undefined' && module.exports) {
     attachStreamSentinel
   };
 }
-// <<< lib/stream-sentinel.js <<<
 
-// The passive front door's wiring, here (after every inlined module, before
-// the self-gate) because the sentinel's const filter table only exists once
-// its block has run. The listener is narrowed by that table to video-shaped
-// URLs, so pages with no video traffic never enter the module; the change
-// listener pushes an open popup to repaint its stream list. Top-level like
-// the sniffer registrations — the vm harness loads the bundle without a real
-// chrome and the deep stub absorbs the call.
+
+
+
+
+
+
+
+
 attachStreamSentinel();
 sentinelSetChangeListener((tabId) => {
   safeSendMessage({ action: 'sentinelUpdated', tabId: Number.isInteger(tabId) ? tabId : null });
-  // The tab count is one of the badge's faces: a detection adds, a navigation
-  // or tab close takes away.
+  
+  
   updateActionBadge();
 });
 
@@ -16116,10 +16112,10 @@ if (typeof self !== 'undefined') {
   initialize();
 }
 
-// MV3 workers keep module scope private, so nothing here is reachable from the
-// DevTools console or over CDP. The inspection mirror is OFF in shipped builds
-// (M-11): an operator who needs the console turns on ablDebug in options, and
-// the mirror then rides on self for that worker's life.
+
+
+
+
 if (typeof self !== 'undefined') {
   chrome.storage.local.get(['ablDebug'])
     .then(({ ablDebug }) => {

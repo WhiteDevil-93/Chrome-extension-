@@ -22,6 +22,16 @@
 
   <main>
 
+  <!-- The passive front door: streams the worker saw this page load, no click
+       needed to start them. One Queue button per row; DRM candidates route
+       themselves to the widepipe lane inside the worker. -->
+  <section class="popup-section sentinel-section" id="sentinelSection" hidden>
+    <h2>Videos on this page <span class="section-count" id="sentinelCount"></span></h2>
+    <div class="download-list" id="sentinelList">
+      <p class="no-downloads">No videos detected yet — play one and it appears here.</p>
+    </div>
+  </section>
+
   <section class="popup-section">
     <h2>Detected <span class="section-count" id="detectedCount"></span></h2>
     <p class="page-title-line" id="pageTitleLine" hidden></p>

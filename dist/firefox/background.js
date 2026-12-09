@@ -446,13 +446,26 @@ if (chrome.downloads && chrome.downloads.onChanged) {
 function connectHubEvents() {
   const opened = hubConnectEvents({
     onStatus: handleHubStatusUpdate,
-    onProgress: handleHubProgressUpdate
+    onProgress: handleHubProgressUpdate,
+    onGap: handleHubEventGap,
+    // A stream that drops mid-batch misses terminal events; every reopen
+    // asks the hub what became of the parked rows instead of trusting the
+    // silence until the next worker restart.
+    onReconnected: () => reconcileHubRows().catch(() => ({ checked: 0, settled: 0 }))
   });
   // The stream that settles hub rows died with the old worker; the rows it
   // should have settled are parked. Ask once at startup, not only on events.
   return Promise.resolve(opened)
     .then(() => reconcileHubRows())
     .catch(() => ({ checked: 0, settled: 0 }));
+}
+
+// The hub says out loud when it dropped events for a lagging subscriber
+// (telemetry-gap). A gap means terminal states may be missing: name it in the
+// log and resync the parked rows through the same handler the stream feeds.
+function handleHubEventGap(data) {
+  console.warn(`Hub event gap at seq ${(data && data.seq) || '?'}; resyncing hub rows`);
+  reconcileHubRows().catch(() => ({ checked: 0, settled: 0 }));
 }
 
 // The hub names items "item-<downloadId>" so one job can carry several; every
@@ -564,6 +577,10 @@ async function relayOnionToPageLane(downloadId, record) {
 }
 
 async function handleHubStatusUpdate(data) {
+  // The badge is the status light: a terminal event takes its job out of the
+  // count (and a completion flashes green) before anything else runs, so the
+  // light is right even while the settle below is still awaiting storage.
+  noteHubJobSettled(data && data.state);
   const downloadId = hubDownloadId(data);
   if (!downloadId) return;
   if (data.state === 'complete') {
@@ -669,6 +686,78 @@ function handleHubProgressUpdate(data) {
     totalBytes: bytesTotal === null ? undefined : bytesTotal,
     hubJobId: data.jobId
   });
+}
+
+// --- Toolbar badge: the status light ---------------------------------------
+//
+// One badge, three faces, in priority order: a brief green flash when a
+// download completes (the front door's only notification — the hub panel
+// stays the detail view), then the number of active hub jobs, then the
+// number of tabs holding detected videos, then nothing. No notification
+// spam anywhere: the light answers "is anything happening?" at a glance.
+
+const SENTINEL_BADGE_FLASH_MS = 3000;
+const SENTINEL_BADGE_COLOR = '#1a73e8';
+const SENTINEL_BADGE_DONE_COLOR = '#2e7d32';
+
+let hubActiveJobs = 0;
+let badgeFlashing = false;
+let badgeFlashTimer = null;
+
+function hubJobTerminal(state) {
+  return state === 'complete' || state === 'failed' || state === 'expired' || state === 'cancelled';
+}
+
+// Repaint the toolbar badge. Never throws: a badge is glue, and a missing
+// chrome.action (Gecko differences, stubbed harnesses) must not break a
+// queue over cosmetics.
+function updateActionBadge() {
+  if (!chrome.action || !chrome.action.setBadgeText) return;
+  let text = '';
+  let color = SENTINEL_BADGE_COLOR;
+  // The flash is a flag, not a timestamp: the timer below is the only thing
+  // that ends it, so a repaint mid-flash can never outlive the window by a
+  // clock read and the harness can run the expiry on demand.
+  if (badgeFlashing) {
+    text = '\u2713';
+    color = SENTINEL_BADGE_DONE_COLOR;
+  } else if (hubActiveJobs > 0) {
+    text = String(hubActiveJobs);
+  } else {
+    const tabs = sentinelTabCount();
+    if (tabs > 0) text = String(tabs);
+  }
+  try {
+    chrome.action.setBadgeText({ text });
+    chrome.action.setBadgeBackgroundColor({ color });
+  } catch (error) {
+    // The badge is the least important surface in the worker.
+  }
+}
+
+// The hub took a job: it joins the count while it runs.
+function noteHubJobAccepted() {
+  hubActiveJobs += 1;
+  updateActionBadge();
+}
+
+// A hub event arrived: a terminal state takes the job out of the count, and a
+// completion flashes the badge green for a beat. Non-terminal states (progress
+// ticks) change nothing but cost one comparison.
+function noteHubJobSettled(state) {
+  if (hubJobTerminal(state)) {
+    hubActiveJobs = Math.max(0, hubActiveJobs - 1);
+  }
+  if (state === 'complete') {
+    badgeFlashing = true;
+    if (badgeFlashTimer) clearTimeout(badgeFlashTimer);
+    badgeFlashTimer = setTimeout(() => {
+      badgeFlashTimer = null;
+      badgeFlashing = false;
+      updateActionBadge();
+    }, SENTINEL_BADGE_FLASH_MS + 50);
+  }
+  updateActionBadge();
 }
 
 torMarkerPromise = fetchWithTimeout(chrome.runtime.getURL('tor-build.json'))
@@ -5855,6 +5944,8 @@ class DownloadEngine {
       // download the file and we'll get notified via events.
       downloadTask.status = 'hub-queued';
       downloadTask.hubJobId = hubResult.jobId;
+      // The hub took the job: the badge counts it while it runs.
+      noteHubJobAccepted();
       await this.updateDownloadIgnoreMissing(downloadTask.id, {
         status: 'hub-queued',
         hubJobId: hubResult.jobId
@@ -8707,6 +8798,7 @@ chrome.webRequest.onResponseStarted.addListener(
   ['responseHeaders']
 );
 
+
 // Remember the licence endpoint the player is calling right now. The body,
 // which only onBeforeRequest can see, is what makes this a licence POST.
 chrome.webRequest.onBeforeRequest.addListener(
@@ -10681,6 +10773,13 @@ async function initialize() {
     await downloadEngine.initialize();
     await restoreDetectedMedia();
 
+    // Seed the badge's hub count from the rows a previous worker life parked
+    // on the hub: a job the hub is still running is still a job, and the SSE
+    // stream will settle it one way or the other.
+    const parkedRows = await downloadEngine.storage.getAllDownloads().catch(() => []);
+    hubActiveJobs = (parkedRows || []).filter(row => row && row.status === 'hub-queued').length;
+    updateActionBadge();
+
     const settings = await chrome.storage.local.get(Object.keys(DEFAULT_SETTINGS));
     await chrome.storage.local.set({ ...DEFAULT_SETTINGS, ...settings });
 
@@ -12157,6 +12256,14 @@ function handleMessage(request, sender, sendResponse) {
         const pageUrlForWall = request.pageUrl || (media[0] && media[0].pageUrl) || null;
         const wall = pageUrlForWall ? pagePaywall.get(String(pageUrlForWall)) : null;
         respond({ success: true, media, paywall: wall });
+        break;
+      }
+
+      // The sentinel's per-tab list for the popup's "Videos on this page"
+      // panel: every stream the worker has seen this page load, newest first,
+      // each carrying its container type and the classifier's DRM verdict.
+      case 'getSentinelStreams': {
+        respond({ success: true, streams: sentinelList(request.tabId) });
         break;
       }
 
@@ -15044,6 +15151,17 @@ async function hubConnectEvents(handlers) {
   hubEventSource.onopen = () => {
     // A stream that opened proves the session is good: reset the backoff.
     hubEventRetryDelay = HUB_EVENT_MIN_RETRY_MS;
+    // A reopened stream may have missed terminal events while it was down —
+    // the rows it should have settled are parked. Fire the caller's resync on
+    // every open (idempotent by contract), not only at startup: a hub that
+    // comes up after the worker does still settles its rows on first open.
+    if (typeof hubEventHandlers.onReconnected === 'function') {
+      try {
+        hubEventHandlers.onReconnected();
+      } catch (error) {
+        console.warn('Hub resync handler error:', error.message);
+      }
+    }
   };
   hubEventSource.onerror = () => {
     // Going back through the handshake is what lets the stream follow the hub
@@ -15065,6 +15183,18 @@ async function hubConnectEvents(handlers) {
       hubEventHandlers.onStatus(data);
     } else if (data.type === 'progress' && hubEventHandlers.onProgress) {
       hubEventHandlers.onProgress(data);
+    } else if (data.type === 'telemetry-gap') {
+      // M-38's gap mark, read at last: the hub dropped events for this
+      // subscriber (its queue filled). Terminal states may be among them, so
+      // the silence gets a name here and the caller resyncs parked rows.
+      console.warn(`Hub dropped events for this subscriber (seq ${data.seq}); resyncing hub rows`);
+      if (typeof hubEventHandlers.onGap === 'function') {
+        try {
+          hubEventHandlers.onGap(data);
+        } catch (error) {
+          console.warn('Hub gap handler error:', error.message);
+        }
+      }
     }
   };
   return session;
@@ -15491,7 +15621,14 @@ if (typeof module !== 'undefined' && module.exports) {
 // storage layer's ready-gate (and the hub client's background flows) for the
 // life of every test in the file. Production workers initialize exactly as
 // before; this only stops the sandbox from half-initializing.
-if (typeof self !== 'undefined') {
+//
+// The gate wraps ONLY the initialize() call: the inlined module blocks above
+// it stay at program root. A module worker is strict, so a function declared
+// inside this if-block would be block-scoped — invisible to every top-level
+// caller (handleMessage's sentinel reads, the hub client's DRM classifier
+// lookup) while the sloppy-mode vm harness still saw them through Annex B
+// hoisting. The lint no-undef/no-inner-declarations errors on the bundle were
+// this bug, not noise.
 // >>> lib/drm-candidates.js (generated by scripts/build-background.mjs -- edit lib/drm-candidates.js) >>>
 // lib/drm-candidates.js -- DRM-shaped URLs, classified once.
 //
@@ -15528,6 +15665,264 @@ if (typeof module !== 'undefined' && module.exports) {
 }
 // <<< lib/drm-candidates.js <<<
 
+// >>> lib/stream-sentinel.js (generated by scripts/build-background.mjs -- edit lib/stream-sentinel.js) >>>
+// lib/stream-sentinel.js -- the passive front door: watch what the browser
+// loads, remember the video-shaped things, say nothing until asked.
+//
+// Video-DownloadHelper-style detection: a webRequest listener narrowed by
+// match-pattern filters to video manifests (.mpd, .m3u8) and direct media
+// (.mp4, .webm), so a page with no video traffic costs the browser one
+// filter-table lookup per request and the worker nothing at all. Every
+// request that does arrive is classified once, deduplicated by URL, and
+// kept in a per-tab list capped at SENTINEL_MAX_PER_TAB entries. The list
+// dies with the tab's navigation or its close.
+//
+// DRM marking delegates to the existing classifier (lib/drm-candidates.js):
+// the sentinel decides what a stream IS, never how it is fetched. Nothing
+// here fetches, decrypts, or phones home — the whole list is memory in the
+// worker, and the popup reads it over the message port.
+//
+// Loaded three ways: inlined into background.js by scripts/build-background.mjs,
+// require()d by tests, and never as a page script.
+
+const SENTINEL_MAX_PER_TAB = 20;
+
+// Hosts the sentinel never records: the hub, the native host's loopback, and
+// any local dev server all live here, and their traffic is this extension's
+// own plumbing, not a page's video.
+const SENTINEL_SKIP_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+const SENTINEL_MANIFEST_RE = /\.(?:mpd|m3u8)(?:[?#]|$)/i;
+const SENTINEL_MEDIA_RE = /\.(?:mp4|webm)(?:[?#]|$)/i;
+const SENTINEL_MPD_RE = /\.mpd(?:[?#]|$)/i;
+const SENTINEL_WEBM_RE = /\.webm(?:[?#]|$)/i;
+
+// The webRequest filter table. Chrome matches these before the listener ever
+// runs, which is what makes the sentinel nearly free: a page serving only
+// images, scripts and HTML never enters this module at all. Query strings
+// ride along (match patterns ignore them, and the regexes below see the
+// full URL), so `master.m3u8?token=x` and `video.mp4#frag` both arrive.
+const SENTINEL_URL_FILTERS = [
+  '*://*/*.mpd*',
+  '*://*/*.m3u8*',
+  '*://*/*.mp4*',
+  '*://*/*.webm*'
+];
+
+// The classifier is a sibling module in the browser bundle and a require() in
+// Node tests; either way the DRM verdict is the same pure function. Fallback
+// when neither is reachable: a manifest is DRM-shaped by definition, which
+// is the classifier's own first rule.
+let sentinelDrmFor = (typeof isDrmCandidate === 'function') ? isDrmCandidate : null;
+if (!sentinelDrmFor && typeof require === 'function') {
+  try {
+    sentinelDrmFor = require('./drm-candidates.js').isDrmCandidate;
+  } catch (error) {
+    sentinelDrmFor = null;
+  }
+}
+
+// tabId -> Map(url -> entry), insertion order = recency (re-recorded URLs are
+// deleted and re-set to the back). One Map per tab, wiped on navigation.
+const sentinelStreamsByTab = new Map();
+
+// Classify a URL without recording it: { type, drm } where type is the
+// container ('mpd' | 'm3u8' | 'mp4' | 'webm') or null when the URL is not
+// video-shaped, and drm is the existing classifier's verdict for the same
+// URLs it was written for (manifests, encryption= params, key endpoints).
+function sentinelClassify(url) {
+  const value = String(url || '');
+  let type = null;
+  if (SENTINEL_MANIFEST_RE.test(value)) {
+    type = SENTINEL_MPD_RE.test(value) ? 'mpd' : 'm3u8';
+  } else if (SENTINEL_MEDIA_RE.test(value)) {
+    type = SENTINEL_WEBM_RE.test(value) ? 'webm' : 'mp4';
+  }
+  let drm = false;
+  if (typeof sentinelDrmFor === 'function') {
+    drm = Boolean(sentinelDrmFor(value));
+  } else {
+    drm = SENTINEL_MANIFEST_RE.test(value);
+  }
+  return { type, drm };
+}
+
+// The recording gate: video-shaped, on a host worth watching. Loopback and
+// the extension's own plumbing are skipped before any parsing cost.
+function sentinelMatchUrl(url) {
+  const value = String(url || '');
+  if (!value) return null;
+  let host = '';
+  try {
+    host = new URL(value).hostname.toLowerCase();
+  } catch (error) {
+    return null;
+  }
+  if (SENTINEL_SKIP_HOSTS.has(host)) return null;
+  const match = sentinelClassify(value);
+  return match.type ? match : null;
+}
+
+// Record one stream for a tab. Deduplicated by URL (a re-recorded URL moves
+// to the back, never doubles), capped at the 20 most recent, and returned as
+// the entry that now sits in the list — or null when the URL is not worth
+// recording at all.
+function sentinelRecord(tabId, url, pageUrl) {
+  if (!Number.isInteger(tabId) || tabId < 0) return null;
+  const match = sentinelMatchUrl(url);
+  if (!match) return null;
+  let tabStreams = sentinelStreamsByTab.get(tabId);
+  if (!tabStreams) {
+    tabStreams = new Map();
+    sentinelStreamsByTab.set(tabId, tabStreams);
+  }
+  const entry = {
+    url: String(url),
+    type: match.type,
+    drm: match.drm,
+    pageUrl: pageUrl || null,
+    at: Date.now()
+  };
+  tabStreams.delete(entry.url);
+  tabStreams.set(entry.url, entry);
+  while (tabStreams.size > SENTINEL_MAX_PER_TAB) {
+    tabStreams.delete(tabStreams.keys().next().value);
+  }
+  return entry;
+}
+
+// The tab's list, newest first. A copy: the caller may render it, the list
+// keeps mutating under it.
+function sentinelList(tabId) {
+  const tabStreams = sentinelStreamsByTab.get(tabId);
+  if (!tabStreams) return [];
+  return Array.from(tabStreams.values()).reverse();
+}
+
+// Wipe one tab's list (navigation away, tab closed) or every list (worker
+// reset, tests).
+function sentinelWipe(tabId) {
+  sentinelStreamsByTab.delete(tabId);
+}
+
+function sentinelClearAll() {
+  sentinelStreamsByTab.clear();
+}
+
+// How many tabs currently hold at least one detected stream — the number the
+// toolbar badge shows.
+function sentinelTabCount() {
+  let count = 0;
+  for (const tabStreams of sentinelStreamsByTab.values()) {
+    if (tabStreams.size > 0) count += 1;
+  }
+  return count;
+}
+
+// The webRequest listener. Narrowed by the filter table above, so this runs
+// only for video-shaped URLs; the host skip and the classifier are the
+// second gate. pageUrl rides in from the main-frame record when the caller
+// keeps one; best-effort, because the popup knows the real tab URL anyway.
+function sentinelOnBeforeRequest(details) {
+  const tabId = details && details.tabId;
+  if (!Number.isInteger(tabId) || tabId < 0) return null;
+  const entry = sentinelRecord(tabId, details && details.url, details && details.pageUrl);
+  if (entry) {
+    sentinelNotify(tabId, entry);
+  }
+  return entry;
+}
+
+// Set by the worker to react to detections (badge, popup push). One
+// listener, called with (tabId, entry). webRequest listeners must not
+// propagate, so a throwing consumer is swallowed here — the record already
+// landed, and one bad badge must not mute the sniffer.
+let sentinelOnChange = null;
+
+function sentinelNotify(tabId, entry) {
+  if (typeof sentinelOnChange !== 'function') return;
+  try {
+    sentinelOnChange(tabId, entry);
+  } catch (error) {
+    // The change listener is UI glue (badge, popup push); its failures are
+    // its own.
+  }
+}
+
+function sentinelSetChangeListener(fn) {
+  sentinelOnChange = typeof fn === 'function' ? fn : null;
+}
+
+// Wire the listener once per worker lifetime. Guards keep the module
+// require()-able in Node (no chrome) and lazy in tests (no webRequest).
+function attachStreamSentinel() {
+  if (typeof chrome === 'undefined' || !chrome.webRequest || !chrome.webRequest.onBeforeRequest) {
+    return false;
+  }
+  chrome.webRequest.onBeforeRequest.addListener(
+    sentinelOnBeforeRequest,
+    { urls: SENTINEL_URL_FILTERS },
+    []
+  );
+  if (chrome.tabs && chrome.tabs.onUpdated) {
+    // A main-frame load means the page navigated (or reloaded): whatever was
+    // detected belonged to the page that is gone. changeInfo.status needs no
+    // "tabs" permission; only changeInfo.url would.
+    chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+      if (changeInfo && changeInfo.status === 'loading') {
+        sentinelWipe(tabId);
+        sentinelNotify(tabId, null);
+      }
+    });
+  }
+  if (chrome.tabs && chrome.tabs.onRemoved) {
+    chrome.tabs.onRemoved.addListener((tabId) => {
+      sentinelWipe(tabId);
+      sentinelNotify(tabId, null);
+    });
+  }
+  return true;
+}
+
+/* exported sentinelClassify, sentinelMatchUrl, sentinelRecord, sentinelList,
+   sentinelWipe, sentinelClearAll, sentinelTabCount, sentinelOnBeforeRequest,
+   sentinelSetChangeListener, attachStreamSentinel, SENTINEL_MAX_PER_TAB,
+   SENTINEL_URL_FILTERS */
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    SENTINEL_MAX_PER_TAB,
+    SENTINEL_URL_FILTERS,
+    sentinelClassify,
+    sentinelMatchUrl,
+    sentinelRecord,
+    sentinelList,
+    sentinelWipe,
+    sentinelClearAll,
+    sentinelTabCount,
+    sentinelOnBeforeRequest,
+    sentinelSetChangeListener,
+    attachStreamSentinel
+  };
+}
+// <<< lib/stream-sentinel.js <<<
+
+// The passive front door's wiring, here (after every inlined module, before
+// the self-gate) because the sentinel's const filter table only exists once
+// its block has run. The listener is narrowed by that table to video-shaped
+// URLs, so pages with no video traffic never enter the module; the change
+// listener pushes an open popup to repaint its stream list. Top-level like
+// the sniffer registrations — the vm harness loads the bundle without a real
+// chrome and the deep stub absorbs the call.
+attachStreamSentinel();
+sentinelSetChangeListener((tabId) => {
+  safeSendMessage({ action: 'sentinelUpdated', tabId: Number.isInteger(tabId) ? tabId : null });
+  // The tab count is one of the badge's faces: a detection adds, a navigation
+  // or tab close takes away.
+  updateActionBadge();
+});
+
+if (typeof self !== 'undefined') {
   initialize();
 }
 

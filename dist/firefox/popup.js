@@ -181,6 +181,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   await loadSettings();
   await refreshDownloads();
   await refreshDetectedMedia();
+  await refreshSentinelStreams();
 
   if (adBlockingToggle) {
     adBlockingToggle.addEventListener('change', () => toggleSetting('toggleAdBlocking', 'adBlockingEnabled', adBlockingToggle.checked));
@@ -199,6 +200,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     refreshButton.addEventListener('click', async () => {
       await refreshDownloads();
       await refreshDetectedMedia();
+      await refreshSentinelStreams();
     });
   }
   if (optionsButton) {
@@ -2173,6 +2175,137 @@ async function refreshDetectedMedia() {
   }
 }
 
+// --- "Videos on this page": the sentinel's per-tab list -------------------
+//
+// The passive front door's face. The worker watched the page's network
+// traffic while the user just browsed; this panel lists what it saw, one
+// Queue button per stream. DRM candidates are marked but not treated
+// differently here — the worker's hub lane picker routes them to the
+// widepipe lane on its own, so one button covers both.
+
+// A readable label for the row: the file leaf when there is one, else the
+// host. The full URL rides in the title attribute.
+function sentinelLabel(stream) {
+  try {
+    const url = new URL(stream.url);
+    const leaf = url.pathname.split('/').filter(Boolean).pop();
+    if (leaf) {
+      try {
+        return decodeURIComponent(leaf);
+      } catch (error) {
+        return leaf;
+      }
+    }
+    return url.hostname;
+  } catch (error) {
+    return String(stream.url || '').slice(0, 80);
+  }
+}
+
+function createSentinelEntry(stream, tab) {
+  const entry = el('div', 'sentinel-item');
+  entry.title = stream.url;
+
+  entry.appendChild(el('span', 'sentinel-type', `.${stream.type}`));
+  if (stream.drm) {
+    const drm = el('span', 'sentinel-drm', 'DRM');
+    drm.title = 'The classifier flags this stream: it queues through the widepipe lane and is decrypted.';
+    entry.appendChild(drm);
+  }
+
+  const info = el('div', 'detected-media-info');
+  info.appendChild(el('div', 'sentinel-label', sentinelLabel(stream)));
+  entry.appendChild(info);
+
+  const actions = el('div', 'detected-media-actions');
+  const button = el('button', 'action-btn', 'Queue');
+  button.type = 'button';
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    button.textContent = 'Queued\u2026';
+    const outcome = await queueSentinelStream(stream, tab);
+    button.textContent = queueOutcomeLabel(outcome);
+    if (outcome && outcome.id) {
+      await refreshDownloads();
+    }
+  });
+  actions.appendChild(button);
+  entry.appendChild(actions);
+  return entry;
+}
+
+// Smart naming with zero input: the page title rides as the shared fallback
+// name and the tab URL as the referer, so the file lands named like the page
+// it came from and the hub's fetch carries the page's own session. Both feed
+// the existing media-naming module and hubEnqueue's namingHint/referer — the
+// sentinel panel adds no naming logic of its own.
+async function queueSentinelStream(stream, tab) {
+  const title = currentPageTitle || (tab && tab.title) || null;
+  const response = await chrome.runtime.sendMessage({
+    action: 'download',
+    downloadOptions: {
+      url: stream.url,
+      // No per-item title: the page title is the name, and the id suffix
+      // keeps two streams of one page apart (same rule as queueItem).
+      title: null,
+      sharedFallbackTitle: title,
+      pageUrl: (tab && tab.url) || stream.pageUrl || null,
+      kind: 'video',
+      // Network-observed, not read from the page DOM: the junk-name filters
+      // for page furniture do not apply.
+      scan: false,
+      uniqueSuffix: true
+    }
+  }).catch(() => null);
+  return {
+    id: (response && response.downloadId) || null,
+    deduped: (response && response.deduped) || null,
+    junk: (response && response.junk) || null,
+    signatureExpired: (response && response.signatureExpired) === true
+  };
+}
+
+async function refreshSentinelStreams() {
+  const list = document.getElementById('sentinelList');
+  const section = document.getElementById('sentinelSection');
+  const count = document.getElementById('sentinelCount');
+  if (!list || !section) {
+    return;
+  }
+  let tab = null;
+  try {
+    tab = await activePageTab();
+  } catch (error) {
+    return;
+  }
+  if (!tab || tab.id === undefined || tab.id === null) {
+    section.hidden = true;
+    return;
+  }
+  let response = null;
+  try {
+    response = await chrome.runtime.sendMessage({ action: 'getSentinelStreams', tabId: tab.id });
+  } catch (error) {
+    // A dead worker is the failure worth keeping quiet about here: the panel
+    // keeps its last painted list rather than flashing an error at a popup
+    // that is only trying to show what was already detected.
+    return;
+  }
+  const streams = (response && Array.isArray(response.streams)) ? response.streams : [];
+  section.hidden = false;
+  if (count) {
+    count.textContent = streams.length > 0 ? String(streams.length) : '';
+  }
+  list.innerHTML = '';
+  if (streams.length === 0) {
+    list.appendChild(el('p', 'no-downloads', 'No videos detected yet \u2014 play one and it appears here.'));
+    return;
+  }
+  streams.forEach((stream) => {
+    list.appendChild(createSentinelEntry(stream, tab));
+  });
+}
+
 let downloadFilter = 'all';
 
 const DOWNLOAD_FILTERS = {
@@ -2862,6 +2995,12 @@ chrome.runtime.onMessage.addListener((request) => {
   switch (request.action) {
     case 'crawlCardsProgress':
       showStatus(`Card crawl: ${request.done}/${request.total} done, ${request.queued} queued`);
+      break;
+
+    // The worker saw a new stream (or a navigation wiped one): repaint the
+    // "Videos on this page" panel while the popup is open.
+    case 'sentinelUpdated':
+      refreshSentinelStreams();
       break;
 
     case 'downloadProgress': {

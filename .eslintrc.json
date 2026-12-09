@@ -392,7 +392,11 @@
         // 11500 → 11600 for the offscreen-document merge lane (the service
         // worker has no URL.createObjectURL; the document mints the blob URL
         // and runs the download). Same cap family, same drift.
-        "max-lines": ["error", { "max": 11700, "skipBlankLines": true, "skipComments": true }]
+        // 11700 → 11800 for the stream sentinel (lib/stream-sentinel.js,
+        // inlined) plus its worker glue: the badge lifecycle, the popup's
+        // stream listing and the gate restructure that moved the inlined
+        // blocks out of the initialize() self-gate. Same cap family, same drift.
+        "max-lines": ["error", { "max": 11800, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -465,6 +469,7 @@
         "decodeEntities": "readonly",
         "normalizeMediaUrl": "readonly",
         "isOnionUrl": "readonly",
+        "isDrmCandidate": "readonly",
         "SITE_AUTH_COOKIE_TTL_MS": "readonly",
         "getSiteAuthMap": "readonly",
         "saveSiteAuth": "readonly",

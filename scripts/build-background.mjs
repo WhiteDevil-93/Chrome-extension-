@@ -36,6 +36,7 @@ const MODULES = [
   { file: 'lib/session-capture.js', guard: 'function captureSiteAuth' },
   { file: 'lib/x-profile.js', guard: 'function resolveXProfile' },
   { file: 'lib/drm-candidates.js', guard: 'function isDrmCandidate' },
+  { file: 'lib/stream-sentinel.js', guard: 'function sentinelClassify' },
   { file: 'lib/hub-client.js', guard: 'function hubSession' },
   { file: 'cenc.js', guard: 'function decryptSegment' }
 ];
@@ -158,18 +159,21 @@ for (const { file, guard } of MODULES) {
     continue;
   }
 
-  // First run: place the block just before the trailing initialize() call so the
-  // service worker starts only once every function it references exists. The
-  // marker is not anchored to end-of-file: the file may carry a self.__abl
-  // inspection block after the call. The call may be indented (a sandbox gate
-  // around it), so keep that indentation.
-  const marker = /\n([ \t]*)initialize\(\);/;
+  // First run: place the block before the trailing self-gate (which wraps the
+  // initialize() call) so the service worker starts only once every function it
+  // references exists. The block must stay at PROGRAM ROOT: a module worker is
+  // strict, and a function declared inside the gate's if-block would be
+  // block-scoped — invisible to top-level callers, while the sloppy-mode vm
+  // harness would still see it through Annex B hoisting. The marker is the gate
+  // line plus the initialize() call it wraps; if the gate ever moves, this
+  // throws instead of silently inlining a module into the wrong scope.
+  const marker = /\n([ \t]*)if \(typeof self !== 'undefined'\) \{\n[ \t]*initialize\(\);/;
   const match = marker.exec(base);
   if (!match) {
-    throw new Error('could not find the trailing initialize() call in background.js');
+    throw new Error('could not find the self-gate wrapping initialize() in background.js');
   }
   const indent = match[1] || '';
-  base = base.replace(marker, () => `\n${block}\n\n${indent}initialize();`);
+  base = base.replace(marker, () => `\n${block}\n\n${indent}if (typeof self !== 'undefined') {\n${indent}  initialize();`);
 }
 
 // Contract tests: verify the inlining is complete and correct before writing.

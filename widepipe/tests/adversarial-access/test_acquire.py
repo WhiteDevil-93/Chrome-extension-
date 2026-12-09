@@ -366,7 +366,7 @@ def test_batch_continues_on_failure_and_summarises(manifest_server, tmp_path):
     assert proc.returncode == 1, proc.stderr
     summary = json.loads(proc.stdout.strip().splitlines()[-1])
     assert summary == {
-        "total": 3, "acquired": 1, "failed": 1, "skipped": 1,
+        "total": 3, "acquired": 1, "failed": 1, "skipped": 1, "ok": False,
         "log": str(log),
         "skippedItems": [{"item": "not-a-url",
                           "reason": "not a URL and no batch service URL"}],

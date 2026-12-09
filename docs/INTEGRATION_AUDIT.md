@@ -101,7 +101,7 @@ Chain: `run-jff.ps1 -Batch` → `python -m widepipe acquire --batch` →
 
 | # | Junction | Finding | Rating |
 |---|----------|---------|--------|
-| 6.1 | Batch exit code | `run-jff.ps1` parses the last stdout line and tests `$json.ok` — but the **batch summary carries no `ok` field** (`summarise` returns total/acquired/failed/skipped only). A fully successful batch (`failed:0`, CLI exit 0) still exits **1** from the script. Reproduced with a stub engine: item ok + summary + exit 0 → script `EXIT=1`. | FINDING-OPEN (high — wrong result) |
+| 6.1 | Batch exit code | `run-jff.ps1` parses the last stdout line and tests `$json.ok` — but the **batch summary carried no `ok` field** (`summarise` returned total/acquired/failed/skipped only). A fully successful batch (`failed:0`, CLI exit 0) still exited **1** from the script. Reproduced with a stub engine: item ok + summary + exit 0 → script `EXIT=1`. | FIXED — `summarise` returns `"ok": failed == 0`; `run-jff.ps1` unchanged. Pinned: `test_summary_counts_every_line` (both shapes) + `test_run_jff_batch_gates_its_exit_on_the_summary_ok` (drives the real script via a stub engine, pwsh-gated, both exit directions) |
 | 6.2 | Five outcomes distinct | success `ok:true`; DRM-manifest/non-media → `manifest refused: payload-not-media (200)`; unreachable host → `TransportError: transport failure…`; missing engine → `seam:"NoDeviceConfigured"`. JSONL distinguishes all five. | HOLD |
 | 6.3 | Summary counts | `summarise(total=items+skipped, …)`; pinned by `test_summary_counts_every_line`. | HOLD |
 | 6.4 | Mid-list failure | Per-item `try/except` around `acquire` incl. seam errors and bare `Exception`; the loop continues. No poisoning found. | HOLD |

@@ -61,8 +61,10 @@ def item_output(base: str, index: int) -> str:
 
 
 def summarise(total: int, acquired: int, failed: int, skipped: int) -> dict:
+    # `ok` is the batch's own verdict: run-jff.ps1 gates its exit code on it,
+    # and a missing field reads as null there — failing every successful batch.
     return {"total": total, "acquired": acquired, "failed": failed,
-            "skipped": skipped}
+            "skipped": skipped, "ok": failed == 0}
 
 
 class BatchLog:

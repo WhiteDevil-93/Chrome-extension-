@@ -5529,7 +5529,7 @@ describe('the last instrument: yt-dlp escalation', () => {
     expect(row).toBeTruthy();
   });
 
-  test('an audio merge failure does not escalate — the video already landed', async () => {
+  test('an audio merge failure does not escalate â€” the video already landed', async () => {
     const { bg, calls } = loadWithEscalation();
     const engine = bg.downloadEngine;
     engine.runHlsDownload = async () => true;
@@ -5557,7 +5557,7 @@ describe('the last instrument: yt-dlp escalation', () => {
       chunkSize: 10
     };
     await engine.startDownload(task);
-    // The video landed and the task failed as before — the page was not handed
+    // The video landed and the task failed as before â€” the page was not handed
     // to yt-dlp, which would re-download a file that is already on disk.
     expect(calls.filter((call) => call.url === 'https://site.test/videos/2')).toHaveLength(0);
     const row = calls.find((call) => call.id === 'd-audio' && call.patch && call.patch.status === 'failed');

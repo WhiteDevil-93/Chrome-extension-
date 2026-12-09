@@ -300,229 +300,6 @@ let hasObjectUrl = typeof URL.createObjectURL === 'function';
 
 
 
-
-
-const OFFSCREEN_MERGE_BATCH_BYTES = 16 * 1024 * 1024;
-const OFFSCREEN_MERGE_ANSWER_MS = 120000;
-
-function offscreenMergeLaneAvailable() {
-  return Boolean(chrome.offscreen
-    && typeof chrome.offscreen.createDocument === 'function'
-    && chrome.runtime
-    && typeof chrome.runtime.connect === 'function');
-}
-
-let offscreenMergeDocument = null;
-
-async function ensureOffscreenMergeDocument() {
-  if (offscreenMergeDocument) {
-    return offscreenMergeDocument;
-  }
-  offscreenMergeDocument = (async () => {
-    
-    
-    
-    if (typeof chrome.offscreen.hasDocument === 'function'
-        && await chrome.offscreen.hasDocument()) {
-      return;
-    }
-    try {
-      await chrome.offscreen.createDocument({
-        url: chrome.runtime.getURL('offscreen-merge.html'),
-        reasons: ['BLOBS'],
-        justification: 'Merged blob downloads: a service worker cannot call URL.createObjectURL, so the offscreen document mints the blob URL for chrome.downloads.'
-      });
-    } catch (error) {
-      if (!/duplicate/i.test(String((error && error.message) || error))) {
-        throw error;
-      }
-    }
-  })().catch((error) => {
-    
-    offscreenMergeDocument = null;
-    throw error;
-  });
-  return offscreenMergeDocument;
-}
-
-
-
-
-
-
-async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
-  await ensureOffscreenMergeDocument();
-  const port = chrome.runtime.connect();
-  let keepPort = false;
-  try {
-    return await new Promise((resolve, reject) => {
-      let settled = false;
-      let backstop = null;
-      const finish = (fn, value) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimeout(timer);
-        fn(value);
-      };
-      const revokeRemote = (url) => {
-        try { port.postMessage({ type: 'revoke', url }); } catch (error) {
-          
-        }
-      };
-      const startBackgroundDownload = (message) => {
-        
-        
-        
-        if (!chrome.downloads || typeof chrome.downloads.download !== 'function') {
-          revokeRemote(message.url);
-          finish(reject, new Error('chrome.downloads unavailable in the worker'));
-          return;
-        }
-        keepPort = true;
-        Promise.resolve().then(() => chrome.downloads.download({
-          url: message.url,
-          filename: message.filename,
-          conflictAction: message.conflictAction || 'uniquify',
-          saveAs: false
-        })).then((chromeDownloadId) => {
-          const onChange = (delta) => {
-            if (delta.id !== chromeDownloadId || !delta.state) {
-              return;
-            }
-            const state = delta.state.current;
-            if (state !== 'complete' && state !== 'interrupted') {
-              return;
-            }
-            if (backstop !== null) { clearTimeout(backstop); backstop = null; }
-            chrome.downloads.onChanged.removeListener(onChange);
-            revokeRemote(message.url);
-            try { port.disconnect(); } catch (error) {   }
-          };
-          if (chrome.downloads.onChanged) {
-            chrome.downloads.onChanged.addListener(onChange);
-          }
-          backstop = setTimeout(() => {
-            if (chrome.downloads.onChanged) {
-              chrome.downloads.onChanged.removeListener(onChange);
-            }
-            revokeRemote(message.url);
-            try { port.disconnect(); } catch (error) {   }
-          }, OBJECT_URL_BACKSTOP_MS);
-          finish(resolve, chromeDownloadId);
-        }).catch((error) => {
-          revokeRemote(message.url);
-          finish(reject, new Error(String((error && error.message) || error)));
-        });
-      };
-      const onMessage = (message) => {
-        if (!message || typeof message !== 'object') {
-          return;
-        }
-        if (message.type === 'saved') {
-          finish(resolve, message.chromeDownloadId);
-        } else if (message.type === 'blob-url') {
-          startBackgroundDownload(message);
-        } else if (message.type === 'error') {
-          finish(reject, new Error(String(message.message || 'offscreen document refused')));
-        }
-      };
-      const timer = setTimeout(() => {
-        finish(reject, new Error(`offscreen document did not answer within ${OFFSCREEN_MERGE_ANSWER_MS}ms`));
-      }, OFFSCREEN_MERGE_ANSWER_MS);
-      port.onMessage.addListener(onMessage);
-      
-      
-      let batch = [];
-      let bytes = 0;
-      const flush = () => {
-        if (!batch.length) { return; }
-        port.postMessage({ type: 'chunk-batch', parts: batch });
-        batch = [];
-        bytes = 0;
-      };
-      for (const part of chunks) {
-        const length = (part && (part.byteLength ?? part.length)) || 0;
-        if (length > OFFSCREEN_MERGE_BATCH_BYTES) {
-          flush();
-          const view = part instanceof ArrayBuffer ? new Uint8Array(part) : part;
-          for (let offset = 0; offset < view.length; offset += OFFSCREEN_MERGE_BATCH_BYTES) {
-            port.postMessage({
-              type: 'chunk-batch',
-              parts: [view.subarray(offset, offset + OFFSCREEN_MERGE_BATCH_BYTES)]
-            });
-          }
-          continue;
-        }
-        if (batch.length && bytes + length > OFFSCREEN_MERGE_BATCH_BYTES) {
-          flush();
-        }
-        batch.push(part);
-        bytes += length;
-      }
-      flush();
-      port.postMessage({
-        type: 'save',
-        mime: mime || 'application/octet-stream',
-        filename: downloadOptions.filename,
-        conflictAction: downloadOptions.conflictAction || 'uniquify'
-      });
-    });
-  } finally {
-    if (!keepPort) {
-      try {
-        port.disconnect();
-      } catch (error) {
-        
-      }
-    }
-  }
-}
-
-
-
-
-
-
-const objectUrlRevocations = new Map();
-const OBJECT_URL_BACKSTOP_MS = 600000;
-
-function scheduleObjectUrlRevocation(downloadId, objectUrl) {
-  if (!objectUrl) {
-    return;
-  }
-  if (downloadId !== null && downloadId !== undefined &&
-      chrome.downloads && chrome.downloads.onChanged) {
-    objectUrlRevocations.set(downloadId, objectUrl);
-    return;
-  }
-  setTimeout(() => URL.revokeObjectURL(objectUrl), OBJECT_URL_BACKSTOP_MS);
-}
-
-if (chrome.downloads && chrome.downloads.onChanged) {
-  chrome.downloads.onChanged.addListener((delta) => {
-    const url = objectUrlRevocations.get(delta.id);
-    if (url === undefined) {
-      return;
-    }
-    const state = delta.state && delta.state.current;
-    if (state === 'complete' || state === 'interrupted') {
-      objectUrlRevocations.delete(delta.id);
-      try {
-        URL.revokeObjectURL(url);
-      } catch (error) {
-        
-      }
-    }
-  });
-}
-
-
-
-
-
-
 function connectHubEvents() {
   const opened = hubConnectEvents({
     onStatus: handleHubStatusUpdate,
@@ -6800,41 +6577,19 @@ class DownloadEngine {
     return 'media';
   }
 
-  isRealImageHead(b) {
-    if (b[0] === 0xff && b[1] === 0xd8) return true;                 
-    if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return true; 
-    if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return true; 
-    return b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
-      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50;  
-  }
+  
+  
+  isRealImageHead(b) { return looksLikeImageHead(b); }
 
-  isSvgHead(b) {
-    const head = new TextDecoder().decode(b.subarray(0, 512));
-    return /<svg[\s>]/i.test(head);
-  }
+  isSvgHead(b) { return looksLikeSvgHead(b); }
 
-  isJsonHead(b) {
-    let i = 0;
-    while (i < b.length && (b[i] === 9 || b[i] === 10 || b[i] === 13 || b[i] === 32)) i++;
-    return b[i] === 0x7b || b[i] === 0x5b;
-  }
+  isJsonHead(b) { return looksLikeJsonHead(b); }
 
   async isImageByMagic(url, pageUrl, downloadTask) {
     return (await this.classifyPayloadByMagic(url, pageUrl, downloadTask)) === 'image';
   }
 
-  
-  
-  isMarkupHead(b) {
-    for (let i = 0; i < Math.min(b.length, 16); i++) {
-      const c = b[i];
-      if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) {
-        continue;
-      }
-      return c === 0x3c;
-    }
-    return false;
-  }
+  isMarkupHead(b) { return looksLikeMarkupHead(b); }
 
   async runHttpDownload(downloadTask) {
     
@@ -16456,6 +16211,316 @@ async function handleMsgWidevineDeviceFingerprint(request, respond, _sender) {
   });
   return;
 }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+const OFFSCREEN_MERGE_BATCH_BYTES = 16 * 1024 * 1024;
+const OFFSCREEN_MERGE_ANSWER_MS = 120000;
+
+function offscreenMergeLaneAvailable() {
+  return Boolean(chrome.offscreen
+    && typeof chrome.offscreen.createDocument === 'function'
+    && chrome.runtime
+    && typeof chrome.runtime.connect === 'function');
+}
+
+let offscreenMergeDocument = null;
+
+async function ensureOffscreenMergeDocument() {
+  if (offscreenMergeDocument) {
+    return offscreenMergeDocument;
+  }
+  offscreenMergeDocument = (async () => {
+    
+    
+    
+    if (typeof chrome.offscreen.hasDocument === 'function'
+        && await chrome.offscreen.hasDocument()) {
+      return;
+    }
+    try {
+      await chrome.offscreen.createDocument({
+        url: chrome.runtime.getURL('offscreen-merge.html'),
+        reasons: ['BLOBS'],
+        justification: 'Merged blob downloads: a service worker cannot call URL.createObjectURL, so the offscreen document mints the blob URL for chrome.downloads.'
+      });
+    } catch (error) {
+      if (!/duplicate/i.test(String((error && error.message) || error))) {
+        throw error;
+      }
+    }
+  })().catch((error) => {
+    
+    offscreenMergeDocument = null;
+    throw error;
+  });
+  return offscreenMergeDocument;
+}
+
+
+
+
+
+
+async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
+  await ensureOffscreenMergeDocument();
+  const port = chrome.runtime.connect();
+  let keepPort = false;
+  try {
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let backstop = null;
+      const finish = (fn, value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        fn(value);
+      };
+      const revokeRemote = (url) => {
+        try { port.postMessage({ type: 'revoke', url }); } catch (error) {
+          
+        }
+      };
+      const startBackgroundDownload = (message) => {
+        
+        
+        
+        if (!chrome.downloads || typeof chrome.downloads.download !== 'function') {
+          revokeRemote(message.url);
+          finish(reject, new Error('chrome.downloads unavailable in the worker'));
+          return;
+        }
+        keepPort = true;
+        Promise.resolve().then(() => chrome.downloads.download({
+          url: message.url,
+          filename: message.filename,
+          conflictAction: message.conflictAction || 'uniquify',
+          saveAs: false
+        })).then((chromeDownloadId) => {
+          const onChange = (delta) => {
+            if (delta.id !== chromeDownloadId || !delta.state) {
+              return;
+            }
+            const state = delta.state.current;
+            if (state !== 'complete' && state !== 'interrupted') {
+              return;
+            }
+            if (backstop !== null) { clearTimeout(backstop); backstop = null; }
+            chrome.downloads.onChanged.removeListener(onChange);
+            revokeRemote(message.url);
+            try { port.disconnect(); } catch (error) {   }
+          };
+          if (chrome.downloads.onChanged) {
+            chrome.downloads.onChanged.addListener(onChange);
+          }
+          backstop = setTimeout(() => {
+            if (chrome.downloads.onChanged) {
+              chrome.downloads.onChanged.removeListener(onChange);
+            }
+            revokeRemote(message.url);
+            try { port.disconnect(); } catch (error) {   }
+          }, OBJECT_URL_BACKSTOP_MS);
+          finish(resolve, chromeDownloadId);
+        }).catch((error) => {
+          revokeRemote(message.url);
+          finish(reject, new Error(String((error && error.message) || error)));
+        });
+      };
+      const onMessage = (message) => {
+        if (!message || typeof message !== 'object') {
+          return;
+        }
+        if (message.type === 'saved') {
+          finish(resolve, message.chromeDownloadId);
+        } else if (message.type === 'blob-url') {
+          startBackgroundDownload(message);
+        } else if (message.type === 'error') {
+          finish(reject, new Error(String(message.message || 'offscreen document refused')));
+        }
+      };
+      const timer = setTimeout(() => {
+        finish(reject, new Error(`offscreen document did not answer within ${OFFSCREEN_MERGE_ANSWER_MS}ms`));
+      }, OFFSCREEN_MERGE_ANSWER_MS);
+      port.onMessage.addListener(onMessage);
+      
+      
+      let batch = [];
+      let bytes = 0;
+      const flush = () => {
+        if (!batch.length) { return; }
+        port.postMessage({ type: 'chunk-batch', parts: batch });
+        batch = [];
+        bytes = 0;
+      };
+      for (const part of chunks) {
+        const length = (part && (part.byteLength ?? part.length)) || 0;
+        if (length > OFFSCREEN_MERGE_BATCH_BYTES) {
+          flush();
+          const view = part instanceof ArrayBuffer ? new Uint8Array(part) : part;
+          for (let offset = 0; offset < view.length; offset += OFFSCREEN_MERGE_BATCH_BYTES) {
+            port.postMessage({
+              type: 'chunk-batch',
+              parts: [view.subarray(offset, offset + OFFSCREEN_MERGE_BATCH_BYTES)]
+            });
+          }
+          continue;
+        }
+        if (batch.length && bytes + length > OFFSCREEN_MERGE_BATCH_BYTES) {
+          flush();
+        }
+        batch.push(part);
+        bytes += length;
+      }
+      flush();
+      port.postMessage({
+        type: 'save',
+        mime: mime || 'application/octet-stream',
+        filename: downloadOptions.filename,
+        conflictAction: downloadOptions.conflictAction || 'uniquify'
+      });
+    });
+  } finally {
+    if (!keepPort) {
+      try {
+        port.disconnect();
+      } catch (error) {
+        
+      }
+    }
+  }
+}
+
+
+
+
+
+
+const objectUrlRevocations = new Map();
+const OBJECT_URL_BACKSTOP_MS = 600000;
+
+function scheduleObjectUrlRevocation(downloadId, objectUrl) {
+  if (!objectUrl) {
+    return;
+  }
+  if (downloadId !== null && downloadId !== undefined &&
+      chrome.downloads && chrome.downloads.onChanged) {
+    objectUrlRevocations.set(downloadId, objectUrl);
+    return;
+  }
+  setTimeout(() => URL.revokeObjectURL(objectUrl), OBJECT_URL_BACKSTOP_MS);
+}
+
+
+
+
+if (typeof chrome !== 'undefined' && chrome.downloads && chrome.downloads.onChanged) {
+  chrome.downloads.onChanged.addListener((delta) => {
+    const url = objectUrlRevocations.get(delta.id);
+    if (url === undefined) {
+      return;
+    }
+    const state = delta.state && delta.state.current;
+    if (state === 'complete' || state === 'interrupted') {
+      objectUrlRevocations.delete(delta.id);
+      try {
+        URL.revokeObjectURL(url);
+      } catch (error) {
+        
+      }
+    }
+  });
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    OFFSCREEN_MERGE_BATCH_BYTES,
+    OFFSCREEN_MERGE_ANSWER_MS,
+    offscreenMergeLaneAvailable,
+    ensureOffscreenMergeDocument,
+    downloadViaOffscreenDocument,
+    scheduleObjectUrlRevocation
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function looksLikeImageHead(b) {
+  if (b[0] === 0xff && b[1] === 0xd8) return true;                 
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return true; 
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return true; 
+  return b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+    b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50;  
+}
+
+function looksLikeSvgHead(b) {
+  const head = new TextDecoder().decode(b.subarray(0, 512));
+  return /<svg[\s>]/i.test(head);
+}
+
+function looksLikeJsonHead(b) {
+  let i = 0;
+  while (i < b.length && (b[i] === 9 || b[i] === 10 || b[i] === 13 || b[i] === 32)) i++;
+  return b[i] === 0x7b || b[i] === 0x5b;
+}
+
+
+
+function looksLikeMarkupHead(b) {
+  for (let i = 0; i < Math.min(b.length, 16); i++) {
+    const c = b[i];
+    if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) {
+      continue;
+    }
+    return c === 0x3c;
+  }
+  return false;
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    looksLikeImageHead,
+    looksLikeSvgHead,
+    looksLikeJsonHead,
+    looksLikeMarkupHead
+  };
 }
 
 

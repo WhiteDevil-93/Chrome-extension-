@@ -290,233 +290,10 @@ async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
 // worker has no URL.createObjectURL at all — the static lives in document
 // contexts only — while a Gecko event page does have it. So this check
 // classifies the runtime, not a "Firefox configuration": false means the
-// merged blob needs the offscreen-document lane below to become a download
-// URL, and the data-URL / source-URL chain is what is left when even that
-// lane is unavailable or fails.
+// merged blob needs the offscreen-document lane (lib/offscreen-merge-lane.js)
+// to become a download URL, and the data-URL / source-URL chain is what is
+// left when even that lane is unavailable or fails.
 let hasObjectUrl = typeof URL.createObjectURL === 'function';
-
-// The offscreen-document lane: a service worker cannot mint object URLs, so
-// the merged blob is streamed over a runtime port to offscreen-merge.html —
-// a document context that can — which assembles it, starts the download and
-// revokes the URL when that download finishes; the worker gets the
-// chrome.downloads id back and resolves the path through its ordinary flow.
-// The document side lives in offscreen-merge.js; Gecko builds ship no
-// chrome.offscreen and keep their working direct path.
-const OFFSCREEN_MERGE_BATCH_BYTES = 16 * 1024 * 1024;
-const OFFSCREEN_MERGE_ANSWER_MS = 120000;
-
-function offscreenMergeLaneAvailable() {
-  return Boolean(chrome.offscreen
-    && typeof chrome.offscreen.createDocument === 'function'
-    && chrome.runtime
-    && typeof chrome.runtime.connect === 'function');
-}
-
-let offscreenMergeDocument = null;
-
-async function ensureOffscreenMergeDocument() {
-  if (offscreenMergeDocument) {
-    return offscreenMergeDocument;
-  }
-  offscreenMergeDocument = (async () => {
-    // hasDocument (Chrome 116+) reuses a document an earlier worker life left
-    // open; without it, a duplicate create is the same answer — the document
-    // is there, which is all the caller needs.
-    if (typeof chrome.offscreen.hasDocument === 'function'
-        && await chrome.offscreen.hasDocument()) {
-      return;
-    }
-    try {
-      await chrome.offscreen.createDocument({
-        url: chrome.runtime.getURL('offscreen-merge.html'),
-        reasons: ['BLOBS'],
-        justification: 'Merged blob downloads: a service worker cannot call URL.createObjectURL, so the offscreen document mints the blob URL for chrome.downloads.'
-      });
-    } catch (error) {
-      if (!/duplicate/i.test(String((error && error.message) || error))) {
-        throw error;
-      }
-    }
-  })().catch((error) => {
-    // A failed document must not pin the lane off for the whole worker life.
-    offscreenMergeDocument = null;
-    throw error;
-  });
-  return offscreenMergeDocument;
-}
-
-// Streams the staged chunks to the offscreen document, which assembles the
-// blob, mints the object URL the service worker lacks, starts the download
-// itself and revokes the URL when that download finishes. Returns the
-// chrome.downloads id. Throws on any step — the caller falls back to the
-// data-URL / source-URL chain and logs which lane died.
-async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
-  await ensureOffscreenMergeDocument();
-  const port = chrome.runtime.connect();
-  let keepPort = false;
-  try {
-    return await new Promise((resolve, reject) => {
-      let settled = false;
-      let backstop = null;
-      const finish = (fn, value) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimeout(timer);
-        fn(value);
-      };
-      const revokeRemote = (url) => {
-        try { port.postMessage({ type: 'revoke', url }); } catch (error) {
-          // The document is gone; its own disconnect cleanup revokes.
-        }
-      };
-      const startBackgroundDownload = (message) => {
-        // Offscreen documents do not expose chrome.downloads; the worker owns
-        // the download and holds the port until it reaches a terminal state so
-        // the document can keep the blob URL alive.
-        if (!chrome.downloads || typeof chrome.downloads.download !== 'function') {
-          revokeRemote(message.url);
-          finish(reject, new Error('chrome.downloads unavailable in the worker'));
-          return;
-        }
-        keepPort = true;
-        Promise.resolve().then(() => chrome.downloads.download({
-          url: message.url,
-          filename: message.filename,
-          conflictAction: message.conflictAction || 'uniquify',
-          saveAs: false
-        })).then((chromeDownloadId) => {
-          const onChange = (delta) => {
-            if (delta.id !== chromeDownloadId || !delta.state) {
-              return;
-            }
-            const state = delta.state.current;
-            if (state !== 'complete' && state !== 'interrupted') {
-              return;
-            }
-            if (backstop !== null) { clearTimeout(backstop); backstop = null; }
-            chrome.downloads.onChanged.removeListener(onChange);
-            revokeRemote(message.url);
-            try { port.disconnect(); } catch (error) { /* already closed */ }
-          };
-          if (chrome.downloads.onChanged) {
-            chrome.downloads.onChanged.addListener(onChange);
-          }
-          backstop = setTimeout(() => {
-            if (chrome.downloads.onChanged) {
-              chrome.downloads.onChanged.removeListener(onChange);
-            }
-            revokeRemote(message.url);
-            try { port.disconnect(); } catch (error) { /* already closed */ }
-          }, OBJECT_URL_BACKSTOP_MS);
-          finish(resolve, chromeDownloadId);
-        }).catch((error) => {
-          revokeRemote(message.url);
-          finish(reject, new Error(String((error && error.message) || error)));
-        });
-      };
-      const onMessage = (message) => {
-        if (!message || typeof message !== 'object') {
-          return;
-        }
-        if (message.type === 'saved') {
-          finish(resolve, message.chromeDownloadId);
-        } else if (message.type === 'blob-url') {
-          startBackgroundDownload(message);
-        } else if (message.type === 'error') {
-          finish(reject, new Error(String(message.message || 'offscreen document refused')));
-        }
-      };
-      const timer = setTimeout(() => {
-        finish(reject, new Error(`offscreen document did not answer within ${OFFSCREEN_MERGE_ANSWER_MS}ms`));
-      }, OFFSCREEN_MERGE_ANSWER_MS);
-      port.onMessage.addListener(onMessage);
-      // Batch by bytes, not count: eight 8 MiB chunks is a 64 MiB runtime
-      // message, which Chrome refuses before the document ever sees it.
-      let batch = [];
-      let bytes = 0;
-      const flush = () => {
-        if (!batch.length) { return; }
-        port.postMessage({ type: 'chunk-batch', parts: batch });
-        batch = [];
-        bytes = 0;
-      };
-      for (const part of chunks) {
-        const length = (part && (part.byteLength ?? part.length)) || 0;
-        if (length > OFFSCREEN_MERGE_BATCH_BYTES) {
-          flush();
-          const view = part instanceof ArrayBuffer ? new Uint8Array(part) : part;
-          for (let offset = 0; offset < view.length; offset += OFFSCREEN_MERGE_BATCH_BYTES) {
-            port.postMessage({
-              type: 'chunk-batch',
-              parts: [view.subarray(offset, offset + OFFSCREEN_MERGE_BATCH_BYTES)]
-            });
-          }
-          continue;
-        }
-        if (batch.length && bytes + length > OFFSCREEN_MERGE_BATCH_BYTES) {
-          flush();
-        }
-        batch.push(part);
-        bytes += length;
-      }
-      flush();
-      port.postMessage({
-        type: 'save',
-        mime: mime || 'application/octet-stream',
-        filename: downloadOptions.filename,
-        conflictAction: downloadOptions.conflictAction || 'uniquify'
-      });
-    });
-  } finally {
-    if (!keepPort) {
-      try {
-        port.disconnect();
-      } catch (error) {
-        // A dead port is already the reason the caller is falling back.
-      }
-    }
-  }
-}
-
-// M-131: a merged blob's object URL used to die on a 600 s clock whether the
-// download had finished or not — an early clock cancelled a still-reading
-// download, a late one held bytes for ten minutes. It now dies when the
-// download reaches a terminal state; the clock stays only as the backstop for
-// a download that never reports one (refused, or a build without the API).
-const objectUrlRevocations = new Map();
-const OBJECT_URL_BACKSTOP_MS = 600000;
-
-function scheduleObjectUrlRevocation(downloadId, objectUrl) {
-  if (!objectUrl) {
-    return;
-  }
-  if (downloadId !== null && downloadId !== undefined &&
-      chrome.downloads && chrome.downloads.onChanged) {
-    objectUrlRevocations.set(downloadId, objectUrl);
-    return;
-  }
-  setTimeout(() => URL.revokeObjectURL(objectUrl), OBJECT_URL_BACKSTOP_MS);
-}
-
-if (chrome.downloads && chrome.downloads.onChanged) {
-  chrome.downloads.onChanged.addListener((delta) => {
-    const url = objectUrlRevocations.get(delta.id);
-    if (url === undefined) {
-      return;
-    }
-    const state = delta.state && delta.state.current;
-    if (state === 'complete' || state === 'interrupted') {
-      objectUrlRevocations.delete(delta.id);
-      try {
-        URL.revokeObjectURL(url);
-      } catch (error) {
-        // Already revoked; nothing left to clean.
-      }
-    }
-  });
-}
 
 // Read the build marker once at startup. Chrome ships it with torBuild: false.
 
@@ -6800,41 +6577,19 @@ class DownloadEngine {
     return 'media';
   }
 
-  isRealImageHead(b) {
-    if (b[0] === 0xff && b[1] === 0xd8) return true;                 // JPEG
-    if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return true; // PNG
-    if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return true; // GIF
-    return b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
-      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50;  // WEBP
-  }
+  // Magic-byte classifiers live in lib/content-signatures.js (inlined into
+  // this bundle); the delegates keep the engine's call sites and tests.
+  isRealImageHead(b) { return looksLikeImageHead(b); }
 
-  isSvgHead(b) {
-    const head = new TextDecoder().decode(b.subarray(0, 512));
-    return /<svg[\s>]/i.test(head);
-  }
+  isSvgHead(b) { return looksLikeSvgHead(b); }
 
-  isJsonHead(b) {
-    let i = 0;
-    while (i < b.length && (b[i] === 9 || b[i] === 10 || b[i] === 13 || b[i] === 32)) i++;
-    return b[i] === 0x7b || b[i] === 0x5b;
-  }
+  isJsonHead(b) { return looksLikeJsonHead(b); }
 
   async isImageByMagic(url, pageUrl, downloadTask) {
     return (await this.classifyPayloadByMagic(url, pageUrl, downloadTask)) === 'image';
   }
 
-  // v2: SVG ships as text; a leading '<' after any whitespace is the only
-  // practical signature (binary video never starts with markup).
-  isMarkupHead(b) {
-    for (let i = 0; i < Math.min(b.length, 16); i++) {
-      const c = b[i];
-      if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) {
-        continue;
-      }
-      return c === 0x3c;
-    }
-    return false;
-  }
+  isMarkupHead(b) { return looksLikeMarkupHead(b); }
 
   async runHttpDownload(downloadTask) {
     // A manifest can reach this lane when the enqueue classified it by page
@@ -16462,6 +16217,316 @@ async function handleMsgWidevineDeviceFingerprint(request, respond, _sender) {
 }
 }
 // <<< lib/msg-widevine.js <<<
+
+// >>> lib/offscreen-merge-lane.js (generated by scripts/build-background.mjs -- edit lib/offscreen-merge-lane.js) >>>
+// lib/offscreen-merge-lane.js -- the merged-blob download lane for runtimes
+// with no object URLs.
+//
+// The offscreen-document lane: a service worker cannot mint object URLs, so
+// the merged blob is streamed over a runtime port to offscreen-merge.html --
+// a document context that can -- which assembles it, starts the download and
+// revokes the URL when that download finishes; the worker gets the
+// chrome.downloads id back and resolves the path through its ordinary flow.
+// The document side lives in offscreen-merge.js; Gecko builds ship no
+// chrome.offscreen and keep their working direct path.
+//
+// Extracted from background.js so the lane can be require()d directly instead
+// of reached through a whole-sandbox VM load. Both browser targets still get
+// one copy: scripts/build-background.mjs inlines this file into background.js
+// between its sentinels. Edit here, then run `node scripts/build-background.mjs`.
+
+// The offscreen-document lane: a service worker cannot mint object URLs, so
+// the merged blob is streamed over a runtime port to offscreen-merge.html —
+// a document context that can — which assembles it, starts the download and
+// revokes the URL when that download finishes; the worker gets the
+// chrome.downloads id back and resolves the path through its ordinary flow.
+// The document side lives in offscreen-merge.js; Gecko builds ship no
+// chrome.offscreen and keep their working direct path.
+const OFFSCREEN_MERGE_BATCH_BYTES = 16 * 1024 * 1024;
+const OFFSCREEN_MERGE_ANSWER_MS = 120000;
+
+function offscreenMergeLaneAvailable() {
+  return Boolean(chrome.offscreen
+    && typeof chrome.offscreen.createDocument === 'function'
+    && chrome.runtime
+    && typeof chrome.runtime.connect === 'function');
+}
+
+let offscreenMergeDocument = null;
+
+async function ensureOffscreenMergeDocument() {
+  if (offscreenMergeDocument) {
+    return offscreenMergeDocument;
+  }
+  offscreenMergeDocument = (async () => {
+    // hasDocument (Chrome 116+) reuses a document an earlier worker life left
+    // open; without it, a duplicate create is the same answer — the document
+    // is there, which is all the caller needs.
+    if (typeof chrome.offscreen.hasDocument === 'function'
+        && await chrome.offscreen.hasDocument()) {
+      return;
+    }
+    try {
+      await chrome.offscreen.createDocument({
+        url: chrome.runtime.getURL('offscreen-merge.html'),
+        reasons: ['BLOBS'],
+        justification: 'Merged blob downloads: a service worker cannot call URL.createObjectURL, so the offscreen document mints the blob URL for chrome.downloads.'
+      });
+    } catch (error) {
+      if (!/duplicate/i.test(String((error && error.message) || error))) {
+        throw error;
+      }
+    }
+  })().catch((error) => {
+    // A failed document must not pin the lane off for the whole worker life.
+    offscreenMergeDocument = null;
+    throw error;
+  });
+  return offscreenMergeDocument;
+}
+
+// Streams the staged chunks to the offscreen document, which assembles the
+// blob, mints the object URL the service worker lacks, starts the download
+// itself and revokes the URL when that download finishes. Returns the
+// chrome.downloads id. Throws on any step — the caller falls back to the
+// data-URL / source-URL chain and logs which lane died.
+async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
+  await ensureOffscreenMergeDocument();
+  const port = chrome.runtime.connect();
+  let keepPort = false;
+  try {
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let backstop = null;
+      const finish = (fn, value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        fn(value);
+      };
+      const revokeRemote = (url) => {
+        try { port.postMessage({ type: 'revoke', url }); } catch (error) {
+          // The document is gone; its own disconnect cleanup revokes.
+        }
+      };
+      const startBackgroundDownload = (message) => {
+        // Offscreen documents do not expose chrome.downloads; the worker owns
+        // the download and holds the port until it reaches a terminal state so
+        // the document can keep the blob URL alive.
+        if (!chrome.downloads || typeof chrome.downloads.download !== 'function') {
+          revokeRemote(message.url);
+          finish(reject, new Error('chrome.downloads unavailable in the worker'));
+          return;
+        }
+        keepPort = true;
+        Promise.resolve().then(() => chrome.downloads.download({
+          url: message.url,
+          filename: message.filename,
+          conflictAction: message.conflictAction || 'uniquify',
+          saveAs: false
+        })).then((chromeDownloadId) => {
+          const onChange = (delta) => {
+            if (delta.id !== chromeDownloadId || !delta.state) {
+              return;
+            }
+            const state = delta.state.current;
+            if (state !== 'complete' && state !== 'interrupted') {
+              return;
+            }
+            if (backstop !== null) { clearTimeout(backstop); backstop = null; }
+            chrome.downloads.onChanged.removeListener(onChange);
+            revokeRemote(message.url);
+            try { port.disconnect(); } catch (error) { /* already closed */ }
+          };
+          if (chrome.downloads.onChanged) {
+            chrome.downloads.onChanged.addListener(onChange);
+          }
+          backstop = setTimeout(() => {
+            if (chrome.downloads.onChanged) {
+              chrome.downloads.onChanged.removeListener(onChange);
+            }
+            revokeRemote(message.url);
+            try { port.disconnect(); } catch (error) { /* already closed */ }
+          }, OBJECT_URL_BACKSTOP_MS);
+          finish(resolve, chromeDownloadId);
+        }).catch((error) => {
+          revokeRemote(message.url);
+          finish(reject, new Error(String((error && error.message) || error)));
+        });
+      };
+      const onMessage = (message) => {
+        if (!message || typeof message !== 'object') {
+          return;
+        }
+        if (message.type === 'saved') {
+          finish(resolve, message.chromeDownloadId);
+        } else if (message.type === 'blob-url') {
+          startBackgroundDownload(message);
+        } else if (message.type === 'error') {
+          finish(reject, new Error(String(message.message || 'offscreen document refused')));
+        }
+      };
+      const timer = setTimeout(() => {
+        finish(reject, new Error(`offscreen document did not answer within ${OFFSCREEN_MERGE_ANSWER_MS}ms`));
+      }, OFFSCREEN_MERGE_ANSWER_MS);
+      port.onMessage.addListener(onMessage);
+      // Batch by bytes, not count: eight 8 MiB chunks is a 64 MiB runtime
+      // message, which Chrome refuses before the document ever sees it.
+      let batch = [];
+      let bytes = 0;
+      const flush = () => {
+        if (!batch.length) { return; }
+        port.postMessage({ type: 'chunk-batch', parts: batch });
+        batch = [];
+        bytes = 0;
+      };
+      for (const part of chunks) {
+        const length = (part && (part.byteLength ?? part.length)) || 0;
+        if (length > OFFSCREEN_MERGE_BATCH_BYTES) {
+          flush();
+          const view = part instanceof ArrayBuffer ? new Uint8Array(part) : part;
+          for (let offset = 0; offset < view.length; offset += OFFSCREEN_MERGE_BATCH_BYTES) {
+            port.postMessage({
+              type: 'chunk-batch',
+              parts: [view.subarray(offset, offset + OFFSCREEN_MERGE_BATCH_BYTES)]
+            });
+          }
+          continue;
+        }
+        if (batch.length && bytes + length > OFFSCREEN_MERGE_BATCH_BYTES) {
+          flush();
+        }
+        batch.push(part);
+        bytes += length;
+      }
+      flush();
+      port.postMessage({
+        type: 'save',
+        mime: mime || 'application/octet-stream',
+        filename: downloadOptions.filename,
+        conflictAction: downloadOptions.conflictAction || 'uniquify'
+      });
+    });
+  } finally {
+    if (!keepPort) {
+      try {
+        port.disconnect();
+      } catch (error) {
+        // A dead port is already the reason the caller is falling back.
+      }
+    }
+  }
+}
+
+// M-131: a merged blob's object URL used to die on a 600 s clock whether the
+// download had finished or not — an early clock cancelled a still-reading
+// download, a late one held bytes for ten minutes. It now dies when the
+// download reaches a terminal state; the clock stays only as the backstop for
+// a download that never reports one (refused, or a build without the API).
+const objectUrlRevocations = new Map();
+const OBJECT_URL_BACKSTOP_MS = 600000;
+
+function scheduleObjectUrlRevocation(downloadId, objectUrl) {
+  if (!objectUrl) {
+    return;
+  }
+  if (downloadId !== null && downloadId !== undefined &&
+      chrome.downloads && chrome.downloads.onChanged) {
+    objectUrlRevocations.set(downloadId, objectUrl);
+    return;
+  }
+  setTimeout(() => URL.revokeObjectURL(objectUrl), OBJECT_URL_BACKSTOP_MS);
+}
+
+// The typeof guard keeps the module require()able outside a worker (where
+// `chrome` is undefined); in the bundle chrome always exists, so this is the
+// same listener that ran at this spot before the extraction.
+if (typeof chrome !== 'undefined' && chrome.downloads && chrome.downloads.onChanged) {
+  chrome.downloads.onChanged.addListener((delta) => {
+    const url = objectUrlRevocations.get(delta.id);
+    if (url === undefined) {
+      return;
+    }
+    const state = delta.state && delta.state.current;
+    if (state === 'complete' || state === 'interrupted') {
+      objectUrlRevocations.delete(delta.id);
+      try {
+        URL.revokeObjectURL(url);
+      } catch (error) {
+        // Already revoked; nothing left to clean.
+      }
+    }
+  });
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    OFFSCREEN_MERGE_BATCH_BYTES,
+    OFFSCREEN_MERGE_ANSWER_MS,
+    offscreenMergeLaneAvailable,
+    ensureOffscreenMergeDocument,
+    downloadViaOffscreenDocument,
+    scheduleObjectUrlRevocation
+  };
+}
+// <<< lib/offscreen-merge-lane.js <<<
+
+// >>> lib/content-signatures.js (generated by scripts/build-background.mjs -- edit lib/content-signatures.js) >>>
+// lib/content-signatures.js -- magic-byte classifiers for "is this payload
+// actually the media the URL promised?".
+//
+// Extracted from background.js's DownloadEngine so the classifiers can be
+// require()d and pinned directly instead of reached through a whole-sandbox
+// VM load. Both browser targets still get one copy: scripts/build-background.mjs
+// inlines this file into background.js between its sentinels. Edit here, then
+// run `node scripts/build-background.mjs` (npm run build does it).
+//
+// The engine keeps same-named methods (isRealImageHead & co.) that delegate
+// here, so call sites and engine-level tests keep working.
+
+function looksLikeImageHead(b) {
+  if (b[0] === 0xff && b[1] === 0xd8) return true;                 // JPEG
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return true; // PNG
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return true; // GIF
+  return b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+    b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50;  // WEBP
+}
+
+function looksLikeSvgHead(b) {
+  const head = new TextDecoder().decode(b.subarray(0, 512));
+  return /<svg[\s>]/i.test(head);
+}
+
+function looksLikeJsonHead(b) {
+  let i = 0;
+  while (i < b.length && (b[i] === 9 || b[i] === 10 || b[i] === 13 || b[i] === 32)) i++;
+  return b[i] === 0x7b || b[i] === 0x5b;
+}
+
+// v2: SVG ships as text; a leading '<' after any whitespace is the only
+// practical signature (binary video never starts with markup).
+function looksLikeMarkupHead(b) {
+  for (let i = 0; i < Math.min(b.length, 16); i++) {
+    const c = b[i];
+    if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) {
+      continue;
+    }
+    return c === 0x3c;
+  }
+  return false;
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    looksLikeImageHead,
+    looksLikeSvgHead,
+    looksLikeJsonHead,
+    looksLikeMarkupHead
+  };
+}
+// <<< lib/content-signatures.js <<<
 
 if (typeof self !== 'undefined') {
   initialize();

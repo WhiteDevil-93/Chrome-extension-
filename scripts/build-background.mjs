@@ -33,6 +33,8 @@ const MODULES = [
   { file: 'lib/failure-memory.js', guard: 'function noteFailureMemory' },
   { file: 'lib/header-engine.js', guard: 'function hotlinkHeadersFor' },
   { file: 'lib/page-acquisition.js', guard: 'function collectPageMediaHistory' },
+  { file: 'lib/offscreen-merge-lane.js', guard: 'function offscreenMergeLaneAvailable' },
+  { file: 'lib/content-signatures.js', guard: 'function looksLikeImageHead' },
   { file: 'lib/session-capture.js', guard: 'function captureSiteAuth' },
   { file: 'lib/x-profile.js', guard: 'function resolveXProfile' },
   { file: 'lib/drm-candidates.js', guard: 'function isDrmCandidate' },

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packXpi } from './xpi.mjs';
 import { MODULES } from '../scripts/build-background.mjs';
+import { stripJsComments, astEquivalent } from '../scripts/strip-comments.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = path.join(root, 'dist', 'firefox');
@@ -160,6 +161,19 @@ async function main() {
     const src = path.join(root, file);
     if (!existsSync(src)) {
       throw new Error(`missing source file: ${file}`);
+    }
+    if (file === 'background.js') {
+      // The shipped bundle loses its comment bytes (the source keeps them);
+      // the AST equivalence gate below fails the build rather than ship a
+      // strip that changed anything but comments.
+      const text = await readFile(src, 'utf8');
+      const stripped = stripJsComments(text);
+      const eq = await astEquivalent(text, stripped);
+      if (!eq.ok) {
+        throw new Error(`background.js comment strip rejected: ${eq.reason}`);
+      }
+      await writeFile(path.join(outDir, file), stripped);
+      continue;
     }
     await cp(src, path.join(outDir, file));
   }

@@ -19,6 +19,7 @@ import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripJsComments, astEquivalent } from './strip-comments.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const STAGE = path.join(ROOT, 'dist', 'pack', 'extension');
@@ -104,15 +105,33 @@ export function extensionIdFromPem(pemText) {
   return extensionIdFromKey(text);
 }
 
+// Stages one runtime file. background.js is comment-stripped for shipping
+// (the source keeps every M-### receipt), behind the same AST equivalence
+// gate tor/build.mjs uses — a strip that changed anything but comments fails
+// the pack instead of shipping.
+async function stageFile(rel) {
+  fs.mkdirSync(path.dirname(path.join(STAGE, rel)), { recursive: true });
+  if (rel === 'background.js') {
+    const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const stripped = stripJsComments(text);
+    const eq = await astEquivalent(text, stripped);
+    if (!eq.ok) {
+      fail(`background.js comment strip rejected: ${eq.reason}`);
+    }
+    fs.writeFileSync(path.join(STAGE, rel), stripped);
+    return;
+  }
+  fs.copyFileSync(path.join(ROOT, rel), path.join(STAGE, rel));
+}
+
 // The unpacked artifact: the staged folder, zipped for distribution and loaded
 // with chrome://extensions → Load unpacked. The id is manifest.key's either
 // way, so the registrar script is the same one the CRX path writes.
-function stageAndZip(extensionId) {
+async function stageAndZip(extensionId) {
   fs.rmSync(STAGE, { recursive: true, force: true });
   fs.mkdirSync(STAGE, { recursive: true });
   for (const rel of COPY) {
-    fs.mkdirSync(path.dirname(path.join(STAGE, rel)), { recursive: true });
-    fs.copyFileSync(path.join(ROOT, rel), path.join(STAGE, rel));
+    await stageFile(rel);
   }
   for (const dir of COPY_DIRS) {
     fs.cpSync(path.join(ROOT, dir), path.join(STAGE, dir), { recursive: true });
@@ -150,7 +169,7 @@ function writeRegisterScript(extensionId) {
   return registerScript;
 }
 
-function main() {
+async function main() {
   const keyArg = process.argv.indexOf('--key');
   const keyPath = keyArg >= 0 && process.argv[keyArg + 1] ? path.resolve(process.argv[keyArg + 1]) : PEM;
 
@@ -184,7 +203,7 @@ function main() {
       + 'manifest.key, or delete the pem and pack the unpacked zip.');
   }
   if (!signingId) {
-    stageAndZip(extensionId);
+    await stageAndZip(extensionId);
     return;
   }
 
@@ -196,8 +215,7 @@ function main() {
   fs.rmSync(STAGE, { recursive: true, force: true });
   fs.mkdirSync(STAGE, { recursive: true });
   for (const rel of COPY) {
-    fs.mkdirSync(path.dirname(path.join(STAGE, rel)), { recursive: true });
-    fs.copyFileSync(path.join(ROOT, rel), path.join(STAGE, rel));
+    await stageFile(rel);
   }
   for (const dir of COPY_DIRS) {
     fs.cpSync(path.join(ROOT, dir), path.join(STAGE, dir), { recursive: true });
@@ -256,5 +274,8 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main();
+  main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
 }

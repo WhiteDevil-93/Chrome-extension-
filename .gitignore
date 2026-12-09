@@ -39,6 +39,8 @@ coverage/
 
 # Databases
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
 
@@ -118,3 +120,4 @@ dist/register-host.cmd
 
 # Windows reserved device name, created by a stray `>nul` redirect
 /nul
+.qwen/

@@ -182,6 +182,7 @@ Expected: `200` with JSON. An unauthenticated request returns `403` by design.
 - Therefore the client pairs with **POST** to `/pair` (the front-runner guard requires an extension Origin there), and the token is the credential on `/health`, `/events`, and `/enqueue`. A present-but-foreign Origin is still rejected.
 - `EventSource` cannot set headers, so the stream carries `?token=`.
 - The client probes `18821` then `18789–18795`, rejects responders that answer `200 text/html`, and parks for 65 s on a `/pair` 429 instead of burning the 10/min pairing budget.
+- A paired origin may re-pair **without** a nonce. The hub remembers every origin it has paired (`paired_origins`), so an extension that lost its storage — a new profile, a reinstall, a cleared store — heals itself on the next enqueue: it asks `/pair`, the hub answers with the token, and the queue moves to the hub. A nonce is only needed the first time an origin is seen; a 403 `bad-nonce` means exactly that.
 
 ### Port collision on this machine
 

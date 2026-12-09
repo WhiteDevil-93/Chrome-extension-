@@ -102,6 +102,14 @@ class AuthManager:
             return canonical_origin(origin) in self.paired_origins
         return canonical_origin(origin) in self.self_origins
 
+    def is_paired_origin(self, origin: Optional[str]) -> bool:
+        """True when this origin completed the handshake at least once.
+
+        A paired origin may re-pair without a nonce (app.pair): losing extension
+        storage must not strand a client behind a tray tooltip it already spent.
+        """
+        return bool(origin) and canonical_origin(origin) in self.paired_origins
+
     def record_paired_origin(self, origin: Optional[str]) -> None:
         if self.is_chrome_extension_origin(origin):
             canonical = canonical_origin(origin)

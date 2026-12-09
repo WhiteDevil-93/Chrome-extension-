@@ -533,7 +533,7 @@ function runProcess(tool, args, onLine, env, cwd) {
       opts.cwd = cwd;
     }
     try {
-      child = spawn(tool, args, opts);
+      child = spawnImpl(tool, args, opts);
     } catch (error) {
       resolve({ code: -1, stdout: '', stderr: `Failed to start ${tool}: ${error.message}` });
       return;
@@ -591,6 +591,8 @@ function runProcess(tool, args, onLine, env, cwd) {
       finish(-1);
     });
     child.on('close', (code) => finish(code));
+    // A stubbed child (tests) may report exit without close; finish is idempotent.
+    child.on('exit', (code) => finish(code));
   });
 }
 
@@ -1039,6 +1041,122 @@ async function handleMux(message) {
       // that failed halfway: the first says these bytes will never be playable, so
       // the extension keeps the file and says so instead of retrying the remux.
       unplayable: remuxUnplayable(stderr),
+      evidence: (stderr || '').slice(0, 300),
+      error: `ffmpeg exited with code ${code}: ${stderr.slice(0, 500)}`
+    });
+  }
+}
+
+// Container map: the user picks a target container, ffmpeg re-wraps (stream copy
+// when the codecs fit) or re-encodes when they do not. 'source' is a no-op handled
+// by the caller, so it never reaches ffmpeg.
+const CONVERT_CONTAINERS = Object.freeze({
+  mp4: { ext: 'mp4', vcodec: 'copy', acodec: 'copy' },
+  mkv: { ext: 'mkv', vcodec: 'copy', acodec: 'copy' },
+  webm: { ext: 'webm', vcodec: 'libvpx-vp9', acodec: 'libopus' }
+});
+
+// A general re-wrap/convert of a saved media file into a chosen container. Stream
+// copy for MP4/MKV (fast, lossless) where the source codecs already fit; WebM must
+// re-encode because MP4's H.264/AAC do not play in a WebM/VP9 container.
+async function handleConvert(message) {
+  if (!message.input || !message.output || !message.format) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'convert requires input, output and format' });
+    return;
+  }
+  const plan = CONVERT_CONTAINERS[message.format];
+  if (!plan) {
+    sendMessage({ requestId: message.requestId, success: false, error: `Unknown convert format: ${message.format}` });
+    return;
+  }
+  const convertInput = confinePath(message.input, 'convert input');
+  const convertOutput = confinePath(message.output, 'convert output');
+  if (!convertInput.ok || !convertOutput.ok) {
+    sendMessage({ requestId: message.requestId, success: false, error: convertInput.ok ? convertOutput.error : convertInput.error });
+    return;
+  }
+  if (sameFile(convertInput.resolved, convertOutput.resolved)) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'convert output must not be its input' });
+    return;
+  }
+  const input = convertInput.resolved;
+  const output = convertOutput.resolved;
+
+  const args = ['-y', '-loglevel', 'error', '-i', input];
+  if (plan.vcodec === 'copy') {
+    args.push('-c:v', 'copy');
+  } else {
+    args.push('-c:v', plan.vcodec, '-b:v', '2M');
+  }
+  args.push('-c:a', plan.acodec);
+  if (message.format === 'mp4') {
+    args.push('-movflags', '+faststart');
+  }
+  args.push(output);
+
+  const { code, stderr } = await runProcess(FFMPEG_PATH, args);
+  if (code === 0) {
+    if (message.deleteSource) {
+      try { fs.unlinkSync(input); } catch (error) { /* best-effort */ }
+    }
+    sendMessage({ requestId: message.requestId, success: true, output });
+  } else {
+    try { fs.unlinkSync(output); } catch (error) { /* best-effort */ }
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      unplayable: remuxUnplayable(stderr),
+      evidence: (stderr || '').slice(0, 300),
+      error: `ffmpeg exited with code ${code}: ${stderr.slice(0, 500)}`
+    });
+  }
+}
+
+// Audio extraction: pull the audio track out of a video (or audio) file and encode
+// it to MP3. This is the VDH "Download audio" shape — a real transcode, not the
+// native-container audio rendition the engine already saves.
+async function handleExtractAudio(message) {
+  if (!message.input || !message.output) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'extractAudio requires input and output' });
+    return;
+  }
+  const audioInput = confinePath(message.input, 'extractAudio input');
+  const audioOutput = confinePath(message.output, 'extractAudio output');
+  if (!audioInput.ok || !audioOutput.ok) {
+    sendMessage({ requestId: message.requestId, success: false, error: audioInput.ok ? audioOutput.error : audioInput.error });
+    return;
+  }
+  if (sameFile(audioInput.resolved, audioOutput.resolved)) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'extractAudio output must not be its input' });
+    return;
+  }
+  const input = audioInput.resolved;
+  const output = audioOutput.resolved;
+
+  // -vn drops any video; -map 0:a:0? keeps the first audio stream but fails clean
+  // (and keeps the source) when the file carries none, so an all-video capture is
+  // reported as "no audio" rather than a corrupt empty MP3.
+  const args = [
+    '-y', '-loglevel', 'error',
+    '-i', input,
+    '-map', '0:a:0?', '-vn',
+    '-c:a', 'libmp3lame', '-q:a', '2',
+    output
+  ];
+
+  const { code, stderr } = await runProcess(FFMPEG_PATH, args);
+  if (code === 0) {
+    if (message.deleteSource) {
+      try { fs.unlinkSync(input); } catch (error) { /* best-effort */ }
+    }
+    sendMessage({ requestId: message.requestId, success: true, output });
+  } else {
+    try { fs.unlinkSync(output); } catch (error) { /* best-effort */ }
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      unplayable: remuxUnplayable(stderr),
+      noAudio: /does not contain any stream|Output file is empty|no audio/i.test(stderr || ''),
       evidence: (stderr || '').slice(0, 300),
       error: `ffmpeg exited with code ${code}: ${stderr.slice(0, 500)}`
     });
@@ -1990,6 +2108,10 @@ function handleMessage(message) {
       return handleLogEvent(message);
     case 'mux':
       return handleMux(message);
+    case 'convert':
+      return handleConvert(message);
+    case 'extractAudio':
+      return handleExtractAudio(message);
     case 'download':
       return handleDownload(message);
     case 'widevine':
@@ -2039,6 +2161,8 @@ module.exports = {
   scanOutputDir,
   nonEmptyFiles,
   runProcess,
+  handleConvert,
+  handleExtractAudio,
   handleDownload,
   handleMoveFile,
   handleStatFile,

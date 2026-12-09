@@ -48,6 +48,16 @@
       <button type="button" data-kind="image" class="filter-chip" aria-pressed="false">Images</button>
       <button type="button" data-kind="gif" class="filter-chip" aria-pressed="false">GIFs</button>
     </div>
+    <!-- VDH-shape output choices: the container the saved file is converted into,
+         and "Audio as MP3" to pull the track out. Both are post-landing ffmpeg work
+         through the native host; "Source" (default) spends none of it. -->
+    <div class="kind-chips output-chips" id="outputChips" role="group" aria-label="Output format">
+      <button type="button" data-format="source" class="filter-chip active" aria-pressed="true" title="Save the file in the container it arrived in">Source</button>
+      <button type="button" data-format="mp4" class="filter-chip" aria-pressed="false" title="Convert to MP4">MP4</button>
+      <button type="button" data-format="mkv" class="filter-chip" aria-pressed="false" title="Convert to MKV">MKV</button>
+      <button type="button" data-format="webm" class="filter-chip" aria-pressed="false" title="Convert to WebM">WebM</button>
+      <button type="button" data-audio="mp3" class="filter-chip" aria-pressed="false" title="Extract the audio track to MP3">Audio MP3</button>
+    </div>
     <!-- No aria-label: the visible label changes with the queue state, and a
          static aria-label would then contradict it for a screen reader. The
          visible text is the accessible name; the title carries the detail. -->

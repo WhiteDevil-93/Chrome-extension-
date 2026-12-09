@@ -36,14 +36,30 @@ def test_health_accepts_browser_style_get_without_origin(tmp_hub):
     assert r.json()["code"] == "bad-token"
 
 
-def test_pair_post_burns_nonce(tmp_hub):
+def test_pair_post_burns_nonce_for_an_unpaired_origin(tmp_hub):
     """The client pairs with POST because browsers send Origin on cross-site
     POSTs but not on GETs. The POST lane gets the same nonce semantics."""
-    r1 = tmp_hub.client.post("/pair?nonce=test-nonce-xyz789", headers={"origin": ORIGIN})
+    r1 = tmp_hub.client.post("/pair?nonce=test-nonce-xyz789",
+                             headers={"origin": "chrome-extension://" + "a" * 32 + "/"})
     assert r1.status_code == 200
     assert r1.json()["token"]
-    r2 = tmp_hub.client.post("/pair?nonce=test-nonce-xyz789", headers={"origin": ORIGIN})
+    # A different, never-paired origin cannot recycle the burnt nonce.
+    r2 = tmp_hub.client.post("/pair?nonce=test-nonce-xyz789",
+                             headers={"origin": "chrome-extension://" + "b" * 32 + "/"})
     assert r2.status_code == 403
+
+
+def test_a_paired_origin_re_pairs_without_a_nonce(tmp_hub):
+    """Losing extension storage must not strand a client behind the tray
+    tooltip it already spent once: the hub remembers the origin."""
+    first = tmp_hub.client.post("/pair?nonce=test-nonce-xyz789", headers={"origin": ORIGIN})
+    assert first.status_code == 200
+    again = tmp_hub.client.post("/pair", headers={"origin": ORIGIN})
+    assert again.status_code == 200
+    assert again.json()["token"] == first.json()["token"]
+    # A wrong nonce is equally fine for an origin the hub already paired.
+    wrong = tmp_hub.client.post("/pair?nonce=not-it", headers={"origin": ORIGIN})
+    assert wrong.status_code == 200
 
 
 def test_pair_post_still_requires_an_extension_origin(tmp_hub):
@@ -71,8 +87,9 @@ def test_pair_rate_limit_on_unpaired(tmp_hub):
 def test_pair_burns_nonce(tmp_hub):
     r1 = tmp_hub.client.get("/pair?nonce=test-nonce-xyz789")
     assert r1.status_code == 200
-    # the same nonce must not work twice
-    r2 = tmp_hub.client.get("/pair?nonce=test-nonce-xyz789")
+    # the same nonce must not work twice for an origin the hub has not seen
+    r2 = tmp_hub.client.get("/pair?nonce=test-nonce-xyz789",
+                            headers={"origin": "chrome-extension://" + "c" * 32 + "/"})
     assert r2.status_code == 403
 
 

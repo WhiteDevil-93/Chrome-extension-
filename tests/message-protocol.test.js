@@ -76,7 +76,12 @@ describe('no action is sent that neither handler knows', () => {
     const dispatchedByOthers = new Set([...popupSent, ...contentSent, ...sent(bgSource)]);
     // Documented in README.md as background -> content edges whose dispatch
     // sites build the payload dynamically, invisible to literal scans.
-    const documentedWorkerEdges = new Set(['startDetection', 'stopDetection', 'downloadMedia']);
+    // collectSiteMedia: the VDH-shape site extractor's content half. Its
+    // dispatcher names the action from a site table, so the literal scan below
+    // cannot see it; the branch answers from the page's own player state.
+    const documentedWorkerEdges = new Set([
+      'startDetection', 'stopDetection', 'downloadMedia', 'collectSiteMedia'
+    ]);
     for (const action of contentReceived) {
       expect(bgActions.has(action) || dispatchedByOthers.has(action) || documentedWorkerEdges.has(action)).toBe(true);
     }
@@ -93,11 +98,12 @@ describe('native host protocol', () => {
   // CENC with WebCrypto — so they came out with their handlers, same verdict as
   // the nine dispatcher handlers the README calls dead weight. A confined
   // handler with no owner is exposure, not feature.
-  test('host switch implements exactly the documented fifteen actions', () => {
+  test('host switch implements exactly the documented seventeen actions', () => {
     expect(hostActions).toEqual(
-      new Set(['ping', 'download', 'remux', 'convertGif', 'mux', 'cancel',
-        'fetchArticle', 'widevine', 'widepipe-acquire', 'widepipe-targets',
-        'moveFile', 'libraryTarget', 'logEvent', 'statFile', 'openFolder'])
+      new Set(['ping', 'download', 'remux', 'convertGif', 'convert', 'extractAudio',
+        'mux', 'cancel', 'fetchArticle', 'widevine', 'widepipe-acquire',
+        'widepipe-targets', 'moveFile', 'libraryTarget', 'logEvent', 'statFile',
+        'openFolder'])
     );
   });
 

@@ -214,10 +214,15 @@ def make_app(
             return _error_response(429, "rate-limited", "pair-rate-limited")
         nonce = request.query_params.get("nonce")
         if not auth.check_nonce(nonce):
-            # M-09: the nonce is not echoed back. A bad nonce is the operator's
-            # to fix — the tray tooltip carries the current one — not a retry
-            # token for whoever asked.
-            return _error_response(403, "unauthorized", "bad-nonce")
+            # A paired origin may re-pair without a nonce: it completed the
+            # handshake once, and losing extension storage (a new profile, a
+            # reinstall) must not strand it behind a tray tooltip. An origin the
+            # hub has never seen still needs the nonce.
+            if not auth.is_paired_origin(origin):
+                # M-09: the nonce is not echoed back. A bad nonce is the
+                # operator's to fix — the tray tooltip carries the current one —
+                # not a retry token for whoever asked.
+                return _error_response(403, "unauthorized", "bad-nonce")
         auth.record_paired_origin(origin)
         config["paired_origin"] = auth.paired_origin
         # The cumulative set survives the restart; paired_origin stays as the

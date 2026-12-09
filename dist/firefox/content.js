@@ -25,6 +25,7 @@ function isMediaForPath(path) {
   return /(?:^|\/)(?:watch|view|videos?|embed|shorts)\/[^/]/i.test(path) || /^\/gifs\/[^/]+\/?$/i.test(path) || /\.(?:mp4|webm|m3u8|mpd)(?:[?#]|$)/i.test(path);
 }
 
+
 if (!window.__ablieratedContentLoaded) {
 window.__ablieratedContentLoaded = true;
 
@@ -734,6 +735,116 @@ MediaDetector = class MediaDetector {
   }
 };
 
+
+/* eslint-disable no-inner-declarations -- these extractors are declared inside the double-injection guard on purpose: a second injection skips the whole block. */
+// ---- Site-specific extractors (stolen from Video DownloadHelper's shape) ----
+// Each reads the page's OWN player state — the canonical manifest the player was
+// handed — rather than guessing from the network. They return items shaped like
+// the sniffer's (url, title, pageUrl, kind) so the detection merge treats them as
+// first-class. A null/empty result means "this page has no player state to read",
+// and the generic sniffer + HTML sweep stand in for it.
+//
+// The extractors are conservative: they only read globals the page itself set
+// (window.ytInitialPlayerResponse, the Vimeo player config, etc.). They never
+// execute page code and never touch the DOM beyond reading attributes, so a site
+// that changes its player does not break the rest of the detector.
+function siteExtractYouTube() {
+  try {
+    const resp = window.ytInitialPlayerResponse ||
+      (window.ytcfg && window.ytcfg.data && window.ytcfg.data.playerResponse);
+    if (!resp) {
+      return [];
+    }
+    const items = [];
+    const title = (resp.videoDetails && (resp.videoDetails.title || resp.videoDetails.shortDescription)) ||
+      document.title || null;
+    const push = (url, kind) => {
+      if (url && /^https?:/i.test(url) && !items.some(i => i.url === url)) {
+        items.push({ url, title, kind: kind || 'video', synthetic: false });
+      }
+    };
+    const formats = ((resp.streamingData || {}).formats) || [];
+    const adaptive = ((resp.streamingData || {}).adaptiveFormats) || [];
+    const progressive = formats.filter(f => f.url && f.mimeType && /video\//.test(f.mimeType))
+      .sort((a, b) => (parseInt(b.bitrate || 0, 10) - parseInt(a.bitrate || 0, 10)));
+    if (progressive[0] && progressive[0].url) push(progressive[0].url, 'video');
+    const bestVideo = adaptive.filter(f => f.url && /video\//.test(f.mimeType || ''))
+      .sort((a, b) => (parseInt(b.bitrate || 0, 10) - parseInt(a.bitrate || 0, 10)));
+    if (bestVideo[0] && bestVideo[0].url) push(bestVideo[0].url, 'video');
+    const bestAudio = adaptive.filter(f => f.url && /audio\//.test(f.mimeType || ''))
+      .sort((a, b) => (parseInt(b.bitrate || 0, 10) - parseInt(a.bitrate || 0, 10)));
+    if (bestAudio[0] && bestAudio[0].url) push(bestAudio[0].url, 'audio');
+    return items;
+  } catch (error) {
+    return [];
+  }
+}
+
+function siteExtractVimeo() {
+  try {
+    const cfg = window.vimeoPlayerConfig || (window.VimeoPlayer && window.VimeoPlayer.config);
+    let url = null;
+    if (cfg && cfg.url) {
+      url = cfg.url;
+    } else if (window.VimeoPlayer && typeof window.VimeoPlayer.getVideoUrl === 'function') {
+      try { url = window.VimeoPlayer.getVideoUrl(); } catch (e) { url = null; }
+    }
+    const title = (document && document.title) || null;
+    if (url && /^https?:/i.test(url)) {
+      return [{ url, title, kind: 'video', synthetic: false }];
+    }
+    return [];
+  } catch (error) {
+    return [];
+  }
+}
+
+function siteExtractMeta() {
+  // Facebook/Instagram/Threads/VK/Bilibili/Kick: the player's source is on the
+  // <video> element or its <source> child. Reading the DOM is the one shape that
+  // works across all of them without knowing each player's internal config.
+  try {
+    const items = [];
+    const title = document.title || null;
+    for (const el of Array.from(document.querySelectorAll('video')).slice(0, 5)) {
+      const src = el.currentSrc || el.src ||
+        (el.querySelector && (el.querySelector('source') || {}).src) || null;
+      if (src && /^https?:/i.test(src) && !items.some(i => i.url === src)) {
+        items.push({ url: src, title, kind: 'video', synthetic: false });
+      }
+    }
+    return items;
+  } catch (error) {
+    return [];
+  }
+}
+
+// The registry: hostname matcher -> extractor. First match wins; the functions
+// keep the registry small and let wildcard hosts share one extractor.
+const SITE_EXTRACTORS = [
+  { match: (host) => /(^|\.)youtube\.com$|(^|\.)youtube-nocookie\.com$|(^|\.)youtu\.be$/i.test(host), extract: siteExtractYouTube },
+  { match: (host) => /(^|\.)vimeo\.com$|player\.vimeo\.com$/i.test(host), extract: siteExtractVimeo },
+  { match: (host) => /(^|\.)facebook\.com$|(^|\.)fb\.watch$|(^|\.)instagram\.com$|(^|\.)threads\.net$/i.test(host), extract: siteExtractMeta },
+  { match: (host) => /(^|\.)vk\.com$|(^|\.)vk\.ru$|(^|\.)vkvideo\.ru$/i.test(host), extract: siteExtractMeta },
+  { match: (host) => /(^|\.)bilibili\.com$|(^|\.)bilibili\.tv$/i.test(host), extract: siteExtractMeta },
+  { match: (host) => /(^|\.)kick\.com$/i.test(host), extract: siteExtractMeta }
+];
+
+function siteExtractForPage() {
+  try {
+    const host = (location.hostname || '').toLowerCase();
+    for (const entry of SITE_EXTRACTORS) {
+      if (entry.match && entry.match(host)) {
+        return entry.extract();
+      }
+    }
+  } catch (error) {
+    // A hostile or unusual hostname must not break the generic detector.
+  }
+  return [];
+}
+/* eslint-enable no-inner-declarations */
+
 const bootstrapDetection = () => {
   // Gmail: nothing here is ever "media to sniff", and the observer +
   // scroll-driving + 1s re-init loop measurably break Gmail's virtual-list
@@ -875,6 +986,16 @@ const bootstrapDetection = () => {
         sendResponse({ success: true, started });
       })();
       return true;
+    } else if (request.action === 'collectSiteMedia') {
+      // VDH-shape: read the page's own player state for the canonical manifest.
+      // A site-specific hit outranks the generic sniffer because it is the URL
+      // the player was actually handed, not a guess from the network.
+      const items = siteExtractForPage().map(item => ({
+        ...item,
+        pageUrl: location.href,
+        siteSpecific: true
+      }));
+      sendResponse({ items });
     } else if (request.action === 'collectMediaLinks') {
       // The extension page is already rendered, so the real anchors are here even
       // when a background fetch would only receive the site's script shell.

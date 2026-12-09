@@ -5604,6 +5604,11 @@ class DownloadEngine {
       
       
       bypass: downloadOptions.bypass === true,
+      
+      
+      
+      targetFormat: downloadOptions.targetFormat || null,
+      extractAudio: downloadOptions.extractAudio === true,
       thumbnail: downloadOptions.thumbnail || null,
       priority: downloadOptions.priority || 0,
       scan: downloadOptions.scan === true,
@@ -6120,6 +6125,18 @@ class DownloadEngine {
         console.error('Remote save failed:', error);
       }
 
+      
+      
+      
+      if (downloadTask.savedPath && (downloadTask.extractAudio || downloadTask.targetFormat)) {
+        const converted = await this.applyOutputConversion(downloadTask, downloadTask.savedPath);
+        if (converted && converted !== downloadTask.savedPath) {
+          downloadTask.savedPath = converted;
+          await this.updateDownloadIgnoreMissing(downloadTask.id, { savedPath: converted });
+          safeSendMessage({ action: 'downloadComplete', downloadId: downloadTask.id, savedPath: converted });
+        }
+      }
+
       await this.downloadSidecarAssets(downloadTask);
 
       
@@ -6433,6 +6450,68 @@ class DownloadEngine {
 
     console.log('Muxed audio track into:', response.output);
     return response.output;
+  }
+
+  
+  
+  
+  
+  
+  async applyOutputConversion(downloadTask, savedPath, _noteField) {
+    if (!savedPath) {
+      return savedPath;
+    }
+    
+    if (downloadTask.extractAudio) {
+      const outputPath = savedPath.replace(/\.[^./\\]*$/, '') + '.mp3';
+      try {
+        const response = await nativeRequest({
+          action: 'extractAudio',
+          input: savedPath,
+          output: outputPath,
+          deleteSource: true
+        }, 600000);
+        if (response && response.success) {
+          return response.output;
+        }
+        if (response && response.noAudio) {
+          console.warn('Audio extraction: the file carries no audio track; original kept');
+          return savedPath;
+        }
+        console.warn('Audio extraction failed; original kept:', (response && response.error) || 'no response');
+        return savedPath;
+      } catch (error) {
+        console.warn('Audio extraction unavailable (native host); original kept:', error.message);
+        return savedPath;
+      }
+    }
+
+    const format = downloadTask.targetFormat;
+    if (!format || format === 'source') {
+      return savedPath;
+    }
+    
+    if (`.${format}$`.test(savedPath) || new RegExp(`\\.${format}$`, 'i').test(savedPath)) {
+      return savedPath;
+    }
+    const outputPath = savedPath.replace(/\.[^./\\]*$/, '') + `.${format}`;
+    try {
+      const response = await nativeRequest({
+        action: 'convert',
+        input: savedPath,
+        output: outputPath,
+        format,
+        deleteSource: true
+      }, 600000);
+      if (response && response.success) {
+        return response.output;
+      }
+      console.warn(`Conversion to ${format} failed; original kept:`, (response && response.error) || 'no response');
+      return savedPath;
+    } catch (error) {
+      console.warn(`Conversion to ${format} unavailable (native host); original kept:`, error.message);
+      return savedPath;
+    }
   }
 
   
@@ -13572,15 +13651,20 @@ async function hubTokenFromPair(hubUrl) {
   
   
   
+  
+  
+  
+  
+  
   const { hubNonce } = await chrome.storage.local.get(['hubNonce']);
   const nonce = String(hubNonce || '').trim();
-  if (!nonce) {
-    throw new Error('pairing needs the hub nonce: read it from the hub tray tooltip and enter it under Download hub in options');
-  }
   
   
   
-  const probe = await fetch(`${hubUrl}/pair?nonce=${encodeURIComponent(nonce)}`, {
+  const pairUrl = nonce
+    ? `${hubUrl}/pair?nonce=${encodeURIComponent(nonce)}`
+    : `${hubUrl}/pair`;
+  const probe = await fetch(pairUrl, {
     method: 'POST',
     signal: hubTimeoutSignal()
   });

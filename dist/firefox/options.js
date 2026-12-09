@@ -342,9 +342,15 @@ async function saveSettings() {
         settings
       });
       // M-84's door answers with the keys it refused; a hubUrl that never
-      // made it into storage should be named, not swallowed.
+      // made it into storage should be named, not swallowed. Every other
+      // key was persisted by the direct write above (the worker refusing a
+      // key it does not own is not a refusal the operator can act on), so
+      // only the door-owned keys are named.
       if (answer && Array.isArray(answer.rejected) && answer.rejected.length > 0) {
-        showNotification(`Refused by the worker: ${answer.rejected.join(', ')}`, 'error');
+        const refused = answer.rejected.filter((key) => DOOR_OWNED.includes(key));
+        if (refused.length > 0) {
+          showNotification(`Refused by the worker: ${refused.join(', ')}`, 'error');
+        }
       }
     } catch (e) {
       console.warn('Background message failed:', e);

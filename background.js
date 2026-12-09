@@ -5604,6 +5604,11 @@ class DownloadEngine {
       // Requested by the Bypass row action: spend the page's own session
       // (history tap, HTML sweep, cookie re-harvest) before the plain fetch.
       bypass: downloadOptions.bypass === true,
+      // VDH-shape output choices: a target container (mp4/mkv/webm) the file is
+      // converted into after it lands, and extractAudio to pull the track to MP3.
+      // Both are post-landing ffmpeg work through the native host.
+      targetFormat: downloadOptions.targetFormat || null,
+      extractAudio: downloadOptions.extractAudio === true,
       thumbnail: downloadOptions.thumbnail || null,
       priority: downloadOptions.priority || 0,
       scan: downloadOptions.scan === true,
@@ -6120,6 +6125,18 @@ class DownloadEngine {
         console.error('Remote save failed:', error);
       }
 
+      // VDH-shape output: a chosen container or audio-to-MP3 is applied to the
+      // file once it is final (after merge/remux/mux), then the record and the
+      // library relocation see the converted bytes, not the source.
+      if (downloadTask.savedPath && (downloadTask.extractAudio || downloadTask.targetFormat)) {
+        const converted = await this.applyOutputConversion(downloadTask, downloadTask.savedPath);
+        if (converted && converted !== downloadTask.savedPath) {
+          downloadTask.savedPath = converted;
+          await this.updateDownloadIgnoreMissing(downloadTask.id, { savedPath: converted });
+          safeSendMessage({ action: 'downloadComplete', downloadId: downloadTask.id, savedPath: converted });
+        }
+      }
+
       await this.downloadSidecarAssets(downloadTask);
 
       // The staging policy's third step: relocate the finished bytes to the
@@ -6433,6 +6450,68 @@ class DownloadEngine {
 
     console.log('Muxed audio track into:', response.output);
     return response.output;
+  }
+
+  // VDH-shape post-landing conversion: re-wrap the saved file into a chosen
+  // container, or pull its audio track out to MP3. Best-effort — a conversion
+  // failure keeps the original file and records why, it never fails the task.
+  // The Tor/Gecko build has no ffmpeg (it would leave the circuit), so a native
+  // rejection there is expected and silently kept as the source.
+  async applyOutputConversion(downloadTask, savedPath, _noteField) {
+    if (!savedPath) {
+      return savedPath;
+    }
+    // extractAudio wins: it produces a new .mp3 and replaces the file.
+    if (downloadTask.extractAudio) {
+      const outputPath = savedPath.replace(/\.[^./\\]*$/, '') + '.mp3';
+      try {
+        const response = await nativeRequest({
+          action: 'extractAudio',
+          input: savedPath,
+          output: outputPath,
+          deleteSource: true
+        }, 600000);
+        if (response && response.success) {
+          return response.output;
+        }
+        if (response && response.noAudio) {
+          console.warn('Audio extraction: the file carries no audio track; original kept');
+          return savedPath;
+        }
+        console.warn('Audio extraction failed; original kept:', (response && response.error) || 'no response');
+        return savedPath;
+      } catch (error) {
+        console.warn('Audio extraction unavailable (native host); original kept:', error.message);
+        return savedPath;
+      }
+    }
+
+    const format = downloadTask.targetFormat;
+    if (!format || format === 'source') {
+      return savedPath;
+    }
+    // Already in the wanted container: nothing to spend ffmpeg on.
+    if (`.${format}$`.test(savedPath) || new RegExp(`\\.${format}$`, 'i').test(savedPath)) {
+      return savedPath;
+    }
+    const outputPath = savedPath.replace(/\.[^./\\]*$/, '') + `.${format}`;
+    try {
+      const response = await nativeRequest({
+        action: 'convert',
+        input: savedPath,
+        output: outputPath,
+        format,
+        deleteSource: true
+      }, 600000);
+      if (response && response.success) {
+        return response.output;
+      }
+      console.warn(`Conversion to ${format} failed; original kept:`, (response && response.error) || 'no response');
+      return savedPath;
+    } catch (error) {
+      console.warn(`Conversion to ${format} unavailable (native host); original kept:`, error.message);
+      return savedPath;
+    }
   }
 
   // Sidecar downloads: the thumbnail and the best subtitle track, saved beside the
@@ -13572,15 +13651,20 @@ async function hubTokenFromPair(hubUrl) {
   // cannot bootstrap from an echo. The operator reads the current nonce from
   // the hub's tray tooltip and enters it under Download hub in options; the
   // stored nonce is what the handshake spends.
+  //
+  // No stored nonce is not a dead end: the hub lets an origin it has already
+  // paired re-pair without one, which is how an extension that lost its
+  // storage (new profile, reinstall) heals itself. An origin the hub has
+  // never seen still gets 403 bad-nonce, and the error below names the tray.
   const { hubNonce } = await chrome.storage.local.get(['hubNonce']);
   const nonce = String(hubNonce || '').trim();
-  if (!nonce) {
-    throw new Error('pairing needs the hub nonce: read it from the hub tray tooltip and enter it under Download hub in options');
-  }
   // POST, not GET: a browser extension's cross-site GET fetch carries no
   // Origin header (verified against a live service worker), and the hub's
   // front-runner guard requires one. Cross-site POSTs do carry it.
-  const probe = await fetch(`${hubUrl}/pair?nonce=${encodeURIComponent(nonce)}`, {
+  const pairUrl = nonce
+    ? `${hubUrl}/pair?nonce=${encodeURIComponent(nonce)}`
+    : `${hubUrl}/pair`;
+  const probe = await fetch(pairUrl, {
     method: 'POST',
     signal: hubTimeoutSignal()
   });

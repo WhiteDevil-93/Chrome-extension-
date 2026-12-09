@@ -380,7 +380,7 @@ describe('hub client authenticates both lanes', () => {
     hubCloseEvents();
   });
 
-  test('pairing without a stored nonce says where the nonce comes from', async () => {
+  test('pairing without a stored nonce still asks, and names the tray on refusal', async () => {
     const calls = [];
     global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
     global.fetch = hubHandler(calls);
@@ -388,8 +388,28 @@ describe('hub client authenticates both lanes', () => {
     const { hubTokenFromPair } = loadClient();
     await expect(hubTokenFromPair('http://127.0.0.1:18821'))
       .rejects.toThrow(/tray tooltip/);
-    // No handshake was spent: the client refuses before touching /pair.
-    expect(calls.filter((call) => call.path.startsWith('/pair'))).toHaveLength(0);
+    // The hub may already know this origin (it re-pairs without a nonce), so
+    // the client asks; the 403 is the hub saying this origin is new.
+    const pairs = calls.filter((call) => call.path.startsWith('/pair'));
+    expect(pairs).toHaveLength(1);
+    expect(pairs[0].path).toBe('/pair');
+  });
+
+  test('a hub that already paired this origin hands back a token with no nonce', async () => {
+    const calls = [];
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821' });
+    global.fetch = async (url) => {
+      const parsed = new URL(url);
+      calls.push({ path: parsed.pathname });
+      if (parsed.pathname === '/pair') {
+        return jsonResponse(200, { token: TOKEN, port: Number(parsed.port) });
+      }
+      return jsonResponse(404, {});
+    };
+
+    const { hubTokenFromPair } = loadClient();
+    await expect(hubTokenFromPair('http://127.0.0.1:18821')).resolves.toBe(TOKEN);
+    expect(calls).toEqual([{ path: '/pair' }]);
   });
 
   test('a rejected nonce tells the operator to re-enter it, and spends no echo', async () => {

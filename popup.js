@@ -23,6 +23,11 @@ let currentPrimaryScope = 'single';
 // The kind/scope the primary button will use; the Download all button shares
 // the kind so its count and the click agree.
 let primaryKind = 'auto';
+// VDH-shape output choices: the container the file is converted into (source/
+// mp4/mkv/webm) and whether to extract the audio to MP3. Default is Source —
+// no ffmpeg spend — so a plain download is byte-for-byte what it was before.
+let outputFormat = 'source';
+let extractAudioMp3 = false;
 // The active page's title (brand-stripped): the fallback name for detections
 // that carry no own title, so a saved file reads like the page it came from.
 let currentPageTitle = null;
@@ -1295,7 +1300,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     });
   }
-  for (const group of [document.getElementById('scopeToggle'), document.getElementById('kindChips')]) {
+  for (const group of [document.getElementById('scopeToggle'), document.getElementById('kindChips'), document.getElementById('outputChips')]) {
     if (!group) {
       continue;
     }
@@ -1318,6 +1323,22 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (choice.dataset.kind) {
         primaryKind = choice.dataset.kind;
         updateDownloadAllButton(lastDetectedMedia);
+      }
+      // Output chips are a different axis: a container choice and an audio
+      // choice are independent, so each sets its own flag and the other keeps
+      // its state (unlike the kind chips, which are mutually exclusive).
+      if (choice.dataset.format) {
+        outputFormat = choice.dataset.format;
+        for (const sibling of group.querySelectorAll('button[data-format]')) {
+          const active = sibling === choice;
+          sibling.classList.toggle('active', active);
+          sibling.setAttribute('aria-pressed', String(active));
+        }
+      }
+      if (choice.dataset.audio) {
+        extractAudioMp3 = !extractAudioMp3;
+        choice.classList.toggle('active', extractAudioMp3);
+        choice.setAttribute('aria-pressed', String(extractAudioMp3));
       }
     });
   }
@@ -1908,7 +1929,12 @@ function queueItem(item, title, kind, force, scan, index) {
       // No per-item title means the name would be the page title for every
       // row of the page; the id suffix keeps them apart at the source.
       uniqueSuffix: !item.title,
-      force: force === true
+      force: force === true,
+      // VDH-shape output: the container to convert into (null = source) and
+      // whether to pull the audio to MP3. The engine applies these after the
+      // file lands, through the native ffmpeg host.
+      targetFormat: outputFormat !== 'source' ? outputFormat : null,
+      extractAudio: extractAudioMp3
     };
     if (item.synthetic && item.urls && item.urls.length > 0) {
       downloadOptions.urls = item.urls;

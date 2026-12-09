@@ -16,9 +16,19 @@ const DROP_CLASSES = Object.freeze({
   // worker-side queue entry
   SITE_ART: 'decor/siteArt',
   SIGNATURE_EXPIRED: 'signature-expired-on-select',
+  // A task that claims video but whose URL is a bare still — a poster, avatar
+  // or thumbnail that leaked past a producer's kind filter. Refused at the
+  // worker's single funnel, named, so no producer can make the library save a
+  // still as a clip. A wire type claim (video/*, audio/*) outranks the URL.
+  STILL_IMAGE: 'still-image',
   // dispatch-path
   AWAITING_SESSION: 'awaiting-session',
   REFERER_DEFEATED: 'referer-defeated',
+  // The probe's 403 is the link's own death certificate, not the session's: the
+  // signed URL is past its `end=`/`validto=` instant, so every request answers
+  // 403 whatever the session. The row parks named, once, instead of
+  // re-probing the dead string every drain pass.
+  LINK_EXPIRED: 'link-expired',
   // The server answered the download with something that is not the file (HTML,
   // JSON, an empty body) under a media content-type. Different instrument from a
   // bare 403: the link worked, the site chose not to serve it to this request.

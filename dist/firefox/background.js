@@ -302,7 +302,7 @@ let hasObjectUrl = typeof URL.createObjectURL === 'function';
 // chrome.downloads id back and resolves the path through its ordinary flow.
 // The document side lives in offscreen-merge.js; Gecko builds ship no
 // chrome.offscreen and keep their working direct path.
-const OFFSCREEN_MERGE_BATCH_PARTS = 8;
+const OFFSCREEN_MERGE_BATCH_BYTES = 16 * 1024 * 1024;
 const OFFSCREEN_MERGE_ANSWER_MS = 120000;
 
 function offscreenMergeLaneAvailable() {
@@ -353,9 +353,11 @@ async function ensureOffscreenMergeDocument() {
 async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
   await ensureOffscreenMergeDocument();
   const port = chrome.runtime.connect();
+  let keepPort = false;
   try {
     return await new Promise((resolve, reject) => {
       let settled = false;
+      let backstop = null;
       const finish = (fn, value) => {
         if (settled) {
           return;
@@ -364,12 +366,64 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
         clearTimeout(timer);
         fn(value);
       };
+      const revokeRemote = (url) => {
+        try { port.postMessage({ type: 'revoke', url }); } catch (error) {
+          // The document is gone; its own disconnect cleanup revokes.
+        }
+      };
+      const startBackgroundDownload = (message) => {
+        // Offscreen documents do not expose chrome.downloads; the worker owns
+        // the download and holds the port until it reaches a terminal state so
+        // the document can keep the blob URL alive.
+        if (!chrome.downloads || typeof chrome.downloads.download !== 'function') {
+          revokeRemote(message.url);
+          finish(reject, new Error('chrome.downloads unavailable in the worker'));
+          return;
+        }
+        keepPort = true;
+        Promise.resolve().then(() => chrome.downloads.download({
+          url: message.url,
+          filename: message.filename,
+          conflictAction: message.conflictAction || 'uniquify',
+          saveAs: false
+        })).then((chromeDownloadId) => {
+          const onChange = (delta) => {
+            if (delta.id !== chromeDownloadId || !delta.state) {
+              return;
+            }
+            const state = delta.state.current;
+            if (state !== 'complete' && state !== 'interrupted') {
+              return;
+            }
+            if (backstop !== null) { clearTimeout(backstop); backstop = null; }
+            chrome.downloads.onChanged.removeListener(onChange);
+            revokeRemote(message.url);
+            try { port.disconnect(); } catch (error) { /* already closed */ }
+          };
+          if (chrome.downloads.onChanged) {
+            chrome.downloads.onChanged.addListener(onChange);
+          }
+          backstop = setTimeout(() => {
+            if (chrome.downloads.onChanged) {
+              chrome.downloads.onChanged.removeListener(onChange);
+            }
+            revokeRemote(message.url);
+            try { port.disconnect(); } catch (error) { /* already closed */ }
+          }, OBJECT_URL_BACKSTOP_MS);
+          finish(resolve, chromeDownloadId);
+        }).catch((error) => {
+          revokeRemote(message.url);
+          finish(reject, new Error(String((error && error.message) || error)));
+        });
+      };
       const onMessage = (message) => {
         if (!message || typeof message !== 'object') {
           return;
         }
         if (message.type === 'saved') {
           finish(resolve, message.chromeDownloadId);
+        } else if (message.type === 'blob-url') {
+          startBackgroundDownload(message);
         } else if (message.type === 'error') {
           finish(reject, new Error(String(message.message || 'offscreen document refused')));
         }
@@ -378,12 +432,36 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
         finish(reject, new Error(`offscreen document did not answer within ${OFFSCREEN_MERGE_ANSWER_MS}ms`));
       }, OFFSCREEN_MERGE_ANSWER_MS);
       port.onMessage.addListener(onMessage);
-      for (let i = 0; i < chunks.length; i += OFFSCREEN_MERGE_BATCH_PARTS) {
-        port.postMessage({
-          type: 'chunk-batch',
-          parts: chunks.slice(i, i + OFFSCREEN_MERGE_BATCH_PARTS)
-        });
+      // Batch by bytes, not count: eight 8 MiB chunks is a 64 MiB runtime
+      // message, which Chrome refuses before the document ever sees it.
+      let batch = [];
+      let bytes = 0;
+      const flush = () => {
+        if (!batch.length) { return; }
+        port.postMessage({ type: 'chunk-batch', parts: batch });
+        batch = [];
+        bytes = 0;
+      };
+      for (const part of chunks) {
+        const length = (part && (part.byteLength ?? part.length)) || 0;
+        if (length > OFFSCREEN_MERGE_BATCH_BYTES) {
+          flush();
+          const view = part instanceof ArrayBuffer ? new Uint8Array(part) : part;
+          for (let offset = 0; offset < view.length; offset += OFFSCREEN_MERGE_BATCH_BYTES) {
+            port.postMessage({
+              type: 'chunk-batch',
+              parts: [view.subarray(offset, offset + OFFSCREEN_MERGE_BATCH_BYTES)]
+            });
+          }
+          continue;
+        }
+        if (batch.length && bytes + length > OFFSCREEN_MERGE_BATCH_BYTES) {
+          flush();
+        }
+        batch.push(part);
+        bytes += length;
       }
+      flush();
       port.postMessage({
         type: 'save',
         mime: mime || 'application/octet-stream',
@@ -392,10 +470,12 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
       });
     });
   } finally {
-    try {
-      port.disconnect();
-    } catch (error) {
-      // A dead port is already the reason the caller is falling back.
+    if (!keepPort) {
+      try {
+        port.disconnect();
+      } catch (error) {
+        // A dead port is already the reason the caller is falling back.
+      }
     }
   }
 }
@@ -5485,6 +5565,30 @@ class DownloadEngine {
         : videoId);
     const assetKey = assetRegistryKey(deriveSiteName(downloadOptions.pageUrl || primaryUrl), assetIdentity);
 
+    // A still is not a video. The producer-side kind filter is the first line;
+    // this is the worker's own, at the single funnel every path passes through:
+    // a task claiming video whose URL is a bare still, with no video/audio type
+    // claim from the wire, is a poster, avatar or thumbnail that leaked past a
+    // producer. The 2026-12-09 pmvhaven run saved the uploader's avatar as
+    // "Tight TikTok Teens vs Sloppy Porn PMV_1" because something upstream
+    // stamped kind='video' on a .jpg URL. A wire claim (video/*, audio/*) or a
+    // non-video kind outranks the URL: photo-first sites queue stills on purpose.
+    if (downloadOptions.kind === 'video' && isImageMedia({ url: primaryUrl })) {
+      const claim = String(downloadOptions.mimeType || '');
+      if (!/^(?:video|audio)\//i.test(claim)) {
+        console.log('Queue junk: still image on a video task:', primaryUrl.slice(0, 80));
+        logNativeEvent('queue-junk', {
+          reason: DROP_CLASSES.STILL_IMAGE,
+          key: shortKey(canonicalKey)
+        });
+        noteRunJunk(downloadOptions.pageUrl || null);
+        if (report) {
+          report.junk = DROP_CLASSES.STILL_IMAGE;
+        }
+        return null;
+      }
+    }
+
     // A card carries a hover preview beside the real stream, and both reach the
     // queue: the preview from the listing, the stream from the owner page. A
     // preview is a fallback, so drop it whenever the same film (same id in the
@@ -5857,20 +5961,42 @@ class DownloadEngine {
       // R4: a session-gated host is probed before dispatch. A dead session
       // queues the job with 'awaiting-session' instead of 403-spamming the
       // asset; the resume path (a capture that succeeds) picks it back up.
-      const authBlock = await probeSessionGatedHost(downloadTask).catch(() => null);
+      // A signed URL carries its own expiry — boyfriendtv's `key=<token>,end=<epoch>/`
+      // path form, phncdn's `?validto=<epoch>` query form. Past that instant every
+      // request answers 403, session alive or not, so the probe's 403 is the LINK's
+      // death certificate, not the session's: parking those re-probes the dead
+      // string every drain pass (the 2026-12-09 boyfriendtv flood — 5,511 HEADs in
+      // 70 minutes, fifteen rows at 0% for hours, not one named outcome). An
+      // expired URL is dispatched once — the ladder below the 403 path re-harvests
+      // a fresh URL when the session is alive — and marked, so a dead session parks
+      // the row once, named, instead of pinwheeling.
+      const linkAlreadyExpired = downloadTask.linkExpired && urlSignatureExpired(downloadTask.url);
+      const authBlock = linkAlreadyExpired
+        ? 'awaiting-session'
+        : await probeSessionGatedHost(downloadTask).catch(() => null);
       if (authBlock === 'awaiting-session') {
-        downloadTask.status = 'awaiting-session';
-        downloadTask.reason = 'awaiting-session';
-        funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: downloadTask.canonicalKey || downloadTask.url, kind: downloadTask.kind }, DROP_CLASSES.AWAITING_SESSION, DROP_CLASSES.AWAITING_SESSION);
-        logNativeEvent('queue-skip', {
-          reason: DROP_CLASSES.AWAITING_SESSION,
-          key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
-        });
-        this.downloadQueue.enqueue(downloadTask);
-        // Persist the state so the popup (which reads the records) shows it.
-        await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'awaiting-session', reason: 'awaiting-session' }).catch(() => {});
-        idle++;
-        continue;
+        if (!downloadTask.linkExpired && urlSignatureExpired(downloadTask.url)) {
+          downloadTask.linkExpired = true;
+          logNativeEvent('queue-expired', {
+            reason: DROP_CLASSES.LINK_EXPIRED,
+            key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
+          });
+          // Fall through to dispatch: the ladder is the link's recovery path.
+        } else {
+          const parkClass = downloadTask.linkExpired ? DROP_CLASSES.LINK_EXPIRED : DROP_CLASSES.AWAITING_SESSION;
+          downloadTask.status = 'awaiting-session';
+          downloadTask.reason = parkClass;
+          funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: downloadTask.canonicalKey || downloadTask.url, kind: downloadTask.kind }, parkClass, parkClass);
+          logNativeEvent('queue-skip', {
+            reason: parkClass,
+            key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
+          });
+          this.downloadQueue.enqueue(downloadTask);
+          // Persist the state so the popup (which reads the records) shows it.
+          await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'awaiting-session', reason: parkClass }).catch(() => {});
+          idle++;
+          continue;
+        }
       }
       idle = 0;
       downloadTask.slotHeld = true;
@@ -13103,9 +13229,19 @@ const DROP_CLASSES = Object.freeze({
   // worker-side queue entry
   SITE_ART: 'decor/siteArt',
   SIGNATURE_EXPIRED: 'signature-expired-on-select',
+  // A task that claims video but whose URL is a bare still — a poster, avatar
+  // or thumbnail that leaked past a producer's kind filter. Refused at the
+  // worker's single funnel, named, so no producer can make the library save a
+  // still as a clip. A wire type claim (video/*, audio/*) outranks the URL.
+  STILL_IMAGE: 'still-image',
   // dispatch-path
   AWAITING_SESSION: 'awaiting-session',
   REFERER_DEFEATED: 'referer-defeated',
+  // The probe's 403 is the link's own death certificate, not the session's: the
+  // signed URL is past its `end=`/`validto=` instant, so every request answers
+  // 403 whatever the session. The row parks named, once, instead of
+  // re-probing the dead string every drain pass.
+  LINK_EXPIRED: 'link-expired',
   // The server answered the download with something that is not the file (HTML,
   // JSON, an empty body) under a media content-type. Different instrument from a
   // bare 403: the link worked, the site chose not to serve it to this request.
@@ -14096,6 +14232,42 @@ async function captureSiteAuth(url, pageUrl) {
   }
 }
 
+// A signed URL carries its own death: boyfriendtv's `key=<token>,end=<epoch>/`
+// path form and phncdn's `?validto=<epoch|millis>` query form. Past the instant
+// in the URL, every request answers 403 whatever the session — so the dispatch
+// gate can name the park (LINK_EXPIRED) instead of re-probing a dead string.
+// Only the two shipped forms are read; anything else answers "not expired" and
+// the park stays the session's. Garbage answers "no", never throws: the
+// probe's fail-open contract extends to the signature read.
+function urlSignatureExpired(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  // Query form (phncdn): validto in seconds or milliseconds.
+  const validTo = parsed.searchParams.get('validto');
+  if (validTo && /^\d+$/.test(validTo)) {
+    return signatureIsPast(Number(validTo));
+  }
+  // Path form (boyfriendtv): `key=<token>,end=<epoch>`. The comma or segment
+  // boundary is what makes `end=` the signature and not part of a token —
+  // `key=abcend=123` is a token that merely contains digits.
+  const match = parsed.pathname.match(/(?:^|[/,])end=(\d+)(?=[/?#]|$)/);
+  if (match) {
+    return signatureIsPast(Number(match[1]));
+  }
+  return false;
+}
+
+// Ten digits are seconds, thirteen are milliseconds; the threshold keeps the
+// two shipped forms apart without guessing per host.
+function signatureIsPast(value) {
+  const millis = value > 1e12 ? value : value * 1000;
+  return millis < Date.now();
+}
+
 // R4: a host that previously needed auth is probed before dispatch. A 401/403
 // is the session's death certificate, not the link's, so the job is queued with
 // 'awaiting-session' instead of 403-spamming the asset. A stale jar is
@@ -14174,6 +14346,10 @@ async function resumeAwaitingSessionTasks(origin) {
       if (taskOrigin !== origin) continue;
       task.status = 'pending';
       task.reason = null;
+      // The session is alive again: the dead-link marker goes with the status,
+      // so the gate may probe and dispatch again and the ladder can re-harvest
+      // a fresh URL for the row.
+      task.linkExpired = false;
       resumed.push(task);
     }
     for (const task of resumed) {
@@ -14241,7 +14417,8 @@ if (typeof module !== 'undefined' && module.exports) {
     captureSiteAuth,
     authHeadersFor,
     probeSessionGatedHost,
-    resumeAwaitingSessionTasks
+    resumeAwaitingSessionTasks,
+    urlSignatureExpired
   };
 }
 // <<< lib/session-capture.js <<<

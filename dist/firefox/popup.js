@@ -2657,6 +2657,18 @@ function buildMetaLine(download) {
   return line;
 }
 
+// The awaiting-session row's hint names the site the session is missing for;
+// a bare "retrying when the jar is captured" told the person nothing about the
+// way out. The 2026-12-09 boyfriendtv park left fifteen rows at 0% with no
+// named outcome — this is the row telling its half of the story.
+function sessionHostOf(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
 function renderDownloadRow(download) {
   const item = document.createElement('div');
   item.dataset.id = download.id;
@@ -2750,7 +2762,7 @@ function updateDownloadRow(item, download) {
       const reason = download.status === 'failed' && download.errorMessage
         ? ` — ${download.errorMessage}`
         : download.status === 'awaiting-session'
-          ? ' — session not live; retrying when the jar is captured'
+          ? ` — session not live; sign in to ${sessionHostOf(download.url) || 'the site'} in this browser and the download starts on its own`
           : '';
 
       const info = el('div', 'download-item-info');

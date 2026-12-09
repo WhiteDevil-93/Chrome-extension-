@@ -182,9 +182,18 @@ ALTER TABLE items ADD COLUMN priority INTEGER DEFAULT 50;
 # builder always sent none — and CDNs that gate media delivery on Referer
 # (ev.phncdn.com answers 404 without one; verified 2026-12-06) rejected every
 # hub fetch of their IP-bound stream URLs.
+# v8: lane3-widepipe receipt: engine name, executed/keyCount from its JSON
+# stdout, and the final output path (mirrors finalPath in the SSE event).
+SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
+ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
+ALTER TABLE items ADD COLUMN keyCount INTEGER DEFAULT 0;
+ALTER TABLE items ADD COLUMN output TEXT;
+"""
+
 SCHEMA_V7 = """
 
 ALTER TABLE items ADD COLUMN referer TEXT;
+
 
 """
 
@@ -526,6 +535,32 @@ class HubDB:
 
 
 
+        if current < 8:
+
+            for stmt in SCHEMA_V8.split(";"):
+
+                stmt = stmt.strip()
+
+                if stmt:
+
+                    try:
+
+                        cur.execute(stmt)
+
+                    except sqlite3.OperationalError:
+
+                        pass  # ALTER on a DB that already carries the column
+
+            cur.execute(
+
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (8, ?)",
+
+                (_utcnow_iso(),),
+
+            )
+
+            self.conn.commit()
+
     # ------------------------------------------------------------- jobs
 
 
@@ -791,6 +826,7 @@ class HubDB:
             "retryAttempt", "partPath", "checksum", "finalName", "ackedChunks",
 
             "proxyBypassed", "priority",
+            "engine", "executed", "keyCount", "output",
 
             "updated_at",
 

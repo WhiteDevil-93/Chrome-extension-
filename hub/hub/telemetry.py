@@ -104,6 +104,10 @@ class Telemetry:
             "errorCode": it.get("errorCode"),
             "retryAttempt": it.get("retryAttempt", 0),
             "lane": it.get("lane"),
+            "engine": it.get("engine"),
+            "executed": bool(it.get("executed")),
+            "keyCount": int(it.get("keyCount") or 0),
+            "output": it.get("output"),
             "created_at": it.get("created_at"),
             "updated_at": it.get("updated_at"),
         }

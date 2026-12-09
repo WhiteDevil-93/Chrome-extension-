@@ -35,6 +35,8 @@ class ErrorClass(str, Enum):
     BLOCKED_CORS = "blocked-cors"
     RATE_LIMITED = "rate-limited"
     HUB_OFFLINE = "hub-offline"
+    ENGINE_FAILED = "engine-failed"
+    ENGINE_MISSING = "engine-missing"
     HUB_INTERNAL = "hub-internal"
     DISK_FULL = "disk-full"
     TAB_CLOSED = "tab-closed"
@@ -44,6 +46,7 @@ class Lane(str, Enum):
     PAGE_TAPPED = "page-tapped"
     SERVER_SAFE = "server-safe"
     ADVANCED = "advanced"
+    WIDEPIPE = "widepipe"
 
 
 class LedgerStage(str, Enum):

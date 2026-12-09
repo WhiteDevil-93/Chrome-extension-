@@ -2,8 +2,16 @@
   "_token": "the shared-secret token is NOT in this file — it lives in the OS credential store (keyring service 'ablierated-hub', account 'token'); the hub migrates a token found here into the store on first start and drops it from the file",
   "nonce": "REPLACE-with-pairing-nonce",
   "paired_origin": "chrome-extension://REPLACE-with-32-char-extension-id/",
-  "root_dir": "C:\Users\YOU\Downloads\Ablierated",
+  "root_dir": "C:\\Users\\YOU\\Downloads\\Ablierated",
   "port": 18821,
   "keep_failed_parts": false,
-  "socks_proxy": "127.0.0.1:9050"
+  "socks_proxy": "127.0.0.1:9050",
+  "widepipe": {
+    "enabled": false,
+    "python": "python",
+    "root": "../widepipe",
+    "engines": {
+      "justfor.fans": {"provider": "clearkey", "licence_client": "clearkey", "executor": "mp4decrypt"}
+    }
+  }
 }

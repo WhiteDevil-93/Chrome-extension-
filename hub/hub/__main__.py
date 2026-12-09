@@ -91,6 +91,12 @@ def load_config(path: Path, root_dir: Optional[str] = None) -> dict:
     cfg.setdefault("root_dir", root_dir or _default_root())
     cfg.setdefault("port", DEFAULT_PORT)
     cfg.setdefault("keep_failed_parts", False)
+    cfg.setdefault("widepipe", {
+        "enabled": False,
+        "python": "python",
+        "root": "",
+        "engines": {},
+    })
     return cfg
 
 

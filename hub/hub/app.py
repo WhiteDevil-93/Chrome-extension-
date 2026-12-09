@@ -26,7 +26,7 @@ from .auth import AuthManager
 from .db import HubDB
 from .disk import DiskManager
 from .jobs import JobManager
-from .lanes import Lane1Page, Lane2Direct, Lane3Advanced
+from .lanes import Lane1Page, Lane2Direct, Lane3Advanced, Lane3Widepipe
 from .protocol import (
     ChunkResumeRequest,
     CommandPayload,
@@ -55,6 +55,20 @@ def _redact_url(value) -> str:
     return re.sub(r"\?[^\s\"']+", "?[REDACTED-QUERY]", str(value if value is not None else ""))
 
 
+def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe):
+    """Pure dispatch: DRM candidates only to widepipe; normal only to lane 2.
+
+    A `widepipe` item never falls back to lane 2 — its URL is a manifest, not a
+    file. The advanced lane keeps its own tag and its availability gate.
+    """
+    lane = item.get("lane")
+    if lane == "widepipe":
+        return lane3_widepipe
+    if lane == "advanced" and lane3_advanced.available():
+        return lane3_advanced
+    return lane2
+
+
 def make_app(
     *,
     config: dict,
@@ -65,6 +79,7 @@ def make_app(
     lane1: Optional[Lane1Page] = None,
     lane2: Optional[Lane2Direct] = None,
     lane3: Optional[Lane3Advanced] = None,
+    lane3_widepipe: Optional[Lane3Widepipe] = None,
     on_shutdown=None,
     persist_config=None,
 ) -> FastAPI:
@@ -474,6 +489,7 @@ def make_app(
 
     lane2 = Lane2Direct(disk, jobs, telemetry)
     lane3 = Lane3Advanced(disk, jobs, telemetry)
+    lane3_widepipe = lane3_widepipe or Lane3Widepipe(config, disk, jobs, telemetry)
 
     # Start a background worker to process enqueued jobs
     MAX_WORKERS = 4
@@ -503,7 +519,8 @@ def make_app(
                 except Exception as e:
                     print(f"Progress emit error: {e}")
             
-            lane = lane3 if item.get("lane") == "advanced" and lane3.available() else lane2
+            lane = choose_lane(item, lane2=lane2, lane3_advanced=lane3,
+                              lane3_widepipe=lane3_widepipe)
             result = lane.fetch_item(item, on_progress=on_progress)
             if result.get("degraded"):
                 result = lane2.fetch_item(item, on_progress=on_progress)
@@ -639,7 +656,14 @@ def make_app(
                 "url": item.get("url"),
                 "status": item.get("status"),
                 "progress": round(item.get("bytesDone", 0) / item["bytesTotal"] * 100, 1) if item.get("bytesTotal") else 0,
-                "finalName": item.get("finalName")
+                "finalName": item.get("finalName"),
+                "lane": item.get("lane"),
+                "errorClass": item.get("errorClass"),
+                "errorCode": item.get("errorCode"),
+                "executed": bool(item.get("executed")),
+                "keyCount": int(item.get("keyCount") or 0),
+                "output": item.get("output"),
+                "engine": item.get("engine")
             })
         return result
 

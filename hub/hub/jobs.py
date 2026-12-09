@@ -124,6 +124,10 @@ class JobManager:
             "finalName": item.get("finalName"),
             "checksum": item.get("checksum"),
             "proxyBypassed": bool(item.get("proxyBypassed")),
+            "engine": item.get("engine"),
+            "executed": bool(item.get("executed")),
+            "keyCount": int(item.get("keyCount") or 0),
+            "output": item.get("output"),
             "ts": utc_now_iso(),
         }
 
@@ -231,6 +235,7 @@ class JobManager:
             status="complete",
             checksum=checksum,
             bytesDone=bytes_done,
+            output=str(final_path),
             **writeback,
         )
         # M-37: the reservation releases only once the row says complete. A

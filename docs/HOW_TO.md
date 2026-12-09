@@ -198,6 +198,19 @@ Configured in `.pi/mcp.json` and `C:\Users\anon3\.pi\agent\mcp.json`:
 `--experimentalIncludeAllPages`, and an unbranded Playwright Chromium
 (`--executablePath`). Branded Chrome 158 silently ignores `--load-extension`.
 
+The debug browser loads `dist/pack/extension`, never the repo root: the root
+also holds `keys/` and the tool dumps, so Chrome refuses it (the reserved `nul`
+name) or warns that the extension carries key material. `mcp-devtools-check.mjs`
+runs `node scripts/package.mjs --stage-only` before every launch, so the folder
+it loads is always the bundle the last build produced. For a manual **Load
+unpacked** in your own profile, stage first and point the picker at the same
+folder (the extension id is unchanged — it comes from `manifest.key`):
+
+```powershell
+node scripts/package.mjs --stage-only             # rewrite dist/pack/extension
+# chrome://extensions -> Load unpacked -> dist/pack/extension
+```
+
 ```powershell
 pi mcp list                                      # expect: connected, 38 tools
 node scripts/mcp-devtools-check.mjs              # pages + extension state + console

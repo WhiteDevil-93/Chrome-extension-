@@ -8,7 +8,11 @@
 // the host for an id that matches.
 //
 // Usage:
-//   node scripts/package.mjs [--key <pem path>] [--allow-dirty]
+//   node scripts/package.mjs [--key <pem path>] [--allow-dirty] [--stage-only]
+//
+// --stage-only writes dist/pack/extension and stops: the dev browsers load
+// that folder (never the repo root), so the keys/ pems and tool dumps beside
+// the source cannot ride into an unpacked extension.
 //
 // The key defaults to keys/extension-key.pem and is created on first run.
 // keys/extension-key.pem is gitignored; keep the key to keep one stable id.
@@ -173,8 +177,30 @@ async function main() {
   const keyArg = process.argv.indexOf('--key');
   const keyPath = keyArg >= 0 && process.argv[keyArg + 1] ? path.resolve(process.argv[keyArg + 1]) : PEM;
 
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+  const extensionId = extensionIdFromKey(manifest.key);
+
+  if (process.argv.includes('--stage-only')) {
+    fs.rmSync(STAGE, { recursive: true, force: true });
+    fs.mkdirSync(STAGE, { recursive: true });
+    for (const rel of COPY) {
+      await stageFile(rel);
+    }
+    for (const dir of COPY_DIRS) {
+      fs.cpSync(path.join(ROOT, dir), path.join(STAGE, dir), { recursive: true });
+    }
+    for (const entry of fs.readdirSync(STAGE)) {
+      if (entry.endsWith('.pem')) {
+        fail(`staged key material would ride in the unpacked extension: ${entry}`);
+      }
+    }
+    console.log(`staged ${STAGE} (id ${extensionId})`);
+    return;
+  }
+
   // Packing a dirty tree refuses by default: the artifact must name a commit.
-  // --allow-dirty is the local-development opt-out.
+  // --allow-dirty is the local-development opt-out. Staging above is exempt:
+  // it is the dev loop's own copy, not a distributable.
   const allowDirty = process.argv.includes('--allow-dirty');
   const dirty = git(['status', '--porcelain']);
   if (dirty && !allowDirty) {
@@ -184,9 +210,6 @@ async function main() {
     process.exit(1);
   }
   console.log(`world=${git(['rev-parse', '--short', 'HEAD'])} dirty=${dirty ? 'yes (--allow-dirty)' : 'no'}`);
-
-  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
-  const extensionId = extensionIdFromKey(manifest.key);
 
   // §9 gate 1, resolved by retirement: the id source is manifest.json's key and
   // nothing else. A CRX can only be signed with the private half of that key;

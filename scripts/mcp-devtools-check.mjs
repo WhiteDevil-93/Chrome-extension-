@@ -16,10 +16,21 @@
 // Debris note: this launches a visible Chrome window on first use; the profile
 // persists at the server's default cache dir.
 
-import { spawn, execSync } from 'node:child_process';
+import { spawn, execSync, execFileSync } from 'node:child_process';
 import readline from 'node:readline';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// Load the staged runtime folder, never the repo root: the root also holds
+// keys/ and the tool dumps, and Chrome refuses to load it (the reserved `nul`
+// name) or warns that it carries key material. The stage is rewritten on every
+// launch so the debug browser always runs the bundle the last build produced.
+const STAGE = path.join(ROOT, 'dist', 'pack', 'extension');
+execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'package.mjs'), '--stage-only'],
+  { stdio: 'ignore' });
 
 // The newest blob is the one the operator last dumped; keys/ is gitignored, so
 // "newest" only ever picks from what this machine holds, and the choice is
@@ -56,7 +67,7 @@ const SERVER = [
   '--experimentalIncludeAllPages',
   '--categoryExtensions',
   '--executablePath=C:/Users/anon3/AppData/Local/ms-playwright/chromium-1248/chrome-win64/chrome.exe',
-  '--chromeArg=--load-extension=A:/ablierated-media-downloader'
+  `--chromeArg=--load-extension=${STAGE.replace(/\\/g, '/')}`
 ];
 
 const npx = process.platform === 'win32' ? 'npx' : 'npx';

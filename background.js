@@ -577,6 +577,10 @@ async function relayOnionToPageLane(downloadId, record) {
 }
 
 async function handleHubStatusUpdate(data) {
+  // The badge is the status light: a terminal event takes its job out of the
+  // count (and a completion flashes green) before anything else runs, so the
+  // light is right even while the settle below is still awaiting storage.
+  noteHubJobSettled(data && data.state);
   const downloadId = hubDownloadId(data);
   if (!downloadId) return;
   if (data.state === 'complete') {
@@ -682,6 +686,78 @@ function handleHubProgressUpdate(data) {
     totalBytes: bytesTotal === null ? undefined : bytesTotal,
     hubJobId: data.jobId
   });
+}
+
+// --- Toolbar badge: the status light ---------------------------------------
+//
+// One badge, three faces, in priority order: a brief green flash when a
+// download completes (the front door's only notification — the hub panel
+// stays the detail view), then the number of active hub jobs, then the
+// number of tabs holding detected videos, then nothing. No notification
+// spam anywhere: the light answers "is anything happening?" at a glance.
+
+const SENTINEL_BADGE_FLASH_MS = 3000;
+const SENTINEL_BADGE_COLOR = '#1a73e8';
+const SENTINEL_BADGE_DONE_COLOR = '#2e7d32';
+
+let hubActiveJobs = 0;
+let badgeFlashing = false;
+let badgeFlashTimer = null;
+
+function hubJobTerminal(state) {
+  return state === 'complete' || state === 'failed' || state === 'expired' || state === 'cancelled';
+}
+
+// Repaint the toolbar badge. Never throws: a badge is glue, and a missing
+// chrome.action (Gecko differences, stubbed harnesses) must not break a
+// queue over cosmetics.
+function updateActionBadge() {
+  if (!chrome.action || !chrome.action.setBadgeText) return;
+  let text = '';
+  let color = SENTINEL_BADGE_COLOR;
+  // The flash is a flag, not a timestamp: the timer below is the only thing
+  // that ends it, so a repaint mid-flash can never outlive the window by a
+  // clock read and the harness can run the expiry on demand.
+  if (badgeFlashing) {
+    text = '\u2713';
+    color = SENTINEL_BADGE_DONE_COLOR;
+  } else if (hubActiveJobs > 0) {
+    text = String(hubActiveJobs);
+  } else {
+    const tabs = sentinelTabCount();
+    if (tabs > 0) text = String(tabs);
+  }
+  try {
+    chrome.action.setBadgeText({ text });
+    chrome.action.setBadgeBackgroundColor({ color });
+  } catch (error) {
+    // The badge is the least important surface in the worker.
+  }
+}
+
+// The hub took a job: it joins the count while it runs.
+function noteHubJobAccepted() {
+  hubActiveJobs += 1;
+  updateActionBadge();
+}
+
+// A hub event arrived: a terminal state takes the job out of the count, and a
+// completion flashes the badge green for a beat. Non-terminal states (progress
+// ticks) change nothing but cost one comparison.
+function noteHubJobSettled(state) {
+  if (hubJobTerminal(state)) {
+    hubActiveJobs = Math.max(0, hubActiveJobs - 1);
+  }
+  if (state === 'complete') {
+    badgeFlashing = true;
+    if (badgeFlashTimer) clearTimeout(badgeFlashTimer);
+    badgeFlashTimer = setTimeout(() => {
+      badgeFlashTimer = null;
+      badgeFlashing = false;
+      updateActionBadge();
+    }, SENTINEL_BADGE_FLASH_MS + 50);
+  }
+  updateActionBadge();
 }
 
 torMarkerPromise = fetchWithTimeout(chrome.runtime.getURL('tor-build.json'))
@@ -5868,6 +5944,8 @@ class DownloadEngine {
       // download the file and we'll get notified via events.
       downloadTask.status = 'hub-queued';
       downloadTask.hubJobId = hubResult.jobId;
+      // The hub took the job: the badge counts it while it runs.
+      noteHubJobAccepted();
       await this.updateDownloadIgnoreMissing(downloadTask.id, {
         status: 'hub-queued',
         hubJobId: hubResult.jobId
@@ -10694,6 +10772,13 @@ async function initialize() {
     await clearHostRules().catch(() => {});
     await downloadEngine.initialize();
     await restoreDetectedMedia();
+
+    // Seed the badge's hub count from the rows a previous worker life parked
+    // on the hub: a job the hub is still running is still a job, and the SSE
+    // stream will settle it one way or the other.
+    const parkedRows = await downloadEngine.storage.getAllDownloads().catch(() => []);
+    hubActiveJobs = (parkedRows || []).filter(row => row && row.status === 'hub-queued').length;
+    updateActionBadge();
 
     const settings = await chrome.storage.local.get(Object.keys(DEFAULT_SETTINGS));
     await chrome.storage.local.set({ ...DEFAULT_SETTINGS, ...settings });
@@ -15832,6 +15917,9 @@ if (typeof module !== 'undefined' && module.exports) {
 attachStreamSentinel();
 sentinelSetChangeListener((tabId) => {
   safeSendMessage({ action: 'sentinelUpdated', tabId: Number.isInteger(tabId) ? tabId : null });
+  // The tab count is one of the badge's faces: a detection adds, a navigation
+  // or tab close takes away.
+  updateActionBadge();
 });
 
 if (typeof self !== 'undefined') {

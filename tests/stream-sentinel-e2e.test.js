@@ -66,8 +66,10 @@ const HUB_URL = 'http://127.0.0.1:18821';
 
 // One load of the worker with every seam the front door needs recorded:
 // webRequest/tabs listeners, the message port, the badge API, functional
-// storage, and a mock hub that captures /enqueue payloads.
-function bootFrontDoor() {
+// storage, and a mock hub that captures /enqueue payloads. With
+// manualTimers the sandbox's setTimeout records instead of firing on the
+// next microtask, so the badge's flash-expiry timer can be run on demand.
+function bootFrontDoor({ manualTimers = false } = {}) {
   const cache = new Map();
   const chrome = deepStub('chrome', cache);
 
@@ -130,13 +132,25 @@ function bootFrontDoor() {
       json: () => Promise.resolve({}) };
   };
 
+  const pendingTimers = new Map();
+  let nextTimer = 1;
   const sandbox = {
     console: { log: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
     // Delays complete on the next microtask: awaited timers run, but never
-    // before the synchronous code that armed them.
-    setTimeout: (fn) => { if (typeof fn === 'function') Promise.resolve().then(fn); return 1; },
+    // before the synchronous code that armed them. Manual mode records them
+    // for the badge flash test instead.
+    setTimeout: (fn) => {
+      if (manualTimers) {
+        const id = nextTimer;
+        nextTimer += 1;
+        pendingTimers.set(id, fn);
+        return id;
+      }
+      if (typeof fn === 'function') Promise.resolve().then(fn);
+      return 1;
+    },
     setInterval: () => 1,
-    clearTimeout: () => {},
+    clearTimeout: (id) => { pendingTimers.delete(id); },
     clearInterval: () => {},
     crypto: webcrypto,
     atob,
@@ -159,6 +173,7 @@ function bootFrontDoor() {
     sentinelClearAll,
     sentinelTabCount,
     handleMessage,
+    handleHubStatusUpdate,
     downloadEngine
   });`);
   const api = script.runInContext(context);
@@ -185,7 +200,15 @@ function bootFrontDoor() {
     handler(message, {}, resolve);
   });
 
-  return { ...api, chrome, context, recorded, storageState, queueClick, callMessage };
+  const flushTimers = () => {
+    const due = [...pendingTimers.values()];
+    pendingTimers.clear();
+    for (const fn of due) {
+      if (typeof fn === 'function') fn();
+    }
+  };
+
+  return { ...api, chrome, context, recorded, storageState, queueClick, callMessage, flushTimers };
 }
 
 // Let the queued microtask chain (queue drain, hub handshake, /enqueue) run.
@@ -267,6 +290,58 @@ describe('the front door end to end (extension side)', () => {
     const afterNav = await bg.callMessage({ action: 'getSentinelStreams', tabId: 7 });
     expect(afterNav.streams).toHaveLength(0);
     expect(bg.sentinelTabCount()).toBe(0);
+  });
+
+  test('the badge is the status light: tabs → jobs → green flash → tabs', async () => {
+    const bg = bootFrontDoor({ manualTimers: true });
+    bg.sentinelClearAll();
+    bg.downloadEngine.storage.useMemoryStorage('e2e-badge');
+    bg.downloadEngine.updateDownloadIgnoreMissing = async () => {};
+    const fire = bg.recorded.webRequest[bg.recorded.webRequest.length - 1];
+    const lastBadgeText = () => {
+      const list = bg.recorded.badgeText;
+      return list.length ? list[list.length - 1].text : null;
+    };
+    const lastBadgeColor = () => {
+      const list = bg.recorded.badgeColor;
+      return list.length ? list[list.length - 1].color : null;
+    };
+
+    // Face one: the number of tabs holding detected videos.
+    fire({ tabId: 7, url: PLAIN_URL });
+    expect(lastBadgeText()).toBe('1');
+    fire({ tabId: 7, url: DRM_URL });
+    expect(lastBadgeText()).toBe('1'); // one more stream, still one tab
+    fire({ tabId: 8, url: 'https://other.test/clip.mp4' });
+    expect(lastBadgeText()).toBe('2');
+
+    // Face two: after queueing, the badge counts the hub's active jobs.
+    const tab = { id: 7, url: PAGE_URL, title: 'Watch Page' };
+    const listing = await bg.callMessage({ action: 'getSentinelStreams', tabId: 7 });
+    await bg.queueClick(listing.streams[0], tab);
+    await bg.queueClick(listing.streams[1], tab);
+    await bg.downloadEngine.processQueue();
+    await flushHub();
+    expect(bg.recorded.enqueues).toHaveLength(2);
+    expect(lastBadgeText()).toBe('2');
+
+    // Face three: a completion flashes green — the front door's one
+    // notification — then the light falls back to what is left.
+    await bg.handleHubStatusUpdate({ itemId: 'item-1', state: 'complete' });
+    expect(lastBadgeText()).toBe('\u2713');
+    expect(lastBadgeColor()).toBe('#2e7d32');
+    bg.flushTimers(); // the flash expires
+    expect(lastBadgeText()).toBe('1'); // one job still in flight
+
+    await bg.handleHubStatusUpdate({ itemId: 'item-2', state: 'complete' });
+    bg.flushTimers();
+    // Jobs drained: back to the tab count (tabs 7 and 8 still hold streams).
+    expect(lastBadgeText()).toBe('2');
+
+    // A navigation wipes the tabs; the light goes dark.
+    bg.recorded.tabUpdated[0](7, { status: 'loading' });
+    bg.recorded.tabUpdated[0](8, { status: 'loading' });
+    expect(lastBadgeText()).toBe('');
   });
 
   test('a page with no video traffic keeps the sentinel silent', async () => {

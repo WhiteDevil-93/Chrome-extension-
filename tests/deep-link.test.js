@@ -39,7 +39,7 @@ describe('panel link consumption', () => {
 
 describe('worker and hub wiring', () => {
   test('the worker answers hubLinkPeek', () => {
-    expect(read('background.js')).toMatch(/case 'hubLinkPeek':/);
+    expect(read('background.js')).toMatch(/(case 'hubLinkPeek':|'hubLinkPeek':\s*handleMsg[A-Za-z0-9_]+,)/);
   });
 
   test('the hub client exposes the peek call', () => {

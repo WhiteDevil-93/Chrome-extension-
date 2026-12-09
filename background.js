@@ -6837,6 +6837,17 @@ class DownloadEngine {
   }
 
   async runHttpDownload(downloadTask) {
+    // A manifest can reach this lane when the enqueue classified it by page
+    // kind rather than by URL. Parsing it is the difference between saving a
+    // playlist as a video and downloading the stream it names.
+    if (!downloadTask.manifestRouted && isHlsUrl(downloadTask.url)) {
+      downloadTask.manifestRouted = true;
+      return this.runHlsDownload(downloadTask);
+    }
+    if (!downloadTask.manifestRouted && isDashUrl(downloadTask.url)) {
+      downloadTask.manifestRouted = true;
+      return this.runDashDownload(downloadTask);
+    }
     // A preview-only queue (a listing hands out hover trailers, since it never
     // starts a player) would save eight-second cuts. The preview URL names its
     // owner page, so resolve to the film's own media once before the bytes.
@@ -7092,6 +7103,10 @@ class DownloadEngine {
     return fetchBytesInPageContext(tabId, url, startByte, endByte);
   }
 
+  async fetchTextInPageContext(tabId, url) {
+    return fetchTextInPageContext(tabId, url);
+  }
+
   async domWitnessReload(tabId, url) {
     return domWitnessReload(tabId, url);
   }
@@ -7112,7 +7127,7 @@ class DownloadEngine {
 
   async runHlsDownload(downloadTask) {
     let playlistUrl = downloadTask.url;
-    let playlistText = await this.fetchTextWithRetry(playlistUrl, this.maxRetryAttempts, downloadTask.pageUrl);
+    let playlistText = await this.fetchTextWithRetry(playlistUrl, this.maxRetryAttempts, downloadTask.pageUrl, downloadTask.tabId);
 
     // The task's kind decides whether the audio rendition is the main source:
     // a video task wants the video (with the audio muxed in), an audio task wants
@@ -7181,7 +7196,7 @@ class DownloadEngine {
         } else {
           playlistUrl = best.url;
         }
-        playlistText = await this.fetchTextWithRetry(playlistUrl, this.maxRetryAttempts, downloadTask.pageUrl);
+        playlistText = await this.fetchTextWithRetry(playlistUrl, this.maxRetryAttempts, downloadTask.pageUrl, downloadTask.tabId);
       }
     }
 
@@ -7198,7 +7213,7 @@ class DownloadEngine {
         await new Promise(r => setTimeout(r, LIVE_POLL_MS));
         let fresh;
         try {
-          fresh = await this.fetchTextWithRetry(playlistUrl, 1, downloadTask.pageUrl);
+          fresh = await this.fetchTextWithRetry(playlistUrl, 1, downloadTask.pageUrl, downloadTask.tabId);
         } catch {
           continue;
         }
@@ -7249,7 +7264,7 @@ class DownloadEngine {
     if (audioPlaylistUrl && !audioOnly) {
       let audioText;
       try {
-        audioText = await this.fetchTextWithRetry(audioPlaylistUrl, this.maxRetryAttempts, downloadTask.pageUrl);
+        audioText = await this.fetchTextWithRetry(audioPlaylistUrl, this.maxRetryAttempts, downloadTask.pageUrl, downloadTask.tabId);
       } catch (error) {
         throw new Error(`The stream declares a separate audio track, but its audio playlist could not be fetched (${error.message}) — refusing to save this stream silent`);
       }
@@ -7427,7 +7442,7 @@ class DownloadEngine {
     }
     if (hlsTwin !== downloadTask.url) {
       try {
-        const twinText = await this.fetchTextWithRetry(hlsTwin, 1, downloadTask.pageUrl);
+        const twinText = await this.fetchTextWithRetry(hlsTwin, 1, downloadTask.pageUrl, downloadTask.tabId);
         if (twinText.trimStart().startsWith('#EXTM3U')) {
           console.log('DASH: HLS twin answered, using it instead of the MPD');
           downloadTask.url = hlsTwin;
@@ -7438,7 +7453,7 @@ class DownloadEngine {
       }
     }
 
-    const mpdText = await this.fetchTextWithRetry(downloadTask.url, this.maxRetryAttempts, downloadTask.pageUrl);
+    const mpdText = await this.fetchTextWithRetry(downloadTask.url, this.maxRetryAttempts, downloadTask.pageUrl, downloadTask.tabId);
 
     const parsed = parseDashManifest(mpdText, downloadTask);
     let initUrl = parsed.initUrl;
@@ -7452,7 +7467,7 @@ class DownloadEngine {
       while (Date.now() < deadline && downloadTask.status === 'downloading') {
         await new Promise(r => setTimeout(r, LIVE_POLL_MS));
         let freshText;
-        try { freshText = await this.fetchTextWithRetry(downloadTask.url, 1, downloadTask.pageUrl); }
+        try { freshText = await this.fetchTextWithRetry(downloadTask.url, 1, downloadTask.pageUrl, downloadTask.tabId); }
         catch { continue; }
         let fresh;
         try { fresh = parseDashManifest(freshText, downloadTask); }
@@ -7678,7 +7693,7 @@ class DownloadEngine {
     return downloadTask.status === 'downloading';
   }
 
-  async fetchTextWithRetry(url, attempts, pageUrl) {
+  async fetchTextWithRetry(url, attempts, pageUrl, tabId) {
     let lastError = null;
     for (let attempt = 0; attempt <= attempts; attempt++) {
       try {
@@ -7694,6 +7709,13 @@ class DownloadEngine {
         return await response.text();
       } catch (error) {
         lastError = error;
+        // A worker fetch can die at the socket on hosts that fingerprint it.
+        // The owning page's own fetch is the same request the player makes;
+        // read the manifest there before spending another worker attempt.
+        const pageText = await this.fetchTextInPageContext(tabId, url);
+        if (pageText !== null) {
+          return pageText;
+        }
         if (attempt < attempts) {
           await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
         }
@@ -10945,6 +10967,81 @@ function toFileUrl(candidate) {
   return encodeURI(windows ? `file:///${raw}` : `file://${raw}`);
 }
 
+// The message router's table: one row per action, one handler per body. The
+// handlers live in lib/msg-*.js (inlined into this file by the build); adding
+// an action is a row here plus a handler there, not another branch in a giant
+// switch. Keys are the wire contract: the UIs send these exact strings.
+const MESSAGE_HANDLERS = {
+  'downloadProgress': handleMsgSelfBroadcast,
+  'downloadComplete': handleMsgSelfBroadcast,
+  'downloadFailed': handleMsgSelfBroadcast,
+  'crawlCardsProgress': handleMsgSelfBroadcast,
+  'driveScroll': handleMsgDriveScroll,
+  'runStart': handleMsgRunStart,
+  'funnelReport': handleMsgFunnelReport,
+  'ensureSniffer': handleMsgEnsureSniffer,
+  'download': handleMsgDownload,
+  'saveSiteTokens': handleMsgSaveSiteTokens,
+  'downloadInlineData': handleMsgDownloadInlineData,
+  'mediaDetected': handleMsgMediaDetected,
+  'testNativeHost': handleMsgNativeStatus,
+  'nativeStatus': handleMsgNativeStatus,
+  'downloadWithYtDlp': handleMsgDownloadWithYtDlp,
+  'downloadRelatedWithYtDlp': handleMsgDownloadRelatedWithYtDlp,
+  'cancelYtDlp': handleMsgCancelYtDlp,
+  'cancelAllDownloads': handleMsgCancelAllDownloads,
+  'openFolderNative': handleMsgOpenFolderNative,
+  'retryAllFailed': handleMsgRetryAllFailed,
+  'getHlsVariants': handleMsgGetHlsVariants,
+  'logDiagnostic': handleMsgLogDiagnostic,
+  'getFailureLog': handleMsgGetFailureLog,
+  'clearFailureLog': handleMsgClearFailureLog,
+  'crawlCardsInTabs': handleMsgCrawlCardsInTabs,
+  'cancelCrawlCardsInTabs': handleMsgCancelCrawlCardsInTabs,
+  'scanLinks': handleMsgScanLinks,
+  'toggleAdBlocking': handleMsgToggleAdBlocking,
+  'toggleTrackers': handleMsgToggleAdBlocking,
+  'popupVisible': handleMsgPopupVisible,
+  'openSidePanel': handleMsgOpenSidePanel,
+  'openSidePanelPopup': handleMsgOpenSidePanelPopup,
+  'contextDownload': handleMsgContextDownload,
+  'contextRelated': handleMsgContextRelated,
+  'hubLinkPeek': handleMsgHubLinkPeek,
+  'widepipeTargets': handleMsgWidepipeTargets,
+  'acquireWithWidepipe': handleMsgAcquireWithWidepipe,
+  'contextWidepipe': handleMsgContextWidepipe,
+  'toggleAutoDownload': handleMsgToggleAutoDownload,
+  'toggleAutoScrollFeeds': handleMsgToggleAutoScrollFeeds,
+  'pauseDownload': handleMsgPauseDownload,
+  'resumeDownload': handleMsgResumeDownload,
+  'cancelDownload': handleMsgCancelDownload,
+  'getLibraryDownloads': handleMsgGetLibraryDownloads,
+  'openDownload': handleMsgOpenDownload,
+  'retryDownload': handleMsgRetryDownload,
+  'removeDownload': handleMsgRemoveDownload,
+  'getActiveDownloads': handleMsgGetActiveDownloads,
+  'getStats': handleMsgGetStats,
+  'clearStatistics': handleMsgClearStatistics,
+  'clearFailedDownloads': handleMsgClearFailedDownloads,
+  'clearFinishedDownloads': handleMsgClearFinishedDownloads,
+  'widevineDeviceImport': handleMsgWidevineDeviceImport,
+  'widevineDeviceClear': handleMsgWidevineDeviceClear,
+  'widevineDeviceFingerprint': handleMsgWidevineDeviceFingerprint,
+  'updateSettings': handleMsgUpdateSettings,
+  'storageLocation': handleMsgStorageLocation,
+  'suppressDialogs': handleMsgSuppressDialogs,
+  'ensureContentScript': handleMsgEnsureContentScript,
+  'scrapeAllTabs': handleMsgScrapeAllTabs,
+  'fetchArticle': handleMsgFetchArticle,
+  'getRemoteStorageCredentials': handleMsgGetRemoteStorageCredentials,
+  'redGifsResolve': handleMsgRedGifsResolve,
+  'resolveTitle': handleMsgResolveTitle,
+  'getDetectedMedia': handleMsgGetDetectedMedia,
+  'getSentinelStreams': handleMsgGetSentinelStreams,
+  'getAllDetectedMedia': handleMsgGetAllDetectedMedia,
+  'initiateGoogleAuth': handleMsgInitiateGoogleAuth,
+};
+
 function handleMessage(request, sender, sendResponse) {
   const respond = (payload) => {
     try {
@@ -10963,1496 +11060,11 @@ function handleMessage(request, sender, sendResponse) {
   }
 
   (async () => {
-    switch (request.action) {
-      case 'downloadProgress':
-      case 'downloadComplete':
-      case 'downloadFailed':
-      case 'crawlCardsProgress':
-        // Self-broadcasts from the download engine; already handled by UI listeners.
-        respond({ success: true });
-        break;
-
-      case 'driveScroll': {
-        // Scroll a tab a pass so its lazy items mount; the popup sends this to the
-        // content script directly, this route exists for bulk over several tabs.
-        const target = request.tabId || (sender && sender.tab && sender.tab.id);
-        if (!target) {
-          respond({ success: false, error: 'driveScroll needs a tab' });
-          break;
-        }
-        try {
-          respond(await chrome.tabs.sendMessage(target, { action: 'driveScroll' }) || { success: true });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'runStart': {
-        // The popup reports how many items it detected on a page before queueing
-        // them, so the run summary can say what was found, what landed, and why
-        // the rest did not - counts the worker alone could never see.
-        reportRunStart(request.pageUrl, request.detected);
-        respond({ success: true });
-        break;
-      }
-
-      case 'funnelReport': {
-        funnelReport(request.pageUrl, request.payload);
-        respond({ success: true });
-        break;
-      }
-
-      case 'ensureSniffer': {
-        // The popup sends this before it wakes a player. Waking the tab is a
-        // direct tabs.sendMessage, which does not start this worker: on a cold
-        // worker the player's first manifest and segment requests would fly
-        // past the webRequest listener unrecorded, and the first
-        // getDetectedMedia answer — the message that does start the worker —
-        // would come back empty. Awaiting the restore makes the answer a
-        // barrier: when it lands, the listener is registered and the
-        // session-cached detections are back in memory.
-        await restoreDetectedMedia();
-        respond({ success: true });
-        break;
-      }
-
-      case 'download': {
-        // `sender` is the listener's second argument; `request.sender` is always
-        // undefined, which silently disabled the trailer->full-stream upgrade.
-        let tabId = sender && sender.tab && sender.tab.id;
-        const dlOpts = request.downloadOptions || {};
-        // A popup request has no sender.tab. Without one, the page lane is never
-        // tried and an onion host has no working lane at all (its session cookie
-        // is SameSite=Lax, so the worker's cross-site fetch is anonymous). Recover
-        // the owning tab from the row's page URL before giving up on it.
-        if (tabId == null && dlOpts.pageUrl) {
-          tabId = await tabIdForPageUrl(dlOpts.pageUrl).catch(() => null);
-        }
-        // Carry the owning tab with the task: the re-harvest needs it to re-run
-        // the history tap in that tab, and a page URL cannot be resolved to a tab.
-        dlOpts.tabId = tabId != null ? tabId : null;
-        request.downloadOptions = dlOpts;
-        // Prefer the most complete stream seen for this tab over the DOM
-        // <video src>, which is only a trailer on many of these sites.
-        if (tabId != null) {
-          const preferred = preferFullStream(tabId, dlOpts.url);
-          if (preferred && preferred !== dlOpts.url) {
-            dlOpts.url = preferred;
-            if (Array.isArray(dlOpts.urls)) { dlOpts.urls = [preferred]; }
-            request.downloadOptions = dlOpts;
-          }
-        }
-        // Resolve scraped page links to the page's real media file, so the
-        // engine fetches video bytes instead of an HTML page.
-        if (dlOpts.url && !dlOpts.urls && /^https?:/i.test(dlOpts.url) && looksLikePageUrl(dlOpts.url)) {
-          const resolved = await resolvePageToMedia(dlOpts.url, dlOpts.tabId);
-          if (resolved && resolved.url) {
-            dlOpts.url = resolved.url;
-            if (!dlOpts.title && resolved.title) { dlOpts.title = resolved.title; }
-            if (!dlOpts.site && resolved.site) { dlOpts.site = resolved.site; }
-            if (!dlOpts.tags && resolved.tags) { dlOpts.tags = resolved.tags; }
-            if (!dlOpts.pageUrl && resolved.pageUrl) { dlOpts.pageUrl = resolved.pageUrl; }
-            request.downloadOptions = dlOpts;
-          }
-        }
-        // Eporner download links are /login/<base64> wrappers around the file.
-        if (dlOpts.url && !dlOpts.urls) {
-          const direct = epornerDirectUrl(dlOpts.url);
-          if (direct) {
-            dlOpts.url = direct;
-            request.downloadOptions = dlOpts;
-          }
-        }
-        const dedupeReport = {};
-        const downloadId = await downloadEngine.addToQueue(request.downloadOptions, dedupeReport);
-        respond({
-          success: true,
-          downloadId,
-          deduped: dedupeReport.deduped || null,
-          junk: dedupeReport.junk || null,
-          signatureExpired: dedupeReport.signatureExpired === true
-        });
-        break;
-      }
-
-      case 'saveSiteTokens': {
-        const origin = sender.tab && sender.tab.url
-          ? new URL(sender.tab.url).origin
-          : null;
-        if (origin && request.tokens && typeof request.tokens === 'object') {
-          await saveSiteAuth(origin, { tokens: request.tokens }).catch(() => {});
-        }
-        respond({ success: true });
-        break;
-      }
-
-      case 'downloadInlineData': {
-        const mediaInfo = request.mediaInfo || {};
-        const url = typeof mediaInfo.url === 'string' ? mediaInfo.url : '';
-        const filename = typeof mediaInfo.filename === 'string' ? mediaInfo.filename : '';
-        if (!/^data:(?:image|video|audio)\/[a-z0-9][a-z0-9.+-]*;base64,/i.test(url) || url.length < 15000) {
-          respond({ success: false, error: 'Not a supported inline media payload' });
-          break;
-        }
-        if (!/^[a-z0-9_-]+\/[a-z0-9_-]+\.[a-z0-9]+$/i.test(filename)) {
-          respond({ success: false, error: 'Invalid inline media filename' });
-          break;
-        }
-        const settings = await chrome.storage.local.get('autoDownloadEnabled');
-        if (settings.autoDownloadEnabled === false) {
-          respond({ success: true, skipped: true });
-          break;
-        }
-        const blob = await (await fetchWithTimeout(url, { timeoutMs: FETCH_CHUNK_TIMEOUT_MS })).blob();
-        const hash = await hashBlob(blob);
-        const existing = await findContentHash(hash);
-        if (existing || contentHashesInFlight.has(hash)) {
-          respond({
-            success: true,
-            skipped: true,
-            reason: 'duplicate-content',
-            savedPath: existing ? existing.savedPath : null
-          });
-          break;
-        }
-        contentHashesInFlight.add(hash);
-        try {
-          let outputFilename = filename;
-          const title = sanitizeFilename(mediaInfo.title || '').replace(/[. ]+$/, '');
-          if (title && title !== 'downloaded_media' && !GENERIC_FILENAME_PATTERN.test(title)) {
-            const folder = filename.split('/')[0];
-            const extension = filename.split('.').pop();
-            outputFilename = `${folder}/${title} [${shortUrlHash(url).slice(0, 8)}].${extension}`;
-          }
-          // data: URLs are not accepted by downloads.download on Firefox;
-          // convert to a blob URL so both runtimes can download the file.
-          let downloadUrl = url;
-          try {
-            downloadUrl = URL.createObjectURL(blob);
-          } catch (error) {
-            console.warn('URL.createObjectURL failed; falling back to data URL:', error.message);
-          }
-          const headerPairs = await downloadHeaderPairs(url, mediaInfo.pageUrl);
-          const headerRuleId = await applyDownloadHeaders(url, headerPairs);
-          try {
-            if (headerPairs.length > 0) {
-              await chrome.downloads.download({
-                url: downloadUrl,
-                filename: outputFilename,
-                saveAs: false,
-                headers: headerPairs
-              });
-            } else {
-              await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
-            }
-          } catch (error) {
-            // A runtime that rejects the headers member still gets them from the
-            // session rule; losing the member must not lose the file.
-            await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
-          }
-          // The rule must outlive the call rather than the request: download() returns
-          // before Chrome has issued the request, so clearing here could strip the
-          // headers before they are ever sent. Session rules expire with the session.
-          setTimeout(() => clearDownloadHeaders(headerRuleId), 15000);
-          // Revoke the blob URL after a delay to give downloads.download time
-          // to start the download.
-          if (downloadUrl !== url) {
-            setTimeout(() => {
-              try { URL.revokeObjectURL(downloadUrl); } catch (error) { /* ignore */ }
-            }, 30000);
-          }
-          await rememberContentHash(hash, outputFilename, outputFilename);
-          respond({ success: true });
-        } finally {
-          contentHashesInFlight.delete(hash);
-        }
-        break;
-      }
-
-      case 'mediaDetected': {
-        const settings = await chrome.storage.local.get('autoDownloadEnabled');
-        // With `request.sender` here (always undefined) every tab shared the `-1`
-        // timer key, so a detection in one tab cancelled another tab's pending
-        // auto-download, and queueBestForTab(-1) never saw the sniffer's streams.
-        const tabId = sender && sender.tab && sender.tab.id;
-        const detectedTabUrl = sender && sender.tab && sender.tab.url;
-        if (detectedTabUrl) {
-          captureSiteAuth(detectedTabUrl, detectedTabUrl);
-        }
-
-        // The DOM knows two things the sniffer never sees: the player's poster
-        // frame and the card's own label. Fold them into the sniffer's entry so
-        // the popup row gets a thumbnail and a real name before anything is
-        // queued. This runs whether or not auto-download is on.
-        const domInfo = request.mediaInfo || {};
-        if (tabId != null && /^https?:/i.test(domInfo.detectedUrl || '')) {
-          let domTabMedia = detectedMediaByTab.get(tabId);
-          if (!domTabMedia) {
-            domTabMedia = new Map();
-            detectedMediaByTab.set(tabId, domTabMedia);
-          }
-          const domPrior = domTabMedia.get(domInfo.detectedUrl) || {};
-          domTabMedia.set(domInfo.detectedUrl, {
-            ...domPrior,
-            url: domInfo.detectedUrl,
-            mimeType: domPrior.mimeType || domInfo.streamType || 'unknown',
-            thumbnail: domInfo.thumbnail || domPrior.thumbnail || null,
-            itemTitle: domInfo.itemTitle || domPrior.itemTitle || null,
-            pageUrl: domInfo.pageUrl || domPrior.pageUrl || detectedTabUrl || null,
-            timestamp: Date.now()
-          });
-          scheduleDetectedMediaPersist();
-        }
-
-        if (settings.autoDownloadEnabled === false) {
-          console.log('Auto-download disabled; not queuing download');
-          respond({ success: true, downloadId: null });
-          break;
-        }
-
-        // Detections arrive per element, and the full stream usually appears a
-        // moment after the player's placeholder. Choosing instantly is what put
-        // 20-second clips on disk, so the pick is deferred and made once per
-        // page from every candidate seen in the meantime (see queueBestForTab).
-        const timerKey = tabId != null ? tabId : -1;
-        if (autoDownloadTimers.has(timerKey)) {
-          clearTimeout(autoDownloadTimers.get(timerKey));
-        }
-        const detectedInfo = request.mediaInfo || {};
-        autoDownloadTimers.set(timerKey, setTimeout(() => {
-          autoDownloadTimers.delete(timerKey);
-          queueBestForTab(timerKey, detectedInfo).catch((error) => {
-            console.warn('Auto-download failed:', error.message);
-          });
-        }, AUTO_DOWNLOAD_SETTLE_MS));
-        respond({ success: true, downloadId: null, scheduled: true });
-        break;
-      }
-
-      case 'testNativeHost':
-      case 'nativeStatus': {
-        if (await torBuildReady()) {
-          respond({
-            success: false,
-            torBuild: true,
-            error: 'native tools disabled in this build (yt-dlp and ffmpeg would leave the Tor circuit)'
-          });
-          break;
-        }
-        try {
-          const response = await nativeRequest({ action: 'ping' }, 15000);
-          // Flat fields for new callers, plus the original nested `response`
-          // shape so the existing "Test FFmpeg Host" button keeps working.
-          // The library folder rides along on the same probe so the popup can name
-          // the destination where the user reads status. hostLibraryTarget() is cached
-          // per worker and null when the host cannot answer, which means "stay in
-          // the browser folder" rather than an error.
-          const library = await hostLibraryTarget();
-          respond({ ...response, success: response.success !== false, response, library });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'downloadWithYtDlp': {
-        if (!request.url) {
-          respond({ success: false, error: 'downloadWithYtDlp requires url' });
-          break;
-        }
-        try {
-          const result = await startYtDlpDownload(request.url, request.playlist === true, request.force === true);
-          respond(result);
-        } catch (error) {
-          logFailure('downloadWithYtDlp', error, { url: request.url });
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'downloadRelatedWithYtDlp': {
-        // Related videos are pages, not files: the page is read, its video links
-        // are collected, and the whole list goes to yt-dlp as one job. On sites
-        // like ThisVid only yt-dlp can reach the video behind the player, so this
-        // is the difference between "every related video" and "every preview".
-        if (!request.url) {
-          respond({ success: false, error: 'downloadRelatedWithYtDlp requires url' });
-          break;
-        }
-        try {
-          const settings = await chrome.storage.local.get('maxRelatedPages');
-          const limit = request.limit !== undefined
-            ? Number(request.limit)
-            : (settings.maxRelatedPages !== undefined
-              ? Number(settings.maxRelatedPages)
-              : DEFAULT_SETTINGS.maxRelatedPages);
-          if (!Number.isFinite(limit) || limit <= 0) {
-            respond({ success: false, error: 'Related downloads are disabled: set "Max Related Pages" above 0 in Options' });
-            break;
-          }
-
-          const pageResponse = await fetchWithTimeout(request.url, { credentials: 'include', timeoutMs: FETCH_PAGE_TIMEOUT_MS });
-          if (!pageResponse.ok) {
-            throw new Error(`Could not read the page (HTTP ${pageResponse.status})`);
-          }
-          const links = extractVideoPageLinks(await pageResponse.text(), request.url).slice(0, limit);
-          if (links.length === 0) {
-            respond({ success: false, error: 'No related video pages found on this page' });
-            break;
-          }
-
-          // A link that already names a file (eporner's /login wrappers do, once
-          // decoded) needs no extractor: queueing it directly avoids a second
-          // round of requests — and the 429 that ten extractor fetches earn.
-          const direct = [];
-          const pageLinks = [];
-          for (const link of links) {
-            const file = epornerDirectUrl(link.url);
-            if (file) {
-              direct.push({ file, title: link.title });
-            } else {
-              pageLinks.push(link);
-            }
-          }
-
-          let queuedDirectly = 0;
-          for (const item of direct) {
-            const id = await downloadEngine.addToQueue({
-              url: item.file,
-              pageUrl: request.url,
-              title: item.title || null,
-              site: deriveSiteName(item.file),
-              force: request.force === true
-            });
-            if (id) {
-              queuedDirectly += 1;
-            }
-          }
-
-          const result = pageLinks.length > 0
-            ? await startYtDlpDownload(pageLinks.map(link => link.url), false, request.force === true)
-            : { success: true, downloadId: null, count: 0, skipped: 0 };
-          console.log('Related download queued:', queuedDirectly, 'direct,', pageLinks.length, 'page(s)');
-          respond({
-            ...result,
-            count: direct.length + pageLinks.length,
-            queuedDirectly,
-            titles: links.map(link => link.title).filter(Boolean)
-          });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'cancelYtDlp': {
-        try {
-          respond(await stopYtDlpJob(request.jobId, request.downloadId));
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'cancelAllDownloads': {
-        try {
-          respond(Object.assign({ success: true }, await downloadEngine.cancelAll()));
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      // The row's Folder button: the host opens the directory in the platform
-      // file manager. A Gecko build has no host; the rejection is the answer.
-      case 'openFolderNative': {
-        try {
-          const host = await nativeRequest({ action: 'openFolder', path: request.path }, 15000);
-          respond(host && host.success === false ? host : { success: true });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'retryAllFailed': {
-        try {
-          respond(Object.assign({ success: true }, await downloadEngine.retryAllFailed()));
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'getHlsVariants': {
-        if (!request.url || !/\.m3u8([?#]|$)/i.test(request.url)) {
-          respond({ success: false, error: 'Not an HLS playlist URL' });
-          break;
-        }
-        const variants = await parseHlsVariants(request.url);
-        respond({ success: true, variants });
-        break;
-      }
-
-      case 'logDiagnostic': {
-        // The page knows whether it actually clicked something; the worker only sees
-        // a number. content.js reports its own click through this edge and the worker
-        // forwards it to the host log unchanged.
-        logNativeEvent(request.event || 'diagnostic', request.detail || null);
-        respond({ success: true });
-        break;
-      }
-
-      case 'getFailureLog': {
-        respond({ success: true, entries: await getFailureLog() });
-        break;
-      }
-
-      case 'clearFailureLog': {
-        await clearFailureLog();
-        respond({ success: true });
-        break;
-      }
-
-      case 'crawlCardsInTabs': {
-        if (!request.url || !/^https?:/i.test(request.url)) {
-          respond({ success: false, error: 'crawlCardsInTabs requires an HTTP(S) url' });
-          break;
-        }
-        const numericMax = Number(request.max === undefined ? 60 : request.max);
-        const max = Number.isFinite(numericMax)
-          ? Math.max(0, Math.min(60, Math.floor(numericMax)))
-          : 60;
-        const job = {
-          id: request.jobId || `cards-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          cancelled: false,
-          openTabs: new Map(),
-          done: 0,
-          total: 0,
-          queued: 0,
-          finished: null
-        };
-        job.cancellation = new Promise(resolve => { job.resolveCancellation = resolve; });
-        activeCardCrawls.set(job.id, job);
-        const operation = (async () => {
-          const links = await collectCardCrawlLinks(request.url, max, Array.isArray(request.links) ? request.links : null);
-          ensureCardCrawlActive(job);
-          job.total = links.length;
-          reportCardCrawlProgress(job);
-          await runCardCrawl(job, links);
-        })();
-        job.finished = cardCrawlTimeout(Promise.race([operation, job.cancellation]), CARD_CRAWL_OVERALL_TIMEOUT_MS,
-          'Card crawl overall timeout', () => stopCardCrawl(job))
-          .then(() => ({
-            success: true,
-            jobId: job.id,
-            cancelled: job.cancelled,
-            done: job.done,
-            total: job.total,
-            queued: job.queued
-          }))
-          .finally(async () => {
-            stopCardCrawl(job);
-            await closeCardCrawlTabs(job);
-            activeCardCrawls.delete(job.id);
-          });
-        try {
-          respond(await job.finished);
-        } catch (error) {
-          logNativeEvent('card-failed', { pageUrl: redactUrl(request.url), stage: 'listing', jobId: job.id, error: error.message });
-          respond({ success: false, jobId: job.id, error: error.message });
-        }
-        break;
-      }
-
-      case 'cancelCrawlCardsInTabs': {
-        const cancelled = await cancelCardCrawls(request.jobId || null);
-        respond({ success: true, cancelled });
-        break;
-      }
-
-      case 'scanLinks': {
-        // One-level crawl of the current page: every linked video/gallery/
-        // pagination URL it lists, scraped for its media. "Page 1, get them all."
-        if (!request.url) {
-          respond({ success: false, error: 'scanLinks requires url' });
-          break;
-        }
-        try {
-          // The caller's tab is the only context an onion host trusts; it is used
-          // for the page that tab is showing, never for a linked page.
-          const tabId = request.tabId != null
-            ? request.tabId
-            : (sender && sender.tab && sender.tab.id);
-          const listing = isListingPageUrl(request.url);
-          const maxLinks = Math.min(request.maxLinks || (listing ? 20 : 25), listing ? 20 : 50);
-          const kinds = Array.isArray(request.kinds) && request.kinds.length > 0
-            ? request.kinds
-            : ['video', 'shorts', 'gallery', 'page'];
-          let links = [];
-          try {
-            const response = await fetchWithTimeout(request.url, {
-              timeoutMs: FETCH_PAGE_TIMEOUT_MS,
-              headers: await authHeadersFor(request.url),
-              credentials: 'include'
-            });
-            if (response.ok) {
-              const html = await response.text();
-              if (typeof DOMParser === 'undefined') {
-                links = extractVideoPageLinks(html, request.url).map(link => link.url);
-              } else {
-                const doc = new DOMParser().parseFromString(html, 'text/html');
-                links = videoScraper.findListingLinks(doc, request.url, kinds);
-              }
-            }
-          } catch (error) {
-            console.warn('Link listing fetch failed:', error.message);
-          }
-
-          const pages = listing
-            ? [request.url, ...[...new Set(links)].slice(0, maxLinks)]
-            : [...new Set([request.url, ...links])].slice(0, maxLinks);
-
-          // The native host parses best (manifests, paywalled DOM), but it is
-          // optional. With it down this used to return nothing at all and the
-          // popup said "No videos found here" over a page full of them. The
-          // in-extension scrape always runs; the native pass stops after the
-          // first host-level failure instead of paying a timeout per page.
-          let useNative = true;
-
-          const media = [];
-          for (const url of pages) {
-            // Each crawled page can be a different host, and the popup labels every
-            // candidate it yields with the site it came from.
-            const pageMedia = {
-              pageUrl: url,
-              site: deriveSiteName(url) || null,
-              hls_streams: [],
-              video_sources: [],
-              images: []
-            };
-            // The plan says which methods run for this page; the helpers say
-            // what each one does. The tab-local methods (sniff, harvest) stay
-            // excluded, but the scrape keeps the caller's tab when this is the
-            // page it is showing - that is the only in-page context available.
-            const plan = planScraping({
-              pageUrl: url,
-              tabId: tabId != null && url === request.url ? tabId : null,
-              exclude: ['sniff', 'harvest']
-            });
-            for (const method of plan) {
-              if (method.method === 'native' && !useNative) {
-                continue;
-              }
-              try {
-                const result = await scrapeByMethod(method);
-                if (method.method === 'scrape') {
-                  for (const item of result) {
-                    if (item.kind === 'media' && item.url) {
-                      pageMedia.video_sources.push(item.url);
-                    }
-                  }
-                } else if (method.method === 'native') {
-                  if (result && result.success) {
-                    pageMedia.hls_streams.push(...(result.hls_streams || []));
-                    pageMedia.video_sources.push(...(result.video_sources || []));
-                    pageMedia.images.push(...(result.images || []));
-                  }
-                }
-              } catch (error) {
-                if (method.method === 'scrape') {
-                  console.warn('In-extension scrape failed for', url, error.message);
-                } else {
-                  console.warn('Link scan failed for', url, error.message);
-                  if (/native host|connect/i.test(error.message)) {
-                    useNative = false;
-                  }
-                }
-              }
-            }
-            for (const key of ['hls_streams', 'video_sources', 'images']) {
-              pageMedia[key] = [...new Set(pageMedia[key])];
-            }
-            if (pageMedia.hls_streams.length > 0 || pageMedia.video_sources.length > 0 ||
-              pageMedia.images.length > 0) {
-              media.push(pageMedia);
-            }
-          }
-          respond({ success: true, pages: media, scanned: media.length, linksFound: pages.length });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'toggleAdBlocking':
-      case 'toggleTrackers': {
-        const key = request.action === 'toggleAdBlocking' ? 'adBlockingEnabled' : 'trackersEnabled';
-        await chrome.storage.local.set({ [key]: request.enabled });
-        await adFilterEngine.syncWithSettings();
-        respond({ success: true });
-        break;
-      }
-
-      case 'popupVisible': {
-        markPopupVisible();
-        respond({ success: true });
-        break;
-      }
-
-      case 'openSidePanel': {
-        respond({ success: await openSidePanel().catch(() => false) });
-        break;
-      }
-
-      case 'openSidePanelPopup': {
-        // The panel's way back to the popup's controls; openPopup needs the
-        // click gesture the panel button provides.
-        try {
-          await chrome.action.openPopup();
-          respond({ success: true });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'contextDownload': {
-        const dlUrl = String(request.url || '');
-        if (!dlUrl) {
-          respond({ success: false, error: 'contextDownload requires url' });
-          break;
-        }
-        try {
-          const tabId = request.tabId != null ? request.tabId : (sender && sender.tab && sender.tab.id);
-          const downloadId = await downloadEngine.addToQueue({
-            url: dlUrl,
-            pageUrl: request.pageUrl || null,
-            tabId: tabId != null ? tabId : null,
-            title: request.title || null,
-            fromSurface: 'context-menu'
-          }, {});
-          respond({ success: true, downloadId });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'contextRelated': {
-        // Same page crawl the popup runs; the surface only supplies the page.
-        const pageUrl = String(request.url || request.pageUrl || '');
-        if (!pageUrl) {
-          respond({ success: false, error: 'contextRelated requires url' });
-          break;
-        }
-        respond(await new Promise(resolve =>
-          handleMessage({ action: 'downloadRelatedWithYtDlp', url: pageUrl }, sender, resolve)));
-        break;
-      }
-
-      case 'hubLinkPeek': {
-        respond(await hubLinkPeek(String(request.url || '')).catch((error) => (
-          { ok: false, reason: error.message })));
-        break;
-      }
-
-      case 'widepipeTargets': {
-        const targets = await fetchWidepipeTargets();
-        respond({ success: true, target: widepipeTargetFor(request.url, targets), targets });
-        break;
-      }
-
-      case 'acquireWithWidepipe': {
-        try {
-          const jobId = await startWidepipeAcquire(request);
-          respond({ success: true, jobId });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'contextWidepipe': {
-        // Pre-arms the panel; the panel decides once it knows the target.
-        const url = String(request.url || '');
-        if (!url) {
-          respond({ success: false, error: 'contextWidepipe requires url' });
-          break;
-        }
-        await chrome.storage.local.set({
-          pendingWidepipeUrl: url,
-          pendingWidepipePage: request.pageUrl || null
-        });
-        const opened = await openSidePanel().catch(() => false);
-        respond({ success: true, opened, url });
-        break;
-      }
-
-      case 'toggleAutoDownload': {
-        await chrome.storage.local.set({ autoDownloadEnabled: request.enabled });
-        respond({ success: true });
-        break;
-      }
-
-      case 'toggleAutoScrollFeeds': {
-        await chrome.storage.local.set({ autoScrollFeeds: request.enabled });
-        respond({ success: true });
-        break;
-      }
-
-      case 'pauseDownload':
-        await downloadEngine.pauseDownload(request.downloadId);
-        respond({ success: true });
-        break;
-
-      case 'resumeDownload':
-        await downloadEngine.resumeDownload(request.downloadId);
-        respond({ success: true });
-        break;
-
-      case 'cancelDownload':
-        await downloadEngine.cancelDownload(request.downloadId);
-        respond({ success: true });
-        break;
-
-      case 'getLibraryDownloads': {
-        // The Library tab is the full history, not the popup's short list,
-        // so it reads straight from storage: every record, newest first.
-        const all = await downloadEngine.storage.getAllDownloads();
-        all.sort((a, b) => (b.startTime || 0) - (a.startTime || 0));
-        respond({ success: true, downloads: all });
-        break;
-      }
-
-      case 'openDownload': {
-        // Open the finished file in the OS player via the browser's download entry,
-        // located by the saved path we recorded at completion.
-        const all = await downloadEngine.storage.getAllDownloads();
-        const download = all.find(entry => entry.id === request.downloadId);
-        if (!download) {
-          respond({ success: false, error: 'Unknown download' });
-          break;
-        }
-        const filename = download.savedPath || download.filename;
-        const results = await new Promise(resolve =>
-          chrome.downloads.search({ filename, limit: 1 }, resolve));
-        if (results && results.length > 0) {
-          try {
-            if (typeof chrome.downloads.open === 'function') {
-              chrome.downloads.open(results[0].id);
-            } else {
-              // Firefox < 109: downloads.open is not available; open via URL.
-              // M-13: re-validate the saved path — absolute shape, folded
-              // backslashes, percent-encoded — instead of pasting it raw into
-              // a URL a tab then trusts.
-              const fileUrl = toFileUrl(results[0].filename);
-              if (!fileUrl) {
-                respond({ success: false, error: 'saved path is not an absolute file path' });
-                break;
-              }
-              chrome.tabs.create({ url: fileUrl, active: true });
-            }
-            respond({ success: true });
-          } catch (openError) {
-            respond({ success: false, error: 'Failed to open download: ' + openError.message });
-          }
-        } else {
-          respond({ success: false, error: 'File not found in browser downloads' });
-        }
-        break;
-      }
-
-      case 'retryDownload': {
-        // Re-queue a failed row from its own record. The dedup index still holds
-        // the URL (forgetDownloadKey is only called on cancel), so the retry has
-        // to force past it or addToQueue answers "already downloaded" with the id
-        // of the dead record.
-        const all = await downloadEngine.storage.getAllDownloads();
-        const record = all.find(entry => entry.id === request.downloadId);
-        if (!record) {
-          respond({ success: false, error: 'Unknown download' });
-          break;
-        }
-        if (!record.url && !(record.urls && record.urls.length > 0)) {
-          respond({ success: false, error: 'This record has no URL left to retry' });
-          break;
-        }
-        const retried = await downloadEngine.addToQueue({
-          url: record.url,
-          urls: record.urls || null,
-          kind: record.kind || null,
-          title: record.title || null,
-          site: record.site || null,
-          tags: record.tags || null,
-          // A row queued before pages were stamped on items has no pageUrl, and
-          // without one no Referer goes out — the retry would 403 exactly like
-          // the original. The tab on screen is the page it came from.
-          pageUrl: record.pageUrl || (await activeTabUrl()),
-          thumbnail: record.thumbnail || null,
-          force: true
-        });
-        if (!retried) {
-          respond({ success: false, error: 'Could not queue the retry' });
-          break;
-        }
-        // The failed row would otherwise sit beside its own retry.
-        await downloadEngine.deleteDownload(record.id).catch(() => {});
-        respond({ success: true, downloadId: retried });
-        break;
-      }
-
-      case 'removeDownload': {
-        // Remove from the list and forget the dedup entries so it can be
-        // re-downloaded. A batch is remembered under canonicalKey or under each of
-        // its urls, so forgetting only record.url left every other page of that
-        // batch marked as already downloaded.
-        const all = await downloadEngine.storage.getAllDownloads();
-        const download = all.find(entry => entry.id === request.downloadId);
-        await downloadEngine.deleteDownload(request.downloadId);
-        if (download) {
-          for (const key of dedupKeysForRecord(download)) {
-            await forgetDownloadKey(key);
-          }
-        }
-        respond({ success: true });
-        break;
-      }
-
-      case 'getActiveDownloads': {
-        // Self-heal: re-enqueue anything stalled as pending/downloading.
-        await downloadEngine.recoverPendingDownloads();
-        // Hub rows settle on the event stream, and the stream died with the
-        // worker that queued them. Ask the hub before rendering the list the
-        // operator is about to read, or the stranded rows render stranded.
-        // The reason travels with the response so the popup can say why rows
-        // are still parked instead of leaving them silently "Queued on hub...".
-        const hubReconcile = await reconcileHubRows().catch(() => null);
-        const active = await downloadEngine.getActiveDownloads();
-        // This list is what the popup renders, and finished downloads used to be
-        // filtered out before display — so a failure showed as a bare "Error"
-        // with no row explaining it, and a completed file vanished silently.
-        // Active work stays first; recently finished work follows.
-        const all = await downloadEngine.storage.getAllDownloads();
-        const finished = all
-          .filter(download => download.status !== 'pending' && download.status !== 'downloading')
-          .sort((a, b) => (b.startTime || 0) - (a.startTime || 0))
-          .slice(0, 8);
-        // The list is capped at 8 finished rows, so the Clear button cannot count
-        // what it can see; the total travels with the response instead.
-        const finishedCount = all.filter(download =>
-          ['complete', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
-        // The popup's tiles were counted from the capped list above, so "finished" could
-        // never pass 8 and `skipped` rows appeared in no tile at all - a session that
-        // waved off 21 duplicates read as "3 finished, 0 failed". The true totals travel
-        // with the response so the tiles can be honest about the whole store.
-        const statusCounts = {};
-        for (const download of all) {
-          statusCounts[download.status] = (statusCounts[download.status] || 0) + 1;
-        }
-        respond({ success: true, downloads: active.concat(finished), finishedCount, statusCounts, hubReconcile });
-        break;
-      }
-
-      case 'getStats': {
-        const stats = await downloadEngine.storage.getStats();
-        respond({ success: true, stats });
-        break;
-      }
-
-      case 'clearStatistics': {
-        // Reset counters only: getStats drops records created before statsResetAt,
-        // so the library survives with its dedup index intact (wiping recentDownloads
-        // here would re-download media whose records still block nothing else).
-        await chrome.storage.local.set({ statsResetAt: Date.now() });
-        respond({ success: true });
-        break;
-      }
-
-      case 'clearFailedDownloads': {
-        // Whole-history clear: the popup only ever renders its short list, so
-        // its Clear Failed button could previously sweep just those rows.
-        // Forget the dedup hints along the way, otherwise the failed pages
-        // stay marked as downloaded and can never be retried.
-        const all = await downloadEngine.storage.getAllDownloads();
-        const failed = all.filter(record =>
-          record && (record.status === 'failed' || record.status === 'cancelled'));
-        for (const record of failed) {
-          for (const key of dedupKeysForRecord(record)) {
-            await forgetDownloadKey(key);
-          }
-          await downloadEngine.cancelDownload(record.id);
-        }
-        respond({ success: true, count: failed.length });
-        break;
-      }
-
-      case 'clearFinishedDownloads': {
-        // Clear extension records and this extension's Chrome history entries.
-        // erase() removes history only; no local file is deleted or changed.
-        const all = await downloadEngine.storage.getAllDownloads();
-        const finished = all.filter(record => record && [
-          'complete', 'failed', 'cancelled', 'skipped'
-        ].includes(record.status));
-        let cleared = 0;
-        for (const record of finished) {
-          // One unreadable record must not abort the sweep: deleteDownload throws
-          // when the record is already gone, and that used to leave the rest behind.
-          try {
-            if (record.status === 'failed' || record.status === 'cancelled') {
-              for (const key of dedupKeysForRecord(record)) {
-                await forgetDownloadKey(key);
-              }
-            }
-            await downloadEngine.deleteDownload(record.id);
-            cleared += 1;
-          } catch (error) {
-            console.warn('Could not clear record', record.id, error.message);
-          }
-        }
-        const browserHistory = await chrome.downloads.search({});
-        const extensionHistory = browserHistory.filter(item =>
-          item.byExtensionId === chrome.runtime.id && item.state !== 'in_progress');
-        let browserCleared = 0;
-        for (const item of extensionHistory) {
-          // erase() rejects when the entry is already gone (another sweep or the
-          // user cleared browsing data). One 404 must not strand the rest.
-          try {
-            await chrome.downloads.erase({ id: item.id });
-            browserCleared += 1;
-          } catch (error) {
-            console.warn('Could not erase download entry', item.id, error.message);
-          }
-        }
-        respond({
-          success: true,
-          count: cleared,
-          browserCount: browserCleared,
-          browserFound: extensionHistory.length
-        });
-        break;
-      }
-
-      // M-05: the device blob rides a message into worker memory; storage keeps
-      // the parse fingerprint only, so the status line survives a restart
-      // without the bytes doing so.
-      case 'widevineDeviceImport': {
-        const b64 = String(request.bytes || '').trim();
-        if (!b64) {
-          respond({ success: false, error: 'no device bytes' });
-          break;
-        }
-        widevineDeviceMemory = b64;
-        await chrome.storage.local.set({
-          widevineDeviceFingerprint: String(request.fingerprint || '')
-        }).catch(() => {});
-        respond({ success: true });
-        break;
-      }
-      case 'widevineDeviceClear': {
-        widevineDeviceMemory = null;
-        await chrome.storage.local.remove('widevineDeviceB64').catch(() => {});
-        await chrome.storage.local.remove('widevineDeviceFingerprint').catch(() => {});
-        respond({ success: true });
-        break;
-      }
-      case 'widevineDeviceFingerprint': {
-        // M-05 remainder: a legacy blob sitting in storage must not wait for
-        // the next download to leave it. A status read migrates it first, so
-        // the bytes are out of storage the moment the operator looks.
-        if (!widevineDeviceMemory) {
-          await takeWidevineDeviceBlob();
-        }
-        if (widevineDeviceMemory) {
-          const have = await chrome.storage.local
-            .get('widevineDeviceFingerprint').catch(() => ({}));
-          if (!have.widevineDeviceFingerprint) {
-            await chrome.storage.local.set({
-              widevineDeviceFingerprint:
-                `Device blob migrated from storage (${widevineDeviceMemory.length} chars).`
-            }).catch(() => {});
-          }
-        }
-        const stored = await chrome.storage.local
-          .get('widevineDeviceFingerprint').catch(() => ({}));
-        respond({
-          success: true,
-          fingerprint: stored.widevineDeviceFingerprint || null,
-          inMemory: Boolean(widevineDeviceMemory)
-        });
-        break;
-      }
-
-      case 'updateSettings': {
-        // Coerce before persisting: a bad value that survives here would be loaded
-        // verbatim by loadSettings on the next worker start.
-        // M-84: the settings surface is the key set of DEFAULT_SETTINGS — the same
-        // set loadSettings reads back. Anything else is a storage write wearing a
-        // setting's clothes: a sender that reaches the worker must not re-point
-        // hubUrl/torProxy (or plant arbitrary keys) through this door.
-        const stored = {};
-        const rejected = [];
-        for (const [key, value] of Object.entries(request.settings || {})) {
-          if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)) {
-            rejected.push(key);
-            continue;
-          }
-          // M-84: the two keys that re-point network destinations are shape-
-          // gated here, because a verbatim write lets a sender that reaches the
-          // worker aim the hub or the byte path anywhere.
-          if (key === 'hubUrl' && typeof value === 'string' && value) {
-            let parsed = null;
-            try { parsed = new URL(value); } catch { parsed = null; }
-            if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
-              rejected.push(key);
-              continue;
-            }
-          }
-          if (key === 'torProxy' && typeof value === 'string' && value &&
-              // socks4a/socks4/socks5/socks5h — the h variant is what Tor
-              // Browser hands out, and a character-class typo once rejected it.
-              !/^socks(?:4a?|5h?):\/\/[^\s/]+:\d+$/.test(value)) {
-            rejected.push(key);
-            continue;
-          }
-          stored[key] = NUMERIC_SETTING_RANGES[key] ? coerceNumericSetting(value, key) : value;
-        }
-        if (Object.keys(stored).length > 0) {
-          await chrome.storage.local.set(stored);
-        }
-        await downloadEngine.loadSettings();
-        // The resolved Tor address is cached per worker; a settings change has to drop it
-        // or the new value would not take effect until the worker restarted.
-        if (request.settings.torSocks !== undefined) {
-          torSocksCache = null;
-        }
-        if (request.settings.adBlockingEnabled !== undefined ||
-            request.settings.trackersEnabled !== undefined) {
-          await adFilterEngine.syncWithSettings();
-        }
-        respond({ success: true, rejected });
-        break;
-      }
-
-      case 'storageLocation': {
-        await chrome.storage.local.set({ storageLocation: request.location });
-        respond({ success: true });
-        break;
-      }
-
-      case 'suppressDialogs': {
-        // The popup asks the worker to install the page-world alert stub in a
-        // tab before it wakes the player, so the pmvhaven cast dialog cannot
-        // park the page. The manifest entry covers tabs that loaded after the
-        // extension updated; this covers tabs that are still open.
-        if (request.tabId == null) {
-          respond({ success: false, error: 'suppressDialogs requires tabId' });
-          break;
-        }
-        respond({ success: await suppressPageDialogs(request.tabId) });
-        break;
-      }
-
-      case 'ensureContentScript': {
-        // A tab that was open before the extension reloaded has no content
-        // script, so every tabs.sendMessage to it fails and the DOM half of a
-        // scrape silently disappears. Inject on demand; content.js is written to
-        // tolerate a second injection.
-        if (request.tabId == null) {
-          respond({ success: false, error: 'ensureContentScript requires tabId' });
-          break;
-        }
-        try {
-          // The shipped declaration runs content.js in every frame, so the repair has
-          // to cover frames too — a player parked in an iframe stayed dead. One
-          // inaccessible frame rejects the whole call, so fall back to the top frame
-          // rather than losing the repair altogether.
-          await chrome.scripting.executeScript({
-            target: { tabId: request.tabId, allFrames: true },
-            files: ['content.js']
-          });
-          respond({ success: true });
-        } catch (frameError) {
-          try {
-            await chrome.scripting.executeScript({
-              target: { tabId: request.tabId, allFrames: false },
-              files: ['content.js']
-            });
-            respond({ success: true });
-          } catch (error) {
-            respond({ success: false, error: error.message });
-          }
-        }
-        break;
-      }
-
-      case 'scrapeAllTabs': {
-        // One pass over every open tab: the scraped direct files *and* the
-        // streams the sniffer captured, deduplicated across tabs by canonical
-        // URL. Queueing each item through addToQueue applies the persistent
-        // "already scraped" index, so repeat passes only fetch new media.
-        const tabs = (await chrome.tabs.query({}))
-          .filter(tab => /^https?:/i.test(tab.url || ''));
-        // Sequential scraping over dozens of tabs is what made "all tabs" look broken:
-        // the popup that asked for it closed long before the pass finished, and the
-        // result was thrown away. So the pass is bounded by a wall-clock budget and
-        // reports how far it got; the caller keeps whatever it collected.
-        const maxTabs = Math.min(request.maxTabs || tabs.length, tabs.length);
-        const budgetMs = Math.min(request.budgetMs || SCRAPE_ALL_TABS_BUDGET_MS, 60000);
-        const concurrency = Math.max(1,
-          Math.min(request.concurrency || SCRAPE_ALL_TABS_CONCURRENCY, 8));
-        const startedAt = Date.now();
-        const queue = tabs.slice(0, maxTabs);
-        const results = new Array(queue.length).fill(null);
-        let nextIndex = 0;
-        let scanned = 0;
-        let partial = false;
-        // "found 3" out of 16 tabs is not answerable from the old event line, so the
-        // two ways a tab contributes nothing get counted separately: one is a tab whose
-        // content script died with the previous worker session (fixable by injecting),
-        // the other is a tab that genuinely holds no media.
-        let injectedTabs = 0;
-        let emptyTabs = 0;
-        let junkDropped = 0;
-        // The harvest counter is the one that answers "why was this tab empty before":
-        // media the page fetched before the extension had any listeners to hear about
-        // it. If harvestedTabs is large and found is still small, the loss is downstream
-        // (preview filter or dedup index), not in detection.
-        let harvestedTabs = 0;
-        let harvestedItems = 0;
-
-        // A tab opened before the extension reloaded has no content script at all, so
-        // its DOM half of the scrape is silently gone and the sniffer has nothing for
-        // it. content.js tolerates a second injection and re-sends mediaDetected on
-        // load, so injecting revives the tab instead of scoring it as empty. allFrames
-        // first because a player parked in an iframe is the common case; one
-        // inaccessible frame rejects the whole call, so retry the top frame alone.
-        const reviveTab = async (tab) => {
-          for (const allFrames of [true, false]) {
-            try {
-              await chrome.scripting.executeScript({
-                target: { tabId: tab.id, allFrames },
-                files: ['content.js']
-              });
-              return true;
-            } catch {
-              // Unreadable tab (chrome://, restricted frame); the next attempt or the
-              // pass itself continues regardless.
-            }
-          }
-          return false;
-        };
-
-        const scrapeOneTab = async (tab) => {
-          captureSiteAuth(tab.url, tab.url);
-          // A listing page that nobody scrolled has no items in the DOM yet, so its
-          // scrape returns nothing. Drive the lazy loader first, on listing-ish pages
-          // only, where scrolling is what reveals the items.
-          if (isListingPageUrl(tab.url)) {
-            await chrome.tabs.sendMessage(tab.id, { action: 'driveScroll' }).catch(() => null);
-          }
-          // The plan says which methods run for this tab, in order: the resource
-          // timeline is durable (it covers the case the sniffer structurally
-          // cannot), the scrape is the fallback, and the sniffer is read last so a
-          // revived tab has settled.
-          let injected = false;
-          let harvested = 0;
-          let scraped = [];
-          let sniffed = [];
-          const plan = planScraping({
-            tabId: tab.id,
-            pageUrl: tab.url,
-            exclude: ['native'],
-            order: ['harvest', 'scrape', 'sniff']
-          });
-          for (const method of plan) {
-            if (method.method === 'sniff' && injected) {
-              await new Promise(resolve => setTimeout(resolve, SNIFF_SETTLE_MS));
-            }
-            const result = await scrapeByMethod(method);
-            if (method.method === 'harvest') {
-              harvested = result;
-              if (harvested > 0) {
-                harvestedTabs++;
-                harvestedItems += harvested;
-              }
-              // Only revive tabs the sniffer knows nothing about: a tab with media already
-              // captured has a live script, and re-injecting 16 healthy tabs is wasted
-              // work inside a 25 s budget.
-              if (getDetectedMediaForTab(tab.id).length === 0 &&
-                Date.now() - startedAt < budgetMs) {
-                injected = await reviveTab(tab);
-              }
-              continue;
-            }
-            if (method.method === 'scrape') {
-              scraped = result;
-              continue;
-            }
-            if (method.method === 'sniff') {
-              sniffed = result.map(media => ({
-                url: media.url,
-                urls: media.urls || null,
-                synthetic: media.synthetic,
-                kind: 'media',
-                scan: true,
-                title: null,
-                site: deriveSiteName(tab.url),
-                tags: [],
-                pageUrl: tab.url
-              }));
-              continue;
-            }
-          }
-          return { items: scraped.concat(sniffed), injected };
-        };
-
-        // Tabs are independent network round trips, so the pool is what makes the
-        // budget useful: sequential scraping covered ~12 tabs in 25 s and the rest
-        // silently vanished. Six at a time is where a page's own connection limit
-        // (6 per origin in Chrome) stops helping, and past it the waits just queue.
-        const worker = async () => {
-          while (nextIndex < queue.length) {
-            // Checked before starting a tab, never mid-scrape: an in-flight scrape
-            // completes instead of being abandoned, so `partial` means "tabs nobody
-            // started", not "work thrown away".
-            if (Date.now() - startedAt > budgetMs) {
-              partial = true;
-              return;
-            }
-            const index = nextIndex++;
-            const tab = queue[index];
-            const outcome = await scrapeOneTab(tab).catch(() => ({ items: [], injected: false }));
-            results[index] = { tab, items: outcome.items };
-            scanned++;
-            if (outcome.injected) {
-              injectedTabs++;
-            }
-            if (outcome.items.length === 0) {
-              emptyTabs++;
-            }
-          }
-        };
-        await Promise.all(
-          Array.from({ length: Math.min(concurrency, queue.length) }, () => worker())
-        );
-
-        // Merged in tab order so the dedupe winner is deterministic: the earliest
-        // tab holding a URL supplies the record, whatever order the workers finished
-        // in. A Set filled during the race would make the winner depend on timing.
-        const seen = new Set();
-        const videos = [];
-        for (const entry of results) {
-          if (!entry) {
-            continue;
-          }
-          const tab = entry.tab;
-          const tabItems = entry.items;
-          const tabMediaCount = tabItems.filter(item => item.kind === 'media').length;
-          for (const item of tabItems) {
-            if (item.kind !== 'media') {
-              continue;
-            }
-            const key = normalizeMediaUrl(item.url) || item.url;
-            if (seen.has(key)) {
-              continue;
-            }
-            // v2: pages crowding several media elements yield their thumbnails
-            // and gallery animations as junk, not downloads.
-            if (tabMediaCount > 1 &&
-              (PREVIEW_URL_PATTERN.test(item.url) || GIF_ENDPOINT_PATTERN.test(item.url))) {
-              continue;
-            }
-            // The block above needs a crowded tab before it dares drop anything;
-            // brand chrome never needs that permission.
-            if (isImageMedia({ url: item.url }) && siteArtKeyword(item.url)) {
-              junkDropped++;
-              continue;
-            }
-            seen.add(key);
-            videos.push({ ...item, tabTitle: tab.title || null, pageUrl: tab.url });
-          }
-        }
-        logNativeEvent('scrape-all-tabs', {
-          scanned,
-          openTabs: tabs.length,
-          found: videos.length,
-          partial,
-          harvestedTabs,
-          harvestedItems,
-          injectedTabs,
-          emptyTabs,
-          junkDropped,
-          ms: Date.now() - startedAt
-        });
-        respond({
-          success: true,
-          videos,
-          count: videos.length,
-          tabs: scanned,
-          openTabs: tabs.length,
-          partial,
-          harvestedTabs,
-          harvestedItems,
-          injectedTabs,
-          emptyTabs
-        });
-        break;
-      }
-
-      case 'fetchArticle': {
-        if (!request.url) {
-          respond({ success: false, error: 'fetchArticle requires url' });
-          break;
-        }
-        try {
-          // The native host runs bypass.py (requests + BeautifulSoup) for the
-          // best parsing; the in-extension fetcher is the no-Python fallback.
-          let article = null;
-          const siteEntry = (await getSiteAuthMap())[new URL(request.url).origin];
-          try {
-            article = await nativeRequest({
-              action: 'fetchArticle',
-              url: request.url,
-              mode: request.mode || null,
-              cookieHeader: (siteEntry && siteEntry.cookieHeader) || null
-            }, 45000);
-          } catch (error) {
-            console.warn('bypass.py unavailable, using in-extension fetcher:', error.message);
-          }
-          if (!article || !article.success) {
-            article = await fetchArticleText(request.url);
-          }
-          if (article.success && request.mode !== 'media') {
-            // Data URL keeps it dependency-free; chrome.downloads writes it to disk.
-            const filename = `${deriveSiteName(request.url)}-article.txt`;
-            await chrome.downloads.download({
-              url: `data:text/plain;charset=utf-8,${encodeURIComponent(article.text)}`,
-              filename,
-              saveAs: false
-            });
-          }
-          respond(article);
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'getRemoteStorageCredentials': {
-        const credentials = await videoScraper.getRemoteStorageSettings();
-        respond({ success: true, credentials });
-        break;
-      }
-
-      case 'redGifsResolve': {
-        // The clip lives behind the id; the API answers with the file. One action
-        // for both the page's own gif and a listing's ids, so the popup never
-        // has to know the API shape.
-        try {
-          const slug = redGifsSlug(request.slug ? `https://www.redgifs.com/watch/${request.slug}` : request.url);
-          if (!slug) {
-            respond({ success: false, error: 'no redgifs id in that url' });
-            break;
-          }
-          const watchUrl = `https://www.redgifs.com/watch/${slug}`;
-          const [media, title] = await Promise.all([
-            redGifsMediaUrl(watchUrl),
-            resolveSiteTitle(watchUrl).catch(() => null)
-          ]);
-          respond({ success: Boolean(media), media, title, slug });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'resolveTitle': {
-        try {
-          const slug = redGifsSlug(request.url);
-          respond({ success: true, slug, title: slug ? await resolveSiteTitle(request.url) : null });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'getDetectedMedia': {        const media = getDetectedMediaForTab(request.tabId);
-        const pageUrlForWall = request.pageUrl || (media[0] && media[0].pageUrl) || null;
-        const wall = pageUrlForWall ? pagePaywall.get(String(pageUrlForWall)) : null;
-        respond({ success: true, media, paywall: wall });
-        break;
-      }
-
-      // The sentinel's per-tab list for the popup's "Videos on this page"
-      // panel: every stream the worker has seen this page load, newest first,
-      // each carrying its container type and the classifier's DRM verdict.
-      case 'getSentinelStreams': {
-        respond({ success: true, streams: sentinelList(request.tabId) });
-        break;
-      }
-
-      case 'getAllDetectedMedia': {
-        const tabs = await chrome.tabs.query({});
-        const tabById = new Map(tabs.map(tab => [tab.id, tab]));
-        const result = [];
-        for (const tabId of detectedMediaByTab.keys()) {
-          const tab = tabById.get(tabId);
-          if (!tab) {
-            continue;
-          }
-          const media = getDetectedMediaForTab(tabId);
-          if (media.length > 0) {
-            result.push({ tabId, tabTitle: tab.title || null, tabUrl: tab.url || null, media });
-          }
-        }
-        respond({ success: true, tabs: result });
-        break;
-      }
-
-      case 'initiateGoogleAuth': {
-        if (await torBuildReady()) {
-          respond({ success: false, error: 'Cloud uploads are disabled in the Tor build' });
-          break;
-        }
-
-        const tokenResult = await chrome.identity.getAuthToken({
-          interactive: true,
-          scopes: [GOOGLE_OAUTH.scope]
-        });
-        const accessToken = typeof tokenResult === 'string' ? tokenResult : tokenResult && tokenResult.token;
-        if (!accessToken) {
-          throw new Error('Google did not return an access token');
-        }
-
-        let email = null;
-        try {
-          const userInfo = await fetchWithTimeout('https://www.googleapis.com/oauth2/v2/userinfo', {
-            headers: { 'Authorization': `Bearer ${accessToken}` }
-          });
-          if (userInfo.ok) {
-            email = (await userInfo.json()).email || null;
-          }
-        } catch (error) {
-          console.warn('Could not fetch Google account email:', error);
-        }
-
-        await chrome.storage.local.set({
-          googleDriveAccessToken: accessToken,
-          googleDriveEmail: email
-        });
-        await chrome.storage.local.remove([
-          'googleDriveRefreshToken',
-          'googleDriveTokenExpiry'
-        ]);
-
-        respond({ success: true, email });
-        break;
-      }
-
-      default:
-        respond({ success: false, error: `Unknown action: ${request.action}` });
+    const handler = MESSAGE_HANDLERS[request.action];
+    if (handler) {
+      await handler(request, respond, sender);
+    } else {
+      respond({ success: false, error: `Unknown action: ${request.action}` });
     }
   })().catch(error => {
     // Last line: whatever threw inside a handler names its action here, so a
@@ -13706,6 +12318,66 @@ function fetchMediaBytesInPage(url, startByte, endByte) {
   })();
 }
 
+// Serialized into the page by chrome.scripting: the manifest fetch, in the
+// page's own session. A worker fetch that Cloudflare/CORS kills at the socket
+// still works here because it is the page talking to its own origin.
+const PAGE_TEXT_MAX_BYTES = 4 * 1024 * 1024;
+
+function fetchTextInPage(url) {
+  return (async () => {
+    try {
+      const response = await fetch(url, { credentials: 'include' });
+      const text = await response.text();
+      return {
+        ok: response.ok,
+        status: response.status,
+        contentType: response.headers.get('Content-Type') || '',
+        text: text.length > PAGE_TEXT_MAX_BYTES ? text.slice(0, PAGE_TEXT_MAX_BYTES) : text
+      };
+    } catch (error) {
+      return { ok: false, status: 0, error: String((error && error.message) || error) };
+    }
+  })();
+}
+
+// Same lane as fetchBytesInPageContext, but for the manifest text every HLS
+// and DASH run starts with. Returns null when the tab is gone, the page fetch
+// fails, or the request outruns its budget - the caller keeps its own retry.
+async function fetchTextInPageContext(tabId, url, budgetMs) {
+  if (!Number.isFinite(tabId)) return null;
+  const budget = Number.isFinite(budgetMs) && budgetMs > 0
+    ? budgetMs
+    : FETCH_CHUNK_TIMEOUT_MS * fetchWindowScale();
+  let timer = null;
+  const expiry = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), budget);
+  });
+  let settled = false;
+  const roundTrip = Promise.resolve()
+    .then(() => chrome.scripting.executeScript({
+      target: { tabId },
+      func: fetchTextInPage,
+      args: [url]
+    }))
+    .then((value) => { settled = true; injection = value; return value; },
+      () => { settled = true; return null; });
+  let injection = null;
+  try {
+    injection = await Promise.race([roundTrip, expiry]);
+  } finally {
+    clearTimeout(timer);
+  }
+  // A timer can beat a promise that was a turn from resolving (a sandbox whose
+  // timers are microtasks does exactly that). Give the round trip a few turns.
+  for (let turn = 0; turn < 8 && !settled; turn++) {
+    await Promise.resolve();
+  }
+  if (!settled) return null;
+  const result = injection && injection[0] && injection[0].result;
+  if (!result || !result.ok || typeof result.text !== 'string') return null;
+  return result.text;
+}
+
 // Serialized into the page by chrome.scripting: asks the browser to load the
 // asset with its own headers and posture - the one lane nothing fingerprints.
 // The probe element is removed after the verdict. Returns { ok } only.
@@ -14103,9 +12775,11 @@ if (typeof module !== 'undefined' && module.exports) {
     collectPageMediaHistory,
     collectPageOuterHtml,
     fetchMediaBytesInPage,
+    fetchTextInPage,
     witnessMediaLoad,
     fetchHtmlInPageContext,
     fetchBytesInPageContext,
+    fetchTextInPageContext,
     domWitnessReload,
     reHarvestFromOwningTab,
     mediaLinksInPage,
@@ -16111,6 +14785,1683 @@ sentinelSetChangeListener((tabId) => {
   // or tab close takes away.
   updateActionBadge();
 });
+
+// >>> lib/msg-auth.js (generated by scripts/build-background.mjs -- edit lib/msg-auth.js) >>>
+// lib/msg-auth.js -- handleMessage actions for the auth domain.
+//
+// site tokens, hub link peek, remote storage credentials and the Google auth flow.
+//
+// Extracted from the handleMessage switch so the router is a table and each
+// domain is require()able in tests. Inlined into background.js between its
+// sentinels by scripts/build-background.mjs -- edit here, then rebuild.
+
+async function handleMsgSaveSiteTokens(request, respond, sender) {
+{
+  const origin = sender.tab && sender.tab.url
+    ? new URL(sender.tab.url).origin
+    : null;
+  if (origin && request.tokens && typeof request.tokens === 'object') {
+    await saveSiteAuth(origin, { tokens: request.tokens }).catch(() => {});
+  }
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgHubLinkPeek(request, respond, _sender) {
+{
+  respond(await hubLinkPeek(String(request.url || '')).catch((error) => (
+    { ok: false, reason: error.message })));
+  return;
+}
+}
+
+async function handleMsgGetRemoteStorageCredentials(request, respond, _sender) {
+{
+  const credentials = await videoScraper.getRemoteStorageSettings();
+  respond({ success: true, credentials });
+  return;
+}
+}
+
+async function handleMsgInitiateGoogleAuth(request, respond, _sender) {
+{
+  if (await torBuildReady()) {
+    respond({ success: false, error: 'Cloud uploads are disabled in the Tor build' });
+    return;
+  }
+
+  const tokenResult = await chrome.identity.getAuthToken({
+    interactive: true,
+    scopes: [GOOGLE_OAUTH.scope]
+  });
+  const accessToken = typeof tokenResult === 'string' ? tokenResult : tokenResult && tokenResult.token;
+  if (!accessToken) {
+    throw new Error('Google did not return an access token');
+  }
+
+  let email = null;
+  try {
+    const userInfo = await fetchWithTimeout('https://www.googleapis.com/oauth2/v2/userinfo', {
+      headers: { 'Authorization': `Bearer ${accessToken}` }
+    });
+    if (userInfo.ok) {
+      email = (await userInfo.json()).email || null;
+    }
+  } catch (error) {
+    console.warn('Could not fetch Google account email:', error);
+  }
+
+  await chrome.storage.local.set({
+    googleDriveAccessToken: accessToken,
+    googleDriveEmail: email
+  });
+  await chrome.storage.local.remove([
+    'googleDriveRefreshToken',
+    'googleDriveTokenExpiry'
+  ]);
+
+  respond({ success: true, email });
+  return;
+}
+}
+// <<< lib/msg-auth.js <<<
+
+// >>> lib/msg-detection.js (generated by scripts/build-background.mjs -- edit lib/msg-detection.js) >>>
+// lib/msg-detection.js -- handleMessage actions for the detection domain.
+//
+// page detection and scraping: the sniffer map, card crawls, link scans, HLS variants, title resolution and article text.
+//
+// Extracted from the handleMessage switch so the router is a table and each
+// domain is require()able in tests. Inlined into background.js between its
+// sentinels by scripts/build-background.mjs -- edit here, then rebuild.
+
+async function handleMsgMediaDetected(request, respond, sender) {
+{
+  const settings = await chrome.storage.local.get('autoDownloadEnabled');
+  // With `request.sender` here (always undefined) every tab shared the `-1`
+  // timer key, so a detection in one tab cancelled another tab's pending
+  // auto-download, and queueBestForTab(-1) never saw the sniffer's streams.
+  const tabId = sender && sender.tab && sender.tab.id;
+  const detectedTabUrl = sender && sender.tab && sender.tab.url;
+  if (detectedTabUrl) {
+    captureSiteAuth(detectedTabUrl, detectedTabUrl);
+  }
+
+  // The DOM knows two things the sniffer never sees: the player's poster
+  // frame and the card's own label. Fold them into the sniffer's entry so
+  // the popup row gets a thumbnail and a real name before anything is
+  // queued. This runs whether or not auto-download is on.
+  const domInfo = request.mediaInfo || {};
+  if (tabId != null && /^https?:/i.test(domInfo.detectedUrl || '')) {
+    let domTabMedia = detectedMediaByTab.get(tabId);
+    if (!domTabMedia) {
+      domTabMedia = new Map();
+      detectedMediaByTab.set(tabId, domTabMedia);
+    }
+    const domPrior = domTabMedia.get(domInfo.detectedUrl) || {};
+    domTabMedia.set(domInfo.detectedUrl, {
+      ...domPrior,
+      url: domInfo.detectedUrl,
+      mimeType: domPrior.mimeType || domInfo.streamType || 'unknown',
+      thumbnail: domInfo.thumbnail || domPrior.thumbnail || null,
+      itemTitle: domInfo.itemTitle || domPrior.itemTitle || null,
+      pageUrl: domInfo.pageUrl || domPrior.pageUrl || detectedTabUrl || null,
+      timestamp: Date.now()
+    });
+    scheduleDetectedMediaPersist();
+  }
+
+  if (settings.autoDownloadEnabled === false) {
+    console.log('Auto-download disabled; not queuing download');
+    respond({ success: true, downloadId: null });
+    return;
+  }
+
+  // Detections arrive per element, and the full stream usually appears a
+  // moment after the player's placeholder. Choosing instantly is what put
+  // 20-second clips on disk, so the pick is deferred and made once per
+  // page from every candidate seen in the meantime (see queueBestForTab).
+  const timerKey = tabId != null ? tabId : -1;
+  if (autoDownloadTimers.has(timerKey)) {
+    clearTimeout(autoDownloadTimers.get(timerKey));
+  }
+  const detectedInfo = request.mediaInfo || {};
+  autoDownloadTimers.set(timerKey, setTimeout(() => {
+    autoDownloadTimers.delete(timerKey);
+    queueBestForTab(timerKey, detectedInfo).catch((error) => {
+      console.warn('Auto-download failed:', error.message);
+    });
+  }, AUTO_DOWNLOAD_SETTLE_MS));
+  respond({ success: true, downloadId: null, scheduled: true });
+  return;
+}
+}
+
+async function handleMsgGetHlsVariants(request, respond, _sender) {
+{
+  if (!request.url || !/\.m3u8([?#]|$)/i.test(request.url)) {
+    respond({ success: false, error: 'Not an HLS playlist URL' });
+    return;
+  }
+  const variants = await parseHlsVariants(request.url);
+  respond({ success: true, variants });
+  return;
+}
+}
+
+async function handleMsgCrawlCardsInTabs(request, respond, _sender) {
+{
+  if (!request.url || !/^https?:/i.test(request.url)) {
+    respond({ success: false, error: 'crawlCardsInTabs requires an HTTP(S) url' });
+    return;
+  }
+  const numericMax = Number(request.max === undefined ? 60 : request.max);
+  const max = Number.isFinite(numericMax)
+    ? Math.max(0, Math.min(60, Math.floor(numericMax)))
+    : 60;
+  const job = {
+    id: request.jobId || `cards-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    cancelled: false,
+    openTabs: new Map(),
+    done: 0,
+    total: 0,
+    queued: 0,
+    finished: null
+  };
+  job.cancellation = new Promise(resolve => { job.resolveCancellation = resolve; });
+  activeCardCrawls.set(job.id, job);
+  const operation = (async () => {
+    const links = await collectCardCrawlLinks(request.url, max, Array.isArray(request.links) ? request.links : null);
+    ensureCardCrawlActive(job);
+    job.total = links.length;
+    reportCardCrawlProgress(job);
+    await runCardCrawl(job, links);
+  })();
+  job.finished = cardCrawlTimeout(Promise.race([operation, job.cancellation]), CARD_CRAWL_OVERALL_TIMEOUT_MS,
+    'Card crawl overall timeout', () => stopCardCrawl(job))
+    .then(() => ({
+      success: true,
+      jobId: job.id,
+      cancelled: job.cancelled,
+      done: job.done,
+      total: job.total,
+      queued: job.queued
+    }))
+    .finally(async () => {
+      stopCardCrawl(job);
+      await closeCardCrawlTabs(job);
+      activeCardCrawls.delete(job.id);
+    });
+  try {
+    respond(await job.finished);
+  } catch (error) {
+    logNativeEvent('card-failed', { pageUrl: redactUrl(request.url), stage: 'listing', jobId: job.id, error: error.message });
+    respond({ success: false, jobId: job.id, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgCancelCrawlCardsInTabs(request, respond, _sender) {
+{
+  const cancelled = await cancelCardCrawls(request.jobId || null);
+  respond({ success: true, cancelled });
+  return;
+}
+}
+
+async function handleMsgScanLinks(request, respond, sender) {
+{
+  // One-level crawl of the current page: every linked video/gallery/
+  // pagination URL it lists, scraped for its media. "Page 1, get them all."
+  if (!request.url) {
+    respond({ success: false, error: 'scanLinks requires url' });
+    return;
+  }
+  try {
+    // The caller's tab is the only context an onion host trusts; it is used
+    // for the page that tab is showing, never for a linked page.
+    const tabId = request.tabId != null
+      ? request.tabId
+      : (sender && sender.tab && sender.tab.id);
+    const listing = isListingPageUrl(request.url);
+    const maxLinks = Math.min(request.maxLinks || (listing ? 20 : 25), listing ? 20 : 50);
+    const kinds = Array.isArray(request.kinds) && request.kinds.length > 0
+      ? request.kinds
+      : ['video', 'shorts', 'gallery', 'page'];
+    let links = [];
+    try {
+      const response = await fetchWithTimeout(request.url, {
+        timeoutMs: FETCH_PAGE_TIMEOUT_MS,
+        headers: await authHeadersFor(request.url),
+        credentials: 'include'
+      });
+      if (response.ok) {
+        const html = await response.text();
+        if (typeof DOMParser === 'undefined') {
+          links = extractVideoPageLinks(html, request.url).map(link => link.url);
+        } else {
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          links = videoScraper.findListingLinks(doc, request.url, kinds);
+        }
+      }
+    } catch (error) {
+      console.warn('Link listing fetch failed:', error.message);
+    }
+
+    const pages = listing
+      ? [request.url, ...[...new Set(links)].slice(0, maxLinks)]
+      : [...new Set([request.url, ...links])].slice(0, maxLinks);
+
+    // The native host parses best (manifests, paywalled DOM), but it is
+    // optional. With it down this used to return nothing at all and the
+    // popup said "No videos found here" over a page full of them. The
+    // in-extension scrape always runs; the native pass stops after the
+    // first host-level failure instead of paying a timeout per page.
+    let useNative = true;
+
+    const media = [];
+    for (const url of pages) {
+      // Each crawled page can be a different host, and the popup labels every
+      // candidate it yields with the site it came from.
+      const pageMedia = {
+        pageUrl: url,
+        site: deriveSiteName(url) || null,
+        hls_streams: [],
+        video_sources: [],
+        images: []
+      };
+      // The plan says which methods run for this page; the helpers say
+      // what each one does. The tab-local methods (sniff, harvest) stay
+      // excluded, but the scrape keeps the caller's tab when this is the
+      // page it is showing - that is the only in-page context available.
+      const plan = planScraping({
+        pageUrl: url,
+        tabId: tabId != null && url === request.url ? tabId : null,
+        exclude: ['sniff', 'harvest']
+      });
+      for (const method of plan) {
+        if (method.method === 'native' && !useNative) {
+          continue;
+        }
+        try {
+          const result = await scrapeByMethod(method);
+          if (method.method === 'scrape') {
+            for (const item of result) {
+              if (item.kind === 'media' && item.url) {
+                pageMedia.video_sources.push(item.url);
+              }
+            }
+          } else if (method.method === 'native') {
+            if (result && result.success) {
+              pageMedia.hls_streams.push(...(result.hls_streams || []));
+              pageMedia.video_sources.push(...(result.video_sources || []));
+              pageMedia.images.push(...(result.images || []));
+            }
+          }
+        } catch (error) {
+          if (method.method === 'scrape') {
+            console.warn('In-extension scrape failed for', url, error.message);
+          } else {
+            console.warn('Link scan failed for', url, error.message);
+            if (/native host|connect/i.test(error.message)) {
+              useNative = false;
+            }
+          }
+        }
+      }
+      for (const key of ['hls_streams', 'video_sources', 'images']) {
+        pageMedia[key] = [...new Set(pageMedia[key])];
+      }
+      if (pageMedia.hls_streams.length > 0 || pageMedia.video_sources.length > 0 ||
+        pageMedia.images.length > 0) {
+        media.push(pageMedia);
+      }
+    }
+    respond({ success: true, pages: media, scanned: media.length, linksFound: pages.length });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgScrapeAllTabs(request, respond, _sender) {
+{
+  // One pass over every open tab: the scraped direct files *and* the
+  // streams the sniffer captured, deduplicated across tabs by canonical
+  // URL. Queueing each item through addToQueue applies the persistent
+  // "already scraped" index, so repeat passes only fetch new media.
+  const tabs = (await chrome.tabs.query({}))
+    .filter(tab => /^https?:/i.test(tab.url || ''));
+  // Sequential scraping over dozens of tabs is what made "all tabs" look broken:
+  // the popup that asked for it closed long before the pass finished, and the
+  // result was thrown away. So the pass is bounded by a wall-clock budget and
+  // reports how far it got; the caller keeps whatever it collected.
+  const maxTabs = Math.min(request.maxTabs || tabs.length, tabs.length);
+  const budgetMs = Math.min(request.budgetMs || SCRAPE_ALL_TABS_BUDGET_MS, 60000);
+  const concurrency = Math.max(1,
+    Math.min(request.concurrency || SCRAPE_ALL_TABS_CONCURRENCY, 8));
+  const startedAt = Date.now();
+  const queue = tabs.slice(0, maxTabs);
+  const results = new Array(queue.length).fill(null);
+  let nextIndex = 0;
+  let scanned = 0;
+  let partial = false;
+  // "found 3" out of 16 tabs is not answerable from the old event line, so the
+  // two ways a tab contributes nothing get counted separately: one is a tab whose
+  // content script died with the previous worker session (fixable by injecting),
+  // the other is a tab that genuinely holds no media.
+  let injectedTabs = 0;
+  let emptyTabs = 0;
+  let junkDropped = 0;
+  // The harvest counter is the one that answers "why was this tab empty before":
+  // media the page fetched before the extension had any listeners to hear about
+  // it. If harvestedTabs is large and found is still small, the loss is downstream
+  // (preview filter or dedup index), not in detection.
+  let harvestedTabs = 0;
+  let harvestedItems = 0;
+
+  // A tab opened before the extension reloaded has no content script at all, so
+  // its DOM half of the scrape is silently gone and the sniffer has nothing for
+  // it. content.js tolerates a second injection and re-sends mediaDetected on
+  // load, so injecting revives the tab instead of scoring it as empty. allFrames
+  // first because a player parked in an iframe is the common case; one
+  // inaccessible frame rejects the whole call, so retry the top frame alone.
+  const reviveTab = async (tab) => {
+    for (const allFrames of [true, false]) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id, allFrames },
+          files: ['content.js']
+        });
+        return true;
+      } catch {
+        // Unreadable tab (chrome://, restricted frame); the next attempt or the
+        // pass itself continues regardless.
+      }
+    }
+    return false;
+  };
+
+  const scrapeOneTab = async (tab) => {
+    captureSiteAuth(tab.url, tab.url);
+    // A listing page that nobody scrolled has no items in the DOM yet, so its
+    // scrape returns nothing. Drive the lazy loader first, on listing-ish pages
+    // only, where scrolling is what reveals the items.
+    if (isListingPageUrl(tab.url)) {
+      await chrome.tabs.sendMessage(tab.id, { action: 'driveScroll' }).catch(() => null);
+    }
+    // The plan says which methods run for this tab, in order: the resource
+    // timeline is durable (it covers the case the sniffer structurally
+    // cannot), the scrape is the fallback, and the sniffer is read last so a
+    // revived tab has settled.
+    let injected = false;
+    let harvested = 0;
+    let scraped = [];
+    let sniffed = [];
+    const plan = planScraping({
+      tabId: tab.id,
+      pageUrl: tab.url,
+      exclude: ['native'],
+      order: ['harvest', 'scrape', 'sniff']
+    });
+    for (const method of plan) {
+      if (method.method === 'sniff' && injected) {
+        await new Promise(resolve => setTimeout(resolve, SNIFF_SETTLE_MS));
+      }
+      const result = await scrapeByMethod(method);
+      if (method.method === 'harvest') {
+        harvested = result;
+        if (harvested > 0) {
+          harvestedTabs++;
+          harvestedItems += harvested;
+        }
+        // Only revive tabs the sniffer knows nothing about: a tab with media already
+        // captured has a live script, and re-injecting 16 healthy tabs is wasted
+        // work inside a 25 s budget.
+        if (getDetectedMediaForTab(tab.id).length === 0 &&
+          Date.now() - startedAt < budgetMs) {
+          injected = await reviveTab(tab);
+        }
+        continue;
+      }
+      if (method.method === 'scrape') {
+        scraped = result;
+        continue;
+      }
+      if (method.method === 'sniff') {
+        sniffed = result.map(media => ({
+          url: media.url,
+          urls: media.urls || null,
+          synthetic: media.synthetic,
+          kind: 'media',
+          scan: true,
+          title: null,
+          site: deriveSiteName(tab.url),
+          tags: [],
+          pageUrl: tab.url
+        }));
+        continue;
+      }
+    }
+    return { items: scraped.concat(sniffed), injected };
+  };
+
+  // Tabs are independent network round trips, so the pool is what makes the
+  // budget useful: sequential scraping covered ~12 tabs in 25 s and the rest
+  // silently vanished. Six at a time is where a page's own connection limit
+  // (6 per origin in Chrome) stops helping, and past it the waits just queue.
+  const worker = async () => {
+    while (nextIndex < queue.length) {
+      // Checked before starting a tab, never mid-scrape: an in-flight scrape
+      // completes instead of being abandoned, so `partial` means "tabs nobody
+      // started", not "work thrown away".
+      if (Date.now() - startedAt > budgetMs) {
+        partial = true;
+        return;
+      }
+      const index = nextIndex++;
+      const tab = queue[index];
+      const outcome = await scrapeOneTab(tab).catch(() => ({ items: [], injected: false }));
+      results[index] = { tab, items: outcome.items };
+      scanned++;
+      if (outcome.injected) {
+        injectedTabs++;
+      }
+      if (outcome.items.length === 0) {
+        emptyTabs++;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, queue.length) }, () => worker())
+  );
+
+  // Merged in tab order so the dedupe winner is deterministic: the earliest
+  // tab holding a URL supplies the record, whatever order the workers finished
+  // in. A Set filled during the race would make the winner depend on timing.
+  const seen = new Set();
+  const videos = [];
+  for (const entry of results) {
+    if (!entry) {
+      continue;
+    }
+    const tab = entry.tab;
+    const tabItems = entry.items;
+    const tabMediaCount = tabItems.filter(item => item.kind === 'media').length;
+    for (const item of tabItems) {
+      if (item.kind !== 'media') {
+        continue;
+      }
+      const key = normalizeMediaUrl(item.url) || item.url;
+      if (seen.has(key)) {
+        continue;
+      }
+      // v2: pages crowding several media elements yield their thumbnails
+      // and gallery animations as junk, not downloads.
+      if (tabMediaCount > 1 &&
+        (PREVIEW_URL_PATTERN.test(item.url) || GIF_ENDPOINT_PATTERN.test(item.url))) {
+        continue;
+      }
+      // The block above needs a crowded tab before it dares drop anything;
+      // brand chrome never needs that permission.
+      if (isImageMedia({ url: item.url }) && siteArtKeyword(item.url)) {
+        junkDropped++;
+        continue;
+      }
+      seen.add(key);
+      videos.push({ ...item, tabTitle: tab.title || null, pageUrl: tab.url });
+    }
+  }
+  logNativeEvent('scrape-all-tabs', {
+    scanned,
+    openTabs: tabs.length,
+    found: videos.length,
+    partial,
+    harvestedTabs,
+    harvestedItems,
+    injectedTabs,
+    emptyTabs,
+    junkDropped,
+    ms: Date.now() - startedAt
+  });
+  respond({
+    success: true,
+    videos,
+    count: videos.length,
+    tabs: scanned,
+    openTabs: tabs.length,
+    partial,
+    harvestedTabs,
+    harvestedItems,
+    injectedTabs,
+    emptyTabs
+  });
+  return;
+}
+}
+
+async function handleMsgFetchArticle(request, respond, _sender) {
+{
+  if (!request.url) {
+    respond({ success: false, error: 'fetchArticle requires url' });
+    return;
+  }
+  try {
+    // The native host runs bypass.py (requests + BeautifulSoup) for the
+    // best parsing; the in-extension fetcher is the no-Python fallback.
+    let article = null;
+    const siteEntry = (await getSiteAuthMap())[new URL(request.url).origin];
+    try {
+      article = await nativeRequest({
+        action: 'fetchArticle',
+        url: request.url,
+        mode: request.mode || null,
+        cookieHeader: (siteEntry && siteEntry.cookieHeader) || null
+      }, 45000);
+    } catch (error) {
+      console.warn('bypass.py unavailable, using in-extension fetcher:', error.message);
+    }
+    if (!article || !article.success) {
+      article = await fetchArticleText(request.url);
+    }
+    if (article.success && request.mode !== 'media') {
+      // Data URL keeps it dependency-free; chrome.downloads writes it to disk.
+      const filename = `${deriveSiteName(request.url)}-article.txt`;
+      await chrome.downloads.download({
+        url: `data:text/plain;charset=utf-8,${encodeURIComponent(article.text)}`,
+        filename,
+        saveAs: false
+      });
+    }
+    respond(article);
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgResolveTitle(request, respond, _sender) {
+{
+  try {
+    const slug = redGifsSlug(request.url);
+    respond({ success: true, slug, title: slug ? await resolveSiteTitle(request.url) : null });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgGetDetectedMedia(request, respond, _sender) {
+{
+  const media = getDetectedMediaForTab(request.tabId);
+  const pageUrlForWall = request.pageUrl || (media[0] && media[0].pageUrl) || null;
+  const wall = pageUrlForWall ? pagePaywall.get(String(pageUrlForWall)) : null;
+  respond({ success: true, media, paywall: wall });
+  return;
+}
+}
+
+async function handleMsgGetSentinelStreams(request, respond, _sender) {
+// The sentinel's per-tab list for the popup's "Videos on this page"
+// panel: every stream the worker has seen this page load, newest first,
+// each carrying its container type and the classifier's DRM verdict.
+{
+  respond({ success: true, streams: sentinelList(request.tabId) });
+  return;
+}
+}
+
+async function handleMsgGetAllDetectedMedia(request, respond, _sender) {
+{
+  const tabs = await chrome.tabs.query({});
+  const tabById = new Map(tabs.map(tab => [tab.id, tab]));
+  const result = [];
+  for (const tabId of detectedMediaByTab.keys()) {
+    const tab = tabById.get(tabId);
+    if (!tab) {
+      continue;
+    }
+    const media = getDetectedMediaForTab(tabId);
+    if (media.length > 0) {
+      result.push({ tabId, tabTitle: tab.title || null, tabUrl: tab.url || null, media });
+    }
+  }
+  respond({ success: true, tabs: result });
+  return;
+}
+}
+// <<< lib/msg-detection.js <<<
+
+// >>> lib/msg-diagnostics.js (generated by scripts/build-background.mjs -- edit lib/msg-diagnostics.js) >>>
+// lib/msg-diagnostics.js -- handleMessage actions for the diagnostics domain.
+//
+// self-broadcast acknowledgements, run/funnel reporting, the diagnostic log, failure log and native-host probes.
+//
+// Extracted from the handleMessage switch so the router is a table and each
+// domain is require()able in tests. Inlined into background.js between its
+// sentinels by scripts/build-background.mjs -- edit here, then rebuild.
+
+async function handleMsgSelfBroadcast(request, respond, _sender) {
+  // Self-broadcasts from the download engine; already handled by UI listeners.
+  respond({ success: true });
+  return;
+}
+
+async function handleMsgRunStart(request, respond, _sender) {
+{
+  // The popup reports how many items it detected on a page before queueing
+  // them, so the run summary can say what was found, what landed, and why
+  // the rest did not - counts the worker alone could never see.
+  reportRunStart(request.pageUrl, request.detected);
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgFunnelReport(request, respond, _sender) {
+{
+  funnelReport(request.pageUrl, request.payload);
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgNativeStatus(request, respond, _sender) {
+{
+  if (await torBuildReady()) {
+    respond({
+      success: false,
+      torBuild: true,
+      error: 'native tools disabled in this build (yt-dlp and ffmpeg would leave the Tor circuit)'
+    });
+    return;
+  }
+  try {
+    const response = await nativeRequest({ action: 'ping' }, 15000);
+    // Flat fields for new callers, plus the original nested `response`
+    // shape so the existing "Test FFmpeg Host" button keeps working.
+    // The library folder rides along on the same probe so the popup can name
+    // the destination where the user reads status. hostLibraryTarget() is cached
+    // per worker and null when the host cannot answer, which means "stay in
+    // the browser folder" rather than an error.
+    const library = await hostLibraryTarget();
+    respond({ ...response, success: response.success !== false, response, library });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgLogDiagnostic(request, respond, _sender) {
+{
+  // The page knows whether it actually clicked something; the worker only sees
+  // a number. content.js reports its own click through this edge and the worker
+  // forwards it to the host log unchanged.
+  logNativeEvent(request.event || 'diagnostic', request.detail || null);
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgGetFailureLog(request, respond, _sender) {
+{
+  respond({ success: true, entries: await getFailureLog() });
+  return;
+}
+}
+
+async function handleMsgClearFailureLog(request, respond, _sender) {
+{
+  await clearFailureLog();
+  respond({ success: true });
+  return;
+}
+}
+// <<< lib/msg-diagnostics.js <<<
+
+// >>> lib/msg-downloads.js (generated by scripts/build-background.mjs -- edit lib/msg-downloads.js) >>>
+// lib/msg-downloads.js -- handleMessage actions for the downloads domain.
+//
+// the download queue lifecycle: queueing, the yt-dlp lane, pause/resume/cancel/retry, the library view and cleanup actions.
+//
+// Extracted from the handleMessage switch so the router is a table and each
+// domain is require()able in tests. Inlined into background.js between its
+// sentinels by scripts/build-background.mjs -- edit here, then rebuild.
+
+async function handleMsgDownloadInlineData(request, respond, _sender) {
+{
+  const mediaInfo = request.mediaInfo || {};
+  const url = typeof mediaInfo.url === 'string' ? mediaInfo.url : '';
+  const filename = typeof mediaInfo.filename === 'string' ? mediaInfo.filename : '';
+  if (!/^data:(?:image|video|audio)\/[a-z0-9][a-z0-9.+-]*;base64,/i.test(url) || url.length < 15000) {
+    respond({ success: false, error: 'Not a supported inline media payload' });
+    return;
+  }
+  if (!/^[a-z0-9_-]+\/[a-z0-9_-]+\.[a-z0-9]+$/i.test(filename)) {
+    respond({ success: false, error: 'Invalid inline media filename' });
+    return;
+  }
+  const settings = await chrome.storage.local.get('autoDownloadEnabled');
+  if (settings.autoDownloadEnabled === false) {
+    respond({ success: true, skipped: true });
+    return;
+  }
+  const blob = await (await fetchWithTimeout(url, { timeoutMs: FETCH_CHUNK_TIMEOUT_MS })).blob();
+  const hash = await hashBlob(blob);
+  const existing = await findContentHash(hash);
+  if (existing || contentHashesInFlight.has(hash)) {
+    respond({
+      success: true,
+      skipped: true,
+      reason: 'duplicate-content',
+      savedPath: existing ? existing.savedPath : null
+    });
+    return;
+  }
+  contentHashesInFlight.add(hash);
+  try {
+    let outputFilename = filename;
+    const title = sanitizeFilename(mediaInfo.title || '').replace(/[. ]+$/, '');
+    if (title && title !== 'downloaded_media' && !GENERIC_FILENAME_PATTERN.test(title)) {
+      const folder = filename.split('/')[0];
+      const extension = filename.split('.').pop();
+      outputFilename = `${folder}/${title} [${shortUrlHash(url).slice(0, 8)}].${extension}`;
+    }
+    // data: URLs are not accepted by downloads.download on Firefox;
+    // convert to a blob URL so both runtimes can download the file.
+    let downloadUrl = url;
+    try {
+      downloadUrl = URL.createObjectURL(blob);
+    } catch (error) {
+      console.warn('URL.createObjectURL failed; falling back to data URL:', error.message);
+    }
+    const headerPairs = await downloadHeaderPairs(url, mediaInfo.pageUrl);
+    const headerRuleId = await applyDownloadHeaders(url, headerPairs);
+    try {
+      if (headerPairs.length > 0) {
+        await chrome.downloads.download({
+          url: downloadUrl,
+          filename: outputFilename,
+          saveAs: false,
+          headers: headerPairs
+        });
+      } else {
+        await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
+      }
+    } catch (error) {
+      // A runtime that rejects the headers member still gets them from the
+      // session rule; losing the member must not lose the file.
+      await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
+    }
+    // The rule must outlive the call rather than the request: download() returns
+    // before Chrome has issued the request, so clearing here could strip the
+    // headers before they are ever sent. Session rules expire with the session.
+    setTimeout(() => clearDownloadHeaders(headerRuleId), 15000);
+    // Revoke the blob URL after a delay to give downloads.download time
+    // to start the download.
+    if (downloadUrl !== url) {
+      setTimeout(() => {
+        try { URL.revokeObjectURL(downloadUrl); } catch (error) { /* ignore */ }
+      }, 30000);
+    }
+    await rememberContentHash(hash, outputFilename, outputFilename);
+    respond({ success: true });
+  } finally {
+    contentHashesInFlight.delete(hash);
+  }
+  return;
+}
+}
+
+async function handleMsgDownloadWithYtDlp(request, respond, _sender) {
+{
+  if (!request.url) {
+    respond({ success: false, error: 'downloadWithYtDlp requires url' });
+    return;
+  }
+  try {
+    const result = await startYtDlpDownload(request.url, request.playlist === true, request.force === true);
+    respond(result);
+  } catch (error) {
+    logFailure('downloadWithYtDlp', error, { url: request.url });
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgDownloadRelatedWithYtDlp(request, respond, _sender) {
+{
+  // Related videos are pages, not files: the page is read, its video links
+  // are collected, and the whole list goes to yt-dlp as one job. On sites
+  // like ThisVid only yt-dlp can reach the video behind the player, so this
+  // is the difference between "every related video" and "every preview".
+  if (!request.url) {
+    respond({ success: false, error: 'downloadRelatedWithYtDlp requires url' });
+    return;
+  }
+  try {
+    const settings = await chrome.storage.local.get('maxRelatedPages');
+    const limit = request.limit !== undefined
+      ? Number(request.limit)
+      : (settings.maxRelatedPages !== undefined
+        ? Number(settings.maxRelatedPages)
+        : DEFAULT_SETTINGS.maxRelatedPages);
+    if (!Number.isFinite(limit) || limit <= 0) {
+      respond({ success: false, error: 'Related downloads are disabled: set "Max Related Pages" above 0 in Options' });
+      return;
+    }
+
+    const pageResponse = await fetchWithTimeout(request.url, { credentials: 'include', timeoutMs: FETCH_PAGE_TIMEOUT_MS });
+    if (!pageResponse.ok) {
+      throw new Error(`Could not read the page (HTTP ${pageResponse.status})`);
+    }
+    const links = extractVideoPageLinks(await pageResponse.text(), request.url).slice(0, limit);
+    if (links.length === 0) {
+      respond({ success: false, error: 'No related video pages found on this page' });
+      return;
+    }
+
+    // A link that already names a file (eporner's /login wrappers do, once
+    // decoded) needs no extractor: queueing it directly avoids a second
+    // round of requests — and the 429 that ten extractor fetches earn.
+    const direct = [];
+    const pageLinks = [];
+    for (const link of links) {
+      const file = epornerDirectUrl(link.url);
+      if (file) {
+        direct.push({ file, title: link.title });
+      } else {
+        pageLinks.push(link);
+      }
+    }
+
+    let queuedDirectly = 0;
+    for (const item of direct) {
+      const id = await downloadEngine.addToQueue({
+        url: item.file,
+        pageUrl: request.url,
+        title: item.title || null,
+        site: deriveSiteName(item.file),
+        force: request.force === true
+      });
+      if (id) {
+        queuedDirectly += 1;
+      }
+    }
+
+    const result = pageLinks.length > 0
+      ? await startYtDlpDownload(pageLinks.map(link => link.url), false, request.force === true)
+      : { success: true, downloadId: null, count: 0, skipped: 0 };
+    console.log('Related download queued:', queuedDirectly, 'direct,', pageLinks.length, 'page(s)');
+    respond({
+      ...result,
+      count: direct.length + pageLinks.length,
+      queuedDirectly,
+      titles: links.map(link => link.title).filter(Boolean)
+    });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgCancelYtDlp(request, respond, _sender) {
+{
+  try {
+    respond(await stopYtDlpJob(request.jobId, request.downloadId));
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgCancelAllDownloads(request, respond, _sender) {
+{
+  try {
+    respond(Object.assign({ success: true }, await downloadEngine.cancelAll()));
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgOpenFolderNative(request, respond, _sender) {
+// The row's Folder button: the host opens the directory in the platform
+// file manager. A Gecko build has no host; the rejection is the answer.
+{
+  try {
+    const host = await nativeRequest({ action: 'openFolder', path: request.path }, 15000);
+    respond(host && host.success === false ? host : { success: true });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgRetryAllFailed(request, respond, _sender) {
+{
+  try {
+    respond(Object.assign({ success: true }, await downloadEngine.retryAllFailed()));
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgPauseDownload(request, respond, _sender) {
+  await downloadEngine.pauseDownload(request.downloadId);
+  respond({ success: true });
+  return;
+}
+
+async function handleMsgResumeDownload(request, respond, _sender) {
+  await downloadEngine.resumeDownload(request.downloadId);
+  respond({ success: true });
+  return;
+}
+
+async function handleMsgCancelDownload(request, respond, _sender) {
+  await downloadEngine.cancelDownload(request.downloadId);
+  respond({ success: true });
+  return;
+}
+
+async function handleMsgGetLibraryDownloads(request, respond, _sender) {
+{
+  // The Library tab is the full history, not the popup's short list,
+  // so it reads straight from storage: every record, newest first.
+  const all = await downloadEngine.storage.getAllDownloads();
+  all.sort((a, b) => (b.startTime || 0) - (a.startTime || 0));
+  respond({ success: true, downloads: all });
+  return;
+}
+}
+
+async function handleMsgOpenDownload(request, respond, _sender) {
+{
+  // Open the finished file in the OS player via the browser's download entry,
+  // located by the saved path we recorded at completion.
+  const all = await downloadEngine.storage.getAllDownloads();
+  const download = all.find(entry => entry.id === request.downloadId);
+  if (!download) {
+    respond({ success: false, error: 'Unknown download' });
+    return;
+  }
+  const filename = download.savedPath || download.filename;
+  const results = await new Promise(resolve =>
+    chrome.downloads.search({ filename, limit: 1 }, resolve));
+  if (results && results.length > 0) {
+    try {
+      if (typeof chrome.downloads.open === 'function') {
+        chrome.downloads.open(results[0].id);
+      } else {
+        // Firefox < 109: downloads.open is not available; open via URL.
+        // M-13: re-validate the saved path — absolute shape, folded
+        // backslashes, percent-encoded — instead of pasting it raw into
+        // a URL a tab then trusts.
+        const fileUrl = toFileUrl(results[0].filename);
+        if (!fileUrl) {
+          respond({ success: false, error: 'saved path is not an absolute file path' });
+          return;
+        }
+        chrome.tabs.create({ url: fileUrl, active: true });
+      }
+      respond({ success: true });
+    } catch (openError) {
+      respond({ success: false, error: 'Failed to open download: ' + openError.message });
+    }
+  } else {
+    respond({ success: false, error: 'File not found in browser downloads' });
+  }
+  return;
+}
+}
+
+async function handleMsgRetryDownload(request, respond, _sender) {
+{
+  // Re-queue a failed row from its own record. The dedup index still holds
+  // the URL (forgetDownloadKey is only called on cancel), so the retry has
+  // to force past it or addToQueue answers "already downloaded" with the id
+  // of the dead record.
+  const all = await downloadEngine.storage.getAllDownloads();
+  const record = all.find(entry => entry.id === request.downloadId);
+  if (!record) {
+    respond({ success: false, error: 'Unknown download' });
+    return;
+  }
+  if (!record.url && !(record.urls && record.urls.length > 0)) {
+    respond({ success: false, error: 'This record has no URL left to retry' });
+    return;
+  }
+  const retried = await downloadEngine.addToQueue({
+    url: record.url,
+    urls: record.urls || null,
+    kind: record.kind || null,
+    title: record.title || null,
+    site: record.site || null,
+    tags: record.tags || null,
+    // A row queued before pages were stamped on items has no pageUrl, and
+    // without one no Referer goes out — the retry would 403 exactly like
+    // the original. The tab on screen is the page it came from.
+    pageUrl: record.pageUrl || (await activeTabUrl()),
+    thumbnail: record.thumbnail || null,
+    force: true
+  });
+  if (!retried) {
+    respond({ success: false, error: 'Could not queue the retry' });
+    return;
+  }
+  // The failed row would otherwise sit beside its own retry.
+  await downloadEngine.deleteDownload(record.id).catch(() => {});
+  respond({ success: true, downloadId: retried });
+  return;
+}
+}
+
+async function handleMsgRemoveDownload(request, respond, _sender) {
+{
+  // Remove from the list and forget the dedup entries so it can be
+  // re-downloaded. A batch is remembered under canonicalKey or under each of
+  // its urls, so forgetting only record.url left every other page of that
+  // batch marked as already downloaded.
+  const all = await downloadEngine.storage.getAllDownloads();
+  const download = all.find(entry => entry.id === request.downloadId);
+  await downloadEngine.deleteDownload(request.downloadId);
+  if (download) {
+    for (const key of dedupKeysForRecord(download)) {
+      await forgetDownloadKey(key);
+    }
+  }
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgGetActiveDownloads(request, respond, _sender) {
+{
+  // Self-heal: re-enqueue anything stalled as pending/downloading.
+  await downloadEngine.recoverPendingDownloads();
+  // Hub rows settle on the event stream, and the stream died with the
+  // worker that queued them. Ask the hub before rendering the list the
+  // operator is about to read, or the stranded rows render stranded.
+  // The reason travels with the response so the popup can say why rows
+  // are still parked instead of leaving them silently "Queued on hub...".
+  const hubReconcile = await reconcileHubRows().catch(() => null);
+  const active = await downloadEngine.getActiveDownloads();
+  // This list is what the popup renders, and finished downloads used to be
+  // filtered out before display — so a failure showed as a bare "Error"
+  // with no row explaining it, and a completed file vanished silently.
+  // Active work stays first; recently finished work follows.
+  const all = await downloadEngine.storage.getAllDownloads();
+  const finished = all
+    .filter(download => download.status !== 'pending' && download.status !== 'downloading')
+    .sort((a, b) => (b.startTime || 0) - (a.startTime || 0))
+    .slice(0, 8);
+  // The list is capped at 8 finished rows, so the Clear button cannot count
+  // what it can see; the total travels with the response instead.
+  const finishedCount = all.filter(download =>
+    ['complete', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
+  // The popup's tiles were counted from the capped list above, so "finished" could
+  // never pass 8 and `skipped` rows appeared in no tile at all - a session that
+  // waved off 21 duplicates read as "3 finished, 0 failed". The true totals travel
+  // with the response so the tiles can be honest about the whole store.
+  const statusCounts = {};
+  for (const download of all) {
+    statusCounts[download.status] = (statusCounts[download.status] || 0) + 1;
+  }
+  respond({ success: true, downloads: active.concat(finished), finishedCount, statusCounts, hubReconcile });
+  return;
+}
+}
+
+async function handleMsgGetStats(request, respond, _sender) {
+{
+  const stats = await downloadEngine.storage.getStats();
+  respond({ success: true, stats });
+  return;
+}
+}
+
+async function handleMsgClearStatistics(request, respond, _sender) {
+{
+  // Reset counters only: getStats drops records created before statsResetAt,
+  // so the library survives with its dedup index intact (wiping recentDownloads
+  // here would re-download media whose records still block nothing else).
+  await chrome.storage.local.set({ statsResetAt: Date.now() });
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgClearFailedDownloads(request, respond, _sender) {
+{
+  // Whole-history clear: the popup only ever renders its short list, so
+  // its Clear Failed button could previously sweep just those rows.
+  // Forget the dedup hints along the way, otherwise the failed pages
+  // stay marked as downloaded and can never be retried.
+  const all = await downloadEngine.storage.getAllDownloads();
+  const failed = all.filter(record =>
+    record && (record.status === 'failed' || record.status === 'cancelled'));
+  for (const record of failed) {
+    for (const key of dedupKeysForRecord(record)) {
+      await forgetDownloadKey(key);
+    }
+    await downloadEngine.cancelDownload(record.id);
+  }
+  respond({ success: true, count: failed.length });
+  return;
+}
+}
+
+async function handleMsgClearFinishedDownloads(request, respond, _sender) {
+{
+  // Clear extension records and this extension's Chrome history entries.
+  // erase() removes history only; no local file is deleted or changed.
+  const all = await downloadEngine.storage.getAllDownloads();
+  const finished = all.filter(record => record && [
+    'complete', 'failed', 'cancelled', 'skipped'
+  ].includes(record.status));
+  let cleared = 0;
+  for (const record of finished) {
+    // One unreadable record must not abort the sweep: deleteDownload throws
+    // when the record is already gone, and that used to leave the rest behind.
+    try {
+      if (record.status === 'failed' || record.status === 'cancelled') {
+        for (const key of dedupKeysForRecord(record)) {
+          await forgetDownloadKey(key);
+        }
+      }
+      await downloadEngine.deleteDownload(record.id);
+      cleared += 1;
+    } catch (error) {
+      console.warn('Could not clear record', record.id, error.message);
+    }
+  }
+  const browserHistory = await chrome.downloads.search({});
+  const extensionHistory = browserHistory.filter(item =>
+    item.byExtensionId === chrome.runtime.id && item.state !== 'in_progress');
+  let browserCleared = 0;
+  for (const item of extensionHistory) {
+    // erase() rejects when the entry is already gone (another sweep or the
+    // user cleared browsing data). One 404 must not strand the rest.
+    try {
+      await chrome.downloads.erase({ id: item.id });
+      browserCleared += 1;
+    } catch (error) {
+      console.warn('Could not erase download entry', item.id, error.message);
+    }
+  }
+  respond({
+    success: true,
+    count: cleared,
+    browserCount: browserCleared,
+    browserFound: extensionHistory.length
+  });
+  return;
+}
+}
+// <<< lib/msg-downloads.js <<<
+
+// >>> lib/msg-settings.js (generated by scripts/build-background.mjs -- edit lib/msg-settings.js) >>>
+// lib/msg-settings.js -- handleMessage actions for the settings domain.
+//
+// settings writes and the toggle family: ad blocking, trackers, auto-download, auto-scroll, dialog suppression, storage location.
+//
+// Extracted from the handleMessage switch so the router is a table and each
+// domain is require()able in tests. Inlined into background.js between its
+// sentinels by scripts/build-background.mjs -- edit here, then rebuild.
+
+async function handleMsgToggleAdBlocking(request, respond, _sender) {
+{
+  const key = request.action === 'toggleAdBlocking' ? 'adBlockingEnabled' : 'trackersEnabled';
+  await chrome.storage.local.set({ [key]: request.enabled });
+  await adFilterEngine.syncWithSettings();
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgToggleAutoDownload(request, respond, _sender) {
+{
+  await chrome.storage.local.set({ autoDownloadEnabled: request.enabled });
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgToggleAutoScrollFeeds(request, respond, _sender) {
+{
+  await chrome.storage.local.set({ autoScrollFeeds: request.enabled });
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgUpdateSettings(request, respond, _sender) {
+{
+  // Coerce before persisting: a bad value that survives here would be loaded
+  // verbatim by loadSettings on the next worker start.
+  // M-84: the settings surface is the key set of DEFAULT_SETTINGS — the same
+  // set loadSettings reads back. Anything else is a storage write wearing a
+  // setting's clothes: a sender that reaches the worker must not re-point
+  // hubUrl/torProxy (or plant arbitrary keys) through this door.
+  const stored = {};
+  const rejected = [];
+  for (const [key, value] of Object.entries(request.settings || {})) {
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)) {
+      rejected.push(key);
+      continue;
+    }
+    // M-84: the two keys that re-point network destinations are shape-
+    // gated here, because a verbatim write lets a sender that reaches the
+    // worker aim the hub or the byte path anywhere.
+    if (key === 'hubUrl' && typeof value === 'string' && value) {
+      let parsed = null;
+      try { parsed = new URL(value); } catch { parsed = null; }
+      if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+        rejected.push(key);
+        continue;
+      }
+    }
+    if (key === 'torProxy' && typeof value === 'string' && value &&
+        // socks4a/socks4/socks5/socks5h — the h variant is what Tor
+        // Browser hands out, and a character-class typo once rejected it.
+        !/^socks(?:4a?|5h?):\/\/[^\s/]+:\d+$/.test(value)) {
+      rejected.push(key);
+      continue;
+    }
+    stored[key] = NUMERIC_SETTING_RANGES[key] ? coerceNumericSetting(value, key) : value;
+  }
+  if (Object.keys(stored).length > 0) {
+    await chrome.storage.local.set(stored);
+  }
+  await downloadEngine.loadSettings();
+  // The resolved Tor address is cached per worker; a settings change has to drop it
+  // or the new value would not take effect until the worker restarted.
+  if (request.settings.torSocks !== undefined) {
+    torSocksCache = null;
+  }
+  if (request.settings.adBlockingEnabled !== undefined ||
+      request.settings.trackersEnabled !== undefined) {
+    await adFilterEngine.syncWithSettings();
+  }
+  respond({ success: true, rejected });
+  return;
+}
+}
+
+async function handleMsgStorageLocation(request, respond, _sender) {
+{
+  await chrome.storage.local.set({ storageLocation: request.location });
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgSuppressDialogs(request, respond, _sender) {
+{
+  // The popup asks the worker to install the page-world alert stub in a
+  // tab before it wakes the player, so the pmvhaven cast dialog cannot
+  // park the page. The manifest entry covers tabs that loaded after the
+  // extension updated; this covers tabs that are still open.
+  if (request.tabId == null) {
+    respond({ success: false, error: 'suppressDialogs requires tabId' });
+    return;
+  }
+  respond({ success: await suppressPageDialogs(request.tabId) });
+  return;
+}
+}
+// <<< lib/msg-settings.js <<<
+
+// >>> lib/msg-surfaces.js (generated by scripts/build-background.mjs -- edit lib/msg-surfaces.js) >>>
+// lib/msg-surfaces.js -- handleMessage actions for the surfaces domain.
+//
+// context-menu and popup/sidepanel surface actions: queueing a detected item, scrolling, panel control, sniffer and content-script assurance.
+//
+// Extracted from the handleMessage switch so the router is a table and each
+// domain is require()able in tests. Inlined into background.js between its
+// sentinels by scripts/build-background.mjs -- edit here, then rebuild.
+
+async function handleMsgDriveScroll(request, respond, sender) {
+{
+  // Scroll a tab a pass so its lazy items mount; the popup sends this to the
+  // content script directly, this route exists for bulk over several tabs.
+  const target = request.tabId || (sender && sender.tab && sender.tab.id);
+  if (!target) {
+    respond({ success: false, error: 'driveScroll needs a tab' });
+    return;
+  }
+  try {
+    respond(await chrome.tabs.sendMessage(target, { action: 'driveScroll' }) || { success: true });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgEnsureSniffer(request, respond, _sender) {
+{
+  // The popup sends this before it wakes a player. Waking the tab is a
+  // direct tabs.sendMessage, which does not start this worker: on a cold
+  // worker the player's first manifest and segment requests would fly
+  // past the webRequest listener unrecorded, and the first
+  // getDetectedMedia answer — the message that does start the worker —
+  // would come back empty. Awaiting the restore makes the answer a
+  // barrier: when it lands, the listener is registered and the
+  // session-cached detections are back in memory.
+  await restoreDetectedMedia();
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgDownload(request, respond, sender) {
+{
+  // `sender` is the listener's second argument; `request.sender` is always
+  // undefined, which silently disabled the trailer->full-stream upgrade.
+  let tabId = sender && sender.tab && sender.tab.id;
+  const dlOpts = request.downloadOptions || {};
+  // A popup request has no sender.tab. Without one, the page lane is never
+  // tried and an onion host has no working lane at all (its session cookie
+  // is SameSite=Lax, so the worker's cross-site fetch is anonymous). Recover
+  // the owning tab from the row's page URL before giving up on it.
+  if (tabId == null && dlOpts.pageUrl) {
+    tabId = await tabIdForPageUrl(dlOpts.pageUrl).catch(() => null);
+  }
+  // Carry the owning tab with the task: the re-harvest needs it to re-run
+  // the history tap in that tab, and a page URL cannot be resolved to a tab.
+  dlOpts.tabId = tabId != null ? tabId : null;
+  request.downloadOptions = dlOpts;
+  // Prefer the most complete stream seen for this tab over the DOM
+  // <video src>, which is only a trailer on many of these sites.
+  if (tabId != null) {
+    const preferred = preferFullStream(tabId, dlOpts.url);
+    if (preferred && preferred !== dlOpts.url) {
+      dlOpts.url = preferred;
+      if (Array.isArray(dlOpts.urls)) { dlOpts.urls = [preferred]; }
+      request.downloadOptions = dlOpts;
+    }
+  }
+  // Resolve scraped page links to the page's real media file, so the
+  // engine fetches video bytes instead of an HTML page.
+  if (dlOpts.url && !dlOpts.urls && /^https?:/i.test(dlOpts.url) && looksLikePageUrl(dlOpts.url)) {
+    const resolved = await resolvePageToMedia(dlOpts.url, dlOpts.tabId);
+    if (resolved && resolved.url) {
+      dlOpts.url = resolved.url;
+      if (!dlOpts.title && resolved.title) { dlOpts.title = resolved.title; }
+      if (!dlOpts.site && resolved.site) { dlOpts.site = resolved.site; }
+      if (!dlOpts.tags && resolved.tags) { dlOpts.tags = resolved.tags; }
+      if (!dlOpts.pageUrl && resolved.pageUrl) { dlOpts.pageUrl = resolved.pageUrl; }
+      request.downloadOptions = dlOpts;
+    }
+  }
+  // Eporner download links are /login/<base64> wrappers around the file.
+  if (dlOpts.url && !dlOpts.urls) {
+    const direct = epornerDirectUrl(dlOpts.url);
+    if (direct) {
+      dlOpts.url = direct;
+      request.downloadOptions = dlOpts;
+    }
+  }
+  const dedupeReport = {};
+  const downloadId = await downloadEngine.addToQueue(request.downloadOptions, dedupeReport);
+  respond({
+    success: true,
+    downloadId,
+    deduped: dedupeReport.deduped || null,
+    junk: dedupeReport.junk || null,
+    signatureExpired: dedupeReport.signatureExpired === true
+  });
+  return;
+}
+}
+
+async function handleMsgPopupVisible(request, respond, _sender) {
+{
+  markPopupVisible();
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgOpenSidePanel(request, respond, _sender) {
+{
+  respond({ success: await openSidePanel().catch(() => false) });
+  return;
+}
+}
+
+async function handleMsgOpenSidePanelPopup(request, respond, _sender) {
+{
+  // The panel's way back to the popup's controls; openPopup needs the
+  // click gesture the panel button provides.
+  try {
+    await chrome.action.openPopup();
+    respond({ success: true });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgContextDownload(request, respond, sender) {
+{
+  const dlUrl = String(request.url || '');
+  if (!dlUrl) {
+    respond({ success: false, error: 'contextDownload requires url' });
+    return;
+  }
+  try {
+    const tabId = request.tabId != null ? request.tabId : (sender && sender.tab && sender.tab.id);
+    const downloadId = await downloadEngine.addToQueue({
+      url: dlUrl,
+      pageUrl: request.pageUrl || null,
+      tabId: tabId != null ? tabId : null,
+      title: request.title || null,
+      fromSurface: 'context-menu'
+    }, {});
+    respond({ success: true, downloadId });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgContextRelated(request, respond, sender) {
+{
+  // Same page crawl the popup runs; the surface only supplies the page.
+  const pageUrl = String(request.url || request.pageUrl || '');
+  if (!pageUrl) {
+    respond({ success: false, error: 'contextRelated requires url' });
+    return;
+  }
+  respond(await new Promise(resolve =>
+    handleMessage({ action: 'downloadRelatedWithYtDlp', url: pageUrl }, sender, resolve)));
+  return;
+}
+}
+
+async function handleMsgContextWidepipe(request, respond, _sender) {
+{
+  // Pre-arms the panel; the panel decides once it knows the target.
+  const url = String(request.url || '');
+  if (!url) {
+    respond({ success: false, error: 'contextWidepipe requires url' });
+    return;
+  }
+  await chrome.storage.local.set({
+    pendingWidepipeUrl: url,
+    pendingWidepipePage: request.pageUrl || null
+  });
+  const opened = await openSidePanel().catch(() => false);
+  respond({ success: true, opened, url });
+  return;
+}
+}
+
+async function handleMsgEnsureContentScript(request, respond, _sender) {
+{
+  // A tab that was open before the extension reloaded has no content
+  // script, so every tabs.sendMessage to it fails and the DOM half of a
+  // scrape silently disappears. Inject on demand; content.js is written to
+  // tolerate a second injection.
+  if (request.tabId == null) {
+    respond({ success: false, error: 'ensureContentScript requires tabId' });
+    return;
+  }
+  try {
+    // The shipped declaration runs content.js in every frame, so the repair has
+    // to cover frames too — a player parked in an iframe stayed dead. One
+    // inaccessible frame rejects the whole call, so fall back to the top frame
+    // rather than losing the repair altogether.
+    await chrome.scripting.executeScript({
+      target: { tabId: request.tabId, allFrames: true },
+      files: ['content.js']
+    });
+    respond({ success: true });
+  } catch (frameError) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: request.tabId, allFrames: false },
+        files: ['content.js']
+      });
+      respond({ success: true });
+    } catch (error) {
+      respond({ success: false, error: error.message });
+    }
+  }
+  return;
+}
+}
+
+async function handleMsgRedGifsResolve(request, respond, _sender) {
+{
+  // The clip lives behind the id; the API answers with the file. One action
+  // for both the page's own gif and a listing's ids, so the popup never
+  // has to know the API shape.
+  try {
+    const slug = redGifsSlug(request.slug ? `https://www.redgifs.com/watch/${request.slug}` : request.url);
+    if (!slug) {
+      respond({ success: false, error: 'no redgifs id in that url' });
+      return;
+    }
+    const watchUrl = `https://www.redgifs.com/watch/${slug}`;
+    const [media, title] = await Promise.all([
+      redGifsMediaUrl(watchUrl),
+      resolveSiteTitle(watchUrl).catch(() => null)
+    ]);
+    respond({ success: Boolean(media), media, title, slug });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+// <<< lib/msg-surfaces.js <<<
+
+// >>> lib/msg-widevine.js (generated by scripts/build-background.mjs -- edit lib/msg-widevine.js) >>>
+// lib/msg-widevine.js -- handleMessage actions for the widevine domain.
+//
+// Widevine device import/clear/fingerprint and the widepipe target/acquire lane.
+//
+// Extracted from the handleMessage switch so the router is a table and each
+// domain is require()able in tests. Inlined into background.js between its
+// sentinels by scripts/build-background.mjs -- edit here, then rebuild.
+
+async function handleMsgWidepipeTargets(request, respond, _sender) {
+{
+  const targets = await fetchWidepipeTargets();
+  respond({ success: true, target: widepipeTargetFor(request.url, targets), targets });
+  return;
+}
+}
+
+async function handleMsgAcquireWithWidepipe(request, respond, _sender) {
+{
+  try {
+    const jobId = await startWidepipeAcquire(request);
+    respond({ success: true, jobId });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgWidevineDeviceImport(request, respond, _sender) {
+// M-05: the device blob rides a message into worker memory; storage keeps
+// the parse fingerprint only, so the status line survives a restart
+// without the bytes doing so.
+{
+  const b64 = String(request.bytes || '').trim();
+  if (!b64) {
+    respond({ success: false, error: 'no device bytes' });
+    return;
+  }
+  widevineDeviceMemory = b64;
+  await chrome.storage.local.set({
+    widevineDeviceFingerprint: String(request.fingerprint || '')
+  }).catch(() => {});
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgWidevineDeviceClear(request, respond, _sender) {
+{
+  widevineDeviceMemory = null;
+  await chrome.storage.local.remove('widevineDeviceB64').catch(() => {});
+  await chrome.storage.local.remove('widevineDeviceFingerprint').catch(() => {});
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgWidevineDeviceFingerprint(request, respond, _sender) {
+{
+  // M-05 remainder: a legacy blob sitting in storage must not wait for
+  // the next download to leave it. A status read migrates it first, so
+  // the bytes are out of storage the moment the operator looks.
+  if (!widevineDeviceMemory) {
+    await takeWidevineDeviceBlob();
+  }
+  if (widevineDeviceMemory) {
+    const have = await chrome.storage.local
+      .get('widevineDeviceFingerprint').catch(() => ({}));
+    if (!have.widevineDeviceFingerprint) {
+      await chrome.storage.local.set({
+        widevineDeviceFingerprint:
+          `Device blob migrated from storage (${widevineDeviceMemory.length} chars).`
+      }).catch(() => {});
+    }
+  }
+  const stored = await chrome.storage.local
+    .get('widevineDeviceFingerprint').catch(() => ({}));
+  respond({
+    success: true,
+    fingerprint: stored.widevineDeviceFingerprint || null,
+    inMemory: Boolean(widevineDeviceMemory)
+  });
+  return;
+}
+}
+// <<< lib/msg-widevine.js <<<
 
 if (typeof self !== 'undefined') {
   initialize();

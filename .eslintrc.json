@@ -401,7 +401,14 @@
         // 11900 → 12000 for the dead-link park (urlSignatureExpired + the
         // linkExpired marker), the still-image queue guard and the offscreen
         // merge lane's worker half. Same cap family, same drift.
-        "max-lines": ["error", { "max": 12000, "skipBlankLines": true, "skipComments": true }]
+        // 12000 → 12100 for the manifest lane: the top-of-lane routing guard
+        // and the page-context text fetch every HLS/DASH run starts with.
+        // Same cap family, same drift.
+        // 12100 → 12300 for the handleMessage handler-table split: the 68-case
+        // switch left the hand-written region (-1,400 lines) for lib/msg-*.js,
+        // but the bundle still carries every body plus the router table and
+        // the per-handler wrappers. Same cap family, same drift.
+        "max-lines": ["error", { "max": 12300, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -480,10 +487,102 @@
         "saveSiteAuth": "readonly",
         "resumeAwaitingSessionTasks": "readonly",
         "authHeadersFor": "readonly",
-        "currentTorSocks": "readonly"
+        "currentTorSocks": "readonly",
+        // The handleMessage handler modules (lib/msg-*.js) are fragments of the
+        // worker's scope: their bodies call the worker's own helpers, so the
+        // names they reference are listed here like any other lib surface.
+        "AUTO_DOWNLOAD_SETTLE_MS": "readonly",
+        "CARD_CRAWL_OVERALL_TIMEOUT_MS": "readonly",
+        "DEFAULT_SETTINGS": "readonly",
+        "GENERIC_FILENAME_PATTERN": "readonly",
+        "GIF_ENDPOINT_PATTERN": "readonly",
+        "GOOGLE_OAUTH": "readonly",
+        "NUMERIC_SETTING_RANGES": "readonly",
+        "PREVIEW_URL_PATTERN": "readonly",
+        "SCRAPE_ALL_TABS_BUDGET_MS": "readonly",
+        "SCRAPE_ALL_TABS_CONCURRENCY": "readonly",
+        "SNIFF_SETTLE_MS": "readonly",
+        "activeCardCrawls": "readonly",
+        "activeTabUrl": "readonly",
+        "adFilterEngine": "readonly",
+        "autoDownloadTimers": "readonly",
+        "cancelCardCrawls": "readonly",
+        "captureSiteAuth": "readonly",
+        "cardCrawlTimeout": "readonly",
+        "clearFailureLog": "readonly",
+        "closeCardCrawlTabs": "readonly",
+        "coerceNumericSetting": "readonly",
+        "collectCardCrawlLinks": "readonly",
+        "contentHashesInFlight": "readonly",
+        "dedupKeysForRecord": "readonly",
+        "deriveSiteName": "readonly",
+        "detectedMediaByTab": "readonly",
+        "ensureCardCrawlActive": "readonly",
+        "epornerDirectUrl": "readonly",
+        "extractVideoPageLinks": "readonly",
+        "fetchArticleText": "readonly",
+        "fetchWidepipeTargets": "readonly",
+        "findContentHash": "readonly",
+        "funnelReport": "readonly",
+        "getFailureLog": "readonly",
+        "handleMessage": "readonly",
+        "hashBlob": "readonly",
+        "hubLinkPeek": "readonly",
+        "isImageMedia": "readonly",
+        "isListingPageUrl": "readonly",
+        "logFailure": "readonly",
+        "logNativeEvent": "readonly",
+        "looksLikePageUrl": "readonly",
+        "markPopupVisible": "readonly",
+        "nativeRequest": "readonly",
+        "openSidePanel": "readonly",
+        "pagePaywall": "readonly",
+        "parseHlsVariants": "readonly",
+        "planScraping": "readonly",
+        "preferFullStream": "readonly",
+        "queueBestForTab": "readonly",
+        "reconcileHubRows": "readonly",
+        "redGifsMediaUrl": "readonly",
+        "redGifsSlug": "readonly",
+        "redactUrl": "readonly",
+        "rememberContentHash": "readonly",
+        "reportCardCrawlProgress": "readonly",
+        "reportRunStart": "readonly",
+        "resolveSiteTitle": "readonly",
+        "restoreDetectedMedia": "readonly",
+        "runCardCrawl": "readonly",
+        "sanitizeFilename": "readonly",
+        "scheduleDetectedMediaPersist": "readonly",
+        "scrapeByMethod": "readonly",
+        "sentinelList": "readonly",
+        "shortUrlHash": "readonly",
+        "siteArtKeyword": "readonly",
+        "startWidepipeAcquire": "readonly",
+        "startYtDlpDownload": "readonly",
+        "stopCardCrawl": "readonly",
+        "stopYtDlpJob": "readonly",
+        "suppressPageDialogs": "readonly",
+        "tabIdForPageUrl": "readonly",
+        "takeWidevineDeviceBlob": "readonly",
+        "toFileUrl": "readonly",
+        "torBuildReady": "readonly",
+        "torSocksCache": "writable",
+        "videoScraper": "readonly",
+        "widepipeTargetFor": "readonly",
+        "widevineDeviceMemory": "writable"
       },
       "rules": {
         "no-redeclare": "off"
+      }
+    },
+    {
+      // The handleMessage handler modules: each file declares handleMsg*
+      // functions that the router table in background.js (the inlined bundle)
+      // references, never its own file — the same shape as the cenc.js
+      // override below. no-undef still guards their worker-scope references.
+      "files": ["lib/msg-*.js"],
+      "rules": {
+        "no-unused-vars": "off"
       }
     },
     {

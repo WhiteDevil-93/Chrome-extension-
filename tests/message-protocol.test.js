@@ -20,10 +20,12 @@ const optionsSource = read('options.js');
 const contentSource = read('content.js');
 const hostSource = read(path.join('native-host', 'host.js'));
 
-// The service worker's onMessage switch: every action it can handle.
-const bgActions = new Set(
-  [...bgSource.matchAll(/\bcase\s+'([a-zA-Z][a-zA-Z0-9-]*)'\s*:/g)].map((m) => m[1])
-);
+// The service worker's dispatch table: every action it can handle. The switch
+// became MESSAGE_HANDLERS (a literal-keyed map), so both shapes are read here.
+const bgActions = new Set([
+  ...[...bgSource.matchAll(/\bcase\s+'([a-zA-Z][a-zA-Z0-9-]*)'\s*:/g)].map((m) => m[1]),
+  ...[...bgSource.matchAll(/^\s*'([a-zA-Z][a-zA-Z0-9-]*)':\s*handleMsg[A-Za-z0-9_]+,/gm)].map((m) => m[1])
+]);
 
 // Actions literal-sent by each sender.
 const sent = (source) =>

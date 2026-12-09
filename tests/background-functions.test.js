@@ -2179,6 +2179,91 @@ describe('auto-download while an infinite-scrolling page keeps loading clips', (
   });
 });
 
+describe('a manifest URL reaches the HTTP lane', () => {
+  // The queue can classify a task by page kind rather than by URL, so a
+  // master.m3u8 lands in the plain HTTP lane. Chunking a playlist saves a few
+  // kilobytes of text as the video, and the first chunk fetch is where the
+  // host's fingerprint killed the worker ("Failed to fetch").
+  test('an .m3u8 URL is routed to the HLS parser before metadata is read', async () => {
+    const routeBg = loadBackground();
+    const engine = routeBg.downloadEngine;
+    let metadataRead = 0;
+    engine.getFileMetadata = async () => { metadataRead++; return { contentType: 'video/mp4', size: 1, supportsRange: true }; };
+    engine.runHlsDownload = async (task) => { task.routed = true; return true; };
+    const task = { id: 'h1', url: 'https://cdn.test/v/master.m3u8?token=a', filename: 'clip.mp4' };
+
+    expect(await engine.runHttpDownload(task)).toBe(true);
+    expect(task.routed).toBe(true);
+    expect(task.manifestRouted).toBe(true);
+    expect(metadataRead).toBe(0);
+  });
+
+  test('an .mpd URL is routed to the DASH parser', async () => {
+    const routeBg = loadBackground();
+    const engine = routeBg.downloadEngine;
+    let metadataRead = 0;
+    engine.getFileMetadata = async () => { metadataRead++; return { contentType: 'video/mp4', size: 1, supportsRange: true }; };
+    engine.runDashDownload = async (task) => { task.routed = true; return true; };
+    const task = { id: 'd1', url: 'https://cdn.test/v/manifest.mpd', filename: 'clip.mp4' };
+
+    expect(await engine.runHttpDownload(task)).toBe(true);
+    expect(task.routed).toBe(true);
+    expect(metadataRead).toBe(0);
+  });
+
+  test('manifestRouted spends the guard so a parser fallback resumes the file path', async () => {
+    const routeBg = loadBackground();
+    const engine = routeBg.downloadEngine;
+    let metadataRead = 0;
+    engine.getFileMetadata = async () => { metadataRead++; return { status: 403, contentType: '', size: 0, supportsRange: false }; };
+    const task = { id: 'h2', url: 'https://cdn.test/v/master.m3u8', filename: 'clip.mp4', manifestRouted: true };
+
+    await expect(engine.runHttpDownload(task)).rejects.toThrow(/HTTP 403/);
+    expect(metadataRead).toBe(2);
+  });
+});
+
+describe('manifest text falls back to the owning page', () => {
+  // Cloudflare and CORS both kill the worker's fetch at the socket, while the
+  // page's own fetch is exactly what the player made. The fallback reads the
+  // manifest there instead of burning the remaining worker attempts.
+  test('a failed worker fetch returns the page-context text', async () => {
+    const calls = [];
+    const pageBg = loadBackground({
+      fetch: async () => { throw new TypeError('Failed to fetch'); },
+      scriptingExecute: async (injection) => {
+        calls.push(injection.args[0]);
+        return [{ result: { ok: true, status: 200, text: '#EXTM3U\n#EXT-X-ENDLIST' } }];
+      }
+    });
+
+    const text = await pageBg.downloadEngine.fetchTextWithRetry(
+      'https://cdn.test/a.m3u8', 2, 'https://page.test/watch/1', 4242);
+
+    expect(text).toBe('#EXTM3U\n#EXT-X-ENDLIST');
+    expect(calls).toEqual(['https://cdn.test/a.m3u8']);
+  });
+
+  test('no owning tab leaves the worker error intact', async () => {
+    const noTabBg = loadBackground({
+      fetch: async () => { throw new TypeError('Failed to fetch'); }
+    });
+
+    await expect(noTabBg.downloadEngine.fetchTextWithRetry(
+      'https://cdn.test/a.m3u8', 0, 'https://page.test/watch/1')).rejects.toThrow(/Failed to fetch/);
+  });
+
+  test('a page that answers non-OK is not a successful fallback', async () => {
+    const badBg = loadBackground({
+      fetch: async () => { throw new TypeError('Failed to fetch'); },
+      scriptingExecute: async () => [{ result: { ok: false, status: 403, text: 'nope' } }]
+    });
+
+    await expect(badBg.downloadEngine.fetchTextWithRetry(
+      'https://cdn.test/a.m3u8', 0, 'https://page.test/watch/1', 77)).rejects.toThrow(/Failed to fetch/);
+  });
+});
+
 describe('DASH manifest served from a plain URL', () => {
   // justfor.fans/blurred/<token> returns the manifest with no .mpd suffix, so
   // the URL never matches isDashUrl. Without this the manifest is saved as one

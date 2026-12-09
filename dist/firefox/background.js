@@ -6840,6 +6840,17 @@ class DownloadEngine {
     
     
     
+    if (!downloadTask.manifestRouted && isHlsUrl(downloadTask.url)) {
+      downloadTask.manifestRouted = true;
+      return this.runHlsDownload(downloadTask);
+    }
+    if (!downloadTask.manifestRouted && isDashUrl(downloadTask.url)) {
+      downloadTask.manifestRouted = true;
+      return this.runDashDownload(downloadTask);
+    }
+    
+    
+    
     if (PREVIEW_URL_PATTERN.test(downloadTask.url) && !downloadTask.ownerPageTried) {
       downloadTask.ownerPageTried = true;
       const owner = previewOwnerUrl(downloadTask.url, downloadTask.pageUrl);
@@ -7092,6 +7103,10 @@ class DownloadEngine {
     return fetchBytesInPageContext(tabId, url, startByte, endByte);
   }
 
+  async fetchTextInPageContext(tabId, url) {
+    return fetchTextInPageContext(tabId, url);
+  }
+
   async domWitnessReload(tabId, url) {
     return domWitnessReload(tabId, url);
   }
@@ -7112,7 +7127,7 @@ class DownloadEngine {
 
   async runHlsDownload(downloadTask) {
     let playlistUrl = downloadTask.url;
-    let playlistText = await this.fetchTextWithRetry(playlistUrl, this.maxRetryAttempts, downloadTask.pageUrl);
+    let playlistText = await this.fetchTextWithRetry(playlistUrl, this.maxRetryAttempts, downloadTask.pageUrl, downloadTask.tabId);
 
     
     
@@ -7181,7 +7196,7 @@ class DownloadEngine {
         } else {
           playlistUrl = best.url;
         }
-        playlistText = await this.fetchTextWithRetry(playlistUrl, this.maxRetryAttempts, downloadTask.pageUrl);
+        playlistText = await this.fetchTextWithRetry(playlistUrl, this.maxRetryAttempts, downloadTask.pageUrl, downloadTask.tabId);
       }
     }
 
@@ -7198,7 +7213,7 @@ class DownloadEngine {
         await new Promise(r => setTimeout(r, LIVE_POLL_MS));
         let fresh;
         try {
-          fresh = await this.fetchTextWithRetry(playlistUrl, 1, downloadTask.pageUrl);
+          fresh = await this.fetchTextWithRetry(playlistUrl, 1, downloadTask.pageUrl, downloadTask.tabId);
         } catch {
           continue;
         }
@@ -7249,7 +7264,7 @@ class DownloadEngine {
     if (audioPlaylistUrl && !audioOnly) {
       let audioText;
       try {
-        audioText = await this.fetchTextWithRetry(audioPlaylistUrl, this.maxRetryAttempts, downloadTask.pageUrl);
+        audioText = await this.fetchTextWithRetry(audioPlaylistUrl, this.maxRetryAttempts, downloadTask.pageUrl, downloadTask.tabId);
       } catch (error) {
         throw new Error(`The stream declares a separate audio track, but its audio playlist could not be fetched (${error.message}) — refusing to save this stream silent`);
       }
@@ -7427,7 +7442,7 @@ class DownloadEngine {
     }
     if (hlsTwin !== downloadTask.url) {
       try {
-        const twinText = await this.fetchTextWithRetry(hlsTwin, 1, downloadTask.pageUrl);
+        const twinText = await this.fetchTextWithRetry(hlsTwin, 1, downloadTask.pageUrl, downloadTask.tabId);
         if (twinText.trimStart().startsWith('#EXTM3U')) {
           console.log('DASH: HLS twin answered, using it instead of the MPD');
           downloadTask.url = hlsTwin;
@@ -7438,7 +7453,7 @@ class DownloadEngine {
       }
     }
 
-    const mpdText = await this.fetchTextWithRetry(downloadTask.url, this.maxRetryAttempts, downloadTask.pageUrl);
+    const mpdText = await this.fetchTextWithRetry(downloadTask.url, this.maxRetryAttempts, downloadTask.pageUrl, downloadTask.tabId);
 
     const parsed = parseDashManifest(mpdText, downloadTask);
     let initUrl = parsed.initUrl;
@@ -7452,7 +7467,7 @@ class DownloadEngine {
       while (Date.now() < deadline && downloadTask.status === 'downloading') {
         await new Promise(r => setTimeout(r, LIVE_POLL_MS));
         let freshText;
-        try { freshText = await this.fetchTextWithRetry(downloadTask.url, 1, downloadTask.pageUrl); }
+        try { freshText = await this.fetchTextWithRetry(downloadTask.url, 1, downloadTask.pageUrl, downloadTask.tabId); }
         catch { continue; }
         let fresh;
         try { fresh = parseDashManifest(freshText, downloadTask); }
@@ -7678,7 +7693,7 @@ class DownloadEngine {
     return downloadTask.status === 'downloading';
   }
 
-  async fetchTextWithRetry(url, attempts, pageUrl) {
+  async fetchTextWithRetry(url, attempts, pageUrl, tabId) {
     let lastError = null;
     for (let attempt = 0; attempt <= attempts; attempt++) {
       try {
@@ -7694,6 +7709,13 @@ class DownloadEngine {
         return await response.text();
       } catch (error) {
         lastError = error;
+        
+        
+        
+        const pageText = await this.fetchTextInPageContext(tabId, url);
+        if (pageText !== null) {
+          return pageText;
+        }
         if (attempt < attempts) {
           await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
         }
@@ -10945,6 +10967,81 @@ function toFileUrl(candidate) {
   return encodeURI(windows ? `file:///${raw}` : `file://${raw}`);
 }
 
+
+
+
+
+const MESSAGE_HANDLERS = {
+  'downloadProgress': handleMsgSelfBroadcast,
+  'downloadComplete': handleMsgSelfBroadcast,
+  'downloadFailed': handleMsgSelfBroadcast,
+  'crawlCardsProgress': handleMsgSelfBroadcast,
+  'driveScroll': handleMsgDriveScroll,
+  'runStart': handleMsgRunStart,
+  'funnelReport': handleMsgFunnelReport,
+  'ensureSniffer': handleMsgEnsureSniffer,
+  'download': handleMsgDownload,
+  'saveSiteTokens': handleMsgSaveSiteTokens,
+  'downloadInlineData': handleMsgDownloadInlineData,
+  'mediaDetected': handleMsgMediaDetected,
+  'testNativeHost': handleMsgNativeStatus,
+  'nativeStatus': handleMsgNativeStatus,
+  'downloadWithYtDlp': handleMsgDownloadWithYtDlp,
+  'downloadRelatedWithYtDlp': handleMsgDownloadRelatedWithYtDlp,
+  'cancelYtDlp': handleMsgCancelYtDlp,
+  'cancelAllDownloads': handleMsgCancelAllDownloads,
+  'openFolderNative': handleMsgOpenFolderNative,
+  'retryAllFailed': handleMsgRetryAllFailed,
+  'getHlsVariants': handleMsgGetHlsVariants,
+  'logDiagnostic': handleMsgLogDiagnostic,
+  'getFailureLog': handleMsgGetFailureLog,
+  'clearFailureLog': handleMsgClearFailureLog,
+  'crawlCardsInTabs': handleMsgCrawlCardsInTabs,
+  'cancelCrawlCardsInTabs': handleMsgCancelCrawlCardsInTabs,
+  'scanLinks': handleMsgScanLinks,
+  'toggleAdBlocking': handleMsgToggleAdBlocking,
+  'toggleTrackers': handleMsgToggleAdBlocking,
+  'popupVisible': handleMsgPopupVisible,
+  'openSidePanel': handleMsgOpenSidePanel,
+  'openSidePanelPopup': handleMsgOpenSidePanelPopup,
+  'contextDownload': handleMsgContextDownload,
+  'contextRelated': handleMsgContextRelated,
+  'hubLinkPeek': handleMsgHubLinkPeek,
+  'widepipeTargets': handleMsgWidepipeTargets,
+  'acquireWithWidepipe': handleMsgAcquireWithWidepipe,
+  'contextWidepipe': handleMsgContextWidepipe,
+  'toggleAutoDownload': handleMsgToggleAutoDownload,
+  'toggleAutoScrollFeeds': handleMsgToggleAutoScrollFeeds,
+  'pauseDownload': handleMsgPauseDownload,
+  'resumeDownload': handleMsgResumeDownload,
+  'cancelDownload': handleMsgCancelDownload,
+  'getLibraryDownloads': handleMsgGetLibraryDownloads,
+  'openDownload': handleMsgOpenDownload,
+  'retryDownload': handleMsgRetryDownload,
+  'removeDownload': handleMsgRemoveDownload,
+  'getActiveDownloads': handleMsgGetActiveDownloads,
+  'getStats': handleMsgGetStats,
+  'clearStatistics': handleMsgClearStatistics,
+  'clearFailedDownloads': handleMsgClearFailedDownloads,
+  'clearFinishedDownloads': handleMsgClearFinishedDownloads,
+  'widevineDeviceImport': handleMsgWidevineDeviceImport,
+  'widevineDeviceClear': handleMsgWidevineDeviceClear,
+  'widevineDeviceFingerprint': handleMsgWidevineDeviceFingerprint,
+  'updateSettings': handleMsgUpdateSettings,
+  'storageLocation': handleMsgStorageLocation,
+  'suppressDialogs': handleMsgSuppressDialogs,
+  'ensureContentScript': handleMsgEnsureContentScript,
+  'scrapeAllTabs': handleMsgScrapeAllTabs,
+  'fetchArticle': handleMsgFetchArticle,
+  'getRemoteStorageCredentials': handleMsgGetRemoteStorageCredentials,
+  'redGifsResolve': handleMsgRedGifsResolve,
+  'resolveTitle': handleMsgResolveTitle,
+  'getDetectedMedia': handleMsgGetDetectedMedia,
+  'getSentinelStreams': handleMsgGetSentinelStreams,
+  'getAllDetectedMedia': handleMsgGetAllDetectedMedia,
+  'initiateGoogleAuth': handleMsgInitiateGoogleAuth,
+};
+
 function handleMessage(request, sender, sendResponse) {
   const respond = (payload) => {
     try {
@@ -10963,1496 +11060,11 @@ function handleMessage(request, sender, sendResponse) {
   }
 
   (async () => {
-    switch (request.action) {
-      case 'downloadProgress':
-      case 'downloadComplete':
-      case 'downloadFailed':
-      case 'crawlCardsProgress':
-        
-        respond({ success: true });
-        break;
-
-      case 'driveScroll': {
-        
-        
-        const target = request.tabId || (sender && sender.tab && sender.tab.id);
-        if (!target) {
-          respond({ success: false, error: 'driveScroll needs a tab' });
-          break;
-        }
-        try {
-          respond(await chrome.tabs.sendMessage(target, { action: 'driveScroll' }) || { success: true });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'runStart': {
-        
-        
-        
-        reportRunStart(request.pageUrl, request.detected);
-        respond({ success: true });
-        break;
-      }
-
-      case 'funnelReport': {
-        funnelReport(request.pageUrl, request.payload);
-        respond({ success: true });
-        break;
-      }
-
-      case 'ensureSniffer': {
-        
-        
-        
-        
-        
-        
-        
-        
-        await restoreDetectedMedia();
-        respond({ success: true });
-        break;
-      }
-
-      case 'download': {
-        
-        
-        let tabId = sender && sender.tab && sender.tab.id;
-        const dlOpts = request.downloadOptions || {};
-        
-        
-        
-        
-        if (tabId == null && dlOpts.pageUrl) {
-          tabId = await tabIdForPageUrl(dlOpts.pageUrl).catch(() => null);
-        }
-        
-        
-        dlOpts.tabId = tabId != null ? tabId : null;
-        request.downloadOptions = dlOpts;
-        
-        
-        if (tabId != null) {
-          const preferred = preferFullStream(tabId, dlOpts.url);
-          if (preferred && preferred !== dlOpts.url) {
-            dlOpts.url = preferred;
-            if (Array.isArray(dlOpts.urls)) { dlOpts.urls = [preferred]; }
-            request.downloadOptions = dlOpts;
-          }
-        }
-        
-        
-        if (dlOpts.url && !dlOpts.urls && /^https?:/i.test(dlOpts.url) && looksLikePageUrl(dlOpts.url)) {
-          const resolved = await resolvePageToMedia(dlOpts.url, dlOpts.tabId);
-          if (resolved && resolved.url) {
-            dlOpts.url = resolved.url;
-            if (!dlOpts.title && resolved.title) { dlOpts.title = resolved.title; }
-            if (!dlOpts.site && resolved.site) { dlOpts.site = resolved.site; }
-            if (!dlOpts.tags && resolved.tags) { dlOpts.tags = resolved.tags; }
-            if (!dlOpts.pageUrl && resolved.pageUrl) { dlOpts.pageUrl = resolved.pageUrl; }
-            request.downloadOptions = dlOpts;
-          }
-        }
-        
-        if (dlOpts.url && !dlOpts.urls) {
-          const direct = epornerDirectUrl(dlOpts.url);
-          if (direct) {
-            dlOpts.url = direct;
-            request.downloadOptions = dlOpts;
-          }
-        }
-        const dedupeReport = {};
-        const downloadId = await downloadEngine.addToQueue(request.downloadOptions, dedupeReport);
-        respond({
-          success: true,
-          downloadId,
-          deduped: dedupeReport.deduped || null,
-          junk: dedupeReport.junk || null,
-          signatureExpired: dedupeReport.signatureExpired === true
-        });
-        break;
-      }
-
-      case 'saveSiteTokens': {
-        const origin = sender.tab && sender.tab.url
-          ? new URL(sender.tab.url).origin
-          : null;
-        if (origin && request.tokens && typeof request.tokens === 'object') {
-          await saveSiteAuth(origin, { tokens: request.tokens }).catch(() => {});
-        }
-        respond({ success: true });
-        break;
-      }
-
-      case 'downloadInlineData': {
-        const mediaInfo = request.mediaInfo || {};
-        const url = typeof mediaInfo.url === 'string' ? mediaInfo.url : '';
-        const filename = typeof mediaInfo.filename === 'string' ? mediaInfo.filename : '';
-        if (!/^data:(?:image|video|audio)\/[a-z0-9][a-z0-9.+-]*;base64,/i.test(url) || url.length < 15000) {
-          respond({ success: false, error: 'Not a supported inline media payload' });
-          break;
-        }
-        if (!/^[a-z0-9_-]+\/[a-z0-9_-]+\.[a-z0-9]+$/i.test(filename)) {
-          respond({ success: false, error: 'Invalid inline media filename' });
-          break;
-        }
-        const settings = await chrome.storage.local.get('autoDownloadEnabled');
-        if (settings.autoDownloadEnabled === false) {
-          respond({ success: true, skipped: true });
-          break;
-        }
-        const blob = await (await fetchWithTimeout(url, { timeoutMs: FETCH_CHUNK_TIMEOUT_MS })).blob();
-        const hash = await hashBlob(blob);
-        const existing = await findContentHash(hash);
-        if (existing || contentHashesInFlight.has(hash)) {
-          respond({
-            success: true,
-            skipped: true,
-            reason: 'duplicate-content',
-            savedPath: existing ? existing.savedPath : null
-          });
-          break;
-        }
-        contentHashesInFlight.add(hash);
-        try {
-          let outputFilename = filename;
-          const title = sanitizeFilename(mediaInfo.title || '').replace(/[. ]+$/, '');
-          if (title && title !== 'downloaded_media' && !GENERIC_FILENAME_PATTERN.test(title)) {
-            const folder = filename.split('/')[0];
-            const extension = filename.split('.').pop();
-            outputFilename = `${folder}/${title} [${shortUrlHash(url).slice(0, 8)}].${extension}`;
-          }
-          
-          
-          let downloadUrl = url;
-          try {
-            downloadUrl = URL.createObjectURL(blob);
-          } catch (error) {
-            console.warn('URL.createObjectURL failed; falling back to data URL:', error.message);
-          }
-          const headerPairs = await downloadHeaderPairs(url, mediaInfo.pageUrl);
-          const headerRuleId = await applyDownloadHeaders(url, headerPairs);
-          try {
-            if (headerPairs.length > 0) {
-              await chrome.downloads.download({
-                url: downloadUrl,
-                filename: outputFilename,
-                saveAs: false,
-                headers: headerPairs
-              });
-            } else {
-              await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
-            }
-          } catch (error) {
-            
-            
-            await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
-          }
-          
-          
-          
-          setTimeout(() => clearDownloadHeaders(headerRuleId), 15000);
-          
-          
-          if (downloadUrl !== url) {
-            setTimeout(() => {
-              try { URL.revokeObjectURL(downloadUrl); } catch (error) {   }
-            }, 30000);
-          }
-          await rememberContentHash(hash, outputFilename, outputFilename);
-          respond({ success: true });
-        } finally {
-          contentHashesInFlight.delete(hash);
-        }
-        break;
-      }
-
-      case 'mediaDetected': {
-        const settings = await chrome.storage.local.get('autoDownloadEnabled');
-        
-        
-        
-        const tabId = sender && sender.tab && sender.tab.id;
-        const detectedTabUrl = sender && sender.tab && sender.tab.url;
-        if (detectedTabUrl) {
-          captureSiteAuth(detectedTabUrl, detectedTabUrl);
-        }
-
-        
-        
-        
-        
-        const domInfo = request.mediaInfo || {};
-        if (tabId != null && /^https?:/i.test(domInfo.detectedUrl || '')) {
-          let domTabMedia = detectedMediaByTab.get(tabId);
-          if (!domTabMedia) {
-            domTabMedia = new Map();
-            detectedMediaByTab.set(tabId, domTabMedia);
-          }
-          const domPrior = domTabMedia.get(domInfo.detectedUrl) || {};
-          domTabMedia.set(domInfo.detectedUrl, {
-            ...domPrior,
-            url: domInfo.detectedUrl,
-            mimeType: domPrior.mimeType || domInfo.streamType || 'unknown',
-            thumbnail: domInfo.thumbnail || domPrior.thumbnail || null,
-            itemTitle: domInfo.itemTitle || domPrior.itemTitle || null,
-            pageUrl: domInfo.pageUrl || domPrior.pageUrl || detectedTabUrl || null,
-            timestamp: Date.now()
-          });
-          scheduleDetectedMediaPersist();
-        }
-
-        if (settings.autoDownloadEnabled === false) {
-          console.log('Auto-download disabled; not queuing download');
-          respond({ success: true, downloadId: null });
-          break;
-        }
-
-        
-        
-        
-        
-        const timerKey = tabId != null ? tabId : -1;
-        if (autoDownloadTimers.has(timerKey)) {
-          clearTimeout(autoDownloadTimers.get(timerKey));
-        }
-        const detectedInfo = request.mediaInfo || {};
-        autoDownloadTimers.set(timerKey, setTimeout(() => {
-          autoDownloadTimers.delete(timerKey);
-          queueBestForTab(timerKey, detectedInfo).catch((error) => {
-            console.warn('Auto-download failed:', error.message);
-          });
-        }, AUTO_DOWNLOAD_SETTLE_MS));
-        respond({ success: true, downloadId: null, scheduled: true });
-        break;
-      }
-
-      case 'testNativeHost':
-      case 'nativeStatus': {
-        if (await torBuildReady()) {
-          respond({
-            success: false,
-            torBuild: true,
-            error: 'native tools disabled in this build (yt-dlp and ffmpeg would leave the Tor circuit)'
-          });
-          break;
-        }
-        try {
-          const response = await nativeRequest({ action: 'ping' }, 15000);
-          
-          
-          
-          
-          
-          
-          const library = await hostLibraryTarget();
-          respond({ ...response, success: response.success !== false, response, library });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'downloadWithYtDlp': {
-        if (!request.url) {
-          respond({ success: false, error: 'downloadWithYtDlp requires url' });
-          break;
-        }
-        try {
-          const result = await startYtDlpDownload(request.url, request.playlist === true, request.force === true);
-          respond(result);
-        } catch (error) {
-          logFailure('downloadWithYtDlp', error, { url: request.url });
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'downloadRelatedWithYtDlp': {
-        
-        
-        
-        
-        if (!request.url) {
-          respond({ success: false, error: 'downloadRelatedWithYtDlp requires url' });
-          break;
-        }
-        try {
-          const settings = await chrome.storage.local.get('maxRelatedPages');
-          const limit = request.limit !== undefined
-            ? Number(request.limit)
-            : (settings.maxRelatedPages !== undefined
-              ? Number(settings.maxRelatedPages)
-              : DEFAULT_SETTINGS.maxRelatedPages);
-          if (!Number.isFinite(limit) || limit <= 0) {
-            respond({ success: false, error: 'Related downloads are disabled: set "Max Related Pages" above 0 in Options' });
-            break;
-          }
-
-          const pageResponse = await fetchWithTimeout(request.url, { credentials: 'include', timeoutMs: FETCH_PAGE_TIMEOUT_MS });
-          if (!pageResponse.ok) {
-            throw new Error(`Could not read the page (HTTP ${pageResponse.status})`);
-          }
-          const links = extractVideoPageLinks(await pageResponse.text(), request.url).slice(0, limit);
-          if (links.length === 0) {
-            respond({ success: false, error: 'No related video pages found on this page' });
-            break;
-          }
-
-          
-          
-          
-          const direct = [];
-          const pageLinks = [];
-          for (const link of links) {
-            const file = epornerDirectUrl(link.url);
-            if (file) {
-              direct.push({ file, title: link.title });
-            } else {
-              pageLinks.push(link);
-            }
-          }
-
-          let queuedDirectly = 0;
-          for (const item of direct) {
-            const id = await downloadEngine.addToQueue({
-              url: item.file,
-              pageUrl: request.url,
-              title: item.title || null,
-              site: deriveSiteName(item.file),
-              force: request.force === true
-            });
-            if (id) {
-              queuedDirectly += 1;
-            }
-          }
-
-          const result = pageLinks.length > 0
-            ? await startYtDlpDownload(pageLinks.map(link => link.url), false, request.force === true)
-            : { success: true, downloadId: null, count: 0, skipped: 0 };
-          console.log('Related download queued:', queuedDirectly, 'direct,', pageLinks.length, 'page(s)');
-          respond({
-            ...result,
-            count: direct.length + pageLinks.length,
-            queuedDirectly,
-            titles: links.map(link => link.title).filter(Boolean)
-          });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'cancelYtDlp': {
-        try {
-          respond(await stopYtDlpJob(request.jobId, request.downloadId));
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'cancelAllDownloads': {
-        try {
-          respond(Object.assign({ success: true }, await downloadEngine.cancelAll()));
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      
-      
-      case 'openFolderNative': {
-        try {
-          const host = await nativeRequest({ action: 'openFolder', path: request.path }, 15000);
-          respond(host && host.success === false ? host : { success: true });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'retryAllFailed': {
-        try {
-          respond(Object.assign({ success: true }, await downloadEngine.retryAllFailed()));
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'getHlsVariants': {
-        if (!request.url || !/\.m3u8([?#]|$)/i.test(request.url)) {
-          respond({ success: false, error: 'Not an HLS playlist URL' });
-          break;
-        }
-        const variants = await parseHlsVariants(request.url);
-        respond({ success: true, variants });
-        break;
-      }
-
-      case 'logDiagnostic': {
-        
-        
-        
-        logNativeEvent(request.event || 'diagnostic', request.detail || null);
-        respond({ success: true });
-        break;
-      }
-
-      case 'getFailureLog': {
-        respond({ success: true, entries: await getFailureLog() });
-        break;
-      }
-
-      case 'clearFailureLog': {
-        await clearFailureLog();
-        respond({ success: true });
-        break;
-      }
-
-      case 'crawlCardsInTabs': {
-        if (!request.url || !/^https?:/i.test(request.url)) {
-          respond({ success: false, error: 'crawlCardsInTabs requires an HTTP(S) url' });
-          break;
-        }
-        const numericMax = Number(request.max === undefined ? 60 : request.max);
-        const max = Number.isFinite(numericMax)
-          ? Math.max(0, Math.min(60, Math.floor(numericMax)))
-          : 60;
-        const job = {
-          id: request.jobId || `cards-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          cancelled: false,
-          openTabs: new Map(),
-          done: 0,
-          total: 0,
-          queued: 0,
-          finished: null
-        };
-        job.cancellation = new Promise(resolve => { job.resolveCancellation = resolve; });
-        activeCardCrawls.set(job.id, job);
-        const operation = (async () => {
-          const links = await collectCardCrawlLinks(request.url, max, Array.isArray(request.links) ? request.links : null);
-          ensureCardCrawlActive(job);
-          job.total = links.length;
-          reportCardCrawlProgress(job);
-          await runCardCrawl(job, links);
-        })();
-        job.finished = cardCrawlTimeout(Promise.race([operation, job.cancellation]), CARD_CRAWL_OVERALL_TIMEOUT_MS,
-          'Card crawl overall timeout', () => stopCardCrawl(job))
-          .then(() => ({
-            success: true,
-            jobId: job.id,
-            cancelled: job.cancelled,
-            done: job.done,
-            total: job.total,
-            queued: job.queued
-          }))
-          .finally(async () => {
-            stopCardCrawl(job);
-            await closeCardCrawlTabs(job);
-            activeCardCrawls.delete(job.id);
-          });
-        try {
-          respond(await job.finished);
-        } catch (error) {
-          logNativeEvent('card-failed', { pageUrl: redactUrl(request.url), stage: 'listing', jobId: job.id, error: error.message });
-          respond({ success: false, jobId: job.id, error: error.message });
-        }
-        break;
-      }
-
-      case 'cancelCrawlCardsInTabs': {
-        const cancelled = await cancelCardCrawls(request.jobId || null);
-        respond({ success: true, cancelled });
-        break;
-      }
-
-      case 'scanLinks': {
-        
-        
-        if (!request.url) {
-          respond({ success: false, error: 'scanLinks requires url' });
-          break;
-        }
-        try {
-          
-          
-          const tabId = request.tabId != null
-            ? request.tabId
-            : (sender && sender.tab && sender.tab.id);
-          const listing = isListingPageUrl(request.url);
-          const maxLinks = Math.min(request.maxLinks || (listing ? 20 : 25), listing ? 20 : 50);
-          const kinds = Array.isArray(request.kinds) && request.kinds.length > 0
-            ? request.kinds
-            : ['video', 'shorts', 'gallery', 'page'];
-          let links = [];
-          try {
-            const response = await fetchWithTimeout(request.url, {
-              timeoutMs: FETCH_PAGE_TIMEOUT_MS,
-              headers: await authHeadersFor(request.url),
-              credentials: 'include'
-            });
-            if (response.ok) {
-              const html = await response.text();
-              if (typeof DOMParser === 'undefined') {
-                links = extractVideoPageLinks(html, request.url).map(link => link.url);
-              } else {
-                const doc = new DOMParser().parseFromString(html, 'text/html');
-                links = videoScraper.findListingLinks(doc, request.url, kinds);
-              }
-            }
-          } catch (error) {
-            console.warn('Link listing fetch failed:', error.message);
-          }
-
-          const pages = listing
-            ? [request.url, ...[...new Set(links)].slice(0, maxLinks)]
-            : [...new Set([request.url, ...links])].slice(0, maxLinks);
-
-          
-          
-          
-          
-          
-          let useNative = true;
-
-          const media = [];
-          for (const url of pages) {
-            
-            
-            const pageMedia = {
-              pageUrl: url,
-              site: deriveSiteName(url) || null,
-              hls_streams: [],
-              video_sources: [],
-              images: []
-            };
-            
-            
-            
-            
-            const plan = planScraping({
-              pageUrl: url,
-              tabId: tabId != null && url === request.url ? tabId : null,
-              exclude: ['sniff', 'harvest']
-            });
-            for (const method of plan) {
-              if (method.method === 'native' && !useNative) {
-                continue;
-              }
-              try {
-                const result = await scrapeByMethod(method);
-                if (method.method === 'scrape') {
-                  for (const item of result) {
-                    if (item.kind === 'media' && item.url) {
-                      pageMedia.video_sources.push(item.url);
-                    }
-                  }
-                } else if (method.method === 'native') {
-                  if (result && result.success) {
-                    pageMedia.hls_streams.push(...(result.hls_streams || []));
-                    pageMedia.video_sources.push(...(result.video_sources || []));
-                    pageMedia.images.push(...(result.images || []));
-                  }
-                }
-              } catch (error) {
-                if (method.method === 'scrape') {
-                  console.warn('In-extension scrape failed for', url, error.message);
-                } else {
-                  console.warn('Link scan failed for', url, error.message);
-                  if (/native host|connect/i.test(error.message)) {
-                    useNative = false;
-                  }
-                }
-              }
-            }
-            for (const key of ['hls_streams', 'video_sources', 'images']) {
-              pageMedia[key] = [...new Set(pageMedia[key])];
-            }
-            if (pageMedia.hls_streams.length > 0 || pageMedia.video_sources.length > 0 ||
-              pageMedia.images.length > 0) {
-              media.push(pageMedia);
-            }
-          }
-          respond({ success: true, pages: media, scanned: media.length, linksFound: pages.length });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'toggleAdBlocking':
-      case 'toggleTrackers': {
-        const key = request.action === 'toggleAdBlocking' ? 'adBlockingEnabled' : 'trackersEnabled';
-        await chrome.storage.local.set({ [key]: request.enabled });
-        await adFilterEngine.syncWithSettings();
-        respond({ success: true });
-        break;
-      }
-
-      case 'popupVisible': {
-        markPopupVisible();
-        respond({ success: true });
-        break;
-      }
-
-      case 'openSidePanel': {
-        respond({ success: await openSidePanel().catch(() => false) });
-        break;
-      }
-
-      case 'openSidePanelPopup': {
-        
-        
-        try {
-          await chrome.action.openPopup();
-          respond({ success: true });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'contextDownload': {
-        const dlUrl = String(request.url || '');
-        if (!dlUrl) {
-          respond({ success: false, error: 'contextDownload requires url' });
-          break;
-        }
-        try {
-          const tabId = request.tabId != null ? request.tabId : (sender && sender.tab && sender.tab.id);
-          const downloadId = await downloadEngine.addToQueue({
-            url: dlUrl,
-            pageUrl: request.pageUrl || null,
-            tabId: tabId != null ? tabId : null,
-            title: request.title || null,
-            fromSurface: 'context-menu'
-          }, {});
-          respond({ success: true, downloadId });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'contextRelated': {
-        
-        const pageUrl = String(request.url || request.pageUrl || '');
-        if (!pageUrl) {
-          respond({ success: false, error: 'contextRelated requires url' });
-          break;
-        }
-        respond(await new Promise(resolve =>
-          handleMessage({ action: 'downloadRelatedWithYtDlp', url: pageUrl }, sender, resolve)));
-        break;
-      }
-
-      case 'hubLinkPeek': {
-        respond(await hubLinkPeek(String(request.url || '')).catch((error) => (
-          { ok: false, reason: error.message })));
-        break;
-      }
-
-      case 'widepipeTargets': {
-        const targets = await fetchWidepipeTargets();
-        respond({ success: true, target: widepipeTargetFor(request.url, targets), targets });
-        break;
-      }
-
-      case 'acquireWithWidepipe': {
-        try {
-          const jobId = await startWidepipeAcquire(request);
-          respond({ success: true, jobId });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'contextWidepipe': {
-        
-        const url = String(request.url || '');
-        if (!url) {
-          respond({ success: false, error: 'contextWidepipe requires url' });
-          break;
-        }
-        await chrome.storage.local.set({
-          pendingWidepipeUrl: url,
-          pendingWidepipePage: request.pageUrl || null
-        });
-        const opened = await openSidePanel().catch(() => false);
-        respond({ success: true, opened, url });
-        break;
-      }
-
-      case 'toggleAutoDownload': {
-        await chrome.storage.local.set({ autoDownloadEnabled: request.enabled });
-        respond({ success: true });
-        break;
-      }
-
-      case 'toggleAutoScrollFeeds': {
-        await chrome.storage.local.set({ autoScrollFeeds: request.enabled });
-        respond({ success: true });
-        break;
-      }
-
-      case 'pauseDownload':
-        await downloadEngine.pauseDownload(request.downloadId);
-        respond({ success: true });
-        break;
-
-      case 'resumeDownload':
-        await downloadEngine.resumeDownload(request.downloadId);
-        respond({ success: true });
-        break;
-
-      case 'cancelDownload':
-        await downloadEngine.cancelDownload(request.downloadId);
-        respond({ success: true });
-        break;
-
-      case 'getLibraryDownloads': {
-        
-        
-        const all = await downloadEngine.storage.getAllDownloads();
-        all.sort((a, b) => (b.startTime || 0) - (a.startTime || 0));
-        respond({ success: true, downloads: all });
-        break;
-      }
-
-      case 'openDownload': {
-        
-        
-        const all = await downloadEngine.storage.getAllDownloads();
-        const download = all.find(entry => entry.id === request.downloadId);
-        if (!download) {
-          respond({ success: false, error: 'Unknown download' });
-          break;
-        }
-        const filename = download.savedPath || download.filename;
-        const results = await new Promise(resolve =>
-          chrome.downloads.search({ filename, limit: 1 }, resolve));
-        if (results && results.length > 0) {
-          try {
-            if (typeof chrome.downloads.open === 'function') {
-              chrome.downloads.open(results[0].id);
-            } else {
-              
-              
-              
-              
-              const fileUrl = toFileUrl(results[0].filename);
-              if (!fileUrl) {
-                respond({ success: false, error: 'saved path is not an absolute file path' });
-                break;
-              }
-              chrome.tabs.create({ url: fileUrl, active: true });
-            }
-            respond({ success: true });
-          } catch (openError) {
-            respond({ success: false, error: 'Failed to open download: ' + openError.message });
-          }
-        } else {
-          respond({ success: false, error: 'File not found in browser downloads' });
-        }
-        break;
-      }
-
-      case 'retryDownload': {
-        
-        
-        
-        
-        const all = await downloadEngine.storage.getAllDownloads();
-        const record = all.find(entry => entry.id === request.downloadId);
-        if (!record) {
-          respond({ success: false, error: 'Unknown download' });
-          break;
-        }
-        if (!record.url && !(record.urls && record.urls.length > 0)) {
-          respond({ success: false, error: 'This record has no URL left to retry' });
-          break;
-        }
-        const retried = await downloadEngine.addToQueue({
-          url: record.url,
-          urls: record.urls || null,
-          kind: record.kind || null,
-          title: record.title || null,
-          site: record.site || null,
-          tags: record.tags || null,
-          
-          
-          
-          pageUrl: record.pageUrl || (await activeTabUrl()),
-          thumbnail: record.thumbnail || null,
-          force: true
-        });
-        if (!retried) {
-          respond({ success: false, error: 'Could not queue the retry' });
-          break;
-        }
-        
-        await downloadEngine.deleteDownload(record.id).catch(() => {});
-        respond({ success: true, downloadId: retried });
-        break;
-      }
-
-      case 'removeDownload': {
-        
-        
-        
-        
-        const all = await downloadEngine.storage.getAllDownloads();
-        const download = all.find(entry => entry.id === request.downloadId);
-        await downloadEngine.deleteDownload(request.downloadId);
-        if (download) {
-          for (const key of dedupKeysForRecord(download)) {
-            await forgetDownloadKey(key);
-          }
-        }
-        respond({ success: true });
-        break;
-      }
-
-      case 'getActiveDownloads': {
-        
-        await downloadEngine.recoverPendingDownloads();
-        
-        
-        
-        
-        
-        const hubReconcile = await reconcileHubRows().catch(() => null);
-        const active = await downloadEngine.getActiveDownloads();
-        
-        
-        
-        
-        const all = await downloadEngine.storage.getAllDownloads();
-        const finished = all
-          .filter(download => download.status !== 'pending' && download.status !== 'downloading')
-          .sort((a, b) => (b.startTime || 0) - (a.startTime || 0))
-          .slice(0, 8);
-        
-        
-        const finishedCount = all.filter(download =>
-          ['complete', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
-        
-        
-        
-        
-        const statusCounts = {};
-        for (const download of all) {
-          statusCounts[download.status] = (statusCounts[download.status] || 0) + 1;
-        }
-        respond({ success: true, downloads: active.concat(finished), finishedCount, statusCounts, hubReconcile });
-        break;
-      }
-
-      case 'getStats': {
-        const stats = await downloadEngine.storage.getStats();
-        respond({ success: true, stats });
-        break;
-      }
-
-      case 'clearStatistics': {
-        
-        
-        
-        await chrome.storage.local.set({ statsResetAt: Date.now() });
-        respond({ success: true });
-        break;
-      }
-
-      case 'clearFailedDownloads': {
-        
-        
-        
-        
-        const all = await downloadEngine.storage.getAllDownloads();
-        const failed = all.filter(record =>
-          record && (record.status === 'failed' || record.status === 'cancelled'));
-        for (const record of failed) {
-          for (const key of dedupKeysForRecord(record)) {
-            await forgetDownloadKey(key);
-          }
-          await downloadEngine.cancelDownload(record.id);
-        }
-        respond({ success: true, count: failed.length });
-        break;
-      }
-
-      case 'clearFinishedDownloads': {
-        
-        
-        const all = await downloadEngine.storage.getAllDownloads();
-        const finished = all.filter(record => record && [
-          'complete', 'failed', 'cancelled', 'skipped'
-        ].includes(record.status));
-        let cleared = 0;
-        for (const record of finished) {
-          
-          
-          try {
-            if (record.status === 'failed' || record.status === 'cancelled') {
-              for (const key of dedupKeysForRecord(record)) {
-                await forgetDownloadKey(key);
-              }
-            }
-            await downloadEngine.deleteDownload(record.id);
-            cleared += 1;
-          } catch (error) {
-            console.warn('Could not clear record', record.id, error.message);
-          }
-        }
-        const browserHistory = await chrome.downloads.search({});
-        const extensionHistory = browserHistory.filter(item =>
-          item.byExtensionId === chrome.runtime.id && item.state !== 'in_progress');
-        let browserCleared = 0;
-        for (const item of extensionHistory) {
-          
-          
-          try {
-            await chrome.downloads.erase({ id: item.id });
-            browserCleared += 1;
-          } catch (error) {
-            console.warn('Could not erase download entry', item.id, error.message);
-          }
-        }
-        respond({
-          success: true,
-          count: cleared,
-          browserCount: browserCleared,
-          browserFound: extensionHistory.length
-        });
-        break;
-      }
-
-      
-      
-      
-      case 'widevineDeviceImport': {
-        const b64 = String(request.bytes || '').trim();
-        if (!b64) {
-          respond({ success: false, error: 'no device bytes' });
-          break;
-        }
-        widevineDeviceMemory = b64;
-        await chrome.storage.local.set({
-          widevineDeviceFingerprint: String(request.fingerprint || '')
-        }).catch(() => {});
-        respond({ success: true });
-        break;
-      }
-      case 'widevineDeviceClear': {
-        widevineDeviceMemory = null;
-        await chrome.storage.local.remove('widevineDeviceB64').catch(() => {});
-        await chrome.storage.local.remove('widevineDeviceFingerprint').catch(() => {});
-        respond({ success: true });
-        break;
-      }
-      case 'widevineDeviceFingerprint': {
-        
-        
-        
-        if (!widevineDeviceMemory) {
-          await takeWidevineDeviceBlob();
-        }
-        if (widevineDeviceMemory) {
-          const have = await chrome.storage.local
-            .get('widevineDeviceFingerprint').catch(() => ({}));
-          if (!have.widevineDeviceFingerprint) {
-            await chrome.storage.local.set({
-              widevineDeviceFingerprint:
-                `Device blob migrated from storage (${widevineDeviceMemory.length} chars).`
-            }).catch(() => {});
-          }
-        }
-        const stored = await chrome.storage.local
-          .get('widevineDeviceFingerprint').catch(() => ({}));
-        respond({
-          success: true,
-          fingerprint: stored.widevineDeviceFingerprint || null,
-          inMemory: Boolean(widevineDeviceMemory)
-        });
-        break;
-      }
-
-      case 'updateSettings': {
-        
-        
-        
-        
-        
-        
-        const stored = {};
-        const rejected = [];
-        for (const [key, value] of Object.entries(request.settings || {})) {
-          if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)) {
-            rejected.push(key);
-            continue;
-          }
-          
-          
-          
-          if (key === 'hubUrl' && typeof value === 'string' && value) {
-            let parsed = null;
-            try { parsed = new URL(value); } catch { parsed = null; }
-            if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
-              rejected.push(key);
-              continue;
-            }
-          }
-          if (key === 'torProxy' && typeof value === 'string' && value &&
-              
-              
-              !/^socks(?:4a?|5h?):\/\/[^\s/]+:\d+$/.test(value)) {
-            rejected.push(key);
-            continue;
-          }
-          stored[key] = NUMERIC_SETTING_RANGES[key] ? coerceNumericSetting(value, key) : value;
-        }
-        if (Object.keys(stored).length > 0) {
-          await chrome.storage.local.set(stored);
-        }
-        await downloadEngine.loadSettings();
-        
-        
-        if (request.settings.torSocks !== undefined) {
-          torSocksCache = null;
-        }
-        if (request.settings.adBlockingEnabled !== undefined ||
-            request.settings.trackersEnabled !== undefined) {
-          await adFilterEngine.syncWithSettings();
-        }
-        respond({ success: true, rejected });
-        break;
-      }
-
-      case 'storageLocation': {
-        await chrome.storage.local.set({ storageLocation: request.location });
-        respond({ success: true });
-        break;
-      }
-
-      case 'suppressDialogs': {
-        
-        
-        
-        
-        if (request.tabId == null) {
-          respond({ success: false, error: 'suppressDialogs requires tabId' });
-          break;
-        }
-        respond({ success: await suppressPageDialogs(request.tabId) });
-        break;
-      }
-
-      case 'ensureContentScript': {
-        
-        
-        
-        
-        if (request.tabId == null) {
-          respond({ success: false, error: 'ensureContentScript requires tabId' });
-          break;
-        }
-        try {
-          
-          
-          
-          
-          await chrome.scripting.executeScript({
-            target: { tabId: request.tabId, allFrames: true },
-            files: ['content.js']
-          });
-          respond({ success: true });
-        } catch (frameError) {
-          try {
-            await chrome.scripting.executeScript({
-              target: { tabId: request.tabId, allFrames: false },
-              files: ['content.js']
-            });
-            respond({ success: true });
-          } catch (error) {
-            respond({ success: false, error: error.message });
-          }
-        }
-        break;
-      }
-
-      case 'scrapeAllTabs': {
-        
-        
-        
-        
-        const tabs = (await chrome.tabs.query({}))
-          .filter(tab => /^https?:/i.test(tab.url || ''));
-        
-        
-        
-        
-        const maxTabs = Math.min(request.maxTabs || tabs.length, tabs.length);
-        const budgetMs = Math.min(request.budgetMs || SCRAPE_ALL_TABS_BUDGET_MS, 60000);
-        const concurrency = Math.max(1,
-          Math.min(request.concurrency || SCRAPE_ALL_TABS_CONCURRENCY, 8));
-        const startedAt = Date.now();
-        const queue = tabs.slice(0, maxTabs);
-        const results = new Array(queue.length).fill(null);
-        let nextIndex = 0;
-        let scanned = 0;
-        let partial = false;
-        
-        
-        
-        
-        let injectedTabs = 0;
-        let emptyTabs = 0;
-        let junkDropped = 0;
-        
-        
-        
-        
-        let harvestedTabs = 0;
-        let harvestedItems = 0;
-
-        
-        
-        
-        
-        
-        
-        const reviveTab = async (tab) => {
-          for (const allFrames of [true, false]) {
-            try {
-              await chrome.scripting.executeScript({
-                target: { tabId: tab.id, allFrames },
-                files: ['content.js']
-              });
-              return true;
-            } catch {
-              
-              
-            }
-          }
-          return false;
-        };
-
-        const scrapeOneTab = async (tab) => {
-          captureSiteAuth(tab.url, tab.url);
-          
-          
-          
-          if (isListingPageUrl(tab.url)) {
-            await chrome.tabs.sendMessage(tab.id, { action: 'driveScroll' }).catch(() => null);
-          }
-          
-          
-          
-          
-          let injected = false;
-          let harvested = 0;
-          let scraped = [];
-          let sniffed = [];
-          const plan = planScraping({
-            tabId: tab.id,
-            pageUrl: tab.url,
-            exclude: ['native'],
-            order: ['harvest', 'scrape', 'sniff']
-          });
-          for (const method of plan) {
-            if (method.method === 'sniff' && injected) {
-              await new Promise(resolve => setTimeout(resolve, SNIFF_SETTLE_MS));
-            }
-            const result = await scrapeByMethod(method);
-            if (method.method === 'harvest') {
-              harvested = result;
-              if (harvested > 0) {
-                harvestedTabs++;
-                harvestedItems += harvested;
-              }
-              
-              
-              
-              if (getDetectedMediaForTab(tab.id).length === 0 &&
-                Date.now() - startedAt < budgetMs) {
-                injected = await reviveTab(tab);
-              }
-              continue;
-            }
-            if (method.method === 'scrape') {
-              scraped = result;
-              continue;
-            }
-            if (method.method === 'sniff') {
-              sniffed = result.map(media => ({
-                url: media.url,
-                urls: media.urls || null,
-                synthetic: media.synthetic,
-                kind: 'media',
-                scan: true,
-                title: null,
-                site: deriveSiteName(tab.url),
-                tags: [],
-                pageUrl: tab.url
-              }));
-              continue;
-            }
-          }
-          return { items: scraped.concat(sniffed), injected };
-        };
-
-        
-        
-        
-        
-        const worker = async () => {
-          while (nextIndex < queue.length) {
-            
-            
-            
-            if (Date.now() - startedAt > budgetMs) {
-              partial = true;
-              return;
-            }
-            const index = nextIndex++;
-            const tab = queue[index];
-            const outcome = await scrapeOneTab(tab).catch(() => ({ items: [], injected: false }));
-            results[index] = { tab, items: outcome.items };
-            scanned++;
-            if (outcome.injected) {
-              injectedTabs++;
-            }
-            if (outcome.items.length === 0) {
-              emptyTabs++;
-            }
-          }
-        };
-        await Promise.all(
-          Array.from({ length: Math.min(concurrency, queue.length) }, () => worker())
-        );
-
-        
-        
-        
-        const seen = new Set();
-        const videos = [];
-        for (const entry of results) {
-          if (!entry) {
-            continue;
-          }
-          const tab = entry.tab;
-          const tabItems = entry.items;
-          const tabMediaCount = tabItems.filter(item => item.kind === 'media').length;
-          for (const item of tabItems) {
-            if (item.kind !== 'media') {
-              continue;
-            }
-            const key = normalizeMediaUrl(item.url) || item.url;
-            if (seen.has(key)) {
-              continue;
-            }
-            
-            
-            if (tabMediaCount > 1 &&
-              (PREVIEW_URL_PATTERN.test(item.url) || GIF_ENDPOINT_PATTERN.test(item.url))) {
-              continue;
-            }
-            
-            
-            if (isImageMedia({ url: item.url }) && siteArtKeyword(item.url)) {
-              junkDropped++;
-              continue;
-            }
-            seen.add(key);
-            videos.push({ ...item, tabTitle: tab.title || null, pageUrl: tab.url });
-          }
-        }
-        logNativeEvent('scrape-all-tabs', {
-          scanned,
-          openTabs: tabs.length,
-          found: videos.length,
-          partial,
-          harvestedTabs,
-          harvestedItems,
-          injectedTabs,
-          emptyTabs,
-          junkDropped,
-          ms: Date.now() - startedAt
-        });
-        respond({
-          success: true,
-          videos,
-          count: videos.length,
-          tabs: scanned,
-          openTabs: tabs.length,
-          partial,
-          harvestedTabs,
-          harvestedItems,
-          injectedTabs,
-          emptyTabs
-        });
-        break;
-      }
-
-      case 'fetchArticle': {
-        if (!request.url) {
-          respond({ success: false, error: 'fetchArticle requires url' });
-          break;
-        }
-        try {
-          
-          
-          let article = null;
-          const siteEntry = (await getSiteAuthMap())[new URL(request.url).origin];
-          try {
-            article = await nativeRequest({
-              action: 'fetchArticle',
-              url: request.url,
-              mode: request.mode || null,
-              cookieHeader: (siteEntry && siteEntry.cookieHeader) || null
-            }, 45000);
-          } catch (error) {
-            console.warn('bypass.py unavailable, using in-extension fetcher:', error.message);
-          }
-          if (!article || !article.success) {
-            article = await fetchArticleText(request.url);
-          }
-          if (article.success && request.mode !== 'media') {
-            
-            const filename = `${deriveSiteName(request.url)}-article.txt`;
-            await chrome.downloads.download({
-              url: `data:text/plain;charset=utf-8,${encodeURIComponent(article.text)}`,
-              filename,
-              saveAs: false
-            });
-          }
-          respond(article);
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'getRemoteStorageCredentials': {
-        const credentials = await videoScraper.getRemoteStorageSettings();
-        respond({ success: true, credentials });
-        break;
-      }
-
-      case 'redGifsResolve': {
-        
-        
-        
-        try {
-          const slug = redGifsSlug(request.slug ? `https://www.redgifs.com/watch/${request.slug}` : request.url);
-          if (!slug) {
-            respond({ success: false, error: 'no redgifs id in that url' });
-            break;
-          }
-          const watchUrl = `https://www.redgifs.com/watch/${slug}`;
-          const [media, title] = await Promise.all([
-            redGifsMediaUrl(watchUrl),
-            resolveSiteTitle(watchUrl).catch(() => null)
-          ]);
-          respond({ success: Boolean(media), media, title, slug });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'resolveTitle': {
-        try {
-          const slug = redGifsSlug(request.url);
-          respond({ success: true, slug, title: slug ? await resolveSiteTitle(request.url) : null });
-        } catch (error) {
-          respond({ success: false, error: error.message });
-        }
-        break;
-      }
-
-      case 'getDetectedMedia': {        const media = getDetectedMediaForTab(request.tabId);
-        const pageUrlForWall = request.pageUrl || (media[0] && media[0].pageUrl) || null;
-        const wall = pageUrlForWall ? pagePaywall.get(String(pageUrlForWall)) : null;
-        respond({ success: true, media, paywall: wall });
-        break;
-      }
-
-      
-      
-      
-      case 'getSentinelStreams': {
-        respond({ success: true, streams: sentinelList(request.tabId) });
-        break;
-      }
-
-      case 'getAllDetectedMedia': {
-        const tabs = await chrome.tabs.query({});
-        const tabById = new Map(tabs.map(tab => [tab.id, tab]));
-        const result = [];
-        for (const tabId of detectedMediaByTab.keys()) {
-          const tab = tabById.get(tabId);
-          if (!tab) {
-            continue;
-          }
-          const media = getDetectedMediaForTab(tabId);
-          if (media.length > 0) {
-            result.push({ tabId, tabTitle: tab.title || null, tabUrl: tab.url || null, media });
-          }
-        }
-        respond({ success: true, tabs: result });
-        break;
-      }
-
-      case 'initiateGoogleAuth': {
-        if (await torBuildReady()) {
-          respond({ success: false, error: 'Cloud uploads are disabled in the Tor build' });
-          break;
-        }
-
-        const tokenResult = await chrome.identity.getAuthToken({
-          interactive: true,
-          scopes: [GOOGLE_OAUTH.scope]
-        });
-        const accessToken = typeof tokenResult === 'string' ? tokenResult : tokenResult && tokenResult.token;
-        if (!accessToken) {
-          throw new Error('Google did not return an access token');
-        }
-
-        let email = null;
-        try {
-          const userInfo = await fetchWithTimeout('https://www.googleapis.com/oauth2/v2/userinfo', {
-            headers: { 'Authorization': `Bearer ${accessToken}` }
-          });
-          if (userInfo.ok) {
-            email = (await userInfo.json()).email || null;
-          }
-        } catch (error) {
-          console.warn('Could not fetch Google account email:', error);
-        }
-
-        await chrome.storage.local.set({
-          googleDriveAccessToken: accessToken,
-          googleDriveEmail: email
-        });
-        await chrome.storage.local.remove([
-          'googleDriveRefreshToken',
-          'googleDriveTokenExpiry'
-        ]);
-
-        respond({ success: true, email });
-        break;
-      }
-
-      default:
-        respond({ success: false, error: `Unknown action: ${request.action}` });
+    const handler = MESSAGE_HANDLERS[request.action];
+    if (handler) {
+      await handler(request, respond, sender);
+    } else {
+      respond({ success: false, error: `Unknown action: ${request.action}` });
     }
   })().catch(error => {
     
@@ -13709,6 +12321,66 @@ function fetchMediaBytesInPage(url, startByte, endByte) {
 
 
 
+const PAGE_TEXT_MAX_BYTES = 4 * 1024 * 1024;
+
+function fetchTextInPage(url) {
+  return (async () => {
+    try {
+      const response = await fetch(url, { credentials: 'include' });
+      const text = await response.text();
+      return {
+        ok: response.ok,
+        status: response.status,
+        contentType: response.headers.get('Content-Type') || '',
+        text: text.length > PAGE_TEXT_MAX_BYTES ? text.slice(0, PAGE_TEXT_MAX_BYTES) : text
+      };
+    } catch (error) {
+      return { ok: false, status: 0, error: String((error && error.message) || error) };
+    }
+  })();
+}
+
+
+
+
+async function fetchTextInPageContext(tabId, url, budgetMs) {
+  if (!Number.isFinite(tabId)) return null;
+  const budget = Number.isFinite(budgetMs) && budgetMs > 0
+    ? budgetMs
+    : FETCH_CHUNK_TIMEOUT_MS * fetchWindowScale();
+  let timer = null;
+  const expiry = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), budget);
+  });
+  let settled = false;
+  const roundTrip = Promise.resolve()
+    .then(() => chrome.scripting.executeScript({
+      target: { tabId },
+      func: fetchTextInPage,
+      args: [url]
+    }))
+    .then((value) => { settled = true; injection = value; return value; },
+      () => { settled = true; return null; });
+  let injection = null;
+  try {
+    injection = await Promise.race([roundTrip, expiry]);
+  } finally {
+    clearTimeout(timer);
+  }
+  
+  
+  for (let turn = 0; turn < 8 && !settled; turn++) {
+    await Promise.resolve();
+  }
+  if (!settled) return null;
+  const result = injection && injection[0] && injection[0].result;
+  if (!result || !result.ok || typeof result.text !== 'string') return null;
+  return result.text;
+}
+
+
+
+
 
 const PAGE_FETCH_MAX_BYTES = 128 * 1024 * 1024;
 
@@ -14103,9 +12775,11 @@ if (typeof module !== 'undefined' && module.exports) {
     collectPageMediaHistory,
     collectPageOuterHtml,
     fetchMediaBytesInPage,
+    fetchTextInPage,
     witnessMediaLoad,
     fetchHtmlInPageContext,
     fetchBytesInPageContext,
+    fetchTextInPageContext,
     domWitnessReload,
     reHarvestFromOwningTab,
     mediaLinksInPage,
@@ -16107,6 +14781,1683 @@ sentinelSetChangeListener((tabId) => {
   
   updateActionBadge();
 });
+
+
+
+
+
+
+
+
+
+
+async function handleMsgSaveSiteTokens(request, respond, sender) {
+{
+  const origin = sender.tab && sender.tab.url
+    ? new URL(sender.tab.url).origin
+    : null;
+  if (origin && request.tokens && typeof request.tokens === 'object') {
+    await saveSiteAuth(origin, { tokens: request.tokens }).catch(() => {});
+  }
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgHubLinkPeek(request, respond, _sender) {
+{
+  respond(await hubLinkPeek(String(request.url || '')).catch((error) => (
+    { ok: false, reason: error.message })));
+  return;
+}
+}
+
+async function handleMsgGetRemoteStorageCredentials(request, respond, _sender) {
+{
+  const credentials = await videoScraper.getRemoteStorageSettings();
+  respond({ success: true, credentials });
+  return;
+}
+}
+
+async function handleMsgInitiateGoogleAuth(request, respond, _sender) {
+{
+  if (await torBuildReady()) {
+    respond({ success: false, error: 'Cloud uploads are disabled in the Tor build' });
+    return;
+  }
+
+  const tokenResult = await chrome.identity.getAuthToken({
+    interactive: true,
+    scopes: [GOOGLE_OAUTH.scope]
+  });
+  const accessToken = typeof tokenResult === 'string' ? tokenResult : tokenResult && tokenResult.token;
+  if (!accessToken) {
+    throw new Error('Google did not return an access token');
+  }
+
+  let email = null;
+  try {
+    const userInfo = await fetchWithTimeout('https://www.googleapis.com/oauth2/v2/userinfo', {
+      headers: { 'Authorization': `Bearer ${accessToken}` }
+    });
+    if (userInfo.ok) {
+      email = (await userInfo.json()).email || null;
+    }
+  } catch (error) {
+    console.warn('Could not fetch Google account email:', error);
+  }
+
+  await chrome.storage.local.set({
+    googleDriveAccessToken: accessToken,
+    googleDriveEmail: email
+  });
+  await chrome.storage.local.remove([
+    'googleDriveRefreshToken',
+    'googleDriveTokenExpiry'
+  ]);
+
+  respond({ success: true, email });
+  return;
+}
+}
+
+
+
+
+
+
+
+
+
+
+
+async function handleMsgMediaDetected(request, respond, sender) {
+{
+  const settings = await chrome.storage.local.get('autoDownloadEnabled');
+  
+  
+  
+  const tabId = sender && sender.tab && sender.tab.id;
+  const detectedTabUrl = sender && sender.tab && sender.tab.url;
+  if (detectedTabUrl) {
+    captureSiteAuth(detectedTabUrl, detectedTabUrl);
+  }
+
+  
+  
+  
+  
+  const domInfo = request.mediaInfo || {};
+  if (tabId != null && /^https?:/i.test(domInfo.detectedUrl || '')) {
+    let domTabMedia = detectedMediaByTab.get(tabId);
+    if (!domTabMedia) {
+      domTabMedia = new Map();
+      detectedMediaByTab.set(tabId, domTabMedia);
+    }
+    const domPrior = domTabMedia.get(domInfo.detectedUrl) || {};
+    domTabMedia.set(domInfo.detectedUrl, {
+      ...domPrior,
+      url: domInfo.detectedUrl,
+      mimeType: domPrior.mimeType || domInfo.streamType || 'unknown',
+      thumbnail: domInfo.thumbnail || domPrior.thumbnail || null,
+      itemTitle: domInfo.itemTitle || domPrior.itemTitle || null,
+      pageUrl: domInfo.pageUrl || domPrior.pageUrl || detectedTabUrl || null,
+      timestamp: Date.now()
+    });
+    scheduleDetectedMediaPersist();
+  }
+
+  if (settings.autoDownloadEnabled === false) {
+    console.log('Auto-download disabled; not queuing download');
+    respond({ success: true, downloadId: null });
+    return;
+  }
+
+  
+  
+  
+  
+  const timerKey = tabId != null ? tabId : -1;
+  if (autoDownloadTimers.has(timerKey)) {
+    clearTimeout(autoDownloadTimers.get(timerKey));
+  }
+  const detectedInfo = request.mediaInfo || {};
+  autoDownloadTimers.set(timerKey, setTimeout(() => {
+    autoDownloadTimers.delete(timerKey);
+    queueBestForTab(timerKey, detectedInfo).catch((error) => {
+      console.warn('Auto-download failed:', error.message);
+    });
+  }, AUTO_DOWNLOAD_SETTLE_MS));
+  respond({ success: true, downloadId: null, scheduled: true });
+  return;
+}
+}
+
+async function handleMsgGetHlsVariants(request, respond, _sender) {
+{
+  if (!request.url || !/\.m3u8([?#]|$)/i.test(request.url)) {
+    respond({ success: false, error: 'Not an HLS playlist URL' });
+    return;
+  }
+  const variants = await parseHlsVariants(request.url);
+  respond({ success: true, variants });
+  return;
+}
+}
+
+async function handleMsgCrawlCardsInTabs(request, respond, _sender) {
+{
+  if (!request.url || !/^https?:/i.test(request.url)) {
+    respond({ success: false, error: 'crawlCardsInTabs requires an HTTP(S) url' });
+    return;
+  }
+  const numericMax = Number(request.max === undefined ? 60 : request.max);
+  const max = Number.isFinite(numericMax)
+    ? Math.max(0, Math.min(60, Math.floor(numericMax)))
+    : 60;
+  const job = {
+    id: request.jobId || `cards-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    cancelled: false,
+    openTabs: new Map(),
+    done: 0,
+    total: 0,
+    queued: 0,
+    finished: null
+  };
+  job.cancellation = new Promise(resolve => { job.resolveCancellation = resolve; });
+  activeCardCrawls.set(job.id, job);
+  const operation = (async () => {
+    const links = await collectCardCrawlLinks(request.url, max, Array.isArray(request.links) ? request.links : null);
+    ensureCardCrawlActive(job);
+    job.total = links.length;
+    reportCardCrawlProgress(job);
+    await runCardCrawl(job, links);
+  })();
+  job.finished = cardCrawlTimeout(Promise.race([operation, job.cancellation]), CARD_CRAWL_OVERALL_TIMEOUT_MS,
+    'Card crawl overall timeout', () => stopCardCrawl(job))
+    .then(() => ({
+      success: true,
+      jobId: job.id,
+      cancelled: job.cancelled,
+      done: job.done,
+      total: job.total,
+      queued: job.queued
+    }))
+    .finally(async () => {
+      stopCardCrawl(job);
+      await closeCardCrawlTabs(job);
+      activeCardCrawls.delete(job.id);
+    });
+  try {
+    respond(await job.finished);
+  } catch (error) {
+    logNativeEvent('card-failed', { pageUrl: redactUrl(request.url), stage: 'listing', jobId: job.id, error: error.message });
+    respond({ success: false, jobId: job.id, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgCancelCrawlCardsInTabs(request, respond, _sender) {
+{
+  const cancelled = await cancelCardCrawls(request.jobId || null);
+  respond({ success: true, cancelled });
+  return;
+}
+}
+
+async function handleMsgScanLinks(request, respond, sender) {
+{
+  
+  
+  if (!request.url) {
+    respond({ success: false, error: 'scanLinks requires url' });
+    return;
+  }
+  try {
+    
+    
+    const tabId = request.tabId != null
+      ? request.tabId
+      : (sender && sender.tab && sender.tab.id);
+    const listing = isListingPageUrl(request.url);
+    const maxLinks = Math.min(request.maxLinks || (listing ? 20 : 25), listing ? 20 : 50);
+    const kinds = Array.isArray(request.kinds) && request.kinds.length > 0
+      ? request.kinds
+      : ['video', 'shorts', 'gallery', 'page'];
+    let links = [];
+    try {
+      const response = await fetchWithTimeout(request.url, {
+        timeoutMs: FETCH_PAGE_TIMEOUT_MS,
+        headers: await authHeadersFor(request.url),
+        credentials: 'include'
+      });
+      if (response.ok) {
+        const html = await response.text();
+        if (typeof DOMParser === 'undefined') {
+          links = extractVideoPageLinks(html, request.url).map(link => link.url);
+        } else {
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          links = videoScraper.findListingLinks(doc, request.url, kinds);
+        }
+      }
+    } catch (error) {
+      console.warn('Link listing fetch failed:', error.message);
+    }
+
+    const pages = listing
+      ? [request.url, ...[...new Set(links)].slice(0, maxLinks)]
+      : [...new Set([request.url, ...links])].slice(0, maxLinks);
+
+    
+    
+    
+    
+    
+    let useNative = true;
+
+    const media = [];
+    for (const url of pages) {
+      
+      
+      const pageMedia = {
+        pageUrl: url,
+        site: deriveSiteName(url) || null,
+        hls_streams: [],
+        video_sources: [],
+        images: []
+      };
+      
+      
+      
+      
+      const plan = planScraping({
+        pageUrl: url,
+        tabId: tabId != null && url === request.url ? tabId : null,
+        exclude: ['sniff', 'harvest']
+      });
+      for (const method of plan) {
+        if (method.method === 'native' && !useNative) {
+          continue;
+        }
+        try {
+          const result = await scrapeByMethod(method);
+          if (method.method === 'scrape') {
+            for (const item of result) {
+              if (item.kind === 'media' && item.url) {
+                pageMedia.video_sources.push(item.url);
+              }
+            }
+          } else if (method.method === 'native') {
+            if (result && result.success) {
+              pageMedia.hls_streams.push(...(result.hls_streams || []));
+              pageMedia.video_sources.push(...(result.video_sources || []));
+              pageMedia.images.push(...(result.images || []));
+            }
+          }
+        } catch (error) {
+          if (method.method === 'scrape') {
+            console.warn('In-extension scrape failed for', url, error.message);
+          } else {
+            console.warn('Link scan failed for', url, error.message);
+            if (/native host|connect/i.test(error.message)) {
+              useNative = false;
+            }
+          }
+        }
+      }
+      for (const key of ['hls_streams', 'video_sources', 'images']) {
+        pageMedia[key] = [...new Set(pageMedia[key])];
+      }
+      if (pageMedia.hls_streams.length > 0 || pageMedia.video_sources.length > 0 ||
+        pageMedia.images.length > 0) {
+        media.push(pageMedia);
+      }
+    }
+    respond({ success: true, pages: media, scanned: media.length, linksFound: pages.length });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgScrapeAllTabs(request, respond, _sender) {
+{
+  
+  
+  
+  
+  const tabs = (await chrome.tabs.query({}))
+    .filter(tab => /^https?:/i.test(tab.url || ''));
+  
+  
+  
+  
+  const maxTabs = Math.min(request.maxTabs || tabs.length, tabs.length);
+  const budgetMs = Math.min(request.budgetMs || SCRAPE_ALL_TABS_BUDGET_MS, 60000);
+  const concurrency = Math.max(1,
+    Math.min(request.concurrency || SCRAPE_ALL_TABS_CONCURRENCY, 8));
+  const startedAt = Date.now();
+  const queue = tabs.slice(0, maxTabs);
+  const results = new Array(queue.length).fill(null);
+  let nextIndex = 0;
+  let scanned = 0;
+  let partial = false;
+  
+  
+  
+  
+  let injectedTabs = 0;
+  let emptyTabs = 0;
+  let junkDropped = 0;
+  
+  
+  
+  
+  let harvestedTabs = 0;
+  let harvestedItems = 0;
+
+  
+  
+  
+  
+  
+  
+  const reviveTab = async (tab) => {
+    for (const allFrames of [true, false]) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id, allFrames },
+          files: ['content.js']
+        });
+        return true;
+      } catch {
+        
+        
+      }
+    }
+    return false;
+  };
+
+  const scrapeOneTab = async (tab) => {
+    captureSiteAuth(tab.url, tab.url);
+    
+    
+    
+    if (isListingPageUrl(tab.url)) {
+      await chrome.tabs.sendMessage(tab.id, { action: 'driveScroll' }).catch(() => null);
+    }
+    
+    
+    
+    
+    let injected = false;
+    let harvested = 0;
+    let scraped = [];
+    let sniffed = [];
+    const plan = planScraping({
+      tabId: tab.id,
+      pageUrl: tab.url,
+      exclude: ['native'],
+      order: ['harvest', 'scrape', 'sniff']
+    });
+    for (const method of plan) {
+      if (method.method === 'sniff' && injected) {
+        await new Promise(resolve => setTimeout(resolve, SNIFF_SETTLE_MS));
+      }
+      const result = await scrapeByMethod(method);
+      if (method.method === 'harvest') {
+        harvested = result;
+        if (harvested > 0) {
+          harvestedTabs++;
+          harvestedItems += harvested;
+        }
+        
+        
+        
+        if (getDetectedMediaForTab(tab.id).length === 0 &&
+          Date.now() - startedAt < budgetMs) {
+          injected = await reviveTab(tab);
+        }
+        continue;
+      }
+      if (method.method === 'scrape') {
+        scraped = result;
+        continue;
+      }
+      if (method.method === 'sniff') {
+        sniffed = result.map(media => ({
+          url: media.url,
+          urls: media.urls || null,
+          synthetic: media.synthetic,
+          kind: 'media',
+          scan: true,
+          title: null,
+          site: deriveSiteName(tab.url),
+          tags: [],
+          pageUrl: tab.url
+        }));
+        continue;
+      }
+    }
+    return { items: scraped.concat(sniffed), injected };
+  };
+
+  
+  
+  
+  
+  const worker = async () => {
+    while (nextIndex < queue.length) {
+      
+      
+      
+      if (Date.now() - startedAt > budgetMs) {
+        partial = true;
+        return;
+      }
+      const index = nextIndex++;
+      const tab = queue[index];
+      const outcome = await scrapeOneTab(tab).catch(() => ({ items: [], injected: false }));
+      results[index] = { tab, items: outcome.items };
+      scanned++;
+      if (outcome.injected) {
+        injectedTabs++;
+      }
+      if (outcome.items.length === 0) {
+        emptyTabs++;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, queue.length) }, () => worker())
+  );
+
+  
+  
+  
+  const seen = new Set();
+  const videos = [];
+  for (const entry of results) {
+    if (!entry) {
+      continue;
+    }
+    const tab = entry.tab;
+    const tabItems = entry.items;
+    const tabMediaCount = tabItems.filter(item => item.kind === 'media').length;
+    for (const item of tabItems) {
+      if (item.kind !== 'media') {
+        continue;
+      }
+      const key = normalizeMediaUrl(item.url) || item.url;
+      if (seen.has(key)) {
+        continue;
+      }
+      
+      
+      if (tabMediaCount > 1 &&
+        (PREVIEW_URL_PATTERN.test(item.url) || GIF_ENDPOINT_PATTERN.test(item.url))) {
+        continue;
+      }
+      
+      
+      if (isImageMedia({ url: item.url }) && siteArtKeyword(item.url)) {
+        junkDropped++;
+        continue;
+      }
+      seen.add(key);
+      videos.push({ ...item, tabTitle: tab.title || null, pageUrl: tab.url });
+    }
+  }
+  logNativeEvent('scrape-all-tabs', {
+    scanned,
+    openTabs: tabs.length,
+    found: videos.length,
+    partial,
+    harvestedTabs,
+    harvestedItems,
+    injectedTabs,
+    emptyTabs,
+    junkDropped,
+    ms: Date.now() - startedAt
+  });
+  respond({
+    success: true,
+    videos,
+    count: videos.length,
+    tabs: scanned,
+    openTabs: tabs.length,
+    partial,
+    harvestedTabs,
+    harvestedItems,
+    injectedTabs,
+    emptyTabs
+  });
+  return;
+}
+}
+
+async function handleMsgFetchArticle(request, respond, _sender) {
+{
+  if (!request.url) {
+    respond({ success: false, error: 'fetchArticle requires url' });
+    return;
+  }
+  try {
+    
+    
+    let article = null;
+    const siteEntry = (await getSiteAuthMap())[new URL(request.url).origin];
+    try {
+      article = await nativeRequest({
+        action: 'fetchArticle',
+        url: request.url,
+        mode: request.mode || null,
+        cookieHeader: (siteEntry && siteEntry.cookieHeader) || null
+      }, 45000);
+    } catch (error) {
+      console.warn('bypass.py unavailable, using in-extension fetcher:', error.message);
+    }
+    if (!article || !article.success) {
+      article = await fetchArticleText(request.url);
+    }
+    if (article.success && request.mode !== 'media') {
+      
+      const filename = `${deriveSiteName(request.url)}-article.txt`;
+      await chrome.downloads.download({
+        url: `data:text/plain;charset=utf-8,${encodeURIComponent(article.text)}`,
+        filename,
+        saveAs: false
+      });
+    }
+    respond(article);
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgResolveTitle(request, respond, _sender) {
+{
+  try {
+    const slug = redGifsSlug(request.url);
+    respond({ success: true, slug, title: slug ? await resolveSiteTitle(request.url) : null });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgGetDetectedMedia(request, respond, _sender) {
+{
+  const media = getDetectedMediaForTab(request.tabId);
+  const pageUrlForWall = request.pageUrl || (media[0] && media[0].pageUrl) || null;
+  const wall = pageUrlForWall ? pagePaywall.get(String(pageUrlForWall)) : null;
+  respond({ success: true, media, paywall: wall });
+  return;
+}
+}
+
+async function handleMsgGetSentinelStreams(request, respond, _sender) {
+
+
+
+{
+  respond({ success: true, streams: sentinelList(request.tabId) });
+  return;
+}
+}
+
+async function handleMsgGetAllDetectedMedia(request, respond, _sender) {
+{
+  const tabs = await chrome.tabs.query({});
+  const tabById = new Map(tabs.map(tab => [tab.id, tab]));
+  const result = [];
+  for (const tabId of detectedMediaByTab.keys()) {
+    const tab = tabById.get(tabId);
+    if (!tab) {
+      continue;
+    }
+    const media = getDetectedMediaForTab(tabId);
+    if (media.length > 0) {
+      result.push({ tabId, tabTitle: tab.title || null, tabUrl: tab.url || null, media });
+    }
+  }
+  respond({ success: true, tabs: result });
+  return;
+}
+}
+
+
+
+
+
+
+
+
+
+
+
+async function handleMsgSelfBroadcast(request, respond, _sender) {
+  
+  respond({ success: true });
+  return;
+}
+
+async function handleMsgRunStart(request, respond, _sender) {
+{
+  
+  
+  
+  reportRunStart(request.pageUrl, request.detected);
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgFunnelReport(request, respond, _sender) {
+{
+  funnelReport(request.pageUrl, request.payload);
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgNativeStatus(request, respond, _sender) {
+{
+  if (await torBuildReady()) {
+    respond({
+      success: false,
+      torBuild: true,
+      error: 'native tools disabled in this build (yt-dlp and ffmpeg would leave the Tor circuit)'
+    });
+    return;
+  }
+  try {
+    const response = await nativeRequest({ action: 'ping' }, 15000);
+    
+    
+    
+    
+    
+    
+    const library = await hostLibraryTarget();
+    respond({ ...response, success: response.success !== false, response, library });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgLogDiagnostic(request, respond, _sender) {
+{
+  
+  
+  
+  logNativeEvent(request.event || 'diagnostic', request.detail || null);
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgGetFailureLog(request, respond, _sender) {
+{
+  respond({ success: true, entries: await getFailureLog() });
+  return;
+}
+}
+
+async function handleMsgClearFailureLog(request, respond, _sender) {
+{
+  await clearFailureLog();
+  respond({ success: true });
+  return;
+}
+}
+
+
+
+
+
+
+
+
+
+
+
+async function handleMsgDownloadInlineData(request, respond, _sender) {
+{
+  const mediaInfo = request.mediaInfo || {};
+  const url = typeof mediaInfo.url === 'string' ? mediaInfo.url : '';
+  const filename = typeof mediaInfo.filename === 'string' ? mediaInfo.filename : '';
+  if (!/^data:(?:image|video|audio)\/[a-z0-9][a-z0-9.+-]*;base64,/i.test(url) || url.length < 15000) {
+    respond({ success: false, error: 'Not a supported inline media payload' });
+    return;
+  }
+  if (!/^[a-z0-9_-]+\/[a-z0-9_-]+\.[a-z0-9]+$/i.test(filename)) {
+    respond({ success: false, error: 'Invalid inline media filename' });
+    return;
+  }
+  const settings = await chrome.storage.local.get('autoDownloadEnabled');
+  if (settings.autoDownloadEnabled === false) {
+    respond({ success: true, skipped: true });
+    return;
+  }
+  const blob = await (await fetchWithTimeout(url, { timeoutMs: FETCH_CHUNK_TIMEOUT_MS })).blob();
+  const hash = await hashBlob(blob);
+  const existing = await findContentHash(hash);
+  if (existing || contentHashesInFlight.has(hash)) {
+    respond({
+      success: true,
+      skipped: true,
+      reason: 'duplicate-content',
+      savedPath: existing ? existing.savedPath : null
+    });
+    return;
+  }
+  contentHashesInFlight.add(hash);
+  try {
+    let outputFilename = filename;
+    const title = sanitizeFilename(mediaInfo.title || '').replace(/[. ]+$/, '');
+    if (title && title !== 'downloaded_media' && !GENERIC_FILENAME_PATTERN.test(title)) {
+      const folder = filename.split('/')[0];
+      const extension = filename.split('.').pop();
+      outputFilename = `${folder}/${title} [${shortUrlHash(url).slice(0, 8)}].${extension}`;
+    }
+    
+    
+    let downloadUrl = url;
+    try {
+      downloadUrl = URL.createObjectURL(blob);
+    } catch (error) {
+      console.warn('URL.createObjectURL failed; falling back to data URL:', error.message);
+    }
+    const headerPairs = await downloadHeaderPairs(url, mediaInfo.pageUrl);
+    const headerRuleId = await applyDownloadHeaders(url, headerPairs);
+    try {
+      if (headerPairs.length > 0) {
+        await chrome.downloads.download({
+          url: downloadUrl,
+          filename: outputFilename,
+          saveAs: false,
+          headers: headerPairs
+        });
+      } else {
+        await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
+      }
+    } catch (error) {
+      
+      
+      await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
+    }
+    
+    
+    
+    setTimeout(() => clearDownloadHeaders(headerRuleId), 15000);
+    
+    
+    if (downloadUrl !== url) {
+      setTimeout(() => {
+        try { URL.revokeObjectURL(downloadUrl); } catch (error) {   }
+      }, 30000);
+    }
+    await rememberContentHash(hash, outputFilename, outputFilename);
+    respond({ success: true });
+  } finally {
+    contentHashesInFlight.delete(hash);
+  }
+  return;
+}
+}
+
+async function handleMsgDownloadWithYtDlp(request, respond, _sender) {
+{
+  if (!request.url) {
+    respond({ success: false, error: 'downloadWithYtDlp requires url' });
+    return;
+  }
+  try {
+    const result = await startYtDlpDownload(request.url, request.playlist === true, request.force === true);
+    respond(result);
+  } catch (error) {
+    logFailure('downloadWithYtDlp', error, { url: request.url });
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgDownloadRelatedWithYtDlp(request, respond, _sender) {
+{
+  
+  
+  
+  
+  if (!request.url) {
+    respond({ success: false, error: 'downloadRelatedWithYtDlp requires url' });
+    return;
+  }
+  try {
+    const settings = await chrome.storage.local.get('maxRelatedPages');
+    const limit = request.limit !== undefined
+      ? Number(request.limit)
+      : (settings.maxRelatedPages !== undefined
+        ? Number(settings.maxRelatedPages)
+        : DEFAULT_SETTINGS.maxRelatedPages);
+    if (!Number.isFinite(limit) || limit <= 0) {
+      respond({ success: false, error: 'Related downloads are disabled: set "Max Related Pages" above 0 in Options' });
+      return;
+    }
+
+    const pageResponse = await fetchWithTimeout(request.url, { credentials: 'include', timeoutMs: FETCH_PAGE_TIMEOUT_MS });
+    if (!pageResponse.ok) {
+      throw new Error(`Could not read the page (HTTP ${pageResponse.status})`);
+    }
+    const links = extractVideoPageLinks(await pageResponse.text(), request.url).slice(0, limit);
+    if (links.length === 0) {
+      respond({ success: false, error: 'No related video pages found on this page' });
+      return;
+    }
+
+    
+    
+    
+    const direct = [];
+    const pageLinks = [];
+    for (const link of links) {
+      const file = epornerDirectUrl(link.url);
+      if (file) {
+        direct.push({ file, title: link.title });
+      } else {
+        pageLinks.push(link);
+      }
+    }
+
+    let queuedDirectly = 0;
+    for (const item of direct) {
+      const id = await downloadEngine.addToQueue({
+        url: item.file,
+        pageUrl: request.url,
+        title: item.title || null,
+        site: deriveSiteName(item.file),
+        force: request.force === true
+      });
+      if (id) {
+        queuedDirectly += 1;
+      }
+    }
+
+    const result = pageLinks.length > 0
+      ? await startYtDlpDownload(pageLinks.map(link => link.url), false, request.force === true)
+      : { success: true, downloadId: null, count: 0, skipped: 0 };
+    console.log('Related download queued:', queuedDirectly, 'direct,', pageLinks.length, 'page(s)');
+    respond({
+      ...result,
+      count: direct.length + pageLinks.length,
+      queuedDirectly,
+      titles: links.map(link => link.title).filter(Boolean)
+    });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgCancelYtDlp(request, respond, _sender) {
+{
+  try {
+    respond(await stopYtDlpJob(request.jobId, request.downloadId));
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgCancelAllDownloads(request, respond, _sender) {
+{
+  try {
+    respond(Object.assign({ success: true }, await downloadEngine.cancelAll()));
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgOpenFolderNative(request, respond, _sender) {
+
+
+{
+  try {
+    const host = await nativeRequest({ action: 'openFolder', path: request.path }, 15000);
+    respond(host && host.success === false ? host : { success: true });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgRetryAllFailed(request, respond, _sender) {
+{
+  try {
+    respond(Object.assign({ success: true }, await downloadEngine.retryAllFailed()));
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgPauseDownload(request, respond, _sender) {
+  await downloadEngine.pauseDownload(request.downloadId);
+  respond({ success: true });
+  return;
+}
+
+async function handleMsgResumeDownload(request, respond, _sender) {
+  await downloadEngine.resumeDownload(request.downloadId);
+  respond({ success: true });
+  return;
+}
+
+async function handleMsgCancelDownload(request, respond, _sender) {
+  await downloadEngine.cancelDownload(request.downloadId);
+  respond({ success: true });
+  return;
+}
+
+async function handleMsgGetLibraryDownloads(request, respond, _sender) {
+{
+  
+  
+  const all = await downloadEngine.storage.getAllDownloads();
+  all.sort((a, b) => (b.startTime || 0) - (a.startTime || 0));
+  respond({ success: true, downloads: all });
+  return;
+}
+}
+
+async function handleMsgOpenDownload(request, respond, _sender) {
+{
+  
+  
+  const all = await downloadEngine.storage.getAllDownloads();
+  const download = all.find(entry => entry.id === request.downloadId);
+  if (!download) {
+    respond({ success: false, error: 'Unknown download' });
+    return;
+  }
+  const filename = download.savedPath || download.filename;
+  const results = await new Promise(resolve =>
+    chrome.downloads.search({ filename, limit: 1 }, resolve));
+  if (results && results.length > 0) {
+    try {
+      if (typeof chrome.downloads.open === 'function') {
+        chrome.downloads.open(results[0].id);
+      } else {
+        
+        
+        
+        
+        const fileUrl = toFileUrl(results[0].filename);
+        if (!fileUrl) {
+          respond({ success: false, error: 'saved path is not an absolute file path' });
+          return;
+        }
+        chrome.tabs.create({ url: fileUrl, active: true });
+      }
+      respond({ success: true });
+    } catch (openError) {
+      respond({ success: false, error: 'Failed to open download: ' + openError.message });
+    }
+  } else {
+    respond({ success: false, error: 'File not found in browser downloads' });
+  }
+  return;
+}
+}
+
+async function handleMsgRetryDownload(request, respond, _sender) {
+{
+  
+  
+  
+  
+  const all = await downloadEngine.storage.getAllDownloads();
+  const record = all.find(entry => entry.id === request.downloadId);
+  if (!record) {
+    respond({ success: false, error: 'Unknown download' });
+    return;
+  }
+  if (!record.url && !(record.urls && record.urls.length > 0)) {
+    respond({ success: false, error: 'This record has no URL left to retry' });
+    return;
+  }
+  const retried = await downloadEngine.addToQueue({
+    url: record.url,
+    urls: record.urls || null,
+    kind: record.kind || null,
+    title: record.title || null,
+    site: record.site || null,
+    tags: record.tags || null,
+    
+    
+    
+    pageUrl: record.pageUrl || (await activeTabUrl()),
+    thumbnail: record.thumbnail || null,
+    force: true
+  });
+  if (!retried) {
+    respond({ success: false, error: 'Could not queue the retry' });
+    return;
+  }
+  
+  await downloadEngine.deleteDownload(record.id).catch(() => {});
+  respond({ success: true, downloadId: retried });
+  return;
+}
+}
+
+async function handleMsgRemoveDownload(request, respond, _sender) {
+{
+  
+  
+  
+  
+  const all = await downloadEngine.storage.getAllDownloads();
+  const download = all.find(entry => entry.id === request.downloadId);
+  await downloadEngine.deleteDownload(request.downloadId);
+  if (download) {
+    for (const key of dedupKeysForRecord(download)) {
+      await forgetDownloadKey(key);
+    }
+  }
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgGetActiveDownloads(request, respond, _sender) {
+{
+  
+  await downloadEngine.recoverPendingDownloads();
+  
+  
+  
+  
+  
+  const hubReconcile = await reconcileHubRows().catch(() => null);
+  const active = await downloadEngine.getActiveDownloads();
+  
+  
+  
+  
+  const all = await downloadEngine.storage.getAllDownloads();
+  const finished = all
+    .filter(download => download.status !== 'pending' && download.status !== 'downloading')
+    .sort((a, b) => (b.startTime || 0) - (a.startTime || 0))
+    .slice(0, 8);
+  
+  
+  const finishedCount = all.filter(download =>
+    ['complete', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
+  
+  
+  
+  
+  const statusCounts = {};
+  for (const download of all) {
+    statusCounts[download.status] = (statusCounts[download.status] || 0) + 1;
+  }
+  respond({ success: true, downloads: active.concat(finished), finishedCount, statusCounts, hubReconcile });
+  return;
+}
+}
+
+async function handleMsgGetStats(request, respond, _sender) {
+{
+  const stats = await downloadEngine.storage.getStats();
+  respond({ success: true, stats });
+  return;
+}
+}
+
+async function handleMsgClearStatistics(request, respond, _sender) {
+{
+  
+  
+  
+  await chrome.storage.local.set({ statsResetAt: Date.now() });
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgClearFailedDownloads(request, respond, _sender) {
+{
+  
+  
+  
+  
+  const all = await downloadEngine.storage.getAllDownloads();
+  const failed = all.filter(record =>
+    record && (record.status === 'failed' || record.status === 'cancelled'));
+  for (const record of failed) {
+    for (const key of dedupKeysForRecord(record)) {
+      await forgetDownloadKey(key);
+    }
+    await downloadEngine.cancelDownload(record.id);
+  }
+  respond({ success: true, count: failed.length });
+  return;
+}
+}
+
+async function handleMsgClearFinishedDownloads(request, respond, _sender) {
+{
+  
+  
+  const all = await downloadEngine.storage.getAllDownloads();
+  const finished = all.filter(record => record && [
+    'complete', 'failed', 'cancelled', 'skipped'
+  ].includes(record.status));
+  let cleared = 0;
+  for (const record of finished) {
+    
+    
+    try {
+      if (record.status === 'failed' || record.status === 'cancelled') {
+        for (const key of dedupKeysForRecord(record)) {
+          await forgetDownloadKey(key);
+        }
+      }
+      await downloadEngine.deleteDownload(record.id);
+      cleared += 1;
+    } catch (error) {
+      console.warn('Could not clear record', record.id, error.message);
+    }
+  }
+  const browserHistory = await chrome.downloads.search({});
+  const extensionHistory = browserHistory.filter(item =>
+    item.byExtensionId === chrome.runtime.id && item.state !== 'in_progress');
+  let browserCleared = 0;
+  for (const item of extensionHistory) {
+    
+    
+    try {
+      await chrome.downloads.erase({ id: item.id });
+      browserCleared += 1;
+    } catch (error) {
+      console.warn('Could not erase download entry', item.id, error.message);
+    }
+  }
+  respond({
+    success: true,
+    count: cleared,
+    browserCount: browserCleared,
+    browserFound: extensionHistory.length
+  });
+  return;
+}
+}
+
+
+
+
+
+
+
+
+
+
+
+async function handleMsgToggleAdBlocking(request, respond, _sender) {
+{
+  const key = request.action === 'toggleAdBlocking' ? 'adBlockingEnabled' : 'trackersEnabled';
+  await chrome.storage.local.set({ [key]: request.enabled });
+  await adFilterEngine.syncWithSettings();
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgToggleAutoDownload(request, respond, _sender) {
+{
+  await chrome.storage.local.set({ autoDownloadEnabled: request.enabled });
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgToggleAutoScrollFeeds(request, respond, _sender) {
+{
+  await chrome.storage.local.set({ autoScrollFeeds: request.enabled });
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgUpdateSettings(request, respond, _sender) {
+{
+  
+  
+  
+  
+  
+  
+  const stored = {};
+  const rejected = [];
+  for (const [key, value] of Object.entries(request.settings || {})) {
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)) {
+      rejected.push(key);
+      continue;
+    }
+    
+    
+    
+    if (key === 'hubUrl' && typeof value === 'string' && value) {
+      let parsed = null;
+      try { parsed = new URL(value); } catch { parsed = null; }
+      if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+        rejected.push(key);
+        continue;
+      }
+    }
+    if (key === 'torProxy' && typeof value === 'string' && value &&
+        
+        
+        !/^socks(?:4a?|5h?):\/\/[^\s/]+:\d+$/.test(value)) {
+      rejected.push(key);
+      continue;
+    }
+    stored[key] = NUMERIC_SETTING_RANGES[key] ? coerceNumericSetting(value, key) : value;
+  }
+  if (Object.keys(stored).length > 0) {
+    await chrome.storage.local.set(stored);
+  }
+  await downloadEngine.loadSettings();
+  
+  
+  if (request.settings.torSocks !== undefined) {
+    torSocksCache = null;
+  }
+  if (request.settings.adBlockingEnabled !== undefined ||
+      request.settings.trackersEnabled !== undefined) {
+    await adFilterEngine.syncWithSettings();
+  }
+  respond({ success: true, rejected });
+  return;
+}
+}
+
+async function handleMsgStorageLocation(request, respond, _sender) {
+{
+  await chrome.storage.local.set({ storageLocation: request.location });
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgSuppressDialogs(request, respond, _sender) {
+{
+  
+  
+  
+  
+  if (request.tabId == null) {
+    respond({ success: false, error: 'suppressDialogs requires tabId' });
+    return;
+  }
+  respond({ success: await suppressPageDialogs(request.tabId) });
+  return;
+}
+}
+
+
+
+
+
+
+
+
+
+
+
+async function handleMsgDriveScroll(request, respond, sender) {
+{
+  
+  
+  const target = request.tabId || (sender && sender.tab && sender.tab.id);
+  if (!target) {
+    respond({ success: false, error: 'driveScroll needs a tab' });
+    return;
+  }
+  try {
+    respond(await chrome.tabs.sendMessage(target, { action: 'driveScroll' }) || { success: true });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgEnsureSniffer(request, respond, _sender) {
+{
+  
+  
+  
+  
+  
+  
+  
+  
+  await restoreDetectedMedia();
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgDownload(request, respond, sender) {
+{
+  
+  
+  let tabId = sender && sender.tab && sender.tab.id;
+  const dlOpts = request.downloadOptions || {};
+  
+  
+  
+  
+  if (tabId == null && dlOpts.pageUrl) {
+    tabId = await tabIdForPageUrl(dlOpts.pageUrl).catch(() => null);
+  }
+  
+  
+  dlOpts.tabId = tabId != null ? tabId : null;
+  request.downloadOptions = dlOpts;
+  
+  
+  if (tabId != null) {
+    const preferred = preferFullStream(tabId, dlOpts.url);
+    if (preferred && preferred !== dlOpts.url) {
+      dlOpts.url = preferred;
+      if (Array.isArray(dlOpts.urls)) { dlOpts.urls = [preferred]; }
+      request.downloadOptions = dlOpts;
+    }
+  }
+  
+  
+  if (dlOpts.url && !dlOpts.urls && /^https?:/i.test(dlOpts.url) && looksLikePageUrl(dlOpts.url)) {
+    const resolved = await resolvePageToMedia(dlOpts.url, dlOpts.tabId);
+    if (resolved && resolved.url) {
+      dlOpts.url = resolved.url;
+      if (!dlOpts.title && resolved.title) { dlOpts.title = resolved.title; }
+      if (!dlOpts.site && resolved.site) { dlOpts.site = resolved.site; }
+      if (!dlOpts.tags && resolved.tags) { dlOpts.tags = resolved.tags; }
+      if (!dlOpts.pageUrl && resolved.pageUrl) { dlOpts.pageUrl = resolved.pageUrl; }
+      request.downloadOptions = dlOpts;
+    }
+  }
+  
+  if (dlOpts.url && !dlOpts.urls) {
+    const direct = epornerDirectUrl(dlOpts.url);
+    if (direct) {
+      dlOpts.url = direct;
+      request.downloadOptions = dlOpts;
+    }
+  }
+  const dedupeReport = {};
+  const downloadId = await downloadEngine.addToQueue(request.downloadOptions, dedupeReport);
+  respond({
+    success: true,
+    downloadId,
+    deduped: dedupeReport.deduped || null,
+    junk: dedupeReport.junk || null,
+    signatureExpired: dedupeReport.signatureExpired === true
+  });
+  return;
+}
+}
+
+async function handleMsgPopupVisible(request, respond, _sender) {
+{
+  markPopupVisible();
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgOpenSidePanel(request, respond, _sender) {
+{
+  respond({ success: await openSidePanel().catch(() => false) });
+  return;
+}
+}
+
+async function handleMsgOpenSidePanelPopup(request, respond, _sender) {
+{
+  
+  
+  try {
+    await chrome.action.openPopup();
+    respond({ success: true });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgContextDownload(request, respond, sender) {
+{
+  const dlUrl = String(request.url || '');
+  if (!dlUrl) {
+    respond({ success: false, error: 'contextDownload requires url' });
+    return;
+  }
+  try {
+    const tabId = request.tabId != null ? request.tabId : (sender && sender.tab && sender.tab.id);
+    const downloadId = await downloadEngine.addToQueue({
+      url: dlUrl,
+      pageUrl: request.pageUrl || null,
+      tabId: tabId != null ? tabId : null,
+      title: request.title || null,
+      fromSurface: 'context-menu'
+    }, {});
+    respond({ success: true, downloadId });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgContextRelated(request, respond, sender) {
+{
+  
+  const pageUrl = String(request.url || request.pageUrl || '');
+  if (!pageUrl) {
+    respond({ success: false, error: 'contextRelated requires url' });
+    return;
+  }
+  respond(await new Promise(resolve =>
+    handleMessage({ action: 'downloadRelatedWithYtDlp', url: pageUrl }, sender, resolve)));
+  return;
+}
+}
+
+async function handleMsgContextWidepipe(request, respond, _sender) {
+{
+  
+  const url = String(request.url || '');
+  if (!url) {
+    respond({ success: false, error: 'contextWidepipe requires url' });
+    return;
+  }
+  await chrome.storage.local.set({
+    pendingWidepipeUrl: url,
+    pendingWidepipePage: request.pageUrl || null
+  });
+  const opened = await openSidePanel().catch(() => false);
+  respond({ success: true, opened, url });
+  return;
+}
+}
+
+async function handleMsgEnsureContentScript(request, respond, _sender) {
+{
+  
+  
+  
+  
+  if (request.tabId == null) {
+    respond({ success: false, error: 'ensureContentScript requires tabId' });
+    return;
+  }
+  try {
+    
+    
+    
+    
+    await chrome.scripting.executeScript({
+      target: { tabId: request.tabId, allFrames: true },
+      files: ['content.js']
+    });
+    respond({ success: true });
+  } catch (frameError) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: request.tabId, allFrames: false },
+        files: ['content.js']
+      });
+      respond({ success: true });
+    } catch (error) {
+      respond({ success: false, error: error.message });
+    }
+  }
+  return;
+}
+}
+
+async function handleMsgRedGifsResolve(request, respond, _sender) {
+{
+  
+  
+  
+  try {
+    const slug = redGifsSlug(request.slug ? `https://www.redgifs.com/watch/${request.slug}` : request.url);
+    if (!slug) {
+      respond({ success: false, error: 'no redgifs id in that url' });
+      return;
+    }
+    const watchUrl = `https://www.redgifs.com/watch/${slug}`;
+    const [media, title] = await Promise.all([
+      redGifsMediaUrl(watchUrl),
+      resolveSiteTitle(watchUrl).catch(() => null)
+    ]);
+    respond({ success: Boolean(media), media, title, slug });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+
+
+
+
+
+
+
+
+
+
+async function handleMsgWidepipeTargets(request, respond, _sender) {
+{
+  const targets = await fetchWidepipeTargets();
+  respond({ success: true, target: widepipeTargetFor(request.url, targets), targets });
+  return;
+}
+}
+
+async function handleMsgAcquireWithWidepipe(request, respond, _sender) {
+{
+  try {
+    const jobId = await startWidepipeAcquire(request);
+    respond({ success: true, jobId });
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
+}
+}
+
+async function handleMsgWidevineDeviceImport(request, respond, _sender) {
+
+
+
+{
+  const b64 = String(request.bytes || '').trim();
+  if (!b64) {
+    respond({ success: false, error: 'no device bytes' });
+    return;
+  }
+  widevineDeviceMemory = b64;
+  await chrome.storage.local.set({
+    widevineDeviceFingerprint: String(request.fingerprint || '')
+  }).catch(() => {});
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgWidevineDeviceClear(request, respond, _sender) {
+{
+  widevineDeviceMemory = null;
+  await chrome.storage.local.remove('widevineDeviceB64').catch(() => {});
+  await chrome.storage.local.remove('widevineDeviceFingerprint').catch(() => {});
+  respond({ success: true });
+  return;
+}
+}
+
+async function handleMsgWidevineDeviceFingerprint(request, respond, _sender) {
+{
+  
+  
+  
+  if (!widevineDeviceMemory) {
+    await takeWidevineDeviceBlob();
+  }
+  if (widevineDeviceMemory) {
+    const have = await chrome.storage.local
+      .get('widevineDeviceFingerprint').catch(() => ({}));
+    if (!have.widevineDeviceFingerprint) {
+      await chrome.storage.local.set({
+        widevineDeviceFingerprint:
+          `Device blob migrated from storage (${widevineDeviceMemory.length} chars).`
+      }).catch(() => {});
+    }
+  }
+  const stored = await chrome.storage.local
+    .get('widevineDeviceFingerprint').catch(() => ({}));
+  respond({
+    success: true,
+    fingerprint: stored.widevineDeviceFingerprint || null,
+    inMemory: Boolean(widevineDeviceMemory)
+  });
+  return;
+}
+}
+
 
 if (typeof self !== 'undefined') {
   initialize();

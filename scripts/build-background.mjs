@@ -38,6 +38,13 @@ const MODULES = [
   { file: 'lib/drm-candidates.js', guard: 'function isDrmCandidate' },
   { file: 'lib/stream-sentinel.js', guard: 'function sentinelClassify' },
   { file: 'lib/hub-client.js', guard: 'function hubSession' },
+  { file: 'lib/msg-auth.js', guard: 'async function handleMsgSaveSiteTokens' },
+  { file: 'lib/msg-detection.js', guard: 'async function handleMsgMediaDetected' },
+  { file: 'lib/msg-diagnostics.js', guard: 'async function handleMsgSelfBroadcast' },
+  { file: 'lib/msg-downloads.js', guard: 'async function handleMsgDownloadInlineData' },
+  { file: 'lib/msg-settings.js', guard: 'async function handleMsgToggleAdBlocking' },
+  { file: 'lib/msg-surfaces.js', guard: 'async function handleMsgDriveScroll' },
+  { file: 'lib/msg-widevine.js', guard: 'async function handleMsgWidepipeTargets' },
   { file: 'cenc.js', guard: 'function decryptSegment' }
 ];
 

@@ -134,7 +134,7 @@ describe('Chrome manifest stays the superset', () => {
     expect(popup).toContain("'scrapeAllTabs'");
     expect(popup).toContain('getAllDetectedMedia');
     const background = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
-    expect(background).toContain("case 'scrapeAllTabs'");
+    expect(background).toMatch(/(case 'scrapeAllTabs':|'scrapeAllTabs':\s*handleMsg[A-Za-z0-9_]+,)/);
   });
 
   test('feed detection runs inside cross-origin frames', () => {

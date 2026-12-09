@@ -38,6 +38,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   statusIndicator = document.querySelector('.status-indicator');
   statusText = document.querySelector('.status-text');
 
+  const syncStickyHeader = () => {
+    const header = document.querySelector('header');
+    if (header && document.documentElement && document.documentElement.style) {
+      document.documentElement.style.setProperty('--sticky-header', `${header.offsetHeight || 52}px`);
+    }
+  };
+  syncStickyHeader();
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', syncStickyHeader);
+  }
+
   // Theme is a token swap chosen on the options page; apply it before first paint.
   try {
     const { theme } = await chrome.storage.local.get('theme');
@@ -1162,6 +1173,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const scopeGroup = document.getElementById('scopeToggle');
     for (const button of (scopeGroup ? scopeGroup.querySelectorAll('button') : [])) {
       button.classList.toggle('active', button.dataset.scope === saved);
+      button.setAttribute('aria-pressed', String(button.dataset.scope === saved));
     }
   }).catch(() => {});
 
@@ -1230,15 +1242,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     // M-70: the selectAll control has no markup in popup.html; the primary
     // button stands alone and the selection wiring is dead weight.
 
-    primaryButton.addEventListener('click', () => {
+    primaryButton.addEventListener('click', async () => {
       if (primaryButton.disabled) {
         return;
       }
-      if (selectedMedia.size > 0) {
-        queueSelected(primaryButton);
-        return;
+      primaryButton.disabled = true;
+      primaryButton.dataset.working = 'true';
+      primaryButton.setAttribute('aria-busy', 'true');
+      try {
+        if (selectedMedia.size > 0) {
+          await queueSelected(primaryButton);
+        } else {
+          await runMatrix(primaryButton);
+        }
+      } finally {
+        delete primaryButton.dataset.working;
+        if (typeof primaryButton.removeAttribute === 'function') {
+          primaryButton.removeAttribute('aria-busy');
+        }
+        primaryButton.disabled = false;
+        applyPrimaryLabel();
       }
-      runMatrix(primaryButton);
     });
   }
   for (const group of [document.getElementById('scopeToggle'), document.getElementById('kindChips')]) {
@@ -1252,6 +1276,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       for (const sibling of group.querySelectorAll('button')) {
         sibling.classList.toggle('active', sibling === choice);
+        sibling.setAttribute('aria-pressed', String(sibling === choice));
       }
       if (choice.dataset.scope) {
         primaryScope = choice.dataset.scope;
@@ -1362,6 +1387,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
       }
       downloadFilter = chip.dataset.filter;
+      downloadListLimit = 8;
       filterRow.querySelectorAll('.filter-chip').forEach(c => {
       c.classList.toggle('active', c === chip);
       c.setAttribute('aria-pressed', c === chip ? 'true' : 'false');
@@ -1987,7 +2013,8 @@ ${item.url}` : displayTitle;
   tick.className = 'row-select';
   tick.setAttribute('role', 'checkbox');
   tick.setAttribute('aria-checked', selectedMedia.has(item.url) ? 'true' : 'false');
-  tick.title = 'Select';
+  tick.setAttribute('aria-label', `Select ${displayTitle}`);
+  tick.title = `Select ${displayTitle}`;
   tick.addEventListener('click', () => {
     if (selectedMedia.has(item.url)) {
       selectedMedia.delete(item.url);
@@ -2292,21 +2319,29 @@ async function refreshSentinelStreams() {
     return;
   }
   const streams = (response && Array.isArray(response.streams)) ? response.streams : [];
-  section.hidden = false;
-  if (count) {
-    count.textContent = streams.length > 0 ? String(streams.length) : '';
-  }
-  list.innerHTML = '';
   if (streams.length === 0) {
-    list.appendChild(el('p', 'no-downloads', 'No videos detected yet \u2014 play one and it appears here.'));
+    // One voice for "nothing here": the Detected section's own empty state.
+    // The sentinel hides instead of stacking a second, near-identical message
+    // ~90px below it; a stream arriving re-shows the panel.
+    section.hidden = true;
+    list.innerHTML = '';
+    if (count) {
+      count.textContent = '';
+    }
     return;
   }
+  section.hidden = false;
+  if (count) {
+    count.textContent = String(streams.length);
+  }
+  list.innerHTML = '';
   streams.forEach((stream) => {
     list.appendChild(createSentinelEntry(stream, tab));
   });
 }
 
 let downloadFilter = 'all';
+let downloadListLimit = 8;
 
 const DOWNLOAD_FILTERS = {
   all: () => true,
@@ -2550,13 +2585,25 @@ function renderDownloads(downloads) {
   }
 
   if (downloadFilter !== 'all') {
-    for (const download of list) {
+    const shown = list.slice(0, downloadListLimit);
+    for (const download of shown) {
       appendRow(download);
+    }
+    if (list.length > shown.length) {
+      const more = el('button', 'text-action show-more',
+        `Show ${Math.min(8, list.length - shown.length)} more (${list.length - shown.length} remaining)`);
+      more.type = 'button';
+      more.addEventListener('click', () => {
+        downloadListLimit += 8;
+        renderDownloads(lastDownloads);
+      });
+      downloadList.appendChild(more);
     }
     attachDownloadButtonListeners();
     return;
   }
 
+  const finished = list.filter(d => ['complete', 'failed', 'cancelled', 'skipped'].includes(d.status));
   const groups = [
     {
       title: 'In progress',
@@ -2564,7 +2611,7 @@ function renderDownloads(downloads) {
     },
     {
       title: 'Recently finished',
-      rows: list.filter(d => ['complete', 'failed', 'cancelled', 'skipped'].includes(d.status))
+      rows: finished.slice(0, downloadListLimit)
     }
   ];
 
@@ -2573,10 +2620,21 @@ function renderDownloads(downloads) {
       continue;
     }
     downloadList.appendChild(el('div', 'download-group-title',
-      `${group.title} (${group.rows.length})`));
+      `${group.title} (${group.rows.length === finished.length ? group.rows.length : `${group.rows.length} of ${finished.length}`})`));
     for (const download of group.rows) {
       appendRow(download);
     }
+  }
+
+  if (finished.length > downloadListLimit) {
+    const more = el('button', 'text-action show-more',
+      `Show ${Math.min(8, finished.length - downloadListLimit)} more (${finished.length - downloadListLimit} remaining)`);
+    more.type = 'button';
+    more.addEventListener('click', () => {
+      downloadListLimit += 8;
+      renderDownloads(lastDownloads);
+    });
+    downloadList.appendChild(more);
   }
 
   // Rows parked on the hub whose settle could not be confirmed say why, instead of

@@ -58,6 +58,22 @@ body {
   color: var(--text);
 }
 
+/* A popup taller than Chrome's ceiling scrolls as one page; the lists below
+   get their own scroll regions so the header and primary action stay reachable. */
+body:not(.sidepanel-body) {
+  max-height: 600px;
+  overflow-y: auto;
+}
+
+body:not(.sidepanel-body) header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  margin: -14px -14px 10px;
+  padding: 14px 14px 9px;
+  background: var(--bg);
+}
+
 header {
   display: flex;
   flex-wrap: wrap;
@@ -154,6 +170,14 @@ header h1 {
   color: var(--text-dim);
   font-size: 13px;
   padding: 10px 0;}
+
+#detectedMediaList,
+#downloadList {
+  max-height: 300px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
 
 .download-list {
   margin: 0 -15px;
@@ -864,6 +888,10 @@ header h1 {
   color: var(--chip-busy);
 }
 
+.summary-chip.ok {
+  color: var(--chip-ok);
+}
+
 .summary-chip.ok strong {
   color: var(--chip-ok);
 }
@@ -1117,6 +1145,14 @@ input:focus-visible,
 /* Primary action: one full-width button, the detection line under it, then scope as
    a three-way segmented switch and the type chips. Scope words name what they take
    ("Item / This page / All pages") instead of counting tabs. */
+.primary-action {
+  position: sticky;
+  top: var(--sticky-header, 52px);
+  z-index: 20;
+  padding: 4px 0 2px;
+  background: var(--bg);
+}
+
 .primary-btn {
   display: flex;
   align-items: center;
@@ -1137,6 +1173,16 @@ input:focus-visible,
 
 .primary-btn:hover {
   filter: brightness(1.08);
+}
+
+.primary-btn.bulk {
+  background: #1b5e20;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.28);
+}
+
+.primary-btn[data-working="true"] {
+  cursor: progress;
+  filter: saturate(0.8);
 }
 
 .primary-btn:disabled {
@@ -1251,7 +1297,7 @@ input:focus-visible,
   display: flex;
   gap: 5px;
   margin-top: 7px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 
 .kind-chips .filter-chip {
@@ -1346,7 +1392,25 @@ body.sidepanel-body {
   font-size: 12px;
   color: var(--text);
   margin: 0 0 8px;
-  word-break: break-all;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.secondary-btn {
+  width: 100%;
+  padding: 10px 12px;
+  background: var(--surface-raised);
+  color: var(--text);
+  border: 1px solid var(--surface-border);
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.secondary-btn:hover {
+  background: var(--surface);
 }
 .widepipe-card button {
   padding: 6px 10px;

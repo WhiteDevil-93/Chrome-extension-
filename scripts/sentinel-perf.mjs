@@ -28,6 +28,21 @@ const {
   attachStreamSentinel
 } = require('../lib/stream-sentinel.js');
 
+// The "nearly free" claim, as a budget rather than a printout. Each path has
+// a per-op ceiling with ~15x headroom over the measured cost on this box, so
+// a real cost regression (a lost early-return, a dedup that stopped hitting,
+// a cap that stopped capping) blows it while ordinary machine variance does
+// not. Fail fast: the first blown budget exits 1, which is what makes this an
+// owner the expectation gate can falsify rather than a number it reads.
+const CEILINGS_US = {
+  '1. non-video request through the handler': 50,
+  '2. video request, distinct URLs (record path)': 50,
+  '2b. video request, repeat URL (dedup hit)': 50,
+  '3. tab switch (wipe + first re-detect)': 50,
+  '4. one tab-count recompute (idle face)': 10
+};
+const HEAP_CEILING_MB = 48;
+
 function bench(label, iterations, fn) {
   // Warm up so the JIT has seen the shape before the clock starts.
   for (let i = 0; i < 1000; i++) fn(i);
@@ -39,6 +54,11 @@ function bench(label, iterations, fn) {
     `${label.padEnd(46)} ${(perOpNs / 1000).toFixed(3)} µs/op`
     + `  (${iterations.toLocaleString('en-US')} ops, ${(elapsedNs / 1e6).toFixed(1)} ms)`
   );
+  const ceilingUs = CEILINGS_US[label];
+  if (ceilingUs !== undefined && perOpNs / 1000 > ceilingUs) {
+    console.log(`   BUDGET BLOWN: ${(perOpNs / 1000).toFixed(3)} µs/op over the ${ceilingUs} µs ceiling`);
+    process.exit(1);
+  }
   return perOpNs;
 }
 
@@ -97,7 +117,16 @@ const heap = process.memoryUsage().heapUsed;
 console.log('');
 console.log(`   memory: 32 tabs × 20 entries (cap) held — heap ${(heap / 1024 / 1024).toFixed(2)} MB`);
 console.log('   (the cap is per tab: 640 entries max, each a handful of short strings)');
+if (heap / 1024 / 1024 > HEAP_CEILING_MB) {
+  console.log(`   BUDGET BLOWN: heap ${(heap / 1024 / 1024).toFixed(2)} MB over the ${HEAP_CEILING_MB} MB ceiling`);
+  process.exit(1);
+}
 
 // attachStreamSentinel is exercised by the unit suite; the guard here is that
 // requiring the module in plain Node (no chrome) neither throws nor listens.
 console.log(`   attach in bare Node (no chrome): ${attachStreamSentinel() === false ? 'no-op ✓' : 'UNEXPECTED'}`);
+if (attachStreamSentinel() !== false) {
+  process.exit(1);
+}
+console.log('');
+console.log('   every path inside budget ✓ (exit 0)');

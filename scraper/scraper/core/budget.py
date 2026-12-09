@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -59,6 +60,11 @@ class Grant:
     host: str
     kind: str
     cost: float
+    # The token the grant was issued under. refund() consumes the token rather
+    # than matching on cost, so two concurrent acquirers of the same (host, kind)
+    # with equal cost cannot refund against each other's entries: a refund can
+    # only return the grant it was issued for.
+    token: str = ""
 
 
 class Governor:
@@ -73,7 +79,7 @@ class Governor:
         self.policy = policy or Policy()
         self.overrides = {host.lower(): pol for host, pol in (overrides or {}).items()}
         self.clock = clock
-        self._spend: dict[str, dict[str, deque[tuple[float, float]]]] = defaultdict(
+        self._spend: dict[str, dict[str, deque[tuple[str, float, float]]]] = defaultdict(
             lambda: {kind: deque() for kind in KINDS}
         )
         self._lock = threading.Lock()

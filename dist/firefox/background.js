@@ -6084,6 +6084,9 @@ class DownloadEngine {
       }
 
       downloadTask.status = 'complete';
+      
+      
+      writeDownloadSidecar(downloadTask);
       await this.updateDownloadIgnoreMissing(downloadTask.id, {
         status: 'complete',
         downloadTime: downloadTask.downloadTime
@@ -9683,6 +9686,30 @@ async function stopYtDlpJob(jobId, downloadId) {
     }
   }
   return host;
+}
+
+
+
+
+
+function writeDownloadSidecar(downloadTask) {
+  const savedPath = downloadTask && downloadTask.savedPath;
+  if (!savedPath || savedPath === 'built-in engine') {
+    return;
+  }
+  const record = {
+    title: downloadTask.title || null,
+    site: downloadTask.site || null,
+    pageUrl: downloadTask.pageUrl || null,
+    sourceUrl: downloadTask.url || null,
+    videoId: downloadTask.videoId || null,
+    kind: downloadTask.kind || null,
+    tags: downloadTask.tags || null,
+    thumbnail: downloadTask.thumbnail || null,
+    sizeBytes: downloadTask.totalSize || null
+  };
+  nativeRequest({ action: 'writeMetadata', path: savedPath, metadata: record }, 15000)
+    .catch((error) => console.warn('Sidecar write skipped:', error.message));
 }
 
 async function nativeRequest(message, timeoutMs = 30000) {

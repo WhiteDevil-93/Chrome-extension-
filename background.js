@@ -6084,6 +6084,9 @@ class DownloadEngine {
       }
 
       downloadTask.status = 'complete';
+      // The file is final here (post-remux/mux): give it the record the host
+      // writes for moved files, so the library does not hold an opaque blob.
+      writeDownloadSidecar(downloadTask);
       await this.updateDownloadIgnoreMissing(downloadTask.id, {
         status: 'complete',
         downloadTime: downloadTask.downloadTime
@@ -9683,6 +9686,30 @@ async function stopYtDlpJob(jobId, downloadId) {
     }
   }
   return host;
+}
+
+// Best-effort: hand the task's scraped record to the native host so it lands as
+// .metadata/<stem>.json beside the finished file. The extension's own DB dies
+// with the profile; the sidecar does not. A Tor build, an absent host or a hub
+// item simply leaves the media alone.
+function writeDownloadSidecar(downloadTask) {
+  const savedPath = downloadTask && downloadTask.savedPath;
+  if (!savedPath || savedPath === 'built-in engine') {
+    return;
+  }
+  const record = {
+    title: downloadTask.title || null,
+    site: downloadTask.site || null,
+    pageUrl: downloadTask.pageUrl || null,
+    sourceUrl: downloadTask.url || null,
+    videoId: downloadTask.videoId || null,
+    kind: downloadTask.kind || null,
+    tags: downloadTask.tags || null,
+    thumbnail: downloadTask.thumbnail || null,
+    sizeBytes: downloadTask.totalSize || null
+  };
+  nativeRequest({ action: 'writeMetadata', path: savedPath, metadata: record }, 15000)
+    .catch((error) => console.warn('Sidecar write skipped:', error.message));
 }
 
 async function nativeRequest(message, timeoutMs = 30000) {

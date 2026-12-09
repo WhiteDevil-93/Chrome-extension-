@@ -1047,6 +1047,23 @@ async function handleMux(message) {
   }
 }
 
+// Write the .metadata/<stem>.json sidecar for a file the extension saved
+// itself (browser download lane). The host already does this after a move; this
+// action lets the worker ask for the same record without moving the bytes.
+async function handleWriteMetadata(message) {
+  const target = confinePath(message.path, 'metadata target');
+  if (!target.ok) {
+    sendMessage({ requestId: message.requestId, success: false, error: target.error });
+    return;
+  }
+  const sidecar = writeSidecar(target.resolved, message.metadata || {});
+  sendMessage({
+    requestId: message.requestId,
+    success: Boolean(sidecar),
+    sidecar: sidecar || null
+  });
+}
+
 // Container map: the user picks a target container, ffmpeg re-wraps (stream copy
 // when the codecs fit) or re-encodes when they do not. 'source' is a no-op handled
 // by the caller, so it never reaches ffmpeg.
@@ -2100,6 +2117,8 @@ function handleMessage(message) {
       return handleConvertGif(message);
     case 'moveFile':
       return handleMoveFile(message);
+    case 'writeMetadata':
+      return handleWriteMetadata(message);
     case 'statFile':
       return handleStatFile(message);
     case 'libraryTarget':
@@ -2144,6 +2163,7 @@ if (require.main === module) {
 
 module.exports = {
   handleOpenFolder,
+  handleWriteMetadata,
   setSpawnImpl,
   parseYtDlpProgressLine,
   buildWidepipeArgs,

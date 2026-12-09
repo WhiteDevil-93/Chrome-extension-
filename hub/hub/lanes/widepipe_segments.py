@@ -67,7 +67,7 @@ def _base_url(element, inherited: str) -> str:
     return inherited
 
 
-def _track_from_representation(rep, base: str, kind: str) -> Track | None:
+def _track_from_representation(rep, base: str, kind: str, period_duration_ms: int = 0) -> Track | None:
     init = ""
     segments: list[str] = []
     segment_list = next((c for c in list(rep) if _local(c.tag) == "segmentlist"), None)
@@ -103,7 +103,7 @@ def _track_from_representation(rep, base: str, kind: str) -> Track | None:
         else:
             duration = int(template.get("duration") or 0)
             timescale = int(template.get("timescale") or 1)
-            period_ms = _period_duration_ms(rep)
+            period_ms = period_duration_ms
             if duration and period_ms:
                 count = max(1, period_ms * timescale // (duration * 1000))
                 numbers = [(start + i, 0) for i in range(count)]
@@ -117,23 +117,12 @@ def _track_from_representation(rep, base: str, kind: str) -> Track | None:
                  init_url=init, segments=tuple(segments))
 
 
-def _period_duration_ms(rep) -> int:
-    match = re.match(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?",
-                     _ancestor_attr(rep, "mediaPresentationDuration") or "")
-    if not match:
-        match = re.match(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?",
-                         _ancestor_attr(rep, "duration") or "")
+def _duration_ms(value: str | None) -> int:
+    match = re.match(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?", value or "")
     if not match:
         return 0
     hours, minutes, seconds = match.groups()
     return int(((int(hours or 0) * 60 + int(minutes or 0)) * 60 + float(seconds or 0)) * 1000)
-
-
-def _ancestor_attr(element, name: str) -> str:
-    # ElementTree has no parent pointers; the downloader passes the root
-    # duration through the track builder instead. This helper is only used by
-    # tests that hand a Period-shaped node.
-    return element.get(name) or ""
 
 
 def _expand(template: str, rep, number: int, time_value: int = 0) -> str:
@@ -162,15 +151,17 @@ def parse_dash(text: str, base_url: str) -> ParsedManifest:
         raise SegmentError("engine-failed", f"manifest parse: {error}") from error
     tracks: list[Track] = []
     root_base = _base_url(root, base_url)
+    root_duration = _duration_ms(root.get("mediaPresentationDuration"))
     for period in (c for c in list(root) if _local(c.tag) == "period"):
         period_base = _base_url(period, root_base)
+        period_duration = _duration_ms(period.get("duration")) or root_duration
         for adaptation in (c for c in list(period) if _local(c.tag) == "adaptationset"):
             adapting_base = _base_url(adaptation, period_base)
             kind = _kind_of(adaptation)
             reps = [c for c in list(adaptation) if _local(c.tag) == "representation"]
             for rep in reps:
                 rep_base = _base_url(rep, adapting_base)
-                track = _track_from_representation(rep, rep_base, kind)
+                track = _track_from_representation(rep, rep_base, kind, period_duration)
                 if track:
                     tracks.append(track)
     if not tracks:

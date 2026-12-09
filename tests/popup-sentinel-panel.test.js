@@ -231,9 +231,13 @@ test('an empty page keeps the panel quiet', async () => {
 
   const list = elements.get('sentinelList');
   const count = elements.get('sentinelCount');
+  const section = elements.get('sentinelSection');
+  // One voice for "nothing here": the Detected section's own empty state is
+  // the message that speaks. The sentinel hides instead of stacking a second,
+  // near-identical empty state ~90px below it; a stream arriving re-shows it.
+  expect(section.hidden).toBe(true);
   expect(count.textContent).toBe('');
-  expect(list.children).toHaveLength(1);
-  expect(collectText(list.children[0])).toContain('No videos detected yet');
+  expect(list.children).toHaveLength(0);
 });
 
 test('the awaiting-session row names the site to sign in to', () => {

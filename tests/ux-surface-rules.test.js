@@ -1,0 +1,162 @@
+'use strict';
+
+/**
+ * Surface-rule pins for the UX assessment patch (docs: the 15 recommendations).
+ *
+ * These are static assertions against the shipped surface files: each
+ * recommendation that was patched must stay patched. If a future refactor
+ * drops one of these rules, this suite goes red instead of the popup silently
+ * regressing.
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+
+function read(rel) {
+  return fs.readFileSync(path.join(ROOT, rel), 'utf8');
+}
+
+describe('ux surface rules — popup.html', () => {
+  const html = read('popup.html');
+
+  test('every scope-toggle button carries aria-pressed', () => {
+    const buttons = html.match(/<button[^>]*data-scope="[^"]*"[^>]*>/g) || [];
+    expect(buttons).toHaveLength(3);
+    for (const b of buttons) {
+      expect(b).toMatch(/aria-pressed="(true|false)"/);
+    }
+  });
+
+  test('every kind-chip button carries aria-pressed', () => {
+    const buttons = html.match(/<button[^>]*data-kind="[^"]*"[^>]*>/g) || [];
+    expect(buttons.length).toBeGreaterThanOrEqual(5);
+    for (const b of buttons) {
+      expect(b).toMatch(/aria-pressed="(true|false)"/);
+    }
+  });
+});
+
+describe('ux surface rules — popup.css', () => {
+  const css = read('popup.css');
+
+  test('the .bulk primary state is styled, not dead CSS', () => {
+    expect(css).toMatch(/\.primary-btn\.bulk\s*\{/);
+  });
+
+  test('the finished summary chip is styled', () => {
+    expect(css).toMatch(/\.summary-chip\.ok\s*\{/);
+  });
+
+  test('kind chips wrap instead of overflowing at zoom', () => {
+    const block = css.match(/\.kind-chips\s*\{[^}]*\}/);
+    expect(block).not.toBeNull();
+    expect(block[0]).toMatch(/flex-wrap:\s*wrap/);
+    expect(block[0]).not.toMatch(/flex-wrap:\s*nowrap/);
+  });
+
+  test('popup body is height-capped and scrollable', () => {
+    expect(css).toMatch(/body:not\(\.sidepanel-body\)\s*\{[^}]*max-height:\s*600px/);
+    expect(css).toMatch(/body:not\(\.sidepanel-body\)\s*\{[^}]*overflow-y:\s*auto/);
+  });
+
+  test('header is sticky at the top', () => {
+    expect(css).toMatch(/body:not\(\.sidepanel-body\)\s+header\s*\{[^}]*position:\s*sticky/);
+  });
+
+  test('primary action bar is sticky under the header', () => {
+    expect(css).toMatch(/\.primary-action\s*\{[^}]*position:\s*sticky/);
+  });
+
+  test('detected and download lists scroll independently', () => {
+    expect(css).toMatch(/#detectedMediaList,[\s\S]{0,40}?#downloadList\s*\{[^}]*max-height:\s*300px[^}]*overflow-y:\s*auto/);
+  });
+
+  test('the sidepanel secondary button class is defined', () => {
+    expect(css).toMatch(/\.secondary-btn\s*\{/);
+  });
+
+  test('widepipe target truncates long URLs', () => {
+    expect(css).toMatch(/\.widepipe-card \.widepipe-target\s*\{[^}]*text-overflow:\s*ellipsis/);
+  });
+});
+
+describe('ux surface rules — popup.js', () => {
+  const js = read('popup.js');
+
+  test('scope/kind toggles keep aria-pressed in sync with .active', () => {
+    expect(js).toMatch(/classList\.toggle\('active'[\s\S]{0,200}?setAttribute\('aria-pressed'/);
+  });
+
+  test('detected-row select buttons name their item', () => {
+    expect(js).toMatch(/tick\.setAttribute\('aria-label', `Select /);
+  });
+
+  test('download list is capped with a show-more affordance', () => {
+    expect(js).toMatch(/let downloadListLimit = \d+/);
+    expect(js).toMatch(/\.slice\(0, downloadListLimit\)/);
+    expect(js).toMatch(/show-more/);
+  });
+});
+
+describe('ux surface rules — options page', () => {
+  const css = read('options.css');
+  const html = read('options.html');
+
+  test('save feedback is styled (notification + error variant)', () => {
+    expect(css).toMatch(/\.notification\s*\{/);
+    expect(css).toMatch(/\.notification\.error\s*\{/);
+  });
+
+  test('save/reset footer is sticky', () => {
+    expect(css).toMatch(/footer\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0/);
+  });
+
+  test('toolbar count is a counter, not a giant stat number', () => {
+    expect(css).toMatch(/\.library-toolbar \.library-count\s*\{/);
+    expect(html).toMatch(/class="[^"]*stat-value library-count/);
+  });
+
+  test('theme picker sits in its own labelled wrapper', () => {
+    expect(css).toMatch(/\.theme-picker\s*\{/);
+    expect(html).toMatch(/<label class="theme-picker"[^>]*>[\s\S]{0,300}?id="themeSelect"/);
+  });
+});
+
+describe('ux surface rules — sidepanel.html', () => {
+  const html = read('sidepanel.html');
+
+  test('hub enqueue button is labelled for screen readers', () => {
+    expect(html).toMatch(/id="widepipeHub"[\s\S]{0,200}?aria-label/);
+  });
+});
+
+describe('ux surface rules — hub console', () => {
+  const html = read(path.join('hub', 'hub', 'ui', 'index.html'));
+  const js = read(path.join('hub', 'hub', 'ui', 'console.js'));
+
+  test('enqueue input is labelled', () => {
+    expect(html).toMatch(/id="enqueueUrl"[^>]*aria-label/);
+  });
+
+  test('job rows carry status accents', () => {
+    expect(html).toMatch(/\.job\s*\{[^}]*border-left:\s*3px solid transparent/);
+    expect(html).toMatch(/\.job\.complete\s*\{[^}]*border-left-color/);
+    expect(html).toMatch(/\.job\.failed[^{]*\{[^}]*border-left-color/);
+  });
+
+  test('console header is sticky', () => {
+    expect(html).toMatch(/\.header\s*\{[^}]*position:\s*sticky/);
+  });
+
+  test('job url truncates instead of wrapping', () => {
+    expect(html).toMatch(/\.job-url\s*\{[^}]*text-overflow:\s*ellipsis/);
+  });
+
+  test('jobs list is capped with a show-more affordance', () => {
+    expect(html).toMatch(/\.show-more\s*\{/);
+    expect(js).toMatch(/jobLimit/);
+    expect(js).toMatch(/jobs\.slice\(0, jobLimit\)/);
+  });
+});

@@ -57,7 +57,7 @@ def parse_ledger(text: str):
         title = lines[0].strip()
         eid = title.split(" ")[0]
 
-        def field(name):
+        def field(name, block=block):
             m = re.search(rf"^- {name}:\s*(.+?)\s*$", block, re.MULTILINE)
             if not m:
                 return None

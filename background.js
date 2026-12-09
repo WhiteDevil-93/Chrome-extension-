@@ -446,13 +446,26 @@ if (chrome.downloads && chrome.downloads.onChanged) {
 function connectHubEvents() {
   const opened = hubConnectEvents({
     onStatus: handleHubStatusUpdate,
-    onProgress: handleHubProgressUpdate
+    onProgress: handleHubProgressUpdate,
+    onGap: handleHubEventGap,
+    // A stream that drops mid-batch misses terminal events; every reopen
+    // asks the hub what became of the parked rows instead of trusting the
+    // silence until the next worker restart.
+    onReconnected: () => reconcileHubRows().catch(() => ({ checked: 0, settled: 0 }))
   });
   // The stream that settles hub rows died with the old worker; the rows it
   // should have settled are parked. Ask once at startup, not only on events.
   return Promise.resolve(opened)
     .then(() => reconcileHubRows())
     .catch(() => ({ checked: 0, settled: 0 }));
+}
+
+// The hub says out loud when it dropped events for a lagging subscriber
+// (telemetry-gap). A gap means terminal states may be missing: name it in the
+// log and resync the parked rows through the same handler the stream feeds.
+function handleHubEventGap(data) {
+  console.warn(`Hub event gap at seq ${(data && data.seq) || '?'}; resyncing hub rows`);
+  reconcileHubRows().catch(() => ({ checked: 0, settled: 0 }));
 }
 
 // The hub names items "item-<downloadId>" so one job can carry several; every
@@ -10684,6 +10697,11 @@ async function initialize() {
     // listener is filter-narrowed (see lib/stream-sentinel.js), so pages with
     // no video traffic never enter it.
     attachStreamSentinel();
+    // Live push: an open popup refreshes its "Videos on this page" list the
+    // moment the worker sees a new stream, or a navigation wipes one.
+    sentinelSetChangeListener((tabId) => {
+      safeSendMessage({ action: 'sentinelUpdated', tabId: Number.isInteger(tabId) ? tabId : null });
+    });
 
     const settings = await chrome.storage.local.get(Object.keys(DEFAULT_SETTINGS));
     await chrome.storage.local.set({ ...DEFAULT_SETTINGS, ...settings });
@@ -12161,6 +12179,14 @@ function handleMessage(request, sender, sendResponse) {
         const pageUrlForWall = request.pageUrl || (media[0] && media[0].pageUrl) || null;
         const wall = pageUrlForWall ? pagePaywall.get(String(pageUrlForWall)) : null;
         respond({ success: true, media, paywall: wall });
+        break;
+      }
+
+      // The sentinel's per-tab list for the popup's "Videos on this page"
+      // panel: every stream the worker has seen this page load, newest first,
+      // each carrying its container type and the classifier's DRM verdict.
+      case 'getSentinelStreams': {
+        respond({ success: true, streams: sentinelList(request.tabId) });
         break;
       }
 
@@ -15048,6 +15074,17 @@ async function hubConnectEvents(handlers) {
   hubEventSource.onopen = () => {
     // A stream that opened proves the session is good: reset the backoff.
     hubEventRetryDelay = HUB_EVENT_MIN_RETRY_MS;
+    // A reopened stream may have missed terminal events while it was down —
+    // the rows it should have settled are parked. Fire the caller's resync on
+    // every open (idempotent by contract), not only at startup: a hub that
+    // comes up after the worker does still settles its rows on first open.
+    if (typeof hubEventHandlers.onReconnected === 'function') {
+      try {
+        hubEventHandlers.onReconnected();
+      } catch (error) {
+        console.warn('Hub resync handler error:', error.message);
+      }
+    }
   };
   hubEventSource.onerror = () => {
     // Going back through the handshake is what lets the stream follow the hub
@@ -15069,6 +15106,18 @@ async function hubConnectEvents(handlers) {
       hubEventHandlers.onStatus(data);
     } else if (data.type === 'progress' && hubEventHandlers.onProgress) {
       hubEventHandlers.onProgress(data);
+    } else if (data.type === 'telemetry-gap') {
+      // M-38's gap mark, read at last: the hub dropped events for this
+      // subscriber (its queue filled). Terminal states may be among them, so
+      // the silence gets a name here and the caller resyncs parked rows.
+      console.warn(`Hub dropped events for this subscriber (seq ${data.seq}); resyncing hub rows`);
+      if (typeof hubEventHandlers.onGap === 'function') {
+        try {
+          hubEventHandlers.onGap(data);
+        } catch (error) {
+          console.warn('Hub gap handler error:', error.message);
+        }
+      }
     }
   };
   return session;

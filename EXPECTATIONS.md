@@ -1,0 +1,74 @@
+# EXPECTATIONS — the contract this repo keeps with its user
+
+This ledger, not the test count, is how this repo is assessed. Each expectation
+is stated in the user's words, then owned by a command that must go **red** when
+the expectation breaks, and **falsifiable** by a planted violation that must
+redden that owner. A green suite that owns none of this is a net woven in one
+direction only — see `docs/WHY_TESTS_PASS_WHILE_THE_REPO_FAILS.md`.
+
+Run the gate:
+
+```
+python scripts/expectation_gate.py            # ownership + satisfaction
+python scripts/expectation_gate.py --plants   # + falsification (mutates, restores)
+```
+
+Requires a clean tracked tree. `Owner kind: measure` means the owner prints
+numbers but asserts none — it cannot go red, so it is **not falsifiable** until
+a budget assertion lands.
+
+---
+
+## E1 — Passive detection is nearly free
+The sentinel does no measurable work on a video-free page, caps its memory,
+and skips blacklisted hosts.
+
+- Owner: `node scripts/sentinel-perf.mjs`
+- Owner kind: measure
+- Plant: drop the video filter so every request records; the per-op budget must break.
+- Plant command: NONE
+
+## E2 — One-button queueing hides the machinery
+A detected video is one click from a download; the lanes, tokens and engines
+stay invisible to the person.
+
+- Owner: `npx jest tests/stream-sentinel-e2e.test.js`
+- Owner kind: assert
+- Plant: break the sentinel→queue wiring so a Queue click sends the wrong action; the e2e must go red.
+- Plant command: NONE
+
+## E3 — The badge is an honest status light
+The toolbar badge counts tabs with detections, reflects live hub jobs, and goes
+green on completion — and never lies about a state that has ended.
+
+- Owner: `npx jest tests/stream-sentinel-e2e.test.js`
+- Owner kind: assert
+- Plant: stop the badge clearing on job settle; the badge-cycle e2e must go red.
+- Plant command: NONE
+
+## E4 — Smart naming comes from the page
+A queued stream is named from the page title and carries the tab URL as the
+referer — zero further input from the person.
+
+- Owner: `npx jest tests/popup-sentinel-panel.test.js`
+- Owner kind: assert
+- Plant: drop `sharedFallbackTitle` from the queue contract; the naming test must go red.
+- Plant command: sed -i "s/sharedFallbackTitle: title,/sharedFallbackTitle: null,/" popup.js && npx jest tests/popup-sentinel-panel.test.js -t "Queue click"
+
+## E5 — A video you queue is a video you get, on real pages
+On a real page with a real session, real tokens and a JS player, the file that
+lands is the video — not a poster, avatar or thumbnail, and not a silent park.
+
+- Owner: NONE
+- Owner kind: assert
+- Plant: the 2026-12-09 morning corpus (boyfriendtv flood, pmvhaven avatar) replays through sniffer→queue→save and the library must hold the video.
+- Plant command: NONE
+
+## E6 — The library tells the truth about what landed
+What is saved is named honestly (no still wearing a video's name), parked rows
+carry a named outcome, and the sidecar records what actually landed.
+
+- Owner: `npx jest tests/background-functions.test.js -t "stills"`
+- Owner kind: assert
+- Plant: neuter the still-image queue guard so a still can ride a video task; the guard test must go red.
+- Plant command: sed -i "s/downloadOptions.kind === 'video' && isImageMedia/downloadOptions.kind === 'videoXX' \&\& isImageMedia/" background.js && npx jest tests/background-functions.test.js -t "refuses stills"

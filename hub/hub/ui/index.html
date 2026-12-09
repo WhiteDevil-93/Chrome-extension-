@@ -13,7 +13,8 @@
         #tokenState { opacity: .75; }
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #1a1a2e; color: #eee; padding: 20px; }
-        .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+        .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;
+          position: sticky; top: 0; z-index: 10; background: #1a1a2e; padding: 12px 0; }
         .header h1 { font-size: 24px; color: #4CAF50; }
         .status { padding: 8px 16px; border-radius: 20px; font-size: 14px; }
         /* Contrast, not taste: white on #4CAF50 is 2.77:1 and on #f44336 4.0:1,
@@ -26,10 +27,14 @@
         .stat-card .label { font-size: 14px; color: #aaa; margin-top: 4px; }
         .jobs { background: #16213e; border-radius: 8px; padding: 16px; }
         .jobs h2 { font-size: 18px; margin-bottom: 12px; color: #4CAF50; }
-        .job { display: flex; justify-content: space-between; align-items: center; padding: 12px; border-bottom: 1px solid #0f3460; }
+        .job { display: flex; justify-content: space-between; align-items: center; padding: 12px; border-bottom: 1px solid #0f3460; border-left: 3px solid transparent; }
+        .job.complete { border-left-color: #4CAF50; }
+        .job.failed, .job.cancelled { border-left-color: #ef5350; }
+        .job.downloading { border-left-color: #2196F3; }
+        .job.queued, .job.paused { border-left-color: #ff9800; }
         .job:last-child { border-bottom: none; }
         .job-info { flex: 1; }
-        .job-url { font-size: 14px; color: #eee; }
+        .job-url { font-size: 14px; color: #eee; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 70ch; }
         .job-status { font-size: 12px; color: #aaa; margin-top: 4px; }
         .job-status.complete { color: #4CAF50; }
         /* #f44336 on the row background is 4.1:1; the lighter red passes. */
@@ -59,6 +64,7 @@
         .job-status.paused { color: #ff9800; }
         .job { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
         .job-info { flex: 1; min-width: 200px; }
+        .show-more { display: block; width: 100%; margin-top: 10px; padding: 8px; background: transparent; border: 1px solid #16425b; color: #eee; border-radius: 6px; cursor: pointer; }
     </style>
 </head>
 <body>
@@ -76,7 +82,7 @@
     </div>
 
     <div class="enqueue-box">
-        <input id="enqueueUrl" type="text" placeholder="https:// page or stream URL" spellcheck="false">
+        <input id="enqueueUrl" type="text" placeholder="https:// page or stream URL" spellcheck="false" aria-label="Page or stream URL to enqueue">
         <button id="enqueueGo" type="button">Enqueue</button>
         <span id="enqueueState" class="enqueue-state"></span>
     </div>

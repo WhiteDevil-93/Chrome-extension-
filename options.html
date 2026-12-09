@@ -11,6 +11,12 @@
   <header>
     <h1>Settings</h1>
     <p class="subtitle">Configure your media downloader preferences</p>
+    <label class="theme-picker" for="themeSelect">Theme
+      <select id="themeSelect" class="select">
+        <option value="dark">Dark</option>
+        <option value="light">Light</option>
+      </select>
+    </label>
   </header>
 
   <main class="main-content">
@@ -31,11 +37,7 @@
           <option value="site">Site A–Z</option>
           <option value="status">Status</option>
         </select>
-        <span class="stat-value" id="libraryCount"></span>
-        <select id="themeSelect" class="select" style="max-width: 130px;" title="Theme">
-          <option value="dark">Dark</option>
-          <option value="light">Light</option>
-        </select>
+        <span class="stat-value library-count" id="libraryCount"></span>
       </div>
 
       <div id="libraryList" class="library-list"></div>

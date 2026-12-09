@@ -52,6 +52,7 @@
         const PAUSABLE_STATUSES = ['queued', 'downloading'];
         // Held states the Stopped card sums: nothing in flight, nothing settled.
         const STOPPED_STATUSES = ['cancelled', 'skipped', 'paused'];
+        let jobLimit = 20;
 
         function renderJobs(jobs) {
             const list = document.getElementById('jobList');
@@ -61,7 +62,7 @@
             }
 
             let html = '';
-            for (const job of jobs.slice(0, 20)) {
+            for (const job of jobs.slice(0, jobLimit)) {
                 // M-39: status is server-supplied text interpolated into a class
                 // attribute and a text node. escapeHtml covers < & > but not
                 // quotes, so the class gets a token-safe strip and the text node
@@ -75,13 +76,13 @@
                 const cancelBtn = TERMINAL_STATUSES.includes(job.status)
                     ? ''
                     : `<button class="cancel-btn" type="button" `
-                      + `data-item="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}">Cancel</button>`;
+                      + `data-item="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}" aria-label="Cancel ${escapeHtml(job.url || 'download').replace(/"/g, '&quot;')}">Cancel</button>`;
                 // A failed row is not a verdict: retry re-enqueues the same URL
                 // under a fresh job, because the hub dedupes per (job, item).
                 const retryBtn = (job.status === 'failed' || job.status === 'skipped')
                     ? `<button class="retry-btn" type="button" `
                       + `data-retry="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}" `
-                      + `data-retry-url="${escapeHtml(job.url || '').replace(/"/g, '&quot;')}">Retry</button>`
+                      + `data-retry-url="${escapeHtml(job.url || '').replace(/"/g, '&quot;')}" aria-label="Retry ${escapeHtml(job.url || 'download').replace(/"/g, '&quot;')}">Retry</button>`
                     : '';
                 // The queue breathes from the console too: a running row can be
                 // paused, a held one resumed, through /command's item verbs.
@@ -89,11 +90,11 @@
                     : (job.status === 'paused' ? 'resume' : '');
                 const ctrlBtn = ctrlVerb
                     ? `<button class="ctrl-btn" type="button" data-cmd="${ctrlVerb}" `
-                      + `data-item="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}">`
+                      + `data-item="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}" aria-label="${ctrlVerb === 'pause' ? 'Pause' : 'Resume'} ${escapeHtml(job.url || 'download').replace(/"/g, '&quot;')}">`
                       + `${ctrlVerb === 'pause' ? 'Pause' : 'Resume'}</button>`
                     : '';
                 html += `
-                    <div class="job">
+                    <div class="job ${statusClass}">
                         <div class="job-info">
                             <div class="job-url">${escapeHtml(job.url || 'Unknown')}</div>
                             <div class="job-status ${statusClass}">${statusText} ${progress > 0 ? `(${progress}%)` : ''}</div>
@@ -104,6 +105,9 @@
                         ${cancelBtn}
                     </div>
                 `;
+            }
+            if (jobs.length > jobLimit) {
+                html += `<button class="show-more" type="button">Show ${Math.min(20, jobs.length - jobLimit)} more (${jobs.length - jobLimit} remaining)</button>`;
             }
             list.innerHTML = html;
         }
@@ -176,6 +180,11 @@
         // a listener.
         document.getElementById('jobList').addEventListener('click', async (event) => {
             const target = event.target;
+            if (target && target.classList && target.classList.contains('show-more')) {
+                jobLimit += 20;
+                refreshJobs();
+                return;
+            }
             const retry = target && target.closest ? target.closest('.retry-btn') : null;
             if (retry && retry.dataset && retry.dataset.retryUrl) {
                 retry.disabled = true;

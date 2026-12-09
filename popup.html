@@ -35,17 +35,18 @@
   <section class="popup-section">
     <h2>Detected <span class="section-count" id="detectedCount"></span></h2>
     <p class="page-title-line" id="pageTitleLine" hidden></p>
+    <div class="primary-action">
     <div class="scope-toggle" id="scopeToggle" role="group" aria-label="How much to take">
-      <button type="button" data-scope="single" data-label="Download item" class="active" title="Only the best item on this page">Item</button>
-      <button type="button" data-scope="tab" data-label="Download this page" title="Every piece of media on this page">This page</button>
-      <button type="button" data-scope="tabs" data-label="Download all pages" title="Every page the sniffer has seen in any tab">All pages</button>
+      <button type="button" data-scope="single" data-label="Download item" class="active" aria-pressed="true" title="Only the best item on this page">Item</button>
+      <button type="button" data-scope="tab" data-label="Download this page" aria-pressed="false" title="Every piece of media on this page">This page</button>
+      <button type="button" data-scope="tabs" data-label="Download all pages" aria-pressed="false" title="Every page the sniffer has seen in any tab">All pages</button>
     </div>
     <div class="kind-chips" id="kindChips" role="group" aria-label="Media type">
-      <button type="button" data-kind="auto" class="filter-chip active">Auto</button>
-      <button type="button" data-kind="video" class="filter-chip">Video</button>
-      <button type="button" data-kind="audio" class="filter-chip">Audio</button>
-      <button type="button" data-kind="image" class="filter-chip">Images</button>
-      <button type="button" data-kind="gif" class="filter-chip">GIFs</button>
+      <button type="button" data-kind="auto" class="filter-chip active" aria-pressed="true">Auto</button>
+      <button type="button" data-kind="video" class="filter-chip" aria-pressed="false">Video</button>
+      <button type="button" data-kind="audio" class="filter-chip" aria-pressed="false">Audio</button>
+      <button type="button" data-kind="image" class="filter-chip" aria-pressed="false">Images</button>
+      <button type="button" data-kind="gif" class="filter-chip" aria-pressed="false">GIFs</button>
     </div>
     <!-- No aria-label: the visible label changes with the queue state, and a
          static aria-label would then contradict it for a screen reader. The
@@ -62,6 +63,7 @@
          choose first. Scope and media type stay available, but secondary. -->
 
     <p class="auto-hint" id="autoHint"></p>
+    </div>
 
 
     <div class="secondary-row">

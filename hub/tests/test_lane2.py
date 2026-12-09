@@ -1,6 +1,7 @@
 """Lane-2 Range-reject failover — mock origin that rejects Range."""
 
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -378,3 +379,39 @@ def test_a_consistently_cutting_origin_fails_the_item_by_name(
     assert result["error"] == "hub-offline"
     assert result["code"].startswith("stream-broken:")
     assert len(Origin.seen_ranges) == lane2_direct.LANE2_STREAM_ATTEMPTS
+
+
+def test_progress_events_carry_the_declared_total(tmp_hub, pair_token, origin_server):
+    """The hub's progress event must carry bytesTotal: the extension's
+    determinate bar reads exactly that field, and without it every hub
+    download renders indeterminate even when the total is known."""
+    body = bytes(range(256)) * 40  # 10 KiB
+    url = origin_server(RangeHonoringOrigin, body)
+    queue = tmp_hub.telemetry.subscribe()
+    item_id = f"item-prog-{time.time_ns()}"
+    try:
+        r = tmp_hub.client.post("/enqueue", json={
+            "jobId": f"job-prog-{time.time_ns()}",
+            "items": [{"itemId": item_id, "url": url,
+                       "namingHint": "test-video", "laneTag": "server-safe",
+                       "priority": 50, "totalBytes": len(body)}],
+            "downloadRoot": "Downloads", "source": "extension",
+        })
+        assert r.status_code == 200, r.text
+        deadline = time.time() + 30
+        item = None
+        while time.time() < deadline:
+            item = tmp_hub.db.get_item(item_id)
+            if item and item.get("status") in ("complete", "failed"):
+                break
+            time.sleep(0.1)
+        assert item and item["status"] == "complete", item
+    finally:
+        tmp_hub.telemetry.unsubscribe(queue)
+    events = []
+    while not queue.empty():
+        events.append(queue.get_nowait())
+    progress = [e for e in events
+                if e.get("type") == "progress" and e.get("itemId") == item_id]
+    assert progress, f"no progress events for {item_id}: {[e.get('type') for e in events]}"
+    assert all(e.get("bytesTotal") == len(body) for e in progress)

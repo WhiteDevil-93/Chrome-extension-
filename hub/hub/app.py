@@ -514,6 +514,10 @@ def make_app(
                         "jobId": item.get("jobId"),
                         "itemId": item_id,
                         "bytesDone": bytes_done,
+                        # The extension's determinate bar reads bytesTotal;
+                        # without it every hub download renders indeterminate
+                        # even when the total was declared at enqueue.
+                        "bytesTotal": item.get("bytesTotal"),
                         "ts": time.time()
                     })
                 except Exception as e:

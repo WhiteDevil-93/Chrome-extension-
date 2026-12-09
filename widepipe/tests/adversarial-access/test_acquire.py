@@ -115,6 +115,20 @@ def test_stub_plugins_complete_the_path_and_hand_keys_to_the_mux_plan(
     assert result.plan["dryRun"] is True
 
 
+def test_dry_run_acquire_leaves_no_workdir_behind(manifest_server, cfg, tmp_path):
+    """build_plan mkdtemps a per-call workdir; in a plan-only acquire nobody
+    owns it — a batch run leaked one empty directory per item."""
+    import glob
+    import tempfile
+    pattern = str(Path(tempfile.gettempdir()) / "widepipe-clear-*")
+    before = set(glob.glob(pattern))
+    result = acquire(manifest_url=manifest_server, session=_session(manifest_server),
+                     targets=cfg, output_path=tmp_path / "out.mp4")
+    assert result.ok is True, result.reason
+    after = set(glob.glob(pattern))
+    assert after - before == set(), f"plan-only acquire leaked: {sorted(after - before)}"
+
+
 def test_key_hex_never_appears_in_the_result_or_its_log(
         manifest_server, cfg, tmp_path):
     result = acquire(manifest_url=manifest_server, session=_session(manifest_server),
@@ -293,15 +307,23 @@ def test_execute_runs_the_registered_executor(manifest_server, cfg, tmp_path, mo
 
 
 def test_execute_without_an_executor_is_a_seam_error(manifest_server, cfg, tmp_path, monkeypatch):
+    import glob
+    import tempfile
     monkeypatch.setenv("WIDEPIPE_EXECUTE", "1")
     monkeypatch.setenv("WIDEPIPE_ENABLE_LIVE_PATH", "1")
     cfg["plugins"]["executor_path"] = ""
+    # The seam misses after build_plan made its workdir and before any
+    # executor takes ownership: the directory must not leak behind the raise.
+    pattern = str(Path(tempfile.gettempdir()) / "widepipe-clear-*")
+    before = set(glob.glob(pattern))
     with pytest.raises(NoExecutorConfigured, match="no Executor registered"):
         acquire(
             manifest_url=manifest_server, session=_session(manifest_server),
             targets=cfg, output_path=tmp_path / "out.mp4",
             input_path=str(tmp_path / "encrypted.mp4"), execute=True,
         )
+    after = set(glob.glob(pattern))
+    assert after - before == set(), f"seam miss leaked a workdir: {sorted(after - before)}"
 
 
 def test_execute_needs_both_opt_ins(manifest_server, cfg, tmp_path, monkeypatch):

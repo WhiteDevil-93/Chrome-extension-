@@ -105,7 +105,7 @@ Chain: `run-jff.ps1 -Batch` → `python -m widepipe acquire --batch` →
 | 6.2 | Five outcomes distinct | success `ok:true`; DRM-manifest/non-media → `manifest refused: payload-not-media (200)`; unreachable host → `TransportError: transport failure…`; missing engine → `seam:"NoDeviceConfigured"`. JSONL distinguishes all five. | HOLD |
 | 6.3 | Summary counts | `summarise(total=items+skipped, …)`; pinned by `test_summary_counts_every_line`. | HOLD |
 | 6.4 | Mid-list failure | Per-item `try/except` around `acquire` incl. seam errors and bare `Exception`; the loop continues. No poisoning found. | HOLD |
-| 6.5 | Temp/cookie leakage | `clear_log()` per acquire; execute-path workdirs removed by the executor's `finally`; run-jff audio temps removed. **Gap**: the plan-only (dry-run) path `build_plan` mkdtemps a workdir that **nothing removes** — a plan-only batch leaks one temp dir per item. | FINDING-OPEN (low) |
+| 6.5 | Temp/cookie leakage | `clear_log()` per acquire; execute-path workdirs removed by the executor's `finally`; run-jff audio temps removed. **Gap**: the plan-only (dry-run) path `build_plan` mkdtemps a workdir that **nothing removes** — a plan-only batch leaks one temp dir per item. | FIXED — `acquire` removes the workdir when `not execute` (describe already captured the path) and also when the executor seam misses before ownership transfers. Pinned: `test_dry_run_acquire_leaves_no_workdir_behind` + the executor-seam test's before/after glob |
 
 ---
 

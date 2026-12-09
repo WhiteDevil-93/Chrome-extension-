@@ -10,6 +10,7 @@ Mock path is the default; --provider stub never leaves loopback.
 
 from __future__ import annotations
 
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
@@ -199,8 +200,19 @@ def acquire(*, manifest_url: str, session: Session, targets: dict | None = None,
         plan: MuxPlan = build_plan(keys, input_path, str(output_path))
         result.plan = plan.describe()
         result.stages.append("mux-plan-built")
+        if not execute:
+            # Nothing will run this plan: the per-call workdir is empty and
+            # would leak one directory per plan-only acquire — a batch run
+            # leaks one per item. describe() already captured the path.
+            shutil.rmtree(plan.workdir, ignore_errors=True)
         if execute:
-            executor = resolve("executor", cfg, executor_override)
+            try:
+                executor = resolve("executor", cfg, executor_override)
+            except Exception:
+                # The seam missed before any executor took ownership of the
+                # workdir; remove it rather than leak it behind the seam error.
+                shutil.rmtree(plan.workdir, ignore_errors=True)
+                raise
             execution = executor.execute(plan, keys, ctx)
             if execution is None:
                 raise AcquireError("Executor.execute() returned None")

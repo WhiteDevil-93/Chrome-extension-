@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from hub.lanes.widepipe_segments import choose_tracks, parse_dash, parse_hls
+import pytest
+from hub.jobs import JobManager
+from hub.lanes.widepipe_segments import (
+    SegmentDownloader,
+    SegmentError,
+    choose_tracks,
+    parse_dash,
+    parse_hls,
+)
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "cenc" / "frag"
 KID = "00112233-4455-6677-8899-aabbccddeeff"
+AUDIO_KID = "ffee9922-1133-4455-6677-8899aabbccdd"
 KEY_B64 = "ABEiM0RVZneImaq7zN3u_w"
 
 
@@ -149,15 +159,50 @@ def test_video_plus_audio_manifest_keeps_two_distinct_tracks():
     assert audio is not video
 
 
+def test_dash_track_carries_the_content_kid_the_manifest_declares():
+    """Audit 3.4: the mux has to pick the audio key by the track's KID, so
+    the parser keeps the manifest's cenc:default_KID on the track."""
+    parsed = parse_dash(_dash_list(), "https://cdn.example/master.mpd")
+    assert parsed.tracks[0].kid == KID
+
+
+def test_a_representation_kid_overrides_the_adaption_kid():
+    text = f"""<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013" type="static">
+ <Period><AdaptationSet contentType="video" mimeType="video/mp4">
+  <ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc" cenc:default_KID="{KID}" />
+  <Representation id="v" height="120" bandwidth="1000">
+   <ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc" cenc:default_KID="{AUDIO_KID}" />
+   <SegmentList><SegmentURL media="seg0.m4s" /></SegmentList>
+  </Representation>
+ </AdaptationSet></Period></MPD>"""
+    parsed = parse_dash(text, "https://cdn.example/master.mpd")
+    assert parsed.tracks[0].kid == AUDIO_KID
+
+
+def test_a_track_without_content_protection_has_no_kid():
+    text = """<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static">
+ <Period><AdaptationSet contentType="video" mimeType="video/mp4">
+  <Representation id="v" height="120" bandwidth="1000">
+   <SegmentList><SegmentURL media="seg0.m4s" /></SegmentList>
+  </Representation>
+ </AdaptationSet></Period></MPD>"""
+    parsed = parse_dash(text, "https://cdn.example/master.mpd")
+    assert parsed.tracks[0].kid == ""
+
+
 class _Server:
     def __init__(self, *, manifest_403=False, segment_500=False, segment_403=False,
-                 manifest_cf403=False, segment_cf403=False, page_has_link=True):
+                 manifest_cf403=False, segment_cf403=False, page_has_link=True,
+                 audio=False):
         self.manifest_403 = manifest_403
         self.segment_500 = segment_500
         self.segment_403 = segment_403
         self.manifest_cf403 = manifest_cf403
         self.segment_cf403 = segment_cf403
         self.page_has_link = page_has_link
+        self.audio = audio
         self.old_hits = 0
         self.seg_hits = {}
         self.port = 0
@@ -203,6 +248,19 @@ class _Server:
                 return self._send(404, b"no", "text/plain")
 
             def _manifest(self):
+                audio_block = ""
+                if outer.audio:
+                    audio_block = f"""
+  <AdaptationSet contentType="audio" mimeType="audio/mp4">
+   <ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc" cenc:default_KID="{AUDIO_KID}" />
+   <Representation id="a" bandwidth="500">
+    <SegmentList>
+     <Initialization sourceURL="http://127.0.0.1:{outer.port}/init.m4s" />
+     <SegmentURL media="http://127.0.0.1:{outer.port}/seg0.m4s" />
+     <SegmentURL media="http://127.0.0.1:{outer.port}/seg1.m4s" />
+    </SegmentList>
+   </Representation>
+  </AdaptationSet>"""
                 body = f"""<?xml version="1.0"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013"
      xmlns:clearkey="http://dashif.org/guidelines/clearKey" type="static">
@@ -219,7 +277,7 @@ class _Server:
     <SegmentURL media="http://127.0.0.1:{outer.port}/seg2.m4s" />
    </SegmentList>
   </Representation>
- </AdaptationSet></Period></MPD>""".encode()
+ </AdaptationSet>{audio_block}</Period></MPD>""".encode()
                 return self._send(200, body)
 
             def do_POST(self):
@@ -384,3 +442,35 @@ def test_cloudflare_segment_403_fails_fast_and_named(tmp_hub, tmp_path):
         assert "seg1.m4s" in (item["errorCode"] or "")
         # Named on the first hit: no retry backoff, no page refresh.
         assert server.seg_hits.get("/seg1.m4s") == 1
+
+
+def test_fetch_surfaces_the_audio_tracks_kid(tmp_hub):
+    """Audit 3.4, plumbing half: a video+audio manifest names the audio's
+    ContentProtection separately from the video's, and the downloader hands
+    that KID to the lane so the mux picks the right key."""
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    downloader = SegmentDownloader(jobs, tmp_hub.disk, {})
+    with _Server(audio=True) as server:
+        url = f"http://127.0.0.1:{server.port}/fresh.mpd"
+        result = downloader.fetch({
+            "itemId": f"item-kid-{time.time_ns()}", "url": url,
+            "finalName": "clip.mp4"})
+        shutil.rmtree(result["tempDir"], ignore_errors=True)
+    assert result["audioKid"] == AUDIO_KID
+    assert result["audio"]
+    assert result["video"]
+
+
+def test_a_header_the_wire_cannot_carry_is_named_before_the_request(tmp_hub):
+    """Audit 2.4, segment half: a captured header value outside latin-1 used
+    to die at socket send as a bare codec error; the lane now names the
+    header before the first request goes out."""
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    downloader = SegmentDownloader(jobs, tmp_hub.disk, {})
+    with pytest.raises(SegmentError) as caught:
+        downloader.fetch({
+            "itemId": f"item-hdr-{time.time_ns()}",
+            "url": "https://cdn.example/v.mpd", "finalName": "clip.mp4",
+            "headers": {"x-csrf-token": "tökén-漢字"}})
+    assert caught.value.error == "engine-failed"
+    assert "x-csrf-token" in caught.value.code

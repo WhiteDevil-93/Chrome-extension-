@@ -28,6 +28,17 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 BLOCKED_BY_EXIT = (403, 429, 503)
 
 
+class HeaderEncodeError(Exception):
+    """A header value the wire cannot carry.
+
+    HTTP headers travel as latin-1 (urllib and requests both encode them so),
+    so a captured value with a character outside that range dies at socket
+    send — as a bare ``UnicodeEncodeError: 'latin-1' codec`` that names the
+    codec but not the header. ``_browser_headers`` raises this instead,
+    before the request, with the offending header named.
+    """
+
+
 # M-17/M-114: ceilings for what the wire can hand the worker. The scrape is a
 # regex over text — it reads the first two megabytes, not the whole body — and
 # a media stream past the cap is refused instead of filling the disk.
@@ -135,7 +146,13 @@ class Lane2Direct:
         acked = item_fresh.get("ackedChunks") or []
         resume_offset = _contiguous_bytes(acked)
 
-        headers = _browser_headers(item)
+        try:
+            headers = _browser_headers(item)
+        except HeaderEncodeError as error:
+            # Audit 2.4: a captured header the wire cannot carry is the item's
+            # defect, named before the first request — not a codec error at
+            # socket send, and not "hub-offline" from the proxy loop below.
+            return {"error": "engine-failed", "code": str(error)}
         if resume_offset > 0:
             headers["Range"] = f"bytes={resume_offset}-"
         proxies = _proxies_for(item)
@@ -373,6 +390,17 @@ def _browser_headers(item):
         for existing in [key for key in headers if key.lower() == name.lower()]:
             del headers[existing]
         headers[name] = str(value)
+    # Audit 2.4: every value has to survive the wire's latin-1 encoding. The
+    # check runs here, at the one place headers are assembled for both lanes,
+    # so the failure names the header instead of surfacing as a codec error
+    # (or, on lane 2's proxy loop, as "hub-offline") at socket send.
+    for name, value in headers.items():
+        try:
+            value.encode("latin-1")
+        except UnicodeEncodeError:
+            raise HeaderEncodeError(
+                f'header "{name}" carries a value outside latin-1; '
+                "the wire encodes headers as latin-1") from None
     return headers
 
 

@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from hub.app import choose_lane
-from hub.lanes.lane3_widepipe import _last_json
+from hub.lanes.lane3_widepipe import _audio_key, _last_json
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "cenc"
 KID = "00112233-4455-6677-8899-aabbccddeeff"
@@ -246,3 +246,55 @@ def test_missing_engine_is_a_named_skip(tmp_hub, tmp_path):
     row = next(entry for entry in rows if entry["itemId"] == item_id)
     assert row["errorClass"] == "engine-missing"
     assert "no widepipe engine" in row["errorCode"]
+
+
+# Audit 3.4: the audio mux used to take keys[0] regardless of which KID the
+# audio representation was encrypted under. The selection lives in
+# _audio_key; these pin every branch of it.
+
+def test_audio_key_a_single_key_needs_no_kid_match():
+    key, why = _audio_key(
+        {"keys": [{"type": "CONTENT", "kid": "aa" * 16, "key": "bb" * 16}]}, "")
+    assert (key, why) == ("bb" * 16, "")
+
+
+def test_audio_key_multi_kid_picks_the_audio_tracks_kid():
+    receipt = {"keys": [
+        {"kid": "11" * 16, "key": "video-key"},
+        {"kid": "22222222-2222-2222-2222-222222222222", "key": "audio-key"}]}
+    # The manifest writes a dashed KID; the engine hands back bare hex.
+    key, why = _audio_key(receipt, "22222222222222222222222222222222")
+    assert (key, why) == ("audio-key", "")
+
+
+def test_audio_key_a_manifest_kid_no_key_covers_is_a_named_mismatch():
+    receipt = {"keys": [{"kid": "11" * 16, "key": "video-key"}]}
+    key, why = _audio_key(receipt, "99" * 16)
+    assert key is None
+    assert "audio-key-mismatch" in why
+    assert "99" * 16 in why
+
+
+def test_audio_key_a_receipt_without_kids_falls_back_to_the_first():
+    """A content_keys-only receipt (no --emit-keys) carries nothing to match
+    on: the single-key case keeps working, named by its own absence."""
+    key, why = _audio_key({"content_keys": ["cc" * 16, "dd" * 16]}, "99" * 16)
+    assert (key, why) == ("cc" * 16, "")
+
+
+def test_audio_key_no_keys_at_all_is_named():
+    key, why = _audio_key({}, "")
+    assert key is None
+    assert "no key" in why
+
+
+def test_the_lane_selects_the_audio_key_by_kid():
+    """The selection is wired: the lane passes the receipt and the track's
+    KID, and muxes with the key that came back."""
+    from hub.lanes import lane3_widepipe
+    source = Path(lane3_widepipe.__file__).read_text(encoding="utf-8")
+    assert "_audio_key(receipt, audio_kid)" in source
+    assert 'fetched.get("audioKid")' in source
+    # The positional pick is gone from the call site (the docstring still
+    # names it — that is the receipt of the defect, not the defect).
+    assert "audio_path, keys[0]" not in source

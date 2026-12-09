@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from http.server import BaseHTTPRequestHandler
 
+import pytest
 from test_lane2 import origin_server  # noqa: F401  (fixture re-export)
 
 
@@ -114,3 +115,26 @@ def test_lane2_header_dict_merges_item_headers_last():
     assert headers["cookie"] == "b=2"
     assert "Cookie" not in headers  # replaced case-insensitively, not duplicated
     assert headers["Referer"] == "http://x/page"
+
+
+def test_a_header_the_wire_cannot_carry_is_named_not_a_codec_error(tmp_hub):
+    """Audit 2.4: HTTP headers travel as latin-1 (urllib and requests both
+    encode them so). A captured value outside that range used to die at
+    socket send as a bare UnicodeEncodeError — naming the codec but not the
+    header — and on lane 2's proxy loop it surfaced as "hub-offline". The
+    header is now named before the first request goes out."""
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+    from hub.lanes.lane2_direct import HeaderEncodeError, _browser_headers
+
+    with pytest.raises(HeaderEncodeError) as caught:
+        _browser_headers({"headers": {"x-csrf-token": "tökén-漢字"}})
+    assert "x-csrf-token" in str(caught.value)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+    result = lane2.fetch_item({
+        "itemId": "item-hdr-latin1", "url": "https://cdn.test/video.mp4",
+        "finalName": "clip.mp4", "headers": {"x-csrf-token": "tökén-漢字"}})
+    assert result["error"] == "engine-failed"
+    assert "x-csrf-token" in result["code"]

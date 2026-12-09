@@ -38,6 +38,46 @@ def _redact(value: str) -> str:
     return re.sub(r"\?[^\s\"']+", "?[REDACTED-QUERY]", str(value or ""))
 
 
+def _norm_kid(value) -> str:
+    """A KID as bare lowercase hex. Manifests write dashed, sometimes
+    upper-case UUIDs; the engines hand back bare hex (audit 3.1) — compare on
+    the hex, never on the spelling."""
+    return re.sub(r"[^0-9a-f]", "", str(value or "").lower())
+
+
+def _audio_key(receipt: dict, audio_kid: str) -> tuple[str | None, str]:
+    """The key that decrypts the audio track, and why there might be none.
+
+    A multi-KID service encrypts audio and video under different KIDs, so
+    muxing with ``keys[0]`` regardless of the audio's KID writes a file whose
+    audio never decrypts (audit 3.4). The selection, in order:
+      - the manifest named the audio's KID and an acquired key carries it:
+        that key;
+      - the receipt carries no KIDs at all (a ``content_keys``-only receipt):
+        nothing to match on, first key — the single-key case;
+      - the manifest named the audio's KID and no acquired key carries it: a
+        definite mismatch, named — never a guess;
+      - no keys at all: named.
+    """
+    entries = [entry for entry in receipt.get("keys") or []
+               if isinstance(entry, dict) and entry.get("key")]
+    by_kid = {_norm_kid(entry.get("kid")): entry["key"]
+              for entry in entries if entry.get("kid")}
+    flat = [entry["key"] for entry in entries] or [
+        key for key in (receipt.get("content_keys") or []) if key]
+    if not flat:
+        return None, "widepipe returned no key for audio"
+    kid = _norm_kid(audio_kid)
+    if not kid:
+        return flat[0], ""
+    if not by_kid:
+        return flat[0], ""
+    if kid in by_kid:
+        return by_kid[kid], ""
+    return None, (f"audio-key-mismatch: the manifest's audio KID {kid} "
+                  f"is not among the {len(flat)} acquired key(s)")
+
+
 def _last_json(stdout: str) -> dict | None:
     lines = (stdout or "").strip().splitlines()
     for start in range(len(lines) - 1, -1, -1):
@@ -154,6 +194,7 @@ class Lane3Widepipe:
         input_path = metadata.get("encryptedInput") or metadata.get("inputPath")
         manifest_url = url
         audio_path = None
+        audio_kid = ""
         segment_dir = None
         if input_path:
             self.jobs.db.update_item(item_id, segmentsFetched=0, segmentsSource="extension")
@@ -172,6 +213,7 @@ class Lane3Widepipe:
             input_path = fetched["video"]
             manifest_url = fetched.get("manifestUrl") or url
             audio_path = fetched.get("audio")
+            audio_kid = fetched.get("audioKid") or ""
             segment_dir = fetched.get("tempDir")
             self.jobs.db.update_item(
                 item_id, segmentsFetched=int(fetched.get("segments") or 0),
@@ -255,15 +297,13 @@ class Lane3Widepipe:
             return {"error": "engine-failed", "code": "widepipe reported ok but wrote no output"}
 
         if audio_path:
-            keys = receipt.get("content_keys") or [
-                entry.get("key") for entry in receipt.get("keys") or []
-                if isinstance(entry, dict) and entry.get("key")]
-            if not keys:
+            key, why = _audio_key(receipt, audio_kid)
+            if not key:
                 tmp_out.unlink(missing_ok=True)
                 if segment_dir:
                     shutil.rmtree(segment_dir, ignore_errors=True)
-                return {"error": "engine-failed", "code": "widepipe returned no key for audio"}
-            ok, reason = self._mux_audio(tmp_out, audio_path, keys[0], engine, item_id)
+                return {"error": "engine-failed", "code": why[:400]}
+            ok, reason = self._mux_audio(tmp_out, audio_path, key, engine, item_id)
             if not ok:
                 tmp_out.unlink(missing_ok=True)
                 if segment_dir:

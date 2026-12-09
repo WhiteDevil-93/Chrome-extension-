@@ -23,6 +23,7 @@ from urllib.parse import urljoin, urlsplit
 import requests
 
 from .lane2_direct import (
+    HeaderEncodeError,
     _browser_headers,
     _proxies_for,
     extract_video_url,
@@ -64,6 +65,11 @@ class Track:
     init_url: str
     segments: tuple[str, ...]
     playlist_url: str = ""
+    # The cenc:default_KID the representation's segments are encrypted with
+    # (audit 3.4): a multi-KID service encrypts audio and video under
+    # different KIDs, and the mux has to pick the key by it, not by position.
+    # Empty when the manifest declares none (HLS carries no per-track KID).
+    kid: str = ""
 
 
 @dataclass
@@ -83,7 +89,22 @@ def _base_url(element, inherited: str) -> str:
     return inherited
 
 
-def _track_from_representation(rep, base: str, kind: str, period_duration_ms: int = 0) -> Track | None:
+def _content_kid(element) -> str:
+    """The cenc:default_KID a direct-child ContentProtection declares (audit
+    3.4). Direct children only: the adaption's KID and a representation's own
+    KID are different answers, and the caller decides which wins."""
+    for child in list(element):
+        if _local(child.tag) != "contentprotection":
+            continue
+        kid = (child.get("{urn:mpeg:cenc:2013}default_KID")
+               or child.get("default_KID") or "")
+        if kid.strip():
+            return kid.strip()
+    return ""
+
+
+def _track_from_representation(rep, base: str, kind: str, period_duration_ms: int = 0,
+                               adaption_kid: str = "") -> Track | None:
     init = ""
     segments: list[str] = []
     segment_list = next((c for c in list(rep) if _local(c.tag) == "segmentlist"), None)
@@ -130,7 +151,8 @@ def _track_from_representation(rep, base: str, kind: str, period_duration_ms: in
     if not segments and not init:
         return None
     return Track(kind=kind, height=height, bandwidth=bandwidth,
-                 init_url=init, segments=tuple(segments))
+                 init_url=init, segments=tuple(segments),
+                 kid=_content_kid(rep) or adaption_kid)
 
 
 def _duration_ms(value: str | None) -> int:
@@ -174,10 +196,12 @@ def parse_dash(text: str, base_url: str) -> ParsedManifest:
         for adaptation in (c for c in list(period) if _local(c.tag) == "adaptationset"):
             adapting_base = _base_url(adaptation, period_base)
             kind = _kind_of(adaptation)
+            adaption_kid = _content_kid(adaptation)
             reps = [c for c in list(adaptation) if _local(c.tag) == "representation"]
             for rep in reps:
                 rep_base = _base_url(rep, adapting_base)
-                track = _track_from_representation(rep, rep_base, kind, period_duration)
+                track = _track_from_representation(rep, rep_base, kind, period_duration,
+                                                   adaption_kid)
                 if track:
                     tracks.append(track)
     if not tracks:
@@ -431,10 +455,16 @@ class SegmentDownloader:
                 audio_path, _ = self._download_track(
                     item, audio, "audio", temp, on_progress=on_progress)
             return {"video": str(video_path), "audio": str(audio_path) if audio_path else None,
+                    "audioKid": audio.kid if audio else "",
                     "segments": count, "manifestUrl": final_url, "tempDir": str(temp)}
         except SegmentError:
             shutil.rmtree(temp, ignore_errors=True)
             raise
+        except HeaderEncodeError as error:
+            # Audit 2.4: the item's captured headers cannot ride the wire —
+            # named with the header, not folded into the generic tail below.
+            shutil.rmtree(temp, ignore_errors=True)
+            raise SegmentError("engine-failed", str(error)) from error
         except Exception as error:  # noqa: BLE001 - one item's failure must be named
             shutil.rmtree(temp, ignore_errors=True)
             raise SegmentError("engine-failed", f"segment fetch: {type(error).__name__}: {error}") from error

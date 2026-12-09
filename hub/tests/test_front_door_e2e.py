@@ -23,8 +23,6 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import pytest
-
 from hub.app import choose_lane
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "cenc"

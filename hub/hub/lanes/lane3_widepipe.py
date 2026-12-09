@@ -6,6 +6,11 @@ session headers, runs `python -m widepipe acquire ... --execute`, and maps the
 JSON receipt into the item row. A missing engine is a named skip, never a
 silent lane-2 fallback: DRM candidates do not have a plain HTTP answer.
 
+Two segment sources, in order:
+  1. the extension's pre-saved file (`metadata.encryptedInput`) — fast path;
+  2. the hub's own SegmentDownloader (manifest -> init + segments).
+`segmentsFetched`/`segmentsSource` make the choice visible on every row.
+
 The receipt is the only success signal: ok, executed, output, keyCount. The
 output is written beside the .part, then moved onto it so the existing
 `complete_item` rename/checksum/placement path stays the single completion.
@@ -16,12 +21,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .lane2_direct import BROWSER_UA, _cookie_header
+from .widepipe_segments import SegmentDownloader, SegmentError
 
 DEFAULT_TIMEOUT_SEC = 3600
 DEFAULT_ROOT = Path(__file__).resolve().parents[2] / "widepipe"
@@ -53,6 +60,7 @@ class Lane3Widepipe:
         self.disk = disk
         self.jobs = jobs
         self.telemetry = telemetry
+        self.segments = SegmentDownloader(jobs, disk, self.config)
 
     def available(self) -> bool:
         return True
@@ -83,6 +91,35 @@ class Lane3Widepipe:
             headers.append(("x-csrf-token", str(csrf)))
         return headers
 
+    def _ffmpeg(self, engine: dict) -> str:
+        tools = {**((self._widepipe_config().get("tools") or {})),
+                 **((engine.get("tools") or {}))}
+        return str(tools.get("ffmpeg") or shutil.which("ffmpeg") or "ffmpeg")
+
+    def _mux_audio(self, video: Path, audio: str, key: str, engine: dict,
+                   item_id: str) -> tuple[bool, str]:
+        ffmpeg = self._ffmpeg(engine)
+        audio_dec = video.with_name(f"{item_id}-audio-dec.mp4")
+        muxed = video.with_name(f"{item_id}-muxed.mp4")
+        try:
+            first = subprocess.run(
+                [ffmpeg, "-y", "-v", "error", "-decryption_key", key,
+                 "-i", audio, "-c", "copy", str(audio_dec)],
+                capture_output=True, text=True, timeout=600)
+            if first.returncode != 0:
+                return False, (first.stderr or "audio decrypt failed")[-300:]
+            second = subprocess.run(
+                [ffmpeg, "-y", "-v", "error", "-i", str(video), "-i", str(audio_dec),
+                 "-c", "copy", "-movflags", "+faststart", str(muxed)],
+                capture_output=True, text=True, timeout=600)
+            if second.returncode != 0:
+                return False, (second.stderr or "audio mux failed")[-300:]
+            muxed.replace(video)
+            return True, ""
+        finally:
+            audio_dec.unlink(missing_ok=True)
+            muxed.unlink(missing_ok=True)
+
     def fetch_item(self, item: dict, on_progress=None) -> dict:
         item_id = item["itemId"]
         url = item["url"]
@@ -92,12 +129,6 @@ class Lane3Widepipe:
             return {"error": "engine-missing",
                     "code": f"no widepipe engine configured for {host}"}
 
-        metadata = item.get("metadata") or {}
-        input_path = metadata.get("encryptedInput") or metadata.get("inputPath")
-        if not input_path:
-            return {"error": "engine-missing",
-                    "code": "widepipe item has no metadata.encryptedInput; hub has no segment downloader"}
-
         wp = self._widepipe_config()
         root = Path(engine.get("root") or wp.get("root") or DEFAULT_ROOT)
         python = engine.get("python") or wp.get("python") or sys.executable
@@ -106,12 +137,36 @@ class Lane3Widepipe:
         subdir = self.jobs.item_subdir(item)
         part_path = self.disk.part_path(item["finalName"], subdir)
         part_path.parent.mkdir(parents=True, exist_ok=True)
-        # ffmpeg infers the container from the suffix; ".part" has none. Write
-        # a real .mp4 beside it, then move it onto .part for complete_item.
+        # ffmpeg infers the container from the suffix; ".part" has none.
         tmp_out = part_path.with_name(part_path.name + ".mp4")
 
+        metadata = item.get("metadata") or {}
+        input_path = metadata.get("encryptedInput") or metadata.get("inputPath")
+        manifest_url = url
+        audio_path = None
+        segment_dir = None
+        if input_path:
+            self.jobs.db.update_item(item_id, segmentsFetched=0, segmentsSource="extension")
+        else:
+            download_item = dict(item)
+            download_item["maxHeight"] = engine.get("maxHeight") or wp.get("maxHeight")
+            download_item["preferSd"] = bool(engine.get("preferSd") or wp.get("preferSd"))
+            try:
+                fetched = self.segments.fetch(download_item, on_progress=on_progress)
+            except SegmentError as error:
+                if error.error == "signing-expired":
+                    return {"error": "signing-expired", "code": error.code}
+                return {"error": "engine-failed", "code": error.code}
+            input_path = fetched["video"]
+            manifest_url = fetched.get("manifestUrl") or url
+            audio_path = fetched.get("audio")
+            segment_dir = fetched.get("tempDir")
+            self.jobs.db.update_item(
+                item_id, segmentsFetched=int(fetched.get("segments") or 0),
+                segmentsSource="hub")
+
         cmd = [
-            str(python), "-m", "widepipe", "acquire", url,
+            str(python), "-m", "widepipe", "acquire", manifest_url,
             "--no-dry-run", "--execute",
             "--provider", str(engine.get("provider") or "clearkey"),
             "--licence-client", str(engine.get("licence_client") or "clearkey"),
@@ -136,7 +191,7 @@ class Lane3Widepipe:
             env["WIDEPIPE_FFMPEG"] = str(tools["ffmpeg"])
 
         print(f"lane3-widepipe: {item_id} engine={engine.get('provider') or 'clearkey'} "
-              f"host={host} url={_redact(url)}")
+              f"host={host} url={_redact(url)} input={_redact(str(input_path))}")
         try:
             proc = subprocess.run(
                 cmd, cwd=str(root), env=env, capture_output=True, text=True,
@@ -144,33 +199,59 @@ class Lane3Widepipe:
             )
         except subprocess.TimeoutExpired:
             tmp_out.unlink(missing_ok=True)
+            if segment_dir:
+                shutil.rmtree(segment_dir, ignore_errors=True)
             return {"error": "engine-failed", "code": "widepipe-timeout"}
 
         receipt = _last_json(proc.stdout)
         if receipt is None:
             tail = (proc.stderr or proc.stdout or "")[-300:]
             tmp_out.unlink(missing_ok=True)
+            if segment_dir:
+                shutil.rmtree(segment_dir, ignore_errors=True)
             return {"error": "engine-failed",
                     "code": f"widepipe-unparseable (exit {proc.returncode}): {tail}"}
 
         executed = bool(receipt.get("executed"))
         key_count = int(receipt.get("keyCount") or 0)
+        self.jobs.db.update_item(
+            item_id, engine=self.name, executed=1 if executed else 0, keyCount=key_count)
         print(f"lane3-widepipe: {item_id} receipt ok={bool(receipt.get('ok'))} "
               f"executed={executed} keyCount={key_count} "
               f"output={_redact(receipt.get('output'))} "
               f"reason={_redact(receipt.get('reason'))}")
-        self.jobs.db.update_item(
-            item_id, engine=self.name, executed=1 if executed else 0, keyCount=key_count)
 
         if proc.returncode != 0 or not receipt.get("ok") or not executed:
             reason = str(receipt.get("reason") or (proc.stderr or "")[-300:] or "unknown")
             tmp_out.unlink(missing_ok=True)
+            if segment_dir:
+                shutil.rmtree(segment_dir, ignore_errors=True)
             return {"error": "engine-failed", "code": f"widepipe: {reason}"[:400]}
 
         if not tmp_out.is_file():
+            if segment_dir:
+                shutil.rmtree(segment_dir, ignore_errors=True)
             return {"error": "engine-failed", "code": "widepipe reported ok but wrote no output"}
 
+        if audio_path:
+            keys = receipt.get("content_keys") or [
+                entry.get("key") for entry in receipt.get("keys") or []
+                if isinstance(entry, dict) and entry.get("key")]
+            if not keys:
+                tmp_out.unlink(missing_ok=True)
+                if segment_dir:
+                    shutil.rmtree(segment_dir, ignore_errors=True)
+                return {"error": "engine-failed", "code": "widepipe returned no key for audio"}
+            ok, reason = self._mux_audio(tmp_out, audio_path, keys[0], engine, item_id)
+            if not ok:
+                tmp_out.unlink(missing_ok=True)
+                if segment_dir:
+                    shutil.rmtree(segment_dir, ignore_errors=True)
+                return {"error": "engine-failed", "code": f"audio mux: {reason}"[:400]}
+
         os.replace(tmp_out, part_path)
+        if segment_dir:
+            shutil.rmtree(segment_dir, ignore_errors=True)
         size = part_path.stat().st_size
         self.jobs.db.update_item(item_id, bytesDone=size, bytesTotal=size)
         if on_progress:

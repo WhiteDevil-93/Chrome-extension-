@@ -108,6 +108,8 @@ class Telemetry:
             "executed": bool(it.get("executed")),
             "keyCount": int(it.get("keyCount") or 0),
             "output": it.get("output"),
+            "segmentsFetched": int(it.get("segmentsFetched") or 0),
+            "segmentsSource": it.get("segmentsSource"),
             "created_at": it.get("created_at"),
             "updated_at": it.get("updated_at"),
         }

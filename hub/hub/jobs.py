@@ -128,6 +128,8 @@ class JobManager:
             "executed": bool(item.get("executed")),
             "keyCount": int(item.get("keyCount") or 0),
             "output": item.get("output"),
+            "segmentsFetched": int(item.get("segmentsFetched") or 0),
+            "segmentsSource": item.get("segmentsSource"),
             "ts": utc_now_iso(),
         }
 

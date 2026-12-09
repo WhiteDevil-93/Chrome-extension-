@@ -37,6 +37,7 @@ class ErrorClass(str, Enum):
     HUB_OFFLINE = "hub-offline"
     ENGINE_FAILED = "engine-failed"
     ENGINE_MISSING = "engine-missing"
+    SIGNING_EXPIRED = "signing-expired"
     HUB_INTERNAL = "hub-internal"
     DISK_FULL = "disk-full"
     TAB_CLOSED = "tab-closed"

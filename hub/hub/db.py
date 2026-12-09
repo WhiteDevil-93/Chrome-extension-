@@ -184,6 +184,11 @@ ALTER TABLE items ADD COLUMN priority INTEGER DEFAULT 50;
 # hub fetch of their IP-bound stream URLs.
 # v8: lane3-widepipe receipt: engine name, executed/keyCount from its JSON
 # stdout, and the final output path (mirrors finalPath in the SSE event).
+# v9: whether the hub fetched the segments itself and how many pieces.
+SCHEMA_V9 = """ALTER TABLE items ADD COLUMN segmentsFetched INTEGER DEFAULT 0;
+ALTER TABLE items ADD COLUMN segmentsSource TEXT;
+"""
+
 SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
 ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
 ALTER TABLE items ADD COLUMN keyCount INTEGER DEFAULT 0;
@@ -535,6 +540,32 @@ class HubDB:
 
 
 
+        if current < 9:
+
+            for stmt in SCHEMA_V9.split(";"):
+
+                stmt = stmt.strip()
+
+                if stmt:
+
+                    try:
+
+                        cur.execute(stmt)
+
+                    except sqlite3.OperationalError:
+
+                        pass
+
+            cur.execute(
+
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (9, ?)",
+
+                (_utcnow_iso(),),
+
+            )
+
+            self.conn.commit()
+
         if current < 8:
 
             for stmt in SCHEMA_V8.split(";"):
@@ -826,7 +857,7 @@ class HubDB:
             "retryAttempt", "partPath", "checksum", "finalName", "ackedChunks",
 
             "proxyBypassed", "priority",
-            "engine", "executed", "keyCount", "output",
+            "engine", "executed", "keyCount", "output", "segmentsFetched", "segmentsSource",
 
             "updated_at",
 

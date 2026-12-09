@@ -663,7 +663,9 @@ def make_app(
                 "executed": bool(item.get("executed")),
                 "keyCount": int(item.get("keyCount") or 0),
                 "output": item.get("output"),
-                "engine": item.get("engine")
+                "engine": item.get("engine"),
+                "segmentsFetched": int(item.get("segmentsFetched") or 0),
+                "segmentsSource": item.get("segmentsSource")
             })
         return result
 

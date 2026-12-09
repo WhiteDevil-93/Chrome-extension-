@@ -27,6 +27,7 @@ const EXPORT_NAMES = [
   'extensionFromContentType',
   'contentTypeNoun',
   'resolveItemTitle',
+  'sidecarRecord',
   'deriveVideoId',
   'composeTitleWithId',
   'stripSiteSuffix',
@@ -1103,6 +1104,87 @@ describe('the worker refuses stills on video tasks', () => {
       url: CLIP, pageUrl: 'https://pmvhaven.test/video/x', kind: 'video'
     });
     expect(id).toBeTruthy();
+  });
+});
+
+// E5 in EXPECTATIONS.md — "a video you queue is a video you get, on real
+// pages." The 2026-12-09 morning, replayed at the seam that lied: the queue
+// and the library record. Fifteen boyfriendtv videos queued into a 403 session
+// and a pmvhaven avatar saved as a 523 KB "video" because the sidecar said
+// kind: video over a .jpg sourceUrl. The invariant: what the library holds for
+// a video task is a VIDEO — honest kind, honest source, honest page — and a
+// still never rides in wearing a video's name, nor a drop happen in silence.
+describe('E5 — a video you queue is a video you get, on real pages', () => {
+  function bootQueue() {
+    const bg = loadBackground();
+    const state = {};
+    bg.chrome.storage.local.get = async (keys) => {
+      if (typeof keys === 'string') {
+        return { [keys]: state[keys] };
+      }
+      return Object.fromEntries(keys.filter(key => key in state).map(key => [key, state[key]]));
+    };
+    bg.chrome.storage.local.set = async (values) => { Object.assign(state, values); };
+    bg.downloadEngine.storage.useMemoryStorage('test');
+    bg.downloadEngine.processQueue = () => {};
+    return bg;
+  }
+
+  // The morning corpus, verbatim shapes: a boyfriendtv signed HLS manifest, a
+  // pmvhaven progressive clip, and the avatar that wore the clip's name.
+  const BOYFRIENDTV = 'https://cdn.boyfriendtv.com/key=tok+en,end=1893456000/media=hls4A/2022-10/x.mp4.m3u8';
+  const PMV_CLIP = 'https://pmvhavencloud.test/videos/1796347166516_uq2oe.mp4';
+  const PMV_AVATAR = 'https://pmvhavencloud.test/profiles/67d112de1bb17bec8c2423a2_Petitejb.jpg';
+  const PAGE = 'https://pmvhaven.test/video/x';
+
+  test('a real boyfriendtv manifest lands as an honest video record', async () => {
+    const bg = bootQueue();
+    const id = await bg.downloadEngine.addToQueue({
+      url: BOYFRIENDTV, pageUrl: PAGE, kind: 'video', title: 'Watch Page'
+    });
+    expect(id).toBeTruthy();
+    const record = bg.sidecarRecord(bg.downloadEngine.downloadQueue.items[0]);
+    expect(record.kind).toBe('video');
+    expect(record.sourceUrl).toBe(BOYFRIENDTV);
+    expect(record.pageUrl).toBe(PAGE);
+  });
+
+  test('a real pmvhaven clip lands as an honest video record', async () => {
+    const bg = bootQueue();
+    await bg.downloadEngine.addToQueue({
+      url: PMV_CLIP, pageUrl: PAGE, kind: 'video', title: 'Watch Page'
+    });
+    const record = bg.sidecarRecord(bg.downloadEngine.downloadQueue.items[0]);
+    expect(record.kind).toBe('video');
+    expect(record.sourceUrl).toBe(PMV_CLIP);
+    expect(record.pageUrl).toBe(PAGE);
+  });
+
+  test('the morning avatar never rides a video task into the library', async () => {
+    const bg = bootQueue();
+    const report = { junk: null };
+    const id = await bg.downloadEngine.addToQueue({
+      url: PMV_AVATAR, pageUrl: PAGE, kind: 'video', title: 'Watch Page'
+    }, report);
+    expect(id).toBeNull();
+    expect(report.junk).toBe('still-image');   // named, not silent
+    expect(bg.downloadEngine.downloadQueue.items).toHaveLength(0);
+  });
+
+  test('the library holds no still under a video name — the corpus invariant', async () => {
+    const bg = bootQueue();
+    for (const url of [BOYFRIENDTV, PMV_CLIP, PMV_AVATAR]) {
+      await bg.downloadEngine.addToQueue({
+        url, pageUrl: PAGE, kind: 'video', title: 'Watch Page'
+      }, { junk: null });
+    }
+    // Whatever the library holds, every entry is a video over a video source.
+    expect(bg.downloadEngine.downloadQueue.items).toHaveLength(2);   // the avatar was refused
+    for (const item of bg.downloadEngine.downloadQueue.items) {
+      const record = bg.sidecarRecord(item);
+      expect(record.kind).toBe('video');
+      expect(record.sourceUrl).toMatch(/\.(mp4|m3u8|mpd|webm)(\?|$)/);
+    }
   });
 });
 

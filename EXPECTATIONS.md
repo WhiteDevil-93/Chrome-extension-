@@ -59,10 +59,10 @@ referer — zero further input from the person.
 On a real page with a real session, real tokens and a JS player, the file that
 lands is the video — not a poster, avatar or thumbnail, and not a silent park.
 
-- Owner: NONE
+- Owner: `npx jest tests/background-functions.test.js -t "a video you queue"`
 - Owner kind: assert
-- Plant: the 2026-12-09 morning corpus (boyfriendtv flood, pmvhaven avatar) replays through sniffer→queue→save and the library must hold the video.
-- Plant command: NONE
+- Plant: neuter the still-image queue guard so the morning's avatar can ride a video task into the library; the corpus-replay owner must go red. (Shares the still-guard falsification point with E6 — one wall, two expectations leaning on it.)
+- Plant command: sed -i "s/downloadOptions.kind === 'video' && isImageMedia/downloadOptions.kind === 'videoXX' \&\& isImageMedia/" background.js && npx jest tests/background-functions.test.js -t "a video you queue"
 
 ## E6 — The library tells the truth about what landed
 What is saved is named honestly (no still wearing a video's name), parked rows

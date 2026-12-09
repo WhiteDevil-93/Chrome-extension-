@@ -341,14 +341,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   // A tab that was already open when the extension reloaded has no content
   // script, so DOM work silently does nothing. Inject once and retry before
   // giving up, rather than asking the reader to reload every tab by hand.
-  async function askTab(tabId, message) {
+  async function askTab(tabId, message, { topFrame = false } = {}) {
     if (message && message.action === 'wakeForSniff') {
       // Install the page-world alert stub before the player is woken: the
       // pmvhaven cast dialog raised from the wake would otherwise park the
       // page on a native dialog nobody is watching.
       await chrome.runtime.sendMessage({ action: 'suppressDialogs', tabId }).catch(() => null);
     }
-    const first = await chrome.tabs.sendMessage(tabId, message).catch(() => null);
+    // Content scripts run in every frame (all_frames), and a tab with ads or an
+    // embedded player has several listeners. Without a target the reply is
+    // whichever frame answers first — an ad iframe's empty answer beats the
+    // listing that actually holds the items. DOM-census actions name frame 0;
+    // wake/scroll stay frame-agnostic because the player may live in an iframe.
+    const options = topFrame ? { frameId: 0 } : undefined;
+    const first = await chrome.tabs.sendMessage(tabId, message, options).catch(() => null);
     if (first) {
       return first;
     }
@@ -358,7 +364,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!injected || !injected.success) {
       return null;
     }
-    return chrome.tabs.sendMessage(tabId, message).catch(() => null);
+    return chrome.tabs.sendMessage(tabId, message, options).catch(() => null);
   }
 
   const SETTLE_MS = 2500;
@@ -519,7 +525,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (kind === 'image' || kind === 'gif') {
       try {
-        const dom = await askTab(tabId, { action: 'collectImages' });
+        const dom = await askTab(tabId, { action: 'collectImages' }, { topFrame: true });
         for (const entry of (dom && dom.items) || []) {
           // The alt text names this image; the page title is only the fallback.
           // The full metadata set rides along so the naming cascade can read the
@@ -692,7 +698,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       // reaching a later pass, so this is the only place it can happen. A single
       // pick stays put, which is what stops it fighting the reader.
       if (scope !== 'single' && !pageCannotBeScanned(tab)) {
-        const scrolled = await askTab(tab.id, { action: 'driveScroll' });
+        const scrolled = await askTab(tab.id, { action: 'driveScroll' }, { topFrame: true });
         if (!scrolled) {
           showStatus('Could not reach this page to scroll it - reload the tab once', true);
         }
@@ -702,7 +708,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         // scroll, because a lazy listing has committed almost none before it.
         // A card page reports own=true so its related-video strip cannot
         // become a crawl.
-        const probe = await askTab(tab.id, { action: 'collectMediaLinks' });
+        const probe = await askTab(tab.id, { action: 'collectMediaLinks' }, { topFrame: true });
         if (probe && !probe.own && Array.isArray(probe.links) && probe.links.length >= LISTING_DOM_FLOOR) {
           domLinks = probe.links.slice(0, 60);
         }
@@ -793,10 +799,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       // in front of everything else.
       let gifs = [];
       if (/(^|\.)redgifs\.com$/i.test(new URL(tab.url).hostname)) {
-        const ownSlug = (String(tab.url).match(/\/watch\/([A-Za-z0-9]+)/) || [])[1];
+        const ownSlug = (String(tab.url).match(/\/(?:watch|gifs)\/([A-Za-z0-9]+)/) || [])[1];
         const found = scope === 'single'
           ? (ownSlug ? [ownSlug] : [])
-          : (((await askTab(tab.id, { action: 'collectGifSlugs' })) || {}).slugs || []);
+          : (((await askTab(tab.id, { action: 'collectGifSlugs' }, { topFrame: true })) || {}).slugs || []);
         const resolved = await Promise.all(found.slice(0, 40).map(async (slug) => {
           const answer = await chrome.runtime
             .sendMessage({ action: 'redGifsResolve', slug })

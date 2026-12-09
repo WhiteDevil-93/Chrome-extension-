@@ -797,6 +797,18 @@ describe('content-hash deduplication', () => {
           removeListener: () => {}
         },
         postMessage: (msg) => {
+          // Mirror what the real runtime port does: a structured clone
+          // serializes each typed array's ENTIRE backing buffer, not the view,
+          // and Chrome refuses any single message over 64 MiB. Recording the
+          // view's byteLength instead would hide a part shipped as a subarray
+          // view of a larger buffer -- the exact shape that blew the cap.
+          if (msg.type === 'chunk-batch') {
+            const cloned = msg.parts.reduce(
+              (sum, part) => sum + (part.buffer ? part.buffer.byteLength : part.byteLength), 0);
+            if (cloned > 64 * 1024 * 1024) {
+              throw new Error('Message exceeded maximum allowed size of 64MiB.');
+            }
+          }
           sent.push(msg);
           if (msg.type === 'save' && answer !== undefined) {
             // The document answers synchronously: the sandbox clock fires
@@ -1423,6 +1435,8 @@ describe('RedGifs JSON endpoint resolution (v2.2.0 non-media-body fix)', () => {
   test('the slug is taken from the API, the watch page or a gif= parameter', () => {
     expect(bg.redGifsSlug('https://api.redgifs.com/v2/gifs/evilspecifickingsnake')).toBe('evilspecifickingsnake');
     expect(bg.redGifsSlug('https://www.redgifs.com/watch/evilspecifickingsnake')).toBe('evilspecifickingsnake');
+    // The 2026 page shape is /gifs/<slug> as well as /watch/<slug>.
+    expect(bg.redGifsSlug('https://www.redgifs.com/gifs/evilspecifickingsnake')).toBe('evilspecifickingsnake');
     expect(bg.redGifsSlug('https://www.redgifs.com/niches/real-cock?gif=abc123')).toBe('abc123');
     expect(bg.redGifsSlug('https://example.test/clip.mp4')).toBe(null);
   });

@@ -9938,8 +9938,8 @@ function redGifsSlug(url) {
   if (fromPage) {
     return fromPage[1];
   }
-  const watch = text.match(/redgifs\.com\/watch\/([A-Za-z0-9]+)/i);
-  return watch ? watch[1] : null;
+  const page = text.match(/redgifs\.com\/(?:watch|gifs)\/([A-Za-z0-9]+)/i);
+  return page ? page[1] : null;
 }
 
 async function redGifsAuth() {
@@ -14946,7 +14946,7 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
     // scrape returns nothing. Drive the lazy loader first, on listing-ish pages
     // only, where scrolling is what reveals the items.
     if (isListingPageUrl(tab.url)) {
-      await chrome.tabs.sendMessage(tab.id, { action: 'driveScroll' }).catch(() => null);
+      await chrome.tabs.sendMessage(tab.id, { action: 'driveScroll' }, { frameId: 0 }).catch(() => null);
     }
     // The plan says which methods run for this tab, in order: the resource
     // timeline is durable (it covers the case the sniffer structurally
@@ -15900,7 +15900,7 @@ async function handleMsgDriveScroll(request, respond, sender) {
     return;
   }
   try {
-    respond(await chrome.tabs.sendMessage(target, { action: 'driveScroll' }) || { success: true });
+    respond(await chrome.tabs.sendMessage(target, { action: 'driveScroll' }, { frameId: 0 }) || { success: true });
   } catch (error) {
     respond({ success: false, error: error.message });
   }
@@ -16388,9 +16388,14 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
           flush();
           const view = part instanceof ArrayBuffer ? new Uint8Array(part) : part;
           for (let offset = 0; offset < view.length; offset += OFFSCREEN_MERGE_BATCH_BYTES) {
+            // slice(), not subarray(): a structured clone of a typed array
+            // copies its ENTIRE backing buffer, so a subarray view would ship
+            // the whole part on every message and blow Chrome's 64 MiB
+            // per-message cap once the part exceeds it. slice() copies into a
+            // fresh exact-size buffer, so each message carries only its slice.
             port.postMessage({
               type: 'chunk-batch',
-              parts: [view.subarray(offset, offset + OFFSCREEN_MERGE_BATCH_BYTES)]
+              parts: [view.slice(offset, offset + OFFSCREEN_MERGE_BATCH_BYTES)]
             });
           }
           continue;

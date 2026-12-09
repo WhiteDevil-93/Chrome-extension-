@@ -32,6 +32,7 @@ function boot(media, extras = {}) {
   elements.set('scopeToggle', element());
   const queued = [];
   const toTab = [];
+  const toTabFrames = [];
   const sent = [];
   const delays = [];
   const linkedPages = extras.linkedPages || [];
@@ -118,11 +119,12 @@ function boot(media, extras = {}) {
         : (filter && Object.keys(filter).length === 0 && extraTabs.length > 0)
           ? extraTabs
           : [{ id: 1, url: pageUrl, title: 'page' }]),
-      sendMessage: async (tabId, message) => {
+      sendMessage: async (tabId, message, options) => {
         if (tabDead) {
           throw new Error('Could not establish connection. Receiving end does not exist.');
         }
         toTab.push(message.action);
+        toTabFrames.push(options ? options.frameId : null);
         if (message.action === 'wakeForSniff') {
           return { success: true, started: 1 };
         }
@@ -152,7 +154,7 @@ function boot(media, extras = {}) {
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'media-kinds.js'), 'utf8')].join(String.fromCharCode(10));
   new vm.Script(source).runInContext(vm.createContext(sandbox));
-  return { ready, elements, queued, toTab, sent, injections, delays, written };
+  return { ready, elements, queued, toTab, toTabFrames, sent, injections, delays, written };
 }
 
 const ITEMS = [
@@ -400,7 +402,7 @@ test('a nested card detail page is not mistaken for its category listing', async
 });
 
 test('a redgifs listing queues the clips, not their posters', async () => {
-  const { ready, elements, queued } = boot([
+  const { ready, elements, queued, toTab, toTabFrames } = boot([
     { url: 'https://media.redgifs.com/One-poster.jpg', mimeType: 'image/jpeg', size: 90 * 1024 },
     { url: 'https://media.redgifs.com/Two-poster.jpg', mimeType: 'image/jpeg', size: 80 * 1024 }
   ], {
@@ -421,11 +423,27 @@ test('a redgifs listing queues the clips, not their posters', async () => {
     'https://media.redgifs.com/One.mp4',
     'https://media.redgifs.com/Two.mp4'
   ]);
+  // Content scripts run in every frame; an ad iframe must not answer the
+  // listing's census with its own empty DOM.
+  const census = toTab.lastIndexOf('collectGifSlugs');
+  expect(census).toBeGreaterThan(-1);
+  expect(toTabFrames[census]).toBe(0);
 });
 
 test('a redgifs watch page resolves its own clip', async () => {
   const { ready, elements, queued } = boot([], {
     pageUrl: 'https://www.redgifs.com/watch/AbCd1234',
+    gifMedia: { AbCd1234: 'https://media.redgifs.com/AbCd1234.mp4' }
+  });
+  await ready[0]();
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  expect(queued.map((q) => q.url)).toEqual(['https://media.redgifs.com/AbCd1234.mp4']);
+});
+
+test('a redgifs /gifs page resolves its own clip too', async () => {
+  const { ready, elements, queued } = boot([], {
+    pageUrl: 'https://www.redgifs.com/gifs/AbCd1234',
     gifMedia: { AbCd1234: 'https://media.redgifs.com/AbCd1234.mp4' }
   });
   await ready[0]();

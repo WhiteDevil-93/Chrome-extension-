@@ -9938,8 +9938,8 @@ function redGifsSlug(url) {
   if (fromPage) {
     return fromPage[1];
   }
-  const watch = text.match(/redgifs\.com\/watch\/([A-Za-z0-9]+)/i);
-  return watch ? watch[1] : null;
+  const page = text.match(/redgifs\.com\/(?:watch|gifs)\/([A-Za-z0-9]+)/i);
+  return page ? page[1] : null;
 }
 
 async function redGifsAuth() {
@@ -14942,7 +14942,7 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
     
     
     if (isListingPageUrl(tab.url)) {
-      await chrome.tabs.sendMessage(tab.id, { action: 'driveScroll' }).catch(() => null);
+      await chrome.tabs.sendMessage(tab.id, { action: 'driveScroll' }, { frameId: 0 }).catch(() => null);
     }
     
     
@@ -15896,7 +15896,7 @@ async function handleMsgDriveScroll(request, respond, sender) {
     return;
   }
   try {
-    respond(await chrome.tabs.sendMessage(target, { action: 'driveScroll' }) || { success: true });
+    respond(await chrome.tabs.sendMessage(target, { action: 'driveScroll' }, { frameId: 0 }) || { success: true });
   } catch (error) {
     respond({ success: false, error: error.message });
   }
@@ -16384,9 +16384,14 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
           flush();
           const view = part instanceof ArrayBuffer ? new Uint8Array(part) : part;
           for (let offset = 0; offset < view.length; offset += OFFSCREEN_MERGE_BATCH_BYTES) {
+            
+            
+            
+            
+            
             port.postMessage({
               type: 'chunk-batch',
-              parts: [view.subarray(offset, offset + OFFSCREEN_MERGE_BATCH_BYTES)]
+              parts: [view.slice(offset, offset + OFFSCREEN_MERGE_BATCH_BYTES)]
             });
           }
           continue;

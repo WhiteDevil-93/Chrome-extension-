@@ -910,14 +910,18 @@ const bootstrapDetection = () => {
       // RedGifs keeps the clip behind an id: the cards link /watch/<id> and the
       // player carries data-gif-id. Read the ids, not the poster art.
       const slugs = new Set();
-      for (const anchor of document.querySelectorAll('a[href*="/watch/"]')) {
-        const match = (anchor.getAttribute('href') || '').match(/\/watch\/([A-Za-z0-9]+)/);
+      for (const anchor of document.querySelectorAll('a[href*="/watch/"],a[href*="/gifs/"]')) {
+        const match = (anchor.getAttribute('href') || '').match(/\/(?:watch|gifs)\/([A-Za-z0-9]+)/);
         if (match) {
           slugs.add(match[1]);
         }
       }
-      for (const node of document.querySelectorAll('[data-gif-id],[data-gif]')) {
-        const value = node.getAttribute('data-gif-id') || node.getAttribute('data-gif');
+      // The current card markup carries the id on the feed item
+      // (data-feed-item-id) and renders no per-card anchor; the older
+      // data-gif-id/data-gif shapes stay for pages that still emit them.
+      for (const node of document.querySelectorAll('[data-gif-id],[data-gif],[data-feed-item-id]')) {
+        const value = node.getAttribute('data-gif-id') || node.getAttribute('data-gif') ||
+          node.getAttribute('data-feed-item-id');
         if (value && /^[A-Za-z0-9]+$/.test(value)) {
           slugs.add(value);
         }

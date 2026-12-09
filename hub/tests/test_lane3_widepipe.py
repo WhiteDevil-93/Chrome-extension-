@@ -8,9 +8,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import pytest
-
 from hub.app import choose_lane
+from hub.lanes.lane3_widepipe import _last_json
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "cenc"
 KID = "00112233-4455-6677-8899-aabbccddeeff"
@@ -202,6 +201,34 @@ def test_csrf_failure_is_named_and_does_not_hang(tmp_hub, tmp_path):
         assert item["status"] == "failed"
         assert item["errorClass"] == "engine-failed"
         assert "WIDEPIPE_CSRF_TOKEN" in (item["errorCode"] or "")
+
+
+def test_last_json_reads_single_lines_and_indented_blocks():
+    # The CLI's contract is one JSON line; an indented block from any other
+    # producer must still parse rather than surfacing as "unparseable".
+    assert _last_json('noise\n{"ok": true, "seam": "X"}\n') == {"ok": True, "seam": "X"}
+    indented = '{\n  "ok": false,\n  "seam": "NoDeviceConfigured",\n  "error": "boom"\n}'
+    assert _last_json(f"mp4decrypt noise\n{indented}\n") == {
+        "ok": False, "seam": "NoDeviceConfigured", "error": "boom"}
+    assert _last_json('{"a": 1}\n{"b": 2}') == {"b": 2}
+    assert _last_json("no json at all") is None
+    assert _last_json("") is None
+
+
+def test_seam_miss_reaches_the_item_as_a_named_failure(tmp_hub, tmp_path):
+    """An unresolvable provider seam (exit 3) must name itself on the item,
+    not degrade to widepipe-unparseable."""
+    engine = tmp_hub.config["widepipe"]["engines"]["127.0.0.1"]
+    engine["targets"] = str(_targets(tmp_path))
+    engine["provider"] = "none"
+    with _Server() as server:
+        url = f"http://127.0.0.1:{server.port}/manifest.mpd"
+        item_id = _enqueue(tmp_hub, url, {
+            "encryptedInput": str(FIXTURE / "sample-cenc.mp4")})
+        item = _wait(tmp_hub, item_id, timeout=45)
+        assert item["status"] == "failed"
+        assert item["errorClass"] == "engine-failed"
+        assert "NoDeviceConfigured" in (item["errorCode"] or "")
 
 
 def test_missing_engine_is_a_named_skip(tmp_hub, tmp_path):

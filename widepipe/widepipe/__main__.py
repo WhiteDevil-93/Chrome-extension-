@@ -236,8 +236,10 @@ def main(argv: list[str] | None = None) -> int:
         )
     except (NoDeviceConfigured, NoLicenceClientConfigured, NoExecutorConfigured,
             PluginError, GuardrailError) as error:
+        # One line, machine-readable: the hub and the native host both parse the
+        # last stdout line, so an indented dump here would lose the seam's name.
         print(json.dumps({"ok": False, "seam": type(error).__name__,
-                          "error": str(error)}, indent=2))
+                          "error": str(error)}))
         return 3
     if args.emit_keys:
         # One line, machine-readable, for the native host's last-line parse.

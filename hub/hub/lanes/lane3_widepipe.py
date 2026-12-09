@@ -39,16 +39,20 @@ def _redact(value: str) -> str:
 
 
 def _last_json(stdout: str) -> dict | None:
-    for line in reversed((stdout or "").strip().splitlines()):
-        line = line.strip()
+    lines = (stdout or "").strip().splitlines()
+    for start in range(len(lines) - 1, -1, -1):
+        line = lines[start].strip()
         if not line.startswith("{"):
             continue
-        try:
-            value = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(value, dict):
-            return value
+        # Single line first (the CLI's contract), then the whole trailing block
+        # so an indented dump from any producer still names its failure.
+        for candidate in (line, "\n".join(lines[start:])):
+            try:
+                value = json.loads(candidate)
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                return value
     return None
 
 
@@ -211,6 +215,15 @@ class Lane3Widepipe:
                 shutil.rmtree(segment_dir, ignore_errors=True)
             return {"error": "engine-failed",
                     "code": f"widepipe-unparseable (exit {proc.returncode}): {tail}"}
+
+        seam = str(receipt.get("seam") or "")
+        if seam:
+            tmp_out.unlink(missing_ok=True)
+            if segment_dir:
+                shutil.rmtree(segment_dir, ignore_errors=True)
+            detail = str(receipt.get("error") or receipt.get("reason") or "unknown")
+            return {"error": "engine-failed",
+                    "code": f"widepipe-seam {seam}: {detail}"[:400]}
 
         executed = bool(receipt.get("executed"))
         key_count = int(receipt.get("keyCount") or 0)

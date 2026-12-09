@@ -163,7 +163,11 @@ def test_cli_acquire_surfaces_NoDeviceConfigured_at_the_seam(tmp_path, state):
                 "--targets", str(ROOT / "targets.toml"),
             ])
         assert code == 3
-        payload = json.loads(out.getvalue())
+        # The hub and the native host parse the LAST stdout line; a pretty-printed
+        # payload here would reach them as "unparseable" and lose the seam's name.
+        lines = out.getvalue().strip().splitlines()
+        assert len(lines) == 1, f"seam payload must be one line: {lines!r}"
+        payload = json.loads(lines[0])
         assert payload["ok"] is False
         assert payload["seam"] == "NoDeviceConfigured"
     finally:

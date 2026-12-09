@@ -286,10 +286,119 @@ async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
   });
 }
 
-// Detect Firefox event page environment: URL.createObjectURL may be
-// unavailable there, which breaks large-file downloads that rely on
-// object URLs. Fall back to data URLs for small files and warn for large.
+// Object-URL availability in the background context. A Chrome MV3 service
+// worker has no URL.createObjectURL at all — the static lives in document
+// contexts only — while a Gecko event page does have it. So this check
+// classifies the runtime, not a "Firefox configuration": false means the
+// merged blob needs the offscreen-document lane below to become a download
+// URL, and the data-URL / source-URL chain is what is left when even that
+// lane is unavailable or fails.
 let hasObjectUrl = typeof URL.createObjectURL === 'function';
+
+// The offscreen-document lane: a service worker cannot mint object URLs, so
+// the merged blob is streamed over a runtime port to offscreen-merge.html —
+// a document context that can — which assembles it, starts the download and
+// revokes the URL when that download finishes; the worker gets the
+// chrome.downloads id back and resolves the path through its ordinary flow.
+// The document side lives in offscreen-merge.js; Gecko builds ship no
+// chrome.offscreen and keep their working direct path.
+const OFFSCREEN_MERGE_BATCH_PARTS = 8;
+const OFFSCREEN_MERGE_ANSWER_MS = 120000;
+
+function offscreenMergeLaneAvailable() {
+  return Boolean(chrome.offscreen
+    && typeof chrome.offscreen.createDocument === 'function'
+    && chrome.runtime
+    && typeof chrome.runtime.connect === 'function');
+}
+
+let offscreenMergeDocument = null;
+
+async function ensureOffscreenMergeDocument() {
+  if (offscreenMergeDocument) {
+    return offscreenMergeDocument;
+  }
+  offscreenMergeDocument = (async () => {
+    // hasDocument (Chrome 116+) reuses a document an earlier worker life left
+    // open; without it, a duplicate create is the same answer — the document
+    // is there, which is all the caller needs.
+    if (typeof chrome.offscreen.hasDocument === 'function'
+        && await chrome.offscreen.hasDocument()) {
+      return;
+    }
+    try {
+      await chrome.offscreen.createDocument({
+        url: chrome.runtime.getURL('offscreen-merge.html'),
+        reasons: ['BLOBS'],
+        justification: 'Merged blob downloads: a service worker cannot call URL.createObjectURL, so the offscreen document mints the blob URL for chrome.downloads.'
+      });
+    } catch (error) {
+      if (!/duplicate/i.test(String((error && error.message) || error))) {
+        throw error;
+      }
+    }
+  })().catch((error) => {
+    // A failed document must not pin the lane off for the whole worker life.
+    offscreenMergeDocument = null;
+    throw error;
+  });
+  return offscreenMergeDocument;
+}
+
+// Streams the staged chunks to the offscreen document, which assembles the
+// blob, mints the object URL the service worker lacks, starts the download
+// itself and revokes the URL when that download finishes. Returns the
+// chrome.downloads id. Throws on any step — the caller falls back to the
+// data-URL / source-URL chain and logs which lane died.
+async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
+  await ensureOffscreenMergeDocument();
+  const port = chrome.runtime.connect();
+  try {
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        fn(value);
+      };
+      const onMessage = (message) => {
+        if (!message || typeof message !== 'object') {
+          return;
+        }
+        if (message.type === 'saved') {
+          finish(resolve, message.chromeDownloadId);
+        } else if (message.type === 'error') {
+          finish(reject, new Error(String(message.message || 'offscreen document refused')));
+        }
+      };
+      const timer = setTimeout(() => {
+        finish(reject, new Error(`offscreen document did not answer within ${OFFSCREEN_MERGE_ANSWER_MS}ms`));
+      }, OFFSCREEN_MERGE_ANSWER_MS);
+      port.onMessage.addListener(onMessage);
+      for (let i = 0; i < chunks.length; i += OFFSCREEN_MERGE_BATCH_PARTS) {
+        port.postMessage({
+          type: 'chunk-batch',
+          parts: chunks.slice(i, i + OFFSCREEN_MERGE_BATCH_PARTS)
+        });
+      }
+      port.postMessage({
+        type: 'save',
+        mime: mime || 'application/octet-stream',
+        filename: downloadOptions.filename,
+        conflictAction: downloadOptions.conflictAction || 'uniquify'
+      });
+    });
+  } finally {
+    try {
+      port.disconnect();
+    } catch (error) {
+      // A dead port is already the reason the caller is falling back.
+    }
+  }
+}
 
 // M-131: a merged blob's object URL used to die on a 600 s clock whether the
 // download had finished or not — an early clock cancelled a still-reading
@@ -4125,16 +4234,18 @@ class DownloadStorage {
         data: bytes,
         timestamp: Date.now()
       });
-      const encoded = bytesToBase64(bytes);
       // M-45: the mirror is a convenience, not the source of truth. An
       // enormous chunk must not balloon storage.local until quota eviction
       // drops every row in it, so past the cap the mirror is skipped and the
-      // memory map keeps the bytes for this worker life.
-      if (encoded.length > MAX_MIRROR_CHUNK_CHARS) {
+      // memory map keeps the bytes for this worker life. The base64 length is
+      // 4 * ceil(N/3); checking it before encoding skips the per-byte encoding
+      // loop for chunks the mirror would skip anyway.
+      if (Math.ceil(bytes.length / 3) * 4 > MAX_MIRROR_CHUNK_CHARS) {
         logNativeEvent('mirror-skipped', {
           downloadId, chunkIndex, bytes: bytes.length, reason: 'mirror-cap'
         });
       } else {
+        const encoded = bytesToBase64(bytes);
         await this.mirrorSet(MEM_CHUNK_PREFIX + downloadId + ':' + chunkIndex, encoded);
         await this.mirrorIndexAdd(downloadId, chunkIndex);
       }
@@ -4366,7 +4477,7 @@ class DownloadStorage {
     }
   }
 
-  async mergeChunks(downloadId, filename, indexFilter = null, metadata = null) {
+  async mergeChunks(downloadId, filename, indexFilter = null, metadata = null, sourceUrl = null) {
     const allChunks = await this.getChunks(downloadId);
     const chunks = indexFilter
       ? allChunks.filter(chunk => indexFilter(chunk.chunkIndex))
@@ -4397,11 +4508,12 @@ class DownloadStorage {
     try {
       // Object URLs are the only way to download large files: data URLs
       // hit the JavaScript string length limit (~1 GB) and fail with
-      // 'Invalid string length'. If object URLs are unavailable (some
-      // Firefox event page configurations), fall back to data URLs for
-      // small files and fail loudly for large ones.
-      // Check object URL availability at runtime, not just startup.
-      // In Firefox event pages, URL.createObjectURL may be defined but fail.
+      // 'Invalid string length'. A Chrome service worker has no object URLs
+      // at all, so the offscreen-document lane mints the URL first; the
+      // data-URL and source-URL chain below is what is left when that lane
+      // is unavailable or fails.
+      // Check object URL availability at runtime, not just startup:
+      // URL.createObjectURL may be defined but fail.
       let runtimeHasObjectUrl = hasObjectUrl;
       if (runtimeHasObjectUrl) {
         try {
@@ -4412,38 +4524,70 @@ class DownloadStorage {
           runtimeHasObjectUrl = false;
         }
       }
-      // M-130: blobToDataUrl concatenates into one V8 string and btoa inflates
-      // it ~1.33x; 128 MB stays under the practical string ceiling, 500 MB does
-      // not. Past the gate the caller gets the named refusal below.
-      if (!runtimeHasObjectUrl && blob.size < DATA_URL_MAX_BYTES) {
-        downloadUrl = await blobToDataUrl(blob);
-      } else if (!runtimeHasObjectUrl) {
-        throw new Error('File is too large for data-URL download and object URLs are unavailable. This typically means the extension is running in a Firefox event page configuration that lacks URL.createObjectURL. Try downloading through Chrome or a newer Firefox version.');
-      }
-
-      // `filename` is always relative to the browser's download folder. A subdirectory is
-      // the only portable way to steer it; an absolute path makes Chrome error out.
-      const folder = await pickDownloadFolder();
-      const leaf = String(filename).replace(/^[\\/]+/, '');
-
-      if (folder.mode === 'subdir') {
+      let offscreenFailure = null;
+      if (!runtimeHasObjectUrl && offscreenMergeLaneAvailable()) {
+        // The offscreen lane runs the whole save — folder choice included,
+        // because the document needs the final download filename — and comes
+        // back with the same result shape startDownload returns.
         try {
-          result = await this.startDownload(downloadUrl, `${folder.sub}/${leaf}`, null, null, null, blob.size);
+          result = await this.saveViaOffscreenLane(
+            chunks.map(chunk => chunk.data), filename, blob.size, metadata);
         } catch (error) {
-          console.warn(`Download into "${folder.sub}" was rejected (${error.message}); retrying in the download folder root`);
-          result = null;
+          offscreenFailure = error;
+          logNativeEvent('offscreen-merge-failed', {
+            message: String((error && error.message) || error)
+          });
+        }
+      }
+      if (!result) {
+        // M-130: blobToDataUrl concatenates into one V8 string and btoa inflates
+        // it ~1.33x; 128 MB stays under the practical string ceiling, 500 MB does
+        // not. Past the gate the caller gets the named refusal below.
+        if (!downloadUrl && blob.size < DATA_URL_MAX_BYTES) {
+          downloadUrl = await blobToDataUrl(blob);
+        } else if (!downloadUrl) {
+          // No object-URL channel and the file is too large for a data URL:
+          // when the source is a direct media file, hand the browser the
+          // original URL and let it fetch the CDN itself — the chunks are
+          // staging, so no object URL is needed. A manifest URL (HLS/DASH) is
+          // not the media: the browser would download the playlist and save it
+          // as the video, so those stay loud.
+          if (sourceUrl && !isHlsUrl(sourceUrl) && !isDashUrl(sourceUrl)) {
+            downloadUrl = sourceUrl;
+          } else {
+            throw new Error(
+              'File is too large for data-URL download and no object-URL channel is available'
+              + (offscreenFailure
+                ? ` (the offscreen-document lane failed: ${offscreenFailure.message})`
+                : '')
+              + '. In Chrome this means the offscreen lane could not run — check chrome://extensions for errors, or update Chrome. In Firefox this should not happen; reload the add-on.');
+          }
         }
 
-        // Subdirectory rejected for any reason. Rather than lose the file, retry at the
-        // root of the download folder.
-        if (!result || !result.savedPath) {
-          result = await this.startDownload(downloadUrl, leaf, null, null, null, blob.size);
-          result.fellBackFrom = folder.sub;
+        // `filename` is always relative to the browser's download folder. A subdirectory is
+        // the only portable way to steer it; an absolute path makes Chrome error out.
+        const folder = await pickDownloadFolder();
+        const leaf = String(filename).replace(/^[\\/]+/, '');
+
+        if (folder.mode === 'subdir') {
+          try {
+            result = await this.startDownload(downloadUrl, `${folder.sub}/${leaf}`, null, null, null, blob.size);
+          } catch (error) {
+            console.warn(`Download into "${folder.sub}" was rejected (${error.message}); retrying in the download folder root`);
+            result = null;
+          }
+
+          // Subdirectory rejected for any reason. Rather than lose the file, retry at the
+          // root of the download folder.
+          if (!result || !result.savedPath) {
+            result = await this.startDownload(downloadUrl, leaf, null, null, null, blob.size);
+            result.fellBackFrom = folder.sub;
+          }
+        } else {
+          // mode 'move': write at the download root, then relocate to the absolute
+          // destination once the file is complete (see startDownload).
+          result = await this.startDownload(downloadUrl, leaf, null, folder.absolute || null, metadata, blob.size);
         }
-      } else {
-        // mode 'move': write at the download root, then relocate to the absolute
-        // destination once the file is complete (see startDownload).
-        result = await this.startDownload(downloadUrl, leaf, null, folder.absolute || null, metadata, blob.size);
       }
 
       await this.rememberHash(hash, filename, result.savedPath);
@@ -4465,6 +4609,43 @@ class DownloadStorage {
           (result && result.chromeDownloadId) || null, objectUrl);
       }
     }
+  }
+
+  // The offscreen-document lane of mergeChunks: folder choice, the document
+  // round-trip and the path resolve, mirroring startDownload's shape. The
+  // header pairs startDownload computes are skipped on purpose — the document
+  // downloads a blob: URL, so no CDN request ever leaves the machine and
+  // hotlink headers have nothing to attach to.
+  async saveViaOffscreenLane(chunks, filename, expectedBytes, metadata) {
+    const leaf = String(filename).replace(/^[\\/]+/, '');
+    const folder = await pickDownloadFolder();
+    const save = (name) => downloadViaOffscreenDocument(chunks, 'application/octet-stream', { filename: name })
+      .then((chromeDownloadId) => this.resolveSavedPath(chromeDownloadId, saveDeadlineForBytes(expectedBytes))
+        .then((savedPath) => {
+          logNativeEvent('download-complete', { chromeDownloadId, savedPath, via: 'offscreen' });
+          return { chromeDownloadId, savedPath };
+        }));
+
+    let result;
+    if (folder.mode === 'subdir') {
+      try {
+        result = await save(`${folder.sub}/${leaf}`);
+      } catch (error) {
+        console.warn(`Offscreen download into "${folder.sub}" was rejected (${error.message}); retrying in the download folder root`);
+        result = null;
+      }
+      // Subdirectory rejected for any reason. Rather than lose the file, retry
+      // at the root of the download folder — the same ladder startDownload runs.
+      if (!result || !result.savedPath) {
+        result = await save(leaf);
+        result.fellBackFrom = folder.sub;
+      }
+      return Object.assign(result, { absoluteTarget: null, metadata });
+    }
+    // mode 'move': write at the download root, then relocate to the absolute
+    // destination once the file is complete (the engine owns that move).
+    result = await save(leaf);
+    return Object.assign(result, { absoluteTarget: folder.absolute || null, metadata });
   }
 
   async startDownload(url, filename, pageUrl = null, absoluteTarget = null, metadata = null, expectedBytes = null) {
@@ -5097,7 +5278,12 @@ class DownloadEngine {
         }
         if (!known.has(record.id)) recoverable.push(record);
       }      for (const task of recoverable) {
-        task.status = 'pending'; task.downloadedChunks = 0;
+        // Keep the stored resume point: the chunk store is the source of truth
+        // for the actual bytes (the chunk engine re-derives downloadedChunks from
+        // it on dispatch), but the stored value is what the popup shows and what
+        // the progress writes carry, so resetting it to 0 showed a 45% download
+        // as 0% until the engine re-read the store.
+        task.status = 'pending';
         // Onion URLs need a live tab for the page session. If the recovered
         // task's tabId is stale (tab closed/navigated), resolve it from the pageUrl.
         if (isOnionUrl(task.url) && (!Number.isFinite(task.tabId) || task.pageUrl)) {
@@ -5106,7 +5292,7 @@ class DownloadEngine {
             task.tabId = resolvedTabId;
           }
         }
-        await this.storage.updateDownload(task.id, { status: 'pending', downloadedChunks: 0, tabId: task.tabId });
+        await this.storage.updateDownload(task.id, { status: 'pending', tabId: task.tabId });
         this.downloadQueue.enqueue(task);
       }
 
@@ -5122,8 +5308,13 @@ class DownloadEngine {
         });
       }      if (strandedYtDlp.length > 0) console.log(`Marked ${strandedYtDlp.length} stranded yt-dlp download(s) failed`);      if (recoverable.length > 0) {
         console.log(`Recovered ${recoverable.length} pending download(s)`);
-        Promise.resolve(this.processQueue()).catch(() => {});
       }
+      // Always re-arm: a queue that still holds live items (paused, host-capped,
+      // rate-limited, awaiting-session) has no owner once the drain net's
+      // setTimeout dies with the worker, and re-enqueuing nothing is no reason
+      // to leave it unowned. processQueue is bounded by its own breakers and
+      // skips tasks already active, so this is safe to call every wake.
+      Promise.resolve(this.processQueue()).catch(() => {});
     } catch (error) {
       console.error('Failed to recover pending downloads:', error);
     }
@@ -5730,7 +5921,8 @@ class DownloadEngine {
                 downloadTask.id,
                 downloadTask.filename,
                 hasAudioTrack ? index => index < AUDIO_SEGMENT_BASE : null,
-                sidecarRecord(downloadTask)
+                sidecarRecord(downloadTask),
+                downloadTask.url
               );
           if (merged.duplicate) {
             await this.storage.deleteChunks(downloadTask.id);
@@ -11394,7 +11586,9 @@ function handleMessage(request, sender, sendResponse) {
         // Hub rows settle on the event stream, and the stream died with the
         // worker that queued them. Ask the hub before rendering the list the
         // operator is about to read, or the stranded rows render stranded.
-        await reconcileHubRows().catch(() => {});
+        // The reason travels with the response so the popup can say why rows
+        // are still parked instead of leaving them silently "Queued on hub...".
+        const hubReconcile = await reconcileHubRows().catch(() => null);
         const active = await downloadEngine.getActiveDownloads();
         // This list is what the popup renders, and finished downloads used to be
         // filtered out before display — so a failure showed as a bare "Error"
@@ -11417,7 +11611,7 @@ function handleMessage(request, sender, sendResponse) {
         for (const download of all) {
           statusCounts[download.status] = (statusCounts[download.status] || 0) + 1;
         }
-        respond({ success: true, downloads: active.concat(finished), finishedCount, statusCounts });
+        respond({ success: true, downloads: active.concat(finished), finishedCount, statusCounts, hubReconcile });
         break;
       }
 
@@ -15022,9 +15216,29 @@ async function mediaCookiesFor(url) {
   }
 }
 
-// A manifest is not a file: only the advanced lane's binaries can resolve it into
-// one. Everything else stays server-safe, and the hub promotes on its own evidence.
+// The classifier is a sibling module in the browser bundle and a require() in
+// Node tests; either way the lane decision is the same pure function.
+let drmCandidateFor = (typeof isDrmCandidate === 'function') ? isDrmCandidate : null;
+if (!drmCandidateFor && typeof require === 'function') {
+  try {
+    drmCandidateFor = require('./drm-candidates.js').isDrmCandidate;
+  } catch (error) {
+    drmCandidateFor = null;
+  }
+}
+
+// A DRM-shaped URL (manifest, encryption=, key endpoint) is not a file: the
+// hub routes those to the widepipe lane. Genuine non-DRM manifests keep the
+// advanced lane; everything else stays server-safe.
 function hubLaneTagFor(downloadTask) {
+  if (typeof drmCandidateFor === 'function' && drmCandidateFor(downloadTask.url, {
+    pageUrl: downloadTask.pageUrl,
+    pageText: downloadTask.pageText,
+    drm: downloadTask.drm,
+    contentProtection: downloadTask.contentProtection
+  })) {
+    return 'widepipe';
+  }
   return /\.(m3u8|mpd)([?#]|$)/i.test(String(downloadTask.url || '')) ? 'advanced' : 'server-safe';
 }
 
@@ -15041,6 +15255,7 @@ async function hubEnqueue(downloadTask) {
   }
 
   const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const laneTag = hubLaneTagFor(downloadTask);
   const item = {
     itemId: `item-${downloadTask.id}`,
     url: downloadTask.url,
@@ -15050,7 +15265,7 @@ async function hubEnqueue(downloadTask) {
     namingHint: downloadTask.title || downloadTask.filename,
     referer: downloadTask.pageUrl,
     pageUrl: downloadTask.pageUrl,
-    laneTag: hubLaneTagFor(downloadTask)
+    laneTag
   };
   // Where the hub should route the fetch when it is not the browser doing it
   if (settings.torProxy) {
@@ -15076,6 +15291,7 @@ async function hubEnqueue(downloadTask) {
   // sidecar the native host writes for a browser download instead of leaving an
   // opaque blob behind.
   const metadata = Object.assign({}, downloadTask.metadata || {});
+  if (laneTag === 'widepipe') metadata.drmCandidate = true;
   if (downloadTask.title) metadata.title = downloadTask.title;
   if (downloadTask.pageUrl) metadata.pageUrl = downloadTask.pageUrl;
   if (downloadTask.site) metadata.site = downloadTask.site;
@@ -15261,6 +15477,42 @@ if (typeof module !== 'undefined' && module.exports) {
 // life of every test in the file. Production workers initialize exactly as
 // before; this only stops the sandbox from half-initializing.
 if (typeof self !== 'undefined') {
+// >>> lib/drm-candidates.js (generated by scripts/build-background.mjs -- edit lib/drm-candidates.js) >>>
+// lib/drm-candidates.js -- DRM-shaped URLs, classified once.
+//
+// A manifest or a key endpoint is not a file: lane 2's plain HTTP fetch cannot
+// turn it into playable media. The extension tags these at enqueue time so the
+// hub routes them to the widepipe lane instead of the normal download lane.
+// Detection only; nothing here fetches or decrypts.
+//
+// Loaded three ways: inlined into background.js by scripts/build-background.mjs,
+// require()d by tests, and available as a global in a plain-script page.
+const DRM_MANIFEST = /\.(?:mpd|m3u8)(?:[?#]|$)/i;
+const DRM_ENCRYPTION_PARAM = /[?&]encryption(?:=|&|$)/i;
+const DRM_KEY_ENDPOINT = /(?:video-key\.php|\/(?:licen[cs]e|widevine|clearkey)(?:[/?#.]|$))/i;
+const DRM_PAGE_HINT = /contentprotection|widevine|encrypted[-_ ]?media/i;
+
+function isDrmCandidate(url, context) {
+  const value = String(url || '');
+  if (!value) return false;
+  if (DRM_MANIFEST.test(value)) return true;
+  if (DRM_ENCRYPTION_PARAM.test(value)) return true;
+  if (DRM_KEY_ENDPOINT.test(value)) return true;
+
+  const ctx = context || {};
+  if (ctx.drm === true || ctx.contentProtection === true) return true;
+  if (typeof ctx.pageText === 'string' && DRM_PAGE_HINT.test(ctx.pageText.slice(0, 20000))) {
+    return true;
+  }
+  return false;
+}
+
+/* exported isDrmCandidate */
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { isDrmCandidate };
+}
+// <<< lib/drm-candidates.js <<<
+
   initialize();
 }
 

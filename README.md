@@ -18,6 +18,7 @@ A Chrome MV3 extension that sniffs and downloads web media through chunked, HLS,
 - **Dynamic Detection**: Automatically detects and monitors media elements as they appear on the page
 - **Watched Elements**: `<video>`, `<audio>`, and `<source>` tags, plus `data-hls-player` / `data-dash-player` attributes
 - **Stream Analysis**: Identifies streaming protocols and format types
+- **Passive Front Door**: While you browse, network-observed video manifests and direct media files land in the toolbar badge and the popup's “Videos on this page” list (`lib/stream-sentinel.js`) — one click queues them, DRM included
 
 ### 🛡️ Ad Blocking & Tracking
 - **Fixed Rule Lists**: Two hardcoded domain categories — ads and tracking (`AdFilterEngine` in background.js) — there is no UI to define your own rules
@@ -153,6 +154,21 @@ build" (a Tor install can therefore never hold a token to upload with).
 2. **Manage downloads** from the popup interface
 3. **Enable/disable features** using the quick toggle buttons
 4. **Browse download history** and manage completed downloads
+
+### Browse and queue — videos find you
+
+Browse any page — detected videos appear in the toolbar. Click to queue. DRM
+videos are decrypted automatically.
+
+The extension watches what the page loads while you just browse (video
+manifests and direct media files, nothing else) and lists them under “Videos
+on this page” in the popup, each with a single **Queue** button. DRM-shaped
+streams are marked and routed to the widepipe lane, where they are decrypted
+on the way to disk; everything else takes the regular lane. The toolbar badge
+is the status light: tabs with detected videos, then active hub jobs, then a
+brief green flash when a download completes.
+
+All detection is local; nothing phones home.
 
 ### Download Media
 
@@ -326,6 +342,7 @@ background.js treats the presence of the `browser` namespace as the Gecko engine
 - `getActiveDownloads`: Get current download status
 - `getLibraryDownloads`: Get the finished-download library
 - `getDetectedMedia`: Get media detected for the current tabs
+- `getSentinelStreams`: Get the passively detected streams for the current tab
 
 #### Between Background and Content Scripts
 - `mediaDetected` (content → background): Notification of detected media
@@ -337,6 +354,7 @@ background.js treats the presence of the `browser` namespace as the Gecko engine
 - `downloadProgress`: Progress updates
 - `downloadComplete`: Download completion notification
 - `downloadFailed`: Download failure notification
+- `sentinelUpdated`: The sentinel saw (or wiped) a stream; the popup repaints its stream list
 
 ## Configuration
 

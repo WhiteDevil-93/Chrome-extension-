@@ -8720,6 +8720,7 @@ chrome.webRequest.onResponseStarted.addListener(
   ['responseHeaders']
 );
 
+
 // Remember the licence endpoint the player is calling right now. The body,
 // which only onBeforeRequest can see, is what makes this a licence POST.
 chrome.webRequest.onBeforeRequest.addListener(
@@ -10693,15 +10694,6 @@ async function initialize() {
     await clearHostRules().catch(() => {});
     await downloadEngine.initialize();
     await restoreDetectedMedia();
-    // The passive front door: watch video-shaped requests from here on. The
-    // listener is filter-narrowed (see lib/stream-sentinel.js), so pages with
-    // no video traffic never enter it.
-    attachStreamSentinel();
-    // Live push: an open popup refreshes its "Videos on this page" list the
-    // moment the worker sees a new stream, or a navigation wipes one.
-    sentinelSetChangeListener((tabId) => {
-      safeSendMessage({ action: 'sentinelUpdated', tabId: Number.isInteger(tabId) ? tabId : null });
-    });
 
     const settings = await chrome.storage.local.get(Object.keys(DEFAULT_SETTINGS));
     await chrome.storage.local.set({ ...DEFAULT_SETTINGS, ...settings });
@@ -15829,6 +15821,18 @@ if (typeof module !== 'undefined' && module.exports) {
   };
 }
 // <<< lib/stream-sentinel.js <<<
+
+// The passive front door's wiring, here (after every inlined module, before
+// the self-gate) because the sentinel's const filter table only exists once
+// its block has run. The listener is narrowed by that table to video-shaped
+// URLs, so pages with no video traffic never enter the module; the change
+// listener pushes an open popup to repaint its stream list. Top-level like
+// the sniffer registrations — the vm harness loads the bundle without a real
+// chrome and the deep stub absorbs the call.
+attachStreamSentinel();
+sentinelSetChangeListener((tabId) => {
+  safeSendMessage({ action: 'sentinelUpdated', tabId: Number.isInteger(tabId) ? tabId : null });
+});
 
 if (typeof self !== 'undefined') {
   initialize();

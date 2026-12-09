@@ -396,7 +396,9 @@
         // inlined) plus its worker glue: the badge lifecycle, the popup's
         // stream listing and the gate restructure that moved the inlined
         // blocks out of the initialize() self-gate. Same cap family, same drift.
-        "max-lines": ["error", { "max": 11800, "skipBlankLines": true, "skipComments": true }]
+        // 11800 → 11900 for the front-door wiring and the getSentinelStreams
+        // case. Same cap family, same drift.
+        "max-lines": ["error", { "max": 11900, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

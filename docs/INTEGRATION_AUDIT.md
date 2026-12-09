@@ -1,0 +1,129 @@
+# Integration audit — who talks to whom, and what they guarantee
+
+Audit date: 2026-12-09. Method: every partnership exercised end-to-end in both
+directions under realistic messy data (live-capture URL shapes, oversized
+manifests, unicode headers, rotated tokens, mixed-outcome batches), plus a
+contract diff of every field one side emits and the other reads.
+
+Ratings: **HOLD** = verified, both sides agree, stress case survives.
+**FINDING-OPEN** = real defect, not yet fixed (rated by user impact:
+silent failure > wrong error > cosmetic). **FIXED** = defect found, fixed,
+pinned by a test (filled in as fixes land).
+
+Baselines at audit time: pytest 685 passed / 7 skipped (hub+scraper+widepipe),
+jest 854 passed, ruff 2 pre-existing errors in `hub/tests/test_lane3_widepipe.py`
+(I001 + unused `pytest` import), sanitizer audit all-PUBLIC.
+
+---
+
+## Partnership 1 — Extension classifier → Hub dispatch
+
+Chain: `lib/drm-candidates.js` → `hubLaneTagFor` (inlined in background.js)
+→ `hubEnqueue` → POST `/enqueue` (`EnqueuePayload`/`ItemInput`) →
+`jobs.enqueue` → `choose_lane` → lane.
+
+| # | Junction | Finding | Rating |
+|---|----------|---------|--------|
+| 1.1 | laneTag serialization | Live-capture shapes round-trip byte-exact: `vl.php?file_id=…&x=.mpd` → widepipe, `manifest.mpd?token=…` → widepipe, `video-key.php` → widepipe, plain `.mp4` → server-safe, unicode filenames survive (JSON body, no shell, no URL-encoding layer between classifier and wire). `choose_lane` never falls a widepipe item back to lane 2. | HOLD |
+| 1.2 | Signed-redirect query params | `SegmentDownloader._fetch_manifest` follows redirects with `urljoin`, query preserved; the engine side re-fetches the final `api.xvid.com` URL with its own confining redirect handler. No param loss on either hop. | HOLD |
+| 1.3 | Context hints on arbitrary URLs | `isDrmCandidate`'s `pageText`/`drm`/`contentProtection` hints tag **any** URL widepipe — a bare page URL (`justfor.fans/post/123`) whose page text says "Widevine" misroutes to the widepipe lane and fails `payload-not-media` instead of lane 2. Currently **dormant**: nothing in background.js ever sets `downloadTask.pageText`, so the hint has no producer today. | FINDING-OPEN (low, dormant) |
+| 1.4 | `ItemInput.headers` dead cell | The wire schema accepts and persists `headers`, but **no lane reads `item["headers"]`** — lane2's `_browser_headers` and lane3's `_headers` build from UA/referer/cookies/metadata only. A client that sends headers believes they ride; they are silently dropped. | FINDING-OPEN (low) |
+| 1.5 | Metadata asymmetry | Hub reads `metadata.encryptedInput`/`inputPath` (extension pre-save fast path) and `metadata.csrf`/`x-csrf-token`; the extension sends neither (csrf is supplied engine-side by `targets.local.toml`). Documented contract, one-sided today — noted, not a defect. | HOLD |
+| 1.6 | Bare `vl.php` without `x=.mpd` | Not DRM-shaped by URL alone (`?file_id=…&t=…` matches no classifier pattern); classification depends on the sniffer's context. The live batch capture always carries `x=.mpd`; `run-jff.ps1` appends it. Shape gap, covered in practice. | HOLD |
+
+## Partnership 2 — Hub lanes → widepipe acquire (subprocess boundary)
+
+Chain: `Lane3Widepipe.fetch_item` → `subprocess.run([python, -m, widepipe, acquire, …])`
+→ JSON receipt on stdout (`_last_json`) → item row.
+
+| # | Junction | Finding | Rating |
+|-------------|---------|---------|--------|
+| 2.1 | Exit-code mapping | CLI exit 0/1/2 all produce a single-line JSON receipt the lane parses. **Exit 3 (seam errors: NoDeviceConfigured / NoLicenceClientConfigured / NoExecutorConfigured / PluginError / GuardrailError) prints `indent=2` JSON** — multi-line — so `_last_json` returns None and the lane reports `widepipe-unparseable (exit 3)`; the seam name survives only in a raw stdout tail. The native host's final-line parse (`host.js` `interpretWidepipeResult`) degrades the same way: `code === 3` → `seam-miss` but `parsed` is null, so `parsed.error` is lost. Reproduced: `_last_json(seam_json_indented) is None`. | FINDING-OPEN (high — wrong error, loses the named seam) |
+| 2.2 | Segment failure class | `widepipe_segments._download_track` re-raises **any** exhausted segment failure as `signing-expired` — including `engine-failed` http-500/504 shapes — after its refresh attempt. That is exactly the misclassification `classify.py`'s docstring warns against (transient → re-resolve loop). `_download_one` already classifies 403 as `signing-expired` correctly; the blanket re-raise erases the distinction. | FINDING-OPEN (medium) |
+| 2.3 | >8 KB stdout | `capture_output=True` uses `communicate()` — no pipe-buffer deadlock at any size. The receipt is one line, `json.dumps` defaults keep it ASCII (unicode paths/filenames escape). Verified by code + a 300-segment manifest parse. | HOLD |
+| 2.4 | Unicode session headers | Header values past latin-1 raise `UnicodeEncodeError` at socket send (urllib/requests both encode latin-1). The failure folds into a **named** reason (`UnicodeEncodeError: 'latin-1' codec…`) but does not say which header. Acceptable; noted. | HOLD |
+| 2.5 | 300+ segment manifest | Sequential per-segment download, bounded attempts (3) with backoff, per-segment progress, per-call temp dir removed on failure. No unbounded structure found. | HOLD |
+| 2.6 | KID uppercase hex | Extraction lowercases (`UUID(…lower())`, regex accepts both cases); `build_plan` validates either case; both engines match the requested KID case-insensitively. Round-trips. | HOLD |
+| 2.7 | CSRF rotation (403) | ClearKey client names `WIDEPIPE_CSRF_TOKEN` in the 403 reason; pinned by `test_csrf_failure_is_named_and_does_not_hang` (hub) and the lane maps it to `engine-failed` with the token named. | HOLD |
+
+## Partnership 3 — widepipe engine (ClearKey + Widevine) → Executor → muxer
+
+Chain: engine plugin → `SignedMessage.keys` → `build_plan` → `Mp4decryptExecutor`
+→ mp4decrypt/ffmpeg; hub-side audio path: `SegmentDownloader` + `_mux_audio`.
+
+| # | Junction | Finding | Rating |
+|---|----------|---------|--------|
+| 3.1 | Key-hex handoff format | Diffed both engines: ClearKey returns `(kid_hex, key_hex)` from base64url-decoded 16-byte values (`_hex16` → `raw.hex()`, lowercase); Widevine returns `(k.kid.hex, k.key.hex)` (pywidevine, lowercase). Identical shape: lowercase 32-hex KID + key, no dashes. `build_plan` validates both; executor masks both spellings. | HOLD |
+| 3.2 | Audio-only stream | `choose_tracks` maps an audio-only manifest to the **same track object** as video (`video = audio` fallback; verified `v is a`). `SegmentDownloader.fetch` then downloads it twice and `_mux_audio` muxes the ffmpeg-decrypted audio with the mp4decrypt-ed copy of the same track → output carries two audio tracks and no video. Video-only streams skip the mux correctly; the tested video+audio pair (the Bento4 cbcs workaround) works. | FINDING-OPEN (high — wrong output) |
+| 3.3 | Bento4-audio-defect fallback | The workaround (ffmpeg `-decryption_key` for cbcs audio) exists in both launchers (`run-jff.ps1 -AudioInput`, hub `_mux_audio`) and branches on `audio_path` presence. Video-only: skipped. Audio-only: broken by 3.2. | FINDING-OPEN (covered by 3.2) |
+| 3.4 | Multi-key streams | `_mux_audio` takes `keys[0]` for the audio track regardless of which KID the audio representation uses. JFF is single-key; a multi-KID service could mux with the wrong key. | FINDING-OPEN (low) |
+| 3.5 | Command builder paths | Spaces in paths, downloadRoot nesting (`tmp_out` inside the item subdir), relative vs absolute outputs: all argv-list, `shell=False`; the lane always passes absolute paths. Executor resolves tool paths from env/PATH. Verified by the loopback E2E test. | HOLD |
+
+## Partnership 4 — Hub DB/SSE → Extension UI
+
+Chain: `jobs.*` / `app.process_item` → `telemetry.emit` → SSE `/events`
+→ `lib/hub-client.js` `onmessage` → `handleHubStatusUpdate` / `handleHubProgressUpdate`.
+
+Event matrix (types the hub emits × fields the extension reads):
+
+| event type | fields extension reads | hub sends them? | verdict |
+|------------|------------------------|-----------------|---------|
+| `status` | state, bytesDone, bytesTotal, finalPath, errorClass, errorCode, jobId, itemId | all — `finalPath` on complete (incl. `/items/state` replay) | OK |
+| `progress` | bytesDone, **bytesTotal**, jobId, itemId | `bytesTotal` **never sent** (`app.process_item.on_progress` omits it) | **4.2** |
+| `snapshot` | — (ignored) | sent on every connect | **4.3** |
+| `telemetry-gap` | — (ignored) | sent on queue overflow | **4.4** |
+| `ledger` | — (unread by design) | sent | OK |
+
+| # | Junction | Finding | Rating |
+|---|----------|---------|--------|
+| 4.1 | Reconnect resync | SSE drop mid-batch: `hub-client.onerror` closes, forgets the session, retries with backoff — but nothing resyncs parked rows on reopen. `reconcileHubRows()` runs **only at worker startup**. Items that reach terminal state during a disconnect window sit `hub-queued` in the store until the next worker restart. (The resync mechanism is `POST /items/state`, not `/api/jobs` — `/api/jobs` is the hub web console's.) | FINDING-OPEN (high — silent stall) |
+| 4.2 | progress.bytesTotal | `handleHubProgressUpdate` reads `data.bytesTotal`; the hub's progress event never carries it, so every hub download renders indeterminate progress even when the total is known. | FINDING-OPEN (medium) |
+| 4.3 | snapshot ignored | The hub sends a full snapshot on connect; the extension drops it. Harmless today because reconcile covers startup — but it is the natural resync vehicle for 4.1. | FINDING-OPEN (fold into 4.1) |
+| 4.4 | telemetry-gap unhandled | M-38 promises a dropped event "leaves a mark" so a lagging UI can name the gap; the extension never handles `telemetry-gap`, so events 41–77 vanishing is invisible. | FINDING-OPEN (medium — silent) |
+
+## Partnership 5 — Cookie/CSRF capture (extension) → targets.local.toml → engines
+
+Chain: extension capture (`mediaHeadersFor` / item cookies + `metadata.csrf`)
+or operator file (`targets.local.toml` `[session].headers`) → CLI `--header`
+/ `load_targets` merge → `Session.headers()` → `ctx.session_headers` → both engines.
+
+| # | Junction | Finding | Rating |
+|---|----------|---------|--------|
+| 5.1 | Header round-trip | Realistic JFF set (cf_clearance, x-csrf-token with unicode, UA, Referer) survives `_parse_headers` (first-colon split keeps `=`/`:` in values), the `targets.local.toml` overlay merge (recursive, leaf-replace), and `_session_for` → `Session.headers()`. Both engines receive byte-identical `ctx.session_headers` including `x-csrf-token` and `User-Agent`. Verified by probe. | HOLD |
+| 5.2 | cf_clearance + UA mismatch | Cloudflare binds `cf_clearance` to the UA. The hub lane sends its own fixed `BROWSER_UA` with the captured jar; a mismatch answers 403 and is named **`signing-expired`** (segment path) or **"stale WIDEPIPE_CSRF_TOKEN"** (ClearKey client) — wrong class, no UA-binding hint. The CLI path names `entitlement-denied (403)`. | FINDING-OPEN (medium — wrong error) |
+| 5.3 | CSRF rotates mid-batch | Batch continues: per-item record `ok:false` with the reason naming the token, summary counts, no stall. Static headers across the batch mean every later item fails the same named way — visible, not silent. | HOLD |
+| 5.4 | Capture → file path | `targets.local.toml` is operator-maintained (run-jff docs); the extension's capture rides `--header` (native host) or item cookies/metadata (hub lane). Both reach the engines; no third writer exists. | HOLD |
+
+## Partnership 6 — Batch mode ↔ launcher ↔ executor
+
+Chain: `run-jff.ps1 -Batch` → `python -m widepipe acquire --batch` →
+`batch.parse_batch` → per-item `acquire` → JSONL log + summary.
+
+| # | Junction | Finding | Rating |
+|---|----------|---------|--------|
+| 6.1 | Batch exit code | `run-jff.ps1` parses the last stdout line and tests `$json.ok` — but the **batch summary carries no `ok` field** (`summarise` returns total/acquired/failed/skipped only). A fully successful batch (`failed:0`, CLI exit 0) still exits **1** from the script. Reproduced with a stub engine: item ok + summary + exit 0 → script `EXIT=1`. | FINDING-OPEN (high — wrong result) |
+| 6.2 | Five outcomes distinct | success `ok:true`; DRM-manifest/non-media → `manifest refused: payload-not-media (200)`; unreachable host → `TransportError: transport failure…`; missing engine → `seam:"NoDeviceConfigured"`. JSONL distinguishes all five. | HOLD |
+| 6.3 | Summary counts | `summarise(total=items+skipped, …)`; pinned by `test_summary_counts_every_line`. | HOLD |
+| 6.4 | Mid-list failure | Per-item `try/except` around `acquire` incl. seam errors and bare `Exception`; the loop continues. No poisoning found. | HOLD |
+| 6.5 | Temp/cookie leakage | `clear_log()` per acquire; execute-path workdirs removed by the executor's `finally`; run-jff audio temps removed. **Gap**: the plan-only (dry-run) path `build_plan` mkdtemps a workdir that **nothing removes** — a plan-only batch leaks one temp dir per item. | FINDING-OPEN (low) |
+
+---
+
+## Fix plan (priority: silent > wrong error > cosmetic)
+
+| Order | Finding | Fix | Test pin |
+|-------|---------|-----|----------|
+| 1 | 4.1 | Resync parked rows when the SSE stream (re)opens, not only at worker startup | jest |
+| 2 | 4.4 | Handle `telemetry-gap`: named console path + reconcile trigger | jest |
+| 3 | 2.1 | CLI prints seam errors as one-line JSON; hub `_last_json` also parses a trailing JSON block | hub + widepipe |
+| 4 | 3.2 | Audio-only manifests: single track, no duplicate download/mux | hub |
+| 5 | 6.1 | Batch summary carries `ok` (uniform JSON contract); launcher check becomes true | widepipe |
+| 6 | 4.2 | Progress events carry `bytesTotal` | hub |
+| 7 | 2.2 | Segment failure keeps its own class after refresh fails | hub |
+| 8 | 5.2 | 403s name the UA/Cloudflare-binding possibility on both paths | widepipe + hub |
+| 9 | 1.4 | Lanes consume `ItemInput.headers` so the wire field is live | hub |
+| 10 | 6.5 | Plan-only acquire removes its workdir | widepipe |
+
+Left open (rated, not scheduled): 1.3 (dormant context-hint misroute — no
+producer today), 3.4 (multi-key audio selection), 2.4 note (unicode header
+error names the codec, not the header).

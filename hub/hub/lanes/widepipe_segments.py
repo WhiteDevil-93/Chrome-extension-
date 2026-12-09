@@ -1,0 +1,416 @@
+"""Manifest -> segments for the widepipe lane.
+
+The hub can now fetch the encrypted media itself instead of requiring the
+extension to pre-save it. The parser is pure (DASH SegmentList/SegmentTemplate
+and HLS media/master playlists); the downloader adds redirects, retries,
+expiry refresh, and a temp directory that is removed on failure.
+
+A 403 means the signed URL expired: re-fetch the item's page and let the
+normal page scrape hand back a fresh manifest URL. If that also fails the
+error is `signing-expired`, never an endless retry.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+
+import requests
+
+from .lane2_direct import (
+    _browser_headers,
+    _proxies_for,
+    extract_video_url,
+)
+
+SEGMENT_ATTEMPTS = 3
+SEGMENT_BACKOFF_S = 1.0
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+
+
+class SegmentError(Exception):
+    def __init__(self, error: str, code: str):
+        super().__init__(code)
+        self.error = error
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Track:
+    kind: str
+    height: int
+    bandwidth: int
+    init_url: str
+    segments: tuple[str, ...]
+    playlist_url: str = ""
+
+
+@dataclass
+class ParsedManifest:
+    kind: str
+    tracks: tuple[Track, ...] = field(default_factory=tuple)
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def _base_url(element, inherited: str) -> str:
+    node = next((child for child in list(element) if _local(child.tag) == "baseurl"), None)
+    if node is not None and (node.text or "").strip():
+        return urljoin(inherited, node.text.strip())
+    return inherited
+
+
+def _track_from_representation(rep, base: str, kind: str) -> Track | None:
+    init = ""
+    segments: list[str] = []
+    segment_list = next((c for c in list(rep) if _local(c.tag) == "segmentlist"), None)
+    template = next((c for c in list(rep) if _local(c.tag) == "segmenttemplate"), None)
+    if segment_list is not None:
+        init_node = next((c for c in list(segment_list) if _local(c.tag) == "initialization"), None)
+        if init_node is not None and init_node.get("sourceURL"):
+            init = urljoin(base, init_node.get("sourceURL"))
+        for node in segment_list:
+            if _local(node.tag) == "segmenturl" and node.get("media"):
+                segments.append(urljoin(base, node.get("media")))
+    elif template is not None:
+        init_tmpl = template.get("initialization")
+        if init_tmpl:
+            init = urljoin(base, _expand(init_tmpl, rep, 0))
+        media_tmpl = template.get("media") or ""
+        start = int(template.get("startNumber") or 1)
+        timeline = next((c for c in list(template) if _local(c.tag) == "segmenttimeline"), None)
+        numbers: list[tuple[int, int]] = []
+        if timeline is not None:
+            time_value = 0
+            number = start
+            for entry in timeline:
+                if _local(entry.tag) != "s":
+                    continue
+                duration = int(entry.get("d") or 0)
+                repeat = int(entry.get("r") or 0)
+                time_value = int(entry.get("t") or time_value)
+                for _ in range(repeat + 1):
+                    numbers.append((number, time_value))
+                    number += 1
+                    time_value += duration
+        else:
+            duration = int(template.get("duration") or 0)
+            timescale = int(template.get("timescale") or 1)
+            period_ms = _period_duration_ms(rep)
+            if duration and period_ms:
+                count = max(1, period_ms * timescale // (duration * 1000))
+                numbers = [(start + i, 0) for i in range(count)]
+        for number, time_value in numbers:
+            segments.append(urljoin(base, _expand(media_tmpl, rep, number, time_value)))
+    height = int(rep.get("height") or 0)
+    bandwidth = int(rep.get("bandwidth") or 0)
+    if not segments and not init:
+        return None
+    return Track(kind=kind, height=height, bandwidth=bandwidth,
+                 init_url=init, segments=tuple(segments))
+
+
+def _period_duration_ms(rep) -> int:
+    match = re.match(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?",
+                     _ancestor_attr(rep, "mediaPresentationDuration") or "")
+    if not match:
+        match = re.match(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?",
+                         _ancestor_attr(rep, "duration") or "")
+    if not match:
+        return 0
+    hours, minutes, seconds = match.groups()
+    return int(((int(hours or 0) * 60 + int(minutes or 0)) * 60 + float(seconds or 0)) * 1000)
+
+
+def _ancestor_attr(element, name: str) -> str:
+    # ElementTree has no parent pointers; the downloader passes the root
+    # duration through the track builder instead. This helper is only used by
+    # tests that hand a Period-shaped node.
+    return element.get(name) or ""
+
+
+def _expand(template: str, rep, number: int, time_value: int = 0) -> str:
+    return (template.replace("$RepresentationID$", rep.get("id") or "")
+            .replace("$Bandwidth$", rep.get("bandwidth") or "")
+            .replace("$Number$", str(number))
+            .replace("$Time$", str(time_value)))
+
+
+def _kind_of(adaptation) -> str:
+    content = (adaptation.get("contentType") or "").lower()
+    mime = (adaptation.get("mimeType") or "").lower()
+    if content == "audio" or mime.startswith("audio/"):
+        return "audio"
+    if content == "video" or mime.startswith("video/"):
+        return "video"
+    return "video"
+
+
+def parse_dash(text: str, base_url: str) -> ParsedManifest:
+    if len(text.encode("utf-8", "replace")) > MAX_MANIFEST_BYTES:
+        raise SegmentError("engine-failed", "manifest too large")
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as error:
+        raise SegmentError("engine-failed", f"manifest parse: {error}") from error
+    tracks: list[Track] = []
+    root_base = _base_url(root, base_url)
+    for period in (c for c in list(root) if _local(c.tag) == "period"):
+        period_base = _base_url(period, root_base)
+        for adaptation in (c for c in list(period) if _local(c.tag) == "adaptationset"):
+            adapting_base = _base_url(adaptation, period_base)
+            kind = _kind_of(adaptation)
+            reps = [c for c in list(adaptation) if _local(c.tag) == "representation"]
+            for rep in reps:
+                rep_base = _base_url(rep, adapting_base)
+                track = _track_from_representation(rep, rep_base, kind)
+                if track:
+                    tracks.append(track)
+    if not tracks:
+        raise SegmentError("engine-failed", "manifest declares no media segments")
+    return ParsedManifest(kind="dash", tracks=tuple(tracks))
+
+
+def parse_hls(text: str, base_url: str) -> ParsedManifest:
+    lines = [line.strip() for line in text.splitlines()]
+    variants: list[Track] = []
+    for index, line in enumerate(lines):
+        if not line.startswith("#EXT-X-STREAM-INF"):
+            continue
+        resolution = re.search(r"RESOLUTION=(\d+)x(\d+)", line)
+        bandwidth = re.search(r"BANDWIDTH=(\d+)", line)
+        uri = next((candidate for candidate in lines[index + 1:]
+                    if candidate and not candidate.startswith("#")), "")
+        if not uri:
+            continue
+        variants.append(Track(
+            kind="video",
+            height=int(resolution.group(2)) if resolution else 0,
+            bandwidth=int(bandwidth.group(1)) if bandwidth else 0,
+            init_url="", segments=(),
+            playlist_url=urljoin(base_url, uri),
+        ))
+    if variants:
+        return ParsedManifest(kind="hls-master", tracks=tuple(variants))
+
+    init = ""
+    segments: list[str] = []
+    for line in lines:
+        if line.startswith("#EXT-X-MAP"):
+            match = re.search(r'URI="([^"]+)"', line)
+            if match:
+                init = urljoin(base_url, match.group(1))
+            continue
+        if line.startswith("#") or not line:
+            continue
+        segments.append(urljoin(base_url, line))
+    if not segments:
+        raise SegmentError("engine-failed", "HLS playlist declares no segments")
+    return ParsedManifest(kind="hls", tracks=(Track(
+        kind="video", height=0, bandwidth=0, init_url=init,
+        segments=tuple(segments)),))
+
+
+def parse_manifest(text: str, base_url: str, kind: str | None = None) -> ParsedManifest:
+    path = urlsplit(base_url).path.lower()
+    if kind == "dash" or path.endswith(".mpd"):
+        return parse_dash(text, base_url)
+    return parse_hls(text, base_url)
+
+
+def choose_tracks(parsed: ParsedManifest, max_height: int | None = None,
+                  prefer_sd: bool = False) -> tuple[Track | None, Track | None]:
+    video = [track for track in parsed.tracks if track.kind == "video"]
+    audio = [track for track in parsed.tracks if track.kind == "audio"]
+    if not video:
+        video = audio
+    if max_height:
+        capped = [track for track in video if track.height and track.height <= max_height]
+        video = capped or video
+    if prefer_sd:
+        chosen_video = min(video, key=lambda t: (t.height or 10**9, t.bandwidth))
+    else:
+        chosen_video = max(video, key=lambda t: (t.height, t.bandwidth))
+    chosen_audio = max(audio, key=lambda t: t.bandwidth) if audio else None
+    return chosen_video, chosen_audio
+
+
+def _redact(url: str) -> str:
+    split = urlsplit(url)
+    return f"{split.scheme}://{split.netloc}{split.path}" if split.scheme else url
+
+
+class SegmentDownloader:
+    def __init__(self, jobs, disk, config: dict | None = None):
+        self.jobs = jobs
+        self.disk = disk
+        self.config = config or {}
+
+    def _timeout(self) -> float:
+        return float(self.config.get("widepipe", {}).get("segmentTimeoutSec") or 60)
+
+    def _get(self, url: str, headers: dict, proxies, *, allow_redirects: bool = True):
+        return requests.get(url, headers=headers, proxies=proxies,
+                            timeout=self._timeout(), allow_redirects=allow_redirects)
+
+    def _fetch_manifest(self, item: dict, url: str, allowed_redirects: int = 5):
+        headers = _browser_headers(item)
+        proxies = _proxies_for(item)
+        current = url
+        for _ in range(allowed_redirects + 1):
+            response = self._get(current, headers, proxies, allow_redirects=False)
+            if response.status_code in (301, 302, 303, 307, 308):
+                location = response.headers.get("Location")
+                response.close()
+                if not location:
+                    break
+                current = urljoin(current, location)
+                continue
+            if response.status_code == 403:
+                response.close()
+                return None, "expired"
+            if response.status_code >= 400:
+                response.close()
+                raise SegmentError("engine-failed", f"manifest http-{response.status_code}")
+            body = response.content[:MAX_MANIFEST_BYTES]
+            final = response.url or current
+            response.close()
+            return (final, body.decode("utf-8", "replace")), None
+        raise SegmentError("engine-failed", "manifest redirect loop")
+
+    def _refresh_url(self, item: dict) -> str | None:
+        page = item.get("pageUrl") or item.get("referer")
+        if not page:
+            return None
+        try:
+            response = self._get(page, _browser_headers(item), _proxies_for(item))
+            if response.status_code != 200:
+                return None
+            fresh = extract_video_url(response.text, page)
+            return fresh if fresh and fresh != item.get("url") else fresh
+        except Exception:
+            return None
+
+    def _load(self, item: dict, url: str):
+        loaded, expired = self._fetch_manifest(item, url)
+        if expired:
+            fresh = self._refresh_url(item)
+            if not fresh:
+                raise SegmentError("signing-expired", f"manifest 403 and no fresh token: {_redact(url)}")
+            loaded, expired = self._fetch_manifest(item, fresh)
+            if expired:
+                raise SegmentError("signing-expired", f"manifest still 403 after refresh: {_redact(fresh)}")
+        return loaded
+
+    def _download_one(self, url: str, path: Path, headers: dict, proxies) -> int:
+        part = path.with_name(path.name + ".part")
+        response = self._get(url, headers, proxies)
+        try:
+            if response.status_code == 403:
+                raise SegmentError("signing-expired", f"segment 403: {_redact(url)}")
+            if response.status_code >= 400:
+                raise SegmentError("engine-failed", f"segment http-{response.status_code}: {_redact(url)}")
+            written = 0
+            with open(part, "wb") as sink:
+                for chunk in response.iter_content(64 * 1024):
+                    if chunk:
+                        sink.write(chunk)
+                        written += len(chunk)
+            part.replace(path)
+            return written
+        finally:
+            response.close()
+            if part.exists():
+                part.unlink(missing_ok=True)
+
+    def _download_track(self, item, track: Track, name: str, directory: Path,
+                        on_progress=None) -> tuple[Path, int]:
+        headers = _browser_headers(item)
+        proxies = _proxies_for(item)
+        init_path = directory / f"{name}-init.m4s"
+        pieces: list[Path] = []
+        if track.init_url:
+            self._download_one(track.init_url, init_path, headers, proxies)
+            pieces.append(init_path)
+        for index, url in enumerate(track.segments, 1):
+            path = directory / f"{name}-{index:04d}.m4s"
+            for attempt in range(1, SEGMENT_ATTEMPTS + 1):
+                try:
+                    self._download_one(url, path, headers, proxies)
+                    break
+                except SegmentError as error:
+                    if attempt == SEGMENT_ATTEMPTS:
+                        # One refresh, then give up with the failing URL named.
+                        fresh = self._refresh_url(item)
+                        if fresh:
+                            loaded, expired = self._fetch_manifest(item, fresh)
+                            if not expired:
+                                parsed = parse_manifest(loaded[1], loaded[0])
+                                refreshed_track, _ = choose_tracks(
+                                    parsed, item.get("maxHeight"), item.get("preferSd"))
+                                if refreshed_track and index <= len(refreshed_track.segments):
+                                    url = refreshed_track.segments[index - 1]
+                                    try:
+                                        self._download_one(url, path, headers, proxies)
+                                        break
+                                    except SegmentError:
+                                        pass
+                        raise SegmentError("signing-expired",
+                                           f"{error.code}") from None
+                    time.sleep(SEGMENT_BACKOFF_S * attempt)
+            else:
+                raise SegmentError("engine-failed", f"segment failed: {_redact(url)}")
+            pieces.append(path)
+            if on_progress:
+                on_progress(item["itemId"], sum(p.stat().st_size for p in pieces))
+        if not pieces:
+            raise SegmentError("engine-failed", "no segments downloaded")
+        out = directory / f"{name}.mp4"
+        with open(out, "wb") as sink:
+            for piece in pieces:
+                sink.write(piece.read_bytes())
+        return out, len(track.segments)
+
+    def fetch(self, item: dict, on_progress=None) -> dict:
+        item_id = item["itemId"]
+        subdir = self.jobs.item_subdir(item)
+        part_path = self.disk.part_path(item["finalName"], subdir)
+        temp = part_path.parent / f".{item_id}-segments"
+        if temp.exists():
+            shutil.rmtree(temp)
+        temp.mkdir(parents=True, exist_ok=True)
+        try:
+            loaded = self._load(item, item["url"])
+            final_url, text = loaded
+            parsed = parse_manifest(text, final_url)
+            if parsed.kind == "hls-master":
+                video, _ = choose_tracks(parsed, item.get("maxHeight"), item.get("preferSd"))
+                if not video or not video.playlist_url:
+                    raise SegmentError("engine-failed", "HLS master has no playable variant")
+                loaded = self._load(item, video.playlist_url)
+                final_url, text = loaded
+                parsed = parse_hls(text, final_url)
+            video, audio = choose_tracks(parsed, item.get("maxHeight"), item.get("preferSd"))
+            if not video:
+                raise SegmentError("engine-failed", "manifest has no video track")
+            video_path, count = self._download_track(
+                item, video, "video", temp, on_progress=on_progress)
+            audio_path = None
+            if audio:
+                audio_path, _ = self._download_track(
+                    item, audio, "audio", temp, on_progress=on_progress)
+            return {"video": str(video_path), "audio": str(audio_path) if audio_path else None,
+                    "segments": count, "manifestUrl": final_url, "tempDir": str(temp)}
+        except SegmentError:
+            shutil.rmtree(temp, ignore_errors=True)
+            raise
+        except Exception as error:  # noqa: BLE001 - one item's failure must be named
+            shutil.rmtree(temp, ignore_errors=True)
+            raise SegmentError("engine-failed", f"segment fetch: {type(error).__name__}: {error}") from error

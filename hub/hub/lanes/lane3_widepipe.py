@@ -93,6 +93,12 @@ class Lane3Widepipe:
         csrf = metadata.get("csrf") or metadata.get("x-csrf-token")
         if csrf:
             headers.append(("x-csrf-token", str(csrf)))
+        # M-116: item-supplied headers ride last and win, case-insensitively —
+        # the CLI takes --header pairs verbatim, duplicates would confuse it.
+        for name, value in (item.get("headers") or {}).items():
+            name = str(name)
+            headers = [(n, v) for (n, v) in headers if n.lower() != name.lower()]
+            headers.append((name, str(value)))
         return headers
 
     def _ffmpeg(self, engine: dict) -> str:

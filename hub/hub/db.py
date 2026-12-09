@@ -189,6 +189,13 @@ SCHEMA_V9 = """ALTER TABLE items ADD COLUMN segmentsFetched INTEGER DEFAULT 0;
 ALTER TABLE items ADD COLUMN segmentsSource TEXT;
 """
 
+# v10: per-item headers. ItemInput.headers rode the wire and the schema
+# accepted them (M-116: "persisted, and become headers"), but no column
+# existed — the worker's header builder never saw them, and a client that
+# sent a captured header set believed it rode. Sealed at rest like the jar.
+SCHEMA_V10 = """ALTER TABLE items ADD COLUMN headers TEXT;
+"""
+
 SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
 ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
 ALTER TABLE items ADD COLUMN keyCount INTEGER DEFAULT 0;
@@ -592,6 +599,32 @@ class HubDB:
 
             self.conn.commit()
 
+        if current < 10:
+
+            for stmt in SCHEMA_V10.split(";"):
+
+                stmt = stmt.strip()
+
+                if stmt:
+
+                    try:
+
+                        cur.execute(stmt)
+
+                    except sqlite3.OperationalError:
+
+                        pass  # ALTER on a DB that already carries the column
+
+            cur.execute(
+
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (10, ?)",
+
+                (_utcnow_iso(),),
+
+            )
+
+            self.conn.commit()
+
     # ------------------------------------------------------------- jobs
 
 
@@ -690,9 +723,9 @@ class HubDB:
 
                 " errorClass, errorCode, retryAttempt, partPath, checksum, finalName, ackedChunks, proxy,"
 
-                " cookies, metadata, priority, referer, created_at, updated_at)"
+                " cookies, metadata, priority, referer, headers, created_at, updated_at)"
 
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 
                 (
 
@@ -737,6 +770,10 @@ class HubDB:
                     item.get("priority", 50),
 
                     item.get("referer"),
+
+                    # M-116: item headers ride sealed like the jar — the dict
+                    # can carry Cookie/Authorization/csrf, not just decoration.
+                    seal_cookies(json.dumps(item.get("headers"))) if item.get("headers") else None,
 
                     item["created_at"],
 
@@ -793,6 +830,16 @@ class HubDB:
                     d["cookies"] = json.loads(sealed)
                 except Exception:
                     d["cookies"] = None
+
+        if d.get("headers"):
+            sealed = unseal_cookies(d["headers"])
+            if sealed is None:
+                d["headers"] = None
+            else:
+                try:
+                    d["headers"] = json.loads(sealed)
+                except Exception:
+                    d["headers"] = None
 
         if d.get("ackedChunks"):
 

@@ -61,6 +61,7 @@ class JobManager:
                 "proxy": it.proxy,
                 "cookies": it.cookies,
                 "metadata": it.metadata,
+                "headers": it.headers,
                 "priority": it.priority,
                 "lane": it.laneTag.value,
                 "status": "queued",

@@ -366,6 +366,13 @@ def _browser_headers(item):
     cookie = _cookie_header(item)
     if cookie:
         headers["Cookie"] = cookie
+    # M-116: item-supplied headers ride last and win, case-insensitively —
+    # a client that sent them believes they travel.
+    for name, value in (item.get("headers") or {}).items():
+        name = str(name)
+        for existing in [key for key in headers if key.lower() == name.lower()]:
+            del headers[existing]
+        headers[name] = str(value)
     return headers
 
 

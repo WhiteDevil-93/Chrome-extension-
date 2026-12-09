@@ -1412,6 +1412,12 @@ body.sidepanel-body {
 .secondary-btn:hover {
   background: var(--surface);
 }
+
+/* The list is the action when a page holds several videos; sits under the
+   primary inside the sticky action block. */
+#downloadAll {
+  margin-top: 8px;
+}
 .widepipe-card button {
   padding: 6px 10px;
   border-radius: 4px;

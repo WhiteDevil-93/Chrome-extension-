@@ -11,12 +11,18 @@ let nativeHostDown = false;
 // destination is printed next to the counts instead of left to the user's memory.
 let libraryTarget = '';
 let detectedMediaList;
+// Last list the Detected panel rendered: the Download all button decides from
+// it and the kind chips re-decide without another round trip.
+let lastDetectedMedia = [];
 let statusIndicator;
 // Ticked detections and their checkbox elements, plus the scope the label falls
 // back to. Module scope because the row builder lives outside the init closure.
 const selectedMedia = new Map();
 const rowTicks = new Map();
 let currentPrimaryScope = 'single';
+// The kind/scope the primary button will use; the Download all button shares
+// the kind so its count and the click agree.
+let primaryKind = 'auto';
 // The active page's title (brand-stripped): the fallback name for detections
 // that carry no own title, so a saved file reads like the page it came from.
 let currentPageTitle = null;
@@ -659,9 +665,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     await refreshDownloads();
   }
 
-  async function runMatrix(button) {
+  async function runMatrix(button, forcedScope) {
     const kind = primaryKind;
-    const scope = primaryScope;
+    // The Download all button names its scope for this click only; the saved
+    // preference is the primary button's business.
+    const scope = forcedScope || primaryScope;
     // M-70: the includePreviews control has no markup in popup.html.
     button.disabled = true;
     try {
@@ -1160,7 +1168,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  let primaryKind = 'auto';
   let primaryScope = 'single';
 
   // The one button says what it will actually take. "Download" beside a scope
@@ -1271,6 +1278,23 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     });
   }
+
+  const downloadAllButton = document.getElementById('downloadAll');
+  if (downloadAllButton) {
+    downloadAllButton.addEventListener('click', async () => {
+      if (downloadAllButton.disabled) {
+        return;
+      }
+      downloadAllButton.disabled = true;
+      try {
+        // Same bulk lane as the "This page" scope, without moving the saved
+        // scope the primary button follows.
+        await runMatrix(downloadAllButton, 'tab');
+      } finally {
+        downloadAllButton.disabled = false;
+      }
+    });
+  }
   for (const group of [document.getElementById('scopeToggle'), document.getElementById('kindChips')]) {
     if (!group) {
       continue;
@@ -1293,6 +1317,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       if (choice.dataset.kind) {
         primaryKind = choice.dataset.kind;
+        updateDownloadAllButton(lastDetectedMedia);
       }
     });
   }
@@ -1932,6 +1957,28 @@ async function startVideoWithYtDlp(tab, force) {
   return started;
 }
 
+// The Video DownloadHelper shape: when a page holds more than one video, the
+// list is the action. This button queues the page's whole list without moving
+// the scope switch, so a feed reader does not have to change modes first.
+function updateDownloadAllButton(media) {
+  const button = document.getElementById('downloadAll');
+  if (!button) {
+    return;
+  }
+  const videos = (media || []).filter((item) => classifyMedia(item) === 'video').length;
+  const videoKind = primaryKind === 'auto' || primaryKind === 'video';
+  const show = videoKind && videos >= 2;
+  button.hidden = !show;
+  button.disabled = false;
+  const label = document.getElementById('downloadAllLabel');
+  if (label) {
+    label.textContent = show ? `Download all ${videos}` : 'Download all';
+  }
+  button.title = show
+    ? `Queue all ${videos} videos detected on this page, one per item.`
+    : 'Queue every video detected on this page, one per item.';
+}
+
 // Rows carry no per-row download: the one button takes the ticked set when there
 // is one, and falls back to the scope when there is not.
 function applyPrimaryLabel(scope) {
@@ -2154,6 +2201,7 @@ async function refreshDetectedMedia() {
       if (staleHint) {
         staleHint.textContent = '';
       }
+      updateDownloadAllButton([]);
       return;
     }
     currentPageTitle = stripSiteSuffix(tab.title, tab.url);
@@ -2174,6 +2222,7 @@ async function refreshDetectedMedia() {
     }
 
     const media = response.media || [];
+    lastDetectedMedia = media;
     detectedMediaList.innerHTML = '';
     selectedMedia.clear();
     rowTicks.clear();
@@ -2187,6 +2236,7 @@ async function refreshDetectedMedia() {
         : '';
     }
     pagePaywalled = Boolean(response.paywall && response.paywall.paywalled);
+    updateDownloadAllButton(media);
     const hint = document.getElementById('autoHint');
     if (hint) {
       hint.textContent = pagePaywalled
@@ -2866,6 +2916,14 @@ function updateDownloadRow(item, download) {
         retry.dataset.id = download.id;
         retry.title = 'Queue this URL again';
         actions.appendChild(retry);
+        // Same URL, but the task spends the page's own session first: the
+        // history tap, the HTML sweep and a fresh cookie read. Use it when the
+        // plain fetch was refused by a hotlink or login gate.
+        const bypass = el('button', 'action-btn retry-btn bypass-btn', 'Bypass');
+        bypass.dataset.action = 'bypass';
+        bypass.dataset.id = download.id;
+        bypass.title = 'Fetch again through the page’s own session (cookies, Referer, history)';
+        actions.appendChild(bypass);
       }
       if (download.status === 'complete' && download.savedPath) {
         const open = el('button', 'action-btn clear-btn', 'Open');
@@ -2978,6 +3036,19 @@ function attachDownloadButtonListeners() {
         showStatus(response && response.success
           ? 'Retrying that download'
           : `Retry failed: ${(response && response.error) || 'unknown error'}`);
+        await refreshDownloads();
+        return;
+      }
+
+      if (button.dataset.action === 'bypass') {
+        button.disabled = true;
+        const response = await chrome.runtime.sendMessage({
+          action: 'bypassDownload',
+          downloadId: button.dataset.id
+        }).catch((error) => ({ success: false, error: error.message }));
+        showStatus(response && response.success
+          ? 'Bypassing through the page’s own session'
+          : `Bypass failed: ${(response && response.error) || 'unknown error'}`);
         await refreshDownloads();
         return;
       }

@@ -452,6 +452,37 @@ test('a redgifs /gifs page resolves its own clip too', async () => {
   expect(queued.map((q) => q.url)).toEqual(['https://media.redgifs.com/AbCd1234.mp4']);
 });
 
+test('two videos make a Download all button that takes both without moving the scope', async () => {
+  const { ready, elements, queued, written } = boot([
+    { url: 'https://cdn.test/one.mp4', mimeType: 'video/mp4', size: 5 * 1024 * 1024 },
+    { url: 'https://cdn.test/two.mp4', mimeType: 'video/mp4', size: 6 * 1024 * 1024 }
+  ], { savedScope: 'single' });
+  await ready[0]();
+  await drain(async () => {});
+  const all = elements.get('downloadAll');
+  expect(all.hidden).toBe(false);
+
+  await drain(async () => { all.listeners.click(); });
+
+  expect(queued.map((q) => q.url).sort()).toEqual([
+    'https://cdn.test/one.mp4',
+    'https://cdn.test/two.mp4'
+  ]);
+  // The one-click bulk pass must not rewrite the preference the primary
+  // button follows.
+  expect(written.some((entry) => entry.primaryScope)).toBe(false);
+});
+
+test('a single video leaves the Download all button hidden', async () => {
+  const { ready, elements } = boot([
+    { url: 'https://cdn.test/one.mp4', mimeType: 'video/mp4', size: 5 * 1024 * 1024 }
+  ]);
+  await ready[0]();
+  await drain(async () => {});
+
+  expect(elements.get('downloadAll').hidden).toBe(true);
+});
+
 test('with no video on the page, stills are still what a bulk pass takes', async () => {
   const { ready, elements, queued } = boot([
     { url: 'https://cdn.test/one.jpg', mimeType: 'image/jpeg', size: 900 * 1024 },

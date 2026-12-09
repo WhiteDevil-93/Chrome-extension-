@@ -5601,6 +5601,9 @@ class DownloadEngine {
       tabId: Number.isFinite(downloadOptions.tabId) ? downloadOptions.tabId : null,
       // Set by the onion page-lane relay: this row must not re-enter the hub.
       hubSkipped: downloadOptions.hubSkipped === true,
+      // Requested by the Bypass row action: spend the page's own session
+      // (history tap, HTML sweep, cookie re-harvest) before the plain fetch.
+      bypass: downloadOptions.bypass === true,
       thumbnail: downloadOptions.thumbnail || null,
       priority: downloadOptions.priority || 0,
       scan: downloadOptions.scan === true,
@@ -6592,6 +6595,19 @@ class DownloadEngine {
   isMarkupHead(b) { return looksLikeMarkupHead(b); }
 
   async runHttpDownload(downloadTask) {
+    // The Bypass action: a plain fetch of this URL already failed once, so
+    // spend the page's own session first — re-harvest its resource history,
+    // sweep its HTML, re-read the cookie jar — and re-queue whatever media it
+    // names. The page is the stronger soldier against a hotlink or login gate.
+    if (downloadTask.bypass && !downloadTask.bypassTried) {
+      downloadTask.bypassTried = true;
+      if (downloadTask.pageUrl) {
+        await captureSiteAuth(downloadTask.url, downloadTask.pageUrl).catch(() => {});
+        if (await this.retryViaPageResolution(downloadTask, downloadTask.pageUrl)) {
+          return false;
+        }
+      }
+    }
     // A manifest can reach this lane when the enqueue classified it by page
     // kind rather than by URL. Parsing it is the difference between saving a
     // playlist as a video and downloading the stream it names.
@@ -10773,6 +10789,7 @@ const MESSAGE_HANDLERS = {
   'getLibraryDownloads': handleMsgGetLibraryDownloads,
   'openDownload': handleMsgOpenDownload,
   'retryDownload': handleMsgRetryDownload,
+  'bypassDownload': handleMsgBypassDownload,
   'removeDownload': handleMsgRemoveDownload,
   'getActiveDownloads': handleMsgGetActiveDownloads,
   'getStats': handleMsgGetStats,
@@ -15621,6 +15638,44 @@ async function handleMsgRetryDownload(request, respond, _sender) {
   // The failed row would otherwise sit beside its own retry.
   await downloadEngine.deleteDownload(record.id).catch(() => {});
   respond({ success: true, downloadId: retried });
+  return;
+}
+}
+
+async function handleMsgBypassDownload(request, respond, _sender) {
+{
+  // The Bypass action: same re-queue as retry, but the task spends the page's
+  // own session before the plain fetch (runHttpDownload's bypass branch). It is
+  // for the row that failed because the host gates hotlinks or the login, where
+  // another identical fetch would fail identically.
+  const all = await downloadEngine.storage.getAllDownloads();
+  const record = all.find(entry => entry.id === request.downloadId);
+  if (!record) {
+    respond({ success: false, error: 'Unknown download' });
+    return;
+  }
+  if (!record.url && !(record.urls && record.urls.length > 0)) {
+    respond({ success: false, error: 'This record has no URL left to bypass' });
+    return;
+  }
+  const queued = await downloadEngine.addToQueue({
+    url: record.url,
+    urls: record.urls || null,
+    kind: record.kind || null,
+    title: record.title || null,
+    site: record.site || null,
+    tags: record.tags || null,
+    pageUrl: record.pageUrl || (await activeTabUrl()),
+    thumbnail: record.thumbnail || null,
+    bypass: true,
+    force: true
+  });
+  if (!queued) {
+    respond({ success: false, error: 'Could not queue the bypass' });
+    return;
+  }
+  await downloadEngine.deleteDownload(record.id).catch(() => {});
+  respond({ success: true, downloadId: queued });
   return;
 }
 }

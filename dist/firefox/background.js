@@ -5601,6 +5601,9 @@ class DownloadEngine {
       tabId: Number.isFinite(downloadOptions.tabId) ? downloadOptions.tabId : null,
       
       hubSkipped: downloadOptions.hubSkipped === true,
+      
+      
+      bypass: downloadOptions.bypass === true,
       thumbnail: downloadOptions.thumbnail || null,
       priority: downloadOptions.priority || 0,
       scan: downloadOptions.scan === true,
@@ -6592,6 +6595,19 @@ class DownloadEngine {
   isMarkupHead(b) { return looksLikeMarkupHead(b); }
 
   async runHttpDownload(downloadTask) {
+    
+    
+    
+    
+    if (downloadTask.bypass && !downloadTask.bypassTried) {
+      downloadTask.bypassTried = true;
+      if (downloadTask.pageUrl) {
+        await captureSiteAuth(downloadTask.url, downloadTask.pageUrl).catch(() => {});
+        if (await this.retryViaPageResolution(downloadTask, downloadTask.pageUrl)) {
+          return false;
+        }
+      }
+    }
     
     
     
@@ -10773,6 +10789,7 @@ const MESSAGE_HANDLERS = {
   'getLibraryDownloads': handleMsgGetLibraryDownloads,
   'openDownload': handleMsgOpenDownload,
   'retryDownload': handleMsgRetryDownload,
+  'bypassDownload': handleMsgBypassDownload,
   'removeDownload': handleMsgRemoveDownload,
   'getActiveDownloads': handleMsgGetActiveDownloads,
   'getStats': handleMsgGetStats,
@@ -15617,6 +15634,44 @@ async function handleMsgRetryDownload(request, respond, _sender) {
   
   await downloadEngine.deleteDownload(record.id).catch(() => {});
   respond({ success: true, downloadId: retried });
+  return;
+}
+}
+
+async function handleMsgBypassDownload(request, respond, _sender) {
+{
+  
+  
+  
+  
+  const all = await downloadEngine.storage.getAllDownloads();
+  const record = all.find(entry => entry.id === request.downloadId);
+  if (!record) {
+    respond({ success: false, error: 'Unknown download' });
+    return;
+  }
+  if (!record.url && !(record.urls && record.urls.length > 0)) {
+    respond({ success: false, error: 'This record has no URL left to bypass' });
+    return;
+  }
+  const queued = await downloadEngine.addToQueue({
+    url: record.url,
+    urls: record.urls || null,
+    kind: record.kind || null,
+    title: record.title || null,
+    site: record.site || null,
+    tags: record.tags || null,
+    pageUrl: record.pageUrl || (await activeTabUrl()),
+    thumbnail: record.thumbnail || null,
+    bypass: true,
+    force: true
+  });
+  if (!queued) {
+    respond({ success: false, error: 'Could not queue the bypass' });
+    return;
+  }
+  await downloadEngine.deleteDownload(record.id).catch(() => {});
+  respond({ success: true, downloadId: queued });
   return;
 }
 }

@@ -408,7 +408,9 @@
         // switch left the hand-written region (-1,400 lines) for lib/msg-*.js,
         // but the bundle still carries every body plus the router table and
         // the per-handler wrappers. Same cap family, same drift.
-        "max-lines": ["error", { "max": 12300, "skipBlankLines": true, "skipComments": true }]
+        // 12300 → 12400 for the Bypass lane (the task flag, the lane branch
+        // and the handler). Same cap family, same drift.
+        "max-lines": ["error", { "max": 12400, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

@@ -1117,6 +1117,15 @@ describe('the worker refuses stills on video tasks', () => {
     });
     expect(id).toBeTruthy();
   });
+
+  test('the Bypass flag rides the queued task to the lane that spends it', async () => {
+    const bg = bootQueue();
+    const id = await bg.downloadEngine.addToQueue({
+      url: CLIP, pageUrl: 'https://pmvhaven.test/video/x', bypass: true
+    });
+    const queued = bg.downloadEngine.downloadQueue.items.find((task) => task.id === id);
+    expect(queued.bypass).toBe(true);
+  });
 });
 
 // E5 in EXPECTATIONS.md — "a video you queue is a video you get, on real
@@ -2275,6 +2284,55 @@ describe('manifest text falls back to the owning page', () => {
 
     await expect(badBg.downloadEngine.fetchTextWithRetry(
       'https://cdn.test/a.m3u8', 0, 'https://page.test/watch/1', 77)).rejects.toThrow(/Failed to fetch/);
+  });
+});
+
+describe('the Bypass action spends the page session first', () => {
+  // The row action re-queues the same URL with bypass:true. Spending the page's
+  // own history/HTML/cookies first is the difference between a 403 and a file.
+  test('a bypass task re-resolves through the page before reading metadata', async () => {
+    const bypassBg = loadBackground();
+    const engine = bypassBg.downloadEngine;
+    let pageLane = 0;
+    let metadata = 0;
+    engine.retryViaPageResolution = async () => { pageLane += 1; return true; };
+    engine.getFileMetadata = async () => {
+      metadata += 1;
+      return { status: 200, contentType: 'video/mp4', size: 1, supportsRange: true };
+    };
+    const task = {
+      id: 'bypass-1',
+      url: 'https://cdn.test/v.mp4',
+      filename: 'v.mp4',
+      pageUrl: 'https://page.test/watch/1',
+      bypass: true
+    };
+
+    expect(await engine.runHttpDownload(task)).toBe(false);
+    expect(pageLane).toBe(1);
+    expect(metadata).toBe(0);
+    expect(task.bypassTried).toBe(true);
+  });
+
+  test('a page lane with nothing to offer falls through to the plain fetch', async () => {
+    const bypassBg = loadBackground();
+    const engine = bypassBg.downloadEngine;
+    let metadata = 0;
+    engine.retryViaPageResolution = async () => false;
+    engine.getFileMetadata = async () => {
+      metadata += 1;
+      return { status: 404, contentType: '', size: 0, supportsRange: false };
+    };
+    const task = {
+      id: 'bypass-2',
+      url: 'https://cdn.test/v.mp4',
+      filename: 'v.mp4',
+      pageUrl: 'https://page.test/watch/1',
+      bypass: true
+    };
+
+    await expect(engine.runHttpDownload(task)).rejects.toThrow(/HTTP 404/);
+    expect(metadata).toBe(1);
   });
 });
 

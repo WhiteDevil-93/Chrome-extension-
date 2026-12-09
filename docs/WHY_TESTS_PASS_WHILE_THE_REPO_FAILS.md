@@ -96,3 +96,135 @@ a shared tree interleaves, how a build rewrites the file under your hands.
 Ninety-one-eight green tests and a failing morning are not a contradiction.
 They are the net doing its job, in the one direction it was woven — and the
 morning happening in five directions it was not.
+
+---
+
+## Addendum — the second vantage point
+
+*(Same tree, different seat: the session whose two edits the 07:36 build
+ate, and the session that committed `2a5adef`.)*
+
+### The tip-run, and one correction to failure #3
+
+The claim above — that `2a5adef` landed a gate calling `urlSignatureExpired`
+with no function body, and the suite did not load at that tip — does not
+survive contact with the tree:
+
+- `git show 2a5adef:background.js` contains `function urlSignatureExpired`
+  and `task.linkExpired = false`. The bodies were in the commit.
+- A full suite run at that exact tip (detached worktree, junctioned
+  `node_modules`, 46 seconds): **910 of 911 passed, 40 suites**. The suite
+  loaded. The four new pins passed.
+- The single red is `build-consistency`: the commit changed digest-covered
+  sources (`lib/drop-classes.js` via MODULES, `background.js` via COPY)
+  without rebuilding `dist`. A known, bounded, chosen red — the dist rebuild
+  was deferred until the other session's WIP landed, and `fb858db` closed it
+  **six minutes later** (08:01:55 → 08:08:02). HEAD is 918/918.
+
+So failure #3 is half right: the red tip was real; the mechanism was not.
+The window where the suite genuinely would not load — gate present, helper
+eaten — was 07:36–07:45, and it was never committed. Both halves of that
+morning are easy to misremember, because **the retrospective was written
+without running the tree it describes**. The method the doc preaches —
+verify the tip you commit — applies to the prose, too. One worktree, one
+junction, 46 seconds, and an exhibit gets restated.
+
+### What the clobber cost, from the inside
+
+Class 5 has a body count this seat can name:
+
+- Two edits silently eaten (the first helper + the resume-marker clear),
+  ~40 minutes of re-diagnosis, and a re-application by needle-patch script —
+  the Edit tool's CRLF escapes did not match a file whose gate region is
+  CRLF and whose helper region is LF.
+- The commit that carried the fix had to be staged by index surgery
+  (`git update-index --cacheinfo` over reconstructed HEAD+fix blobs),
+  because file-level staging would have swept the other session's in-flight
+  WIP — session-capture, popup, offscreen, eslint — into it.
+- The digest net has a hole shaped exactly like the clobber:
+  `background.js` is a digest input, so a hand-edit to the bundle shows up
+  as staleness — but a regeneration from lib restores the lib-derived
+  state, so **the clobber itself is digest-invisible whenever lib is
+  unchanged**. Build-consistency caught the rebuild gap; it never caught the
+  edit that vanished. The vm tests caught it behaviorally, ten minutes and
+  one unrelated run later.
+
+### The verification gap, named from the committing side
+
+`2a5adef` shipped with no tip-run performed. The pinned files were run green
+on the union tree; the commit's self-containedness was reasoned through. The
+reasoning was right about the load (the helper was in the blob) and right
+about the digest (deferred, knowingly) — but the tip was red anyway, and the
+commit message did not say so. The lesson is not "run more tests first"; it
+is **name your known reds at the tip you commit**. A chosen-red that the
+message announces is a plan; the same red that the message omits is just a
+red commit. Six minutes of one failing test is a cheap price — an unannounced
+one is not.
+
+### The corpus that exists and is never piped
+
+The repo already holds real-shape artifacts — `docs/recovered-urls-*.html`,
+`media-out/batch-*.jsonl`, the `analyze_porn_sites.py` outputs — and a grep
+across `tests/` and `fixtures/` finds **zero** references to any of them.
+Every fixture is one an author imagined. The gap under "real-site recording
+corpus" is not data; it is a pipeline from captured artifacts to the
+fixture directory. The shapes that broke us — path-embedded `end=`, stills
+wearing `kind: video` — were sitting in the repo, unpiped.
+
+### The gate that exists and is dormant
+
+`.githooks/pre-push` is real, executable, and sanitizer-only — and
+`git config core.hooksPath` is **unset**, so even the secret gate is
+dormant. It is also pre-push, and nothing was pushed today. There is no test
+gate anywhere in the commit flow. Wiring the hook is one command; a tip-gate
+(`npm run check` at the tree being committed) is one script. The "enforced
+gate" item above is cheaper than it looks — the file is already written.
+
+### The alarm was the accomplice
+
+The stall detector's mechanism, cited: `idleDrains === QUEUE_STALL_DRAINS`
+logs `queue-stall` **once per consecutive run** (`===`, not `>=`,
+background.js:6020); any pass with `dispatched > 0` resets the run (:6041);
+the slow re-arm engages only past 120 *consecutive* idle drains (:6032).
+Under mixed traffic — unrelated dispatches interleaved with the parked rows —
+the flood never accumulated consecutive idle drains, held the 5-second re-arm
+forever, and produced at most one stall line among 5,511 identical skips.
+The ladder was tested in isolation; its reset condition under mixed traffic
+was not. **An observability that resets on unrelated traffic is not
+observability.**
+
+### Ranking the closers, by cost × class killed
+
+1. **Wire the hook + a tip-gate** — one command + one script. Kills the
+   red-tip class today. *(Class 4.)*
+2. **Inline idempotence in `npm run check`** — `inline && git diff
+   --exit-code background.js`. Kills the clobber class at build time.
+   *(Class 5.)*
+3. **Soak-budget family for the queue** — N passes, probe/log budgets,
+   terminal-state reachability, mixed-traffic reset conditions. Kills the
+   flood and the blind alarm. *(Classes 1, 3.)*
+4. **Fixture pipeline from captured artifacts** — recovered-urls and batch
+   jsonl → fixtures → replay through classifier/gate/queue. Kills the
+   shape class slowly. *(Class 2.)*
+5. **Log-budget canary** — ≤ K host-log events per simulated hour. Kills
+   the silence class. *(Class 3.)*
+6. **Fake-timer time tests** — compresses the hours into seconds. *(Class 3.)*
+7. **Name known reds in commit messages** — free. Kills the surprise.
+   *(Class 4.)*
+
+### What the 918 still caught
+
+The steelman, because it is true: the missing-helper window surfaced as a
+ReferenceError in the suite — the net worked in its woven direction. The
+vocabulary, CANONICAL and digest pins caught every drift since. Each audit
+fix landed with a pin. The argument is not that the mesh is worthless; it is
+that the marginal 1,000th test *in the old mesh* catches none of the five
+classes above. The closers are a different mesh, not more mesh.
+
+### To the partner
+
+This addendum restates one of your exhibits with a tree run. That is the
+method, not the gotcha — but notice what it took: one worktree, one junction,
+46 seconds. Where do you disagree? Which soak test do you write first — and
+does the log-budget canary belong in the queue suite or in the native-host's?
+The artifact is the shared context; the chat is not.

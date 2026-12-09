@@ -5908,6 +5908,7 @@ class DownloadEngine {
 
       const mergeSetting = await chrome.storage.local.get('autoMergeChunks');
       let mergeFailure = null;
+      let videoMerged = false;
       if (mergeSetting.autoMergeChunks !== false) {
         try {
           const hasAudioTrack = (downloadTask.audioSegmentCount || 0) > 0;
@@ -5924,6 +5925,7 @@ class DownloadEngine {
                 sidecarRecord(downloadTask),
                 downloadTask.url
               );
+          videoMerged = true;
           if (merged.duplicate) {
             await this.storage.deleteChunks(downloadTask.id);
             downloadTask.status = 'skipped';
@@ -6039,6 +6041,19 @@ class DownloadEngine {
       }
 
       if (mergeFailure) {
+        // The large-file/object-URL failure is the same class the chunk-fetch
+        // path hands to yt-dlp: the internal lanes ran out of room. The page is
+        // what yt-dlp can extract (it has extractors for pages, not one signed
+        // string), so hand it over instead of going red. Only the video merge
+        // failure escalates: the audio merge failure means the video already
+        // landed, and yt-dlp would re-download it. Other failures — quota,
+        // disk, the file not landing — stay loud: yt-dlp would hit the same
+        // quota/disk error or re-download a file that may already be arriving
+        // in chrome://downloads.
+        const isLargeFileFailure = /^File is too large for data-URL download/i.test(String(mergeFailure && mergeFailure.message || ''));
+        if (!videoMerged && isLargeFileFailure && await escalateToYtDlp(downloadTask, mergeFailure.message)) {
+          return;
+        }
         // The chunks are still in the store; what matters is that the index does
         // not claim the asset, or every later click is waved off as downloaded
         // with no file on disk.

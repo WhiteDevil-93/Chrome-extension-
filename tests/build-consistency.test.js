@@ -67,7 +67,9 @@ const COPY = [
   'popup.css',
   'options.html',
   'options.js',
-  'options.css'
+  'options.css',
+  'offscreen-merge.html',
+  'offscreen-merge.js'
 ];
 
 describe('version lockstep', () => {

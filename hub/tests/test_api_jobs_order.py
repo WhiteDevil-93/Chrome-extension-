@@ -2,7 +2,6 @@
 newest first, or everything an operator just enqueued hides behind the oldest
 twenty. This pins the order at the route that feeds the console."""
 
-from hub.db import HubDB
 
 
 def _enqueue(tmp_hub, pair_token, count, prefix):

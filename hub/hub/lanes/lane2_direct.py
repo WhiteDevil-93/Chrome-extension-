@@ -3,10 +3,14 @@
 v1: hub fetches directly with requests. On Range reject (200 full body),
 rewrites to .part2 and atomic-swaps. No chunk protocol — the extension
 pushes the whole file in one request.
+
+A mid-stream cut (the field's IncompleteRead shape) is the lane's own retry,
+not the item's death: see LANE2_STREAM_ATTEMPTS below.
 """
 import os
 import re
 import sys
+import time
 from urllib.parse import urljoin, urlsplit
 
 import requests
@@ -35,6 +39,17 @@ SCRAPE_HTML_CAP_BYTES = 2 * 1024 * 1024
 # operator a 44-byte "video" that plays nowhere, so a tiny body that opens
 # with '<' fails the item instead — loudly, with the reason named.
 SESSION_WALL_MAX_BYTES = 16 * 1024
+
+# The 2026-12-06 hub log is the evidence: a 305 MB ahcdn body died at 48 MB
+# with IncompleteRead, the exception escaped fetch_item, the worker failed the
+# item, and fail_item deleted the .part — so nothing could resume and a manual
+# retry restarted the whole file (whose token URL had often expired by then).
+# The lane now owns the mid-stream retry: record what landed, re-GET with
+# Range from that offset, and fail by name only when the attempts run out or
+# a retry gains no bytes. The attempt ceiling bounds the sleep: backoff is
+# LANE2_STREAM_BACKOFF_S * attempt number, so three attempts cost 1s + 2s.
+LANE2_STREAM_ATTEMPTS = 3
+LANE2_STREAM_BACKOFF_S = 1.0
 
 
 class BodyTooLarge(Exception):
@@ -126,11 +141,14 @@ class Lane2Direct:
         proxies = _proxies_for(item)
         # A Cloudflare 403 is the exit's problem, not the URL's (measured: the
         # same page answers 200 from a home line). One retry without the proxy,
-        # recorded so the batch can say which files left the exit.
+        # recorded so the batch can say which files left the exit. A dead exit
+        # is the same shape: the connection error used to fail the item
+        # outright, so a SOCKS refusal never gave the home line its turn.
         attempts = [(proxies, False)] + ([(None, True)] if proxies else [])
         resp = None
+        used_proxies = proxies
+        attempt_headers = headers
         for attempt_proxies, direct in attempts:
-            attempt_headers = headers
             if direct:
                 # M-31: the direct hop is not the exit the session was captured
                 # for. The jar rides only through the proxy; the classified
@@ -141,7 +159,11 @@ class Lane2Direct:
                 }
             try:
                 resp = _confined_get(url, attempt_headers, attempt_proxies, 60)
+                used_proxies = attempt_proxies
             except Exception as e:
+                if proxies and not direct:
+                    # The exit never answered: the direct hop below gets its turn.
+                    continue
                 return {"error": "hub-offline", "code": type(e).__name__}
             if resp.status_code in BLOCKED_BY_EXIT and not direct:
                 resp.close()
@@ -155,39 +177,78 @@ class Lane2Direct:
             return {"error": "hub-offline", "code": code}
 
         range_rejected = resp.status_code == 200 and resume_offset > 0
+        part2 = part_path.with_suffix(part_path.suffix + "2")
+        landed_before = resume_offset
 
-        if range_rejected:
-            # Origin rejected Range — full re-fetch to .part2, atomic swap
-            part2 = part_path.with_suffix(part_path.suffix + "2")
+        for stream_attempt in range(1, LANE2_STREAM_ATTEMPTS + 1):
             try:
-                with open(part2, "wb") as f:
-                    for chunk in resp.iter_content(CHUNK_SIZE):
-                        if chunk:
-                            f.write(chunk)
-                            if f.tell() > LANE2_MAX_BODY_BYTES:
-                                raise BodyTooLarge()
-                            if on_progress:
-                                on_progress(item_id, f.tell())
+                if range_rejected:
+                    # Origin rejected Range — full re-fetch to .part2, atomic swap
+                    with open(part2, "wb") as f:
+                        for chunk in resp.iter_content(CHUNK_SIZE):
+                            if chunk:
+                                f.write(chunk)
+                                if f.tell() > LANE2_MAX_BODY_BYTES:
+                                    raise BodyTooLarge()
+                                if on_progress:
+                                    on_progress(item_id, f.tell())
+                    resp.close()
+                    self.disk.atomic_swap_part2(final_name, part2, subdir)
+                else:
+                    with open(part_path, "ab" if resume_offset > 0 else "wb") as f:
+                        for chunk in resp.iter_content(CHUNK_SIZE):
+                            if chunk:
+                                f.write(chunk)
+                                if f.tell() > LANE2_MAX_BODY_BYTES:
+                                    raise BodyTooLarge()
+                                if on_progress:
+                                    on_progress(item_id, f.tell())
+                    resp.close()
+                break
             except BodyTooLarge:
                 resp.close()
                 part2.unlink(missing_ok=True)
                 return {"error": "hub-offline", "code": "body-too-large"}
-            resp.close()
-            self.disk.atomic_swap_part2(final_name, part2, subdir)
-        else:
-            try:
-                with open(part_path, "ab" if resume_offset > 0 else "wb") as f:
-                    for chunk in resp.iter_content(CHUNK_SIZE):
-                        if chunk:
-                            f.write(chunk)
-                            if f.tell() > LANE2_MAX_BODY_BYTES:
-                                raise BodyTooLarge()
-                            if on_progress:
-                                on_progress(item_id, f.tell())
-            except BodyTooLarge:
-                resp.close()
-                return {"error": "hub-offline", "code": "body-too-large"}
-            resp.close()
+            except requests.exceptions.RequestException as e:
+                # A mid-stream cut, a read timeout, or a broken connection:
+                # whatever the .part holds is real, and the next attempt
+                # resumes from it with a Range header.
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+                landed = part_path.stat().st_size if part_path.exists() else 0
+                if range_rejected:
+                    # The .part2 re-fetch is wreckage; the resumable record
+                    # stays what the .part held.
+                    part2.unlink(missing_ok=True)
+                else:
+                    self.jobs.db.update_item(
+                        item_id, ackedChunks=_acked_from_bytes(landed), bytesDone=landed)
+                no_progress = landed <= landed_before
+                if stream_attempt >= LANE2_STREAM_ATTEMPTS or (no_progress and landed_before > 0):
+                    return {"error": "hub-offline",
+                            "code": f"stream-broken:{type(e).__name__} after {stream_attempt} attempt(s)"}
+                time.sleep(LANE2_STREAM_BACKOFF_S * stream_attempt)
+                landed_before = landed
+                resume_offset = landed
+                retry_headers = dict(attempt_headers)
+                if landed > 0:
+                    retry_headers["Range"] = f"bytes={landed}-"
+                try:
+                    resp = _confined_get(url, retry_headers, used_proxies, 60)
+                except Exception as e2:
+                    return {"error": "hub-offline",
+                            "code": f"stream-broken:{type(e2).__name__} on re-GET"}
+                if resp.status_code >= 400:
+                    resp.close()
+                    return {"error": "hub-offline", "code": f"http-{resp.status_code}"}
+                fresh_rejected = resp.status_code == 200 and landed > 0
+                if fresh_rejected and not range_rejected:
+                    # Switching to the full re-fetch branch restarts the
+                    # progress base: .part2 is written from zero.
+                    landed_before = 0
+                range_rejected = fresh_rejected
 
         total_now = part_path.stat().st_size
         if total_now <= SESSION_WALL_MAX_BYTES:

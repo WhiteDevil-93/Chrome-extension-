@@ -66,6 +66,21 @@ jobs:
           python3 -m pip install --quiet -e ".[test]"
           python3 -m pytest -q
 
+      # The widepipe suite was the last Python package CI never ran. Two of its
+      # modules reach past widepipe's own edges and skip at import when their
+      # dependencies are missing: test_hub_app_auth drives the real hub app
+      # (the sibling package, so it needs the hub dependency set — installed
+      # here rather than leaning on step order), and test_socks_tls generates
+      # fixture certificates with cryptography (declared in widepipe's test
+      # extra). The rest needs nothing: zero runtime dependencies, and the
+      # CLI-contract test spawns `sys.executable -m widepipe`.
+      - name: Widepipe suite
+        working-directory: widepipe
+        run: |
+          python3 -m pip install --quiet -e "../hub[test]"
+          python3 -m pip install --quiet -e ".[test]"
+          python3 -m pytest -q
+
       # The build is what a user installs. Running it also proves the Gecko
       # manifest still derives from the Chrome one.
       - name: Build the Tor/Firefox package

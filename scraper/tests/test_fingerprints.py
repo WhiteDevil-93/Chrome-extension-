@@ -90,10 +90,16 @@ def test_preset_names_are_known_or_named_as_unknown():
     assert "edge99" in str(refused.value)
 
 
-def test_curl_cffi_is_probed_never_imported():
+def test_curl_cffi_is_probed_never_imported(monkeypatch):
+    # The probe must not import the library. Isolate from any earlier test that
+    # imported curl_cffi for real (e.g. the lane-2 impersonation path) — the
+    # assertion is about what this call adds to sys.modules, not what the
+    # process happens to hold.
+    for name in [n for n in sys.modules if n == "curl_cffi" or n.startswith("curl_cffi.")]:
+        monkeypatch.delitem(sys.modules, name, raising=False)
     result = curl_cffi_available()
     assert isinstance(result, bool)
-    assert "curl_cffi" not in sys.modules
+    assert not any(n == "curl_cffi" or n.startswith("curl_cffi.") for n in sys.modules)
 
 
 def test_gaps_are_lognormal_and_clamped():

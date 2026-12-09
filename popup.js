@@ -1497,6 +1497,9 @@ let finishedTotal = 0;
 // display list. Null means an older worker that does not send them, in which case
 // the tiles fall back to counting the rows on screen.
 let lastStatusCounts = null;
+// Why the parked hub-queued rows could not be settled on this refresh, or null
+// when the hub answered and every parked row was settled (or none were parked).
+let lastHubReconcile = null;
 
 function countByStatus(statuses) {
   return lastDownloads.filter(download => statuses.includes(download.status)).length;
@@ -1597,6 +1600,9 @@ async function refreshDownloads() {
           ['complete', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
       lastStatusCounts = response.statusCounts && typeof response.statusCounts === 'object'
         ? response.statusCounts
+        : null;
+      lastHubReconcile = response.hubReconcile && typeof response.hubReconcile === 'object'
+        ? response.hubReconcile
         : null;
       renderDownloads(response.downloads);
     }
@@ -2438,6 +2444,20 @@ function renderDownloads(downloads) {
     for (const download of group.rows) {
       appendRow(download);
     }
+  }
+
+  // Rows parked on the hub whose settle could not be confirmed say why, instead of
+  // sitting at "Queued on download hub..." with no explanation.
+  const parked = lastDownloads.filter(d => d.status === 'hub-queued');
+  if (parked.length > 0 && lastHubReconcile && lastHubReconcile.reason) {
+    const reason = lastHubReconcile.reason;
+    const line = el('div', 'hub-reconcile-note');
+    line.textContent = reason === 'hub-unreachable'
+      ? `Hub unreachable — ${parked.length} row(s) still parked. Check the hub (tray/log) or cancel them here.`
+      : reason === 'hub-off'
+        ? `Hub is off — ${parked.length} row(s) parked. Turn the hub back on in options, or cancel them here.`
+        : `Hub could not settle ${parked.length} parked row(s) (${reason}).`;
+    downloadList.appendChild(line);
   }
 
   // Rows are rebuilt on every render, so their listeners are re-attached here.

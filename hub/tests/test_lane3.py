@@ -1,6 +1,5 @@
 """Lane-3 advanced — yt-dlp subprocess, degrade flag, and the worker's lane pick."""
 
-import os
 import stat
 import sys
 import threading

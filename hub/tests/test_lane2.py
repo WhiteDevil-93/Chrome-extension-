@@ -67,16 +67,23 @@ def origin_server():
         holder["server"].shutdown()
 
 
-def _enqueue_lane2(tmp_hub, url):
+def _enqueue_lane2(tmp_hub, url, proxy=None):
+    # The pool thread processes queued items in the background; these tests
+    # drive the lane directly, so stop it before the POST - a pool pass racing
+    # the direct call races the db assertions (and prints teardown noise).
+    tmp_hub.app.state.worker_stop.set()
+    item = {
+        "itemId": "item-lane2",
+        "url": url,
+        "namingHint": "test-video",
+        "laneTag": "server-safe",
+        "priority": 50,
+    }
+    if proxy:
+        item["proxy"] = proxy
     r = tmp_hub.client.post("/enqueue", json={
         "jobId": "job-lane2",
-        "items": [{
-            "itemId": "item-lane2",
-            "url": url,
-            "namingHint": "test-video",
-            "laneTag": "server-safe",
-            "priority": 50,
-        }],
+        "items": [item],
         "downloadRoot": "Downloads",
         "source": "extension",
     })
@@ -247,3 +254,127 @@ def test_the_dressed_ua_is_a_real_browser_not_a_scanner_signature():
 
     assert "Chrome/" in lane2_direct.BROWSER_UA
     assert "Windows NT" in lane2_direct.BROWSER_UA
+
+
+class CuttingOrigin(BaseHTTPRequestHandler):
+    """Announces the full body, writes the first `cut_at` bytes of a Range-less
+    response, then hangs up — the field shape of the 2026-12-06 hub log
+    (IncompleteRead: 48 MB of a 305 MB body). A Range request it honors serves
+    the remainder whole; `honor_range = False` ignores Range like the CDNs that
+    cut every attempt at the same offset."""
+
+    body = b""
+    cut_at = 0
+    honor_range = True
+    seen_ranges = None
+
+    def do_GET(self):
+        type(self).seen_ranges.append(self.headers.get("Range"))
+        rng = self.headers.get("Range")
+        if self.honor_range and rng and rng.startswith("bytes="):
+            start = int(rng.split("=", 1)[1].split("-", 1)[0])
+            payload = self.body[start:]
+            self.send_response(206)
+            self.send_header("Content-Range",
+                             f"bytes {start}-{len(self.body) - 1}/{len(self.body)}")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            try:
+                self.wfile.write(payload)
+            except Exception:
+                pass
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        try:
+            self.wfile.write(self.body[: self.cut_at])
+            self.wfile.flush()
+        except Exception:
+            pass
+        self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_mid_stream_cut_resumes_with_range(tmp_hub, pair_token, origin_server, monkeypatch):
+    """The stall fix: a body cut at 1 MiB of 2 MiB must not fail the item —
+    the lane records what landed, re-GETs with Range from that offset, and
+    completes the file."""
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct, lane2_direct
+
+    monkeypatch.setattr(lane2_direct, "LANE2_STREAM_BACKOFF_S", 0)
+    body = b"z" * (2 * 1024 * 1024)
+    cut = len(body) // 2
+
+    class Origin(CuttingOrigin):
+        seen_ranges = []
+
+    url = origin_server(Origin, body)
+    Origin.cut_at = cut
+    _enqueue_lane2(tmp_hub, url)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
+
+    assert "error" not in result
+    assert result["bytesDone"] == len(body)
+    part = tmp_hub.disk.part_path(tmp_hub.db.get_item("item-lane2")["finalName"], "Downloads")
+    assert part.stat().st_size == len(body)
+    assert part.read_bytes() == body
+    assert Origin.seen_ranges == [None, f"bytes={cut}-"]
+
+
+def test_a_dead_proxy_falls_through_to_the_direct_hop(tmp_hub, pair_token, origin_server):
+    """A SOCKS refusal used to kill the item at the connect gate. The direct
+    hop must get its turn: the file lands, recorded as proxyBypassed."""
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+
+    body = b"w" * 64 * 1024
+    url = origin_server(RangeHonoringOrigin, body)
+    # Port 9 (discard) on loopback: nothing listens, connect refused at once.
+    _enqueue_lane2(tmp_hub, url, proxy="socks5h://127.0.0.1:9")
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
+
+    assert "error" not in result
+    assert result["bytesDone"] == len(body)
+    assert tmp_hub.db.get_item("item-lane2")["proxyBypassed"] == 1
+
+
+def test_a_consistently_cutting_origin_fails_the_item_by_name(
+        tmp_hub, pair_token, origin_server, monkeypatch):
+    """Retry is bounded: an origin that ignores Range and cuts every full
+    response at the same offset exhausts the attempts and names the failure —
+    it does not spin."""
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct, lane2_direct
+
+    monkeypatch.setattr(lane2_direct, "LANE2_STREAM_BACKOFF_S", 0)
+    body = b"v" * (2 * 1024 * 1024)
+
+    class Origin(CuttingOrigin):
+        honor_range = False
+        seen_ranges = []
+
+    Origin.cut_at = len(body) // 4
+    url = origin_server(Origin, body)
+    _enqueue_lane2(tmp_hub, url)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
+
+    assert result["error"] == "hub-offline"
+    assert result["code"].startswith("stream-broken:")
+    assert len(Origin.seen_ranges) == lane2_direct.LANE2_STREAM_ATTEMPTS

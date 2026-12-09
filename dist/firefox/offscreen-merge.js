@@ -1,0 +1,141 @@
+'use strict';
+
+// Offscreen document: the download leg the service worker cannot run alone.
+//
+// A Chrome MV3 service worker has no URL.createObjectURL (the static lives in
+// document contexts only), so a merged download blob — the chunks the engine
+// staged in IndexedDB — has no URL to hand chrome.downloads. An offscreen
+// document is a real document context that can: the worker streams the staged
+// chunks over a runtime port (structured clones, no base64 round-trip), this
+// document assembles the blob, mints the blob: URL, starts the download
+// itself, and revokes the URL when that download reaches a terminal state.
+// Keeping URL, download and revocation in one context is the documented
+// offscreen pattern and leaves no cross-context lifetime to reason about.
+//
+// Protocol, one port per merge:
+//   worker -> document: { type: 'chunk-batch', parts: [Uint8Array, ...] }  (1..n)
+//   worker -> document: { type: 'save', mime, filename, conflictAction }
+//   document -> worker: { type: 'saved', chromeDownloadId } | { type: 'error', message }
+//
+// The document closes itself once every port has disconnected and no download
+// it started is still running; the next merge recreates it (background.js
+// re-probes with chrome.offscreen.hasDocument). Gecko builds ship no
+// chrome.offscreen and never open this document — their event page creates
+// object URLs directly.
+
+const OFFSCREEN_CLOSE_GRACE_MS = 30000;
+
+const activePorts = new Set();
+const activeDownloads = new Map(); // chromeDownloadId -> { url }
+let closeTimer = null;
+
+function scheduleClose() {
+  if (closeTimer !== null) {
+    clearTimeout(closeTimer);
+    closeTimer = null;
+  }
+  if (activePorts.size > 0 || activeDownloads.size > 0) {
+    return;
+  }
+  closeTimer = setTimeout(() => {
+    closeTimer = null;
+    if (activePorts.size === 0 && activeDownloads.size === 0) {
+      try {
+        chrome.offscreen.closeDocument();
+      } catch (error) {
+        // A close that races the worker's next merge costs nothing: the next
+        // createDocument call finds no document and makes one.
+      }
+    }
+  }, OFFSCREEN_CLOSE_GRACE_MS);
+}
+
+function cancelClose() {
+  if (closeTimer !== null) {
+    clearTimeout(closeTimer);
+    closeTimer = null;
+  }
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  activePorts.add(port);
+  cancelClose();
+  const parts = [];
+
+  port.onMessage.addListener((message) => {
+    if (!message || typeof message !== 'object') {
+      return;
+    }
+    if (message.type === 'chunk-batch') {
+      for (const part of message.parts || []) {
+        parts.push(part);
+      }
+      return;
+    }
+    if (message.type === 'save') {
+      // The bytes are staging data the worker already has in its own store;
+      // keep them for a retry under a different filename, but never grow past
+      // the merge that asked for them.
+      try {
+        const blob = new Blob(parts, { type: message.mime || 'application/octet-stream' });
+        const url = URL.createObjectURL(blob);
+        const options = {
+          url,
+          filename: message.filename,
+          conflictAction: message.conflictAction || 'uniquify',
+          saveAs: false
+        };
+        chrome.downloads.download(options).then((chromeDownloadId) => {
+          activeDownloads.set(chromeDownloadId, { url });
+          const onChange = (delta) => {
+            if (delta.id !== chromeDownloadId || !delta.state) {
+              return;
+            }
+            const state = delta.state.current;
+            if (state !== 'complete' && state !== 'interrupted') {
+              return;
+            }
+            chrome.downloads.onChanged.removeListener(onChange);
+            const entry = activeDownloads.get(chromeDownloadId);
+            activeDownloads.delete(chromeDownloadId);
+            if (entry) {
+              try {
+                URL.revokeObjectURL(entry.url);
+              } catch (error) {
+                // Already revoked; nothing left to clean.
+              }
+            }
+            scheduleClose();
+          };
+          chrome.downloads.onChanged.addListener(onChange);
+          port.postMessage({ type: 'saved', chromeDownloadId });
+        }).catch((error) => {
+          try {
+            URL.revokeObjectURL(url);
+          } catch (revokeError) {
+            // The download never started; nothing holds the blob.
+          }
+          port.postMessage({
+            type: 'error',
+            message: String((error && error.message) || error)
+          });
+        });
+      } catch (error) {
+        port.postMessage({
+          type: 'error',
+          message: String((error && error.message) || error)
+        });
+      }
+    }
+  });
+
+  port.onDisconnect.addListener(() => {
+    activePorts.delete(port);
+    parts.length = 0;
+    scheduleClose();
+  });
+});
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { OFFSCREEN_CLOSE_GRACE_MS };
+}

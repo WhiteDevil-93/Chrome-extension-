@@ -83,7 +83,7 @@ Purpose: Project documentation covering architecture, operator workflow, integra
 Inventory: 9 files.
 Entry points: `docs/architecture.md`, `docs/HOW_TO.md`
 Test pointers: Unverified from the supplied inventory.
-Representative paths: `docs/DO_NOT_DO_LIST.md`, `docs/HANDOFF-goonvault.md`, `docs/HOW_TO.md`, `docs/PAID_MEDIA_ACCESS_REPORT.md`, `docs/architecture.html`, `docs/architecture.md`, `docs/integration.md`, `docs/operator-workflow.html`, `docs/operator-workflow.md`
+Representative paths: `docs/HANDOFF-goonvault.md`, `docs/HOW_TO.md`, `docs/PAID_MEDIA_ACCESS_REPORT.md`, `docs/architecture.html`, `docs/architecture.md`, `docs/integration.md`, `docs/operator-workflow.html`, `docs/operator-workflow.md`
 
 ## other-components
 Paths: [".eslintrc.json", ".gitattributes", ".github/workflows/access-control.yml", ".github/workflows/ci.yml", ".gitignore", ".tmp-tmpread/buildlog.txt", ".tmp-workflow-trace.md", "README.md", "fixtures/Dockerfile", "fixtures/README.md", "fixtures/ci_cell1.py", "fixtures/denial_gate.py", "fixtures/docker-compose.yml", "fixtures/licence_fixture.py", "fixtures/mint_ci_device.py", "fixtures/static_server.py", "hub-design.md", "icons/README.md", "keys/README.md", "manifest.json", "native-host/", "package-lock.json", "package.json", "pytest.ini", "recovered-urls-2026-12-03.txt", "ruff.toml", "rules/", "tor-build.json", "tor/"]

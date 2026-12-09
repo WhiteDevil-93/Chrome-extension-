@@ -5,7 +5,6 @@ the gate asked about end to end: `a/../b`, an absolute spelling, and a drive
 prefix all land inside the root, and the two spellings of the same relative
 root agree on where they land.
 """
-from pathlib import Path
 
 from hub.disk import DiskManager
 

@@ -30,7 +30,11 @@ const COPY = [
   // background.js and have no runtime file of their own.
   'lib/drop-classes.js',
   'lib/browser-shim.js',
-  'lib/media-kinds.js'
+  'lib/media-kinds.js',
+  // The offscreen-document merge lane. Gecko builds ship no chrome.offscreen
+  // and never open it; the files ride along so the two targets stay identical.
+  'offscreen-merge.html',
+  'offscreen-merge.js'
 ];
 const COPY_DIRS = ['icons'];
 

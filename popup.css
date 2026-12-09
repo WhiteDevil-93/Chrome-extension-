@@ -332,6 +332,17 @@ header h1 {
   word-break: break-word;
 }
 
+.hub-reconcile-note {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-dim);
+  background: rgba(0, 0, 0, 0.35);
+  border-left: 2px solid var(--text-dim);
+  border-radius: 4px;
+}
+
 .detected-actions-row {
   display: flex;
   flex-wrap: wrap;

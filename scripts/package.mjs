@@ -45,7 +45,11 @@ const COPY = [
   'tor-build.json',
   'lib/drop-classes.js',
   'lib/browser-shim.js',
-  'lib/media-kinds.js'
+  'lib/media-kinds.js',
+  // The blob-URL factory the service worker's merge downloads run through
+  // (a Chrome MV3 service worker has no URL.createObjectURL).
+  'offscreen-merge.html',
+  'offscreen-merge.js'
 ];
 const COPY_DIRS = ['icons'];
 

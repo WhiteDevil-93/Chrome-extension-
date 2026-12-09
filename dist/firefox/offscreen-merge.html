@@ -1,0 +1,13 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Ablierated merge helper</title>
+</head>
+<body>
+  <!-- Blob-URL factory for merged downloads. A service worker has no
+       URL.createObjectURL, so the worker streams the staged chunks here and
+       this document hands the blob: URL back. See offscreen-merge.js. -->
+  <script src="offscreen-merge.js"></script>
+</body>
+</html>

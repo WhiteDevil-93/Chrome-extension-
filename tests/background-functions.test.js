@@ -730,6 +730,160 @@ describe('content-hash deduplication', () => {
     expect(downloads).toHaveLength(1);
   });
 
+  test('large files fall back to the original URL when object URLs are unavailable', async () => {
+    const { storage, downloads } = setupDedup();
+    // Simulate a Firefox event page: createObjectURL exists (detected at load)
+    // but throws at runtime, so the runtime check falls back to data URLs â€”
+    // and a file past the data-URL gate must hand the browser the original URL
+    // instead of failing the download.
+    const original = URL.createObjectURL;
+    URL.createObjectURL = () => { throw new Error('object URLs unavailable'); };
+    try {
+      await storage.saveChunk('large', 0, new Uint8Array(128 * 1024 * 1024 + 1).buffer);
+      const result = await storage.mergeChunks('large', 'large.mp4', null, null, 'https://cdn.test/large.mp4');
+      expect(downloads).toHaveLength(1);
+      expect(downloads[0].url).toBe('https://cdn.test/large.mp4');
+      expect(result.savedPath).toBeTruthy();
+    } finally {
+      URL.createObjectURL = original;
+    }
+  }, 30000);
+
+  test('large files without a source URL still fail loudly', async () => {
+    const { storage } = setupDedup();
+    const original = URL.createObjectURL;
+    URL.createObjectURL = () => { throw new Error('object URLs unavailable'); };
+    try {
+      await storage.saveChunk('large', 0, new Uint8Array(128 * 1024 * 1024 + 1).buffer);
+      await expect(storage.mergeChunks('large', 'large.mp4')).rejects.toThrow(/too large/);
+    } finally {
+      URL.createObjectURL = original;
+    }
+  }, 30000);
+
+  test('large manifest files still fail loudly â€” the browser would download the playlist, not the video', async () => {
+    const { storage } = setupDedup();
+    const original = URL.createObjectURL;
+    URL.createObjectURL = () => { throw new Error('object URLs unavailable'); };
+    try {
+      await storage.saveChunk('large', 0, new Uint8Array(128 * 1024 * 1024 + 1).buffer);
+      await expect(storage.mergeChunks('large', 'large.ts', null, null, 'https://cdn.test/master.m3u8')).rejects.toThrow(/too large/);
+    } finally {
+      URL.createObjectURL = original;
+    }
+  }, 30000);
+
+  // The offscreen-document lane: a Chrome MV3 service worker has no
+  // URL.createObjectURL, so the merged blob is streamed to offscreen-merge.js,
+  // which assembles it, starts the download and revokes the URL itself. These
+  // pin the worker side of that protocol; tests/offscreen-merge.test.js pins
+  // the document side.
+  function stubOffscreenLane(dedupBg, answer) {
+    const created = [];
+    const ports = [];
+    dedupBg.chrome.offscreen = {
+      hasDocument: async () => created.length > 0,
+      createDocument: async (options) => { created.push(options); }
+    };
+    dedupBg.chrome.runtime.connect = () => {
+      const listeners = [];
+      const sent = [];
+      const port = {
+        sent,
+        onMessage: {
+          addListener: (fn) => listeners.push(fn),
+          removeListener: () => {}
+        },
+        postMessage: (msg) => {
+          sent.push(msg);
+          if (msg.type === 'save' && answer !== undefined) {
+            // The document answers synchronously: the sandbox clock fires
+            // every timer on the next microtask, which would otherwise beat
+            // any asynchronous answer to the wire.
+            for (const fn of listeners.slice()) {
+              fn(answer);
+            }
+          }
+        },
+        disconnect: () => {}
+      };
+      ports.push(port);
+      return port;
+    };
+    return { created, ports };
+  }
+
+  test('the offscreen lane saves the merge when the service worker has no object URL', async () => {
+    const { dedupBg, storage, downloads } = setupDedup();
+    const { created, ports } = stubOffscreenLane(dedupBg, { type: 'saved', chromeDownloadId: 42 });
+    // The document starts the download, so the worker's own downloads shim
+    // stays empty; the path resolve still goes through chrome.downloads.search.
+    dedupBg.chrome.downloads.search = async ({ id }) => [{
+      id,
+      state: 'complete',
+      absolutePath: 'D:\\DWhelper\\merged.mp4'
+    }];
+    const original = URL.createObjectURL;
+    URL.createObjectURL = () => { throw new Error('object URLs unavailable'); };
+    try {
+      // Past the data-URL gate, and a manifest source the source-URL fallback
+      // would refuse: only the offscreen lane can save this merge.
+      await storage.saveChunk('offscreen-big', 0, new Uint8Array(128 * 1024 * 1024 + 1).buffer);
+      const result = await storage.mergeChunks('offscreen-big', 'merged.mp4', null, null, 'https://cdn.test/master.m3u8');
+      expect(result.chromeDownloadId).toBe(42);
+      expect(result.savedPath).toBe('D:\\DWhelper\\merged.mp4');
+      expect(downloads).toHaveLength(0);
+      expect(created).toHaveLength(1);
+      expect(created[0].reasons).toEqual(['BLOBS']);
+      const port = ports[0];
+      const save = port.sent.find(message => message.type === 'save');
+      expect(save.filename).toBe('merged.mp4');
+      const streamed = port.sent
+        .filter(message => message.type === 'chunk-batch')
+        .reduce((total, message) => total + message.parts.reduce((sum, part) => sum + part.byteLength, 0), 0);
+      expect(streamed).toBe(128 * 1024 * 1024 + 1);
+    } finally {
+      URL.createObjectURL = original;
+    }
+  }, 30000);
+
+  test('an offscreen lane that cannot start falls back to the data-URL lane', async () => {
+    const { dedupBg, storage, downloads } = setupDedup();
+    dedupBg.chrome.offscreen = {
+      hasDocument: async () => false,
+      createDocument: async () => { throw new Error('offscreen unavailable'); }
+    };
+    const original = URL.createObjectURL;
+    URL.createObjectURL = () => { throw new Error('object URLs unavailable'); };
+    try {
+      await stage(storage, 'small', [1, 2, 3, 4]);
+      const result = await storage.mergeChunks('small', 'small.webp');
+      expect(downloads).toHaveLength(1);
+      expect(downloads[0].url).toMatch(/^data:/);
+      expect(result.savedPath).toBeTruthy();
+    } finally {
+      URL.createObjectURL = original;
+    }
+  });
+
+  test('a large manifest fails loudly and names the dead offscreen lane', async () => {
+    const { dedupBg, storage } = setupDedup();
+    dedupBg.chrome.offscreen = {
+      hasDocument: async () => false,
+      createDocument: async () => { throw new Error('offscreen unavailable'); }
+    };
+    const original = URL.createObjectURL;
+    URL.createObjectURL = () => { throw new Error('object URLs unavailable'); };
+    try {
+      await storage.saveChunk('bigmanifest', 0, new Uint8Array(128 * 1024 * 1024 + 1).buffer);
+      await expect(
+        storage.mergeChunks('bigmanifest', 'big.ts', null, null, 'https://cdn.test/master.m3u8')
+      ).rejects.toThrow(/too large[\s\S]*offscreen-document lane failed/);
+    } finally {
+      URL.createObjectURL = original;
+    }
+  }, 30000);
+
   // The index used to be one storage key rewritten in full per save, so a
   // concurrent read-modify-write dropped entries; an unrecorded hash is exactly
   // what lets the same bytes land again as "(1)".."(N)".
@@ -4912,6 +5066,43 @@ describe('R4: partition-aware capture + session probe', () => {
     expect(engine.downloadQueue.items.some((task) => task.id === id)).toBe(true);
   });
 
+  test('a recovered row keeps its stored resume point', async () => {
+    // The chunk store is the source of truth for the bytes, but the stored
+    // downloadedChunks is what the popup renders and what progress writes carry:
+    // resetting it to 0 showed a 70% download as 0% until the engine re-read it.
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.processQueue = () => {};
+    engine.storage.useMemoryStorage('test');
+    const id = await engine.storage.createDownload();
+    await engine.storage.updateDownload(id, {
+      status: 'downloading',
+      url: 'https://cdn.test/x.mp4',
+      downloadedChunks: 7,
+      totalChunks: 10
+    });
+
+    await engine.recoverPendingDownloads();
+    const record = await engine.storage.getDownload(id);
+    expect(record.status).toBe('pending');
+    expect(record.downloadedChunks).toBe(7);
+    expect(record.totalChunks).toBe(10);
+  });
+
+  test('the queue is re-armed even when nothing was re-enqueued', async () => {
+    // A live queue with blocked tasks (paused, host-capped, rate-limited) has no
+    // owner once the drain net's setTimeout dies with the worker; re-enqueuing
+    // nothing is no reason to leave it unowned.
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    const calls = [];
+    engine.processQueue = () => { calls.push(1); };
+    engine.storage.useMemoryStorage('test');
+
+    await engine.recoverPendingDownloads();
+    expect(calls).toHaveLength(1);
+  });
+
   test('a capture that succeeds resumes awaiting-session tasks', async () => {
     const bg = setupSiteAuth({
       siteAuth: { 'https://cdn.test': { cookieHeader: 'session=abc', capturedAt: Date.now() } }
@@ -5307,6 +5498,70 @@ describe('the last instrument: yt-dlp escalation', () => {
   test('a task with no page has nothing to hand over', async () => {
     const { bg } = loadWithEscalation();
     await expect(bg.escalateToYtDlp({ id: 'd-3', url: 'https://cdn.test/a.mp4' }, 'blocked')).resolves.toBe(false);
+  });
+
+  test('a large-file merge failure escalates the page to yt-dlp', async () => {
+    const { bg, calls } = loadWithEscalation();
+    const engine = bg.downloadEngine;
+    engine.runHlsDownload = async () => true;
+    engine.storage.getChunkIndices = async () => [];
+    engine.storage.mergeChunks = async () => {
+      throw new Error('File is too large for data-URL download and no object-URL channel is available');
+    };
+    const task = {
+      id: 'd-large',
+      url: 'https://cdn.test/large/master.m3u8',
+      filename: 'large.ts',
+      pageUrl: 'https://site.test/videos/1',
+      canonicalKey: 'https://cdn.test/large/master.m3u8',
+      kind: 'media',
+      status: 'downloading',
+      totalChunks: 1,
+      totalSize: 10,
+      chunkSize: 10
+    };
+    await engine.startDownload(task);
+    // The page is handed to yt-dlp; the row says why.
+    const handed = calls.find((call) => call.url === 'https://site.test/videos/1');
+    expect(handed).toBeTruthy();
+    expect(handed.force).toBe(true);
+    const row = calls.find((call) => call.id === 'd-large' && call.patch && call.patch.skipReason === 'escalated-to-yt-dlp');
+    expect(row).toBeTruthy();
+  });
+
+  test('an audio merge failure does not escalate — the video already landed', async () => {
+    const { bg, calls } = loadWithEscalation();
+    const engine = bg.downloadEngine;
+    engine.runHlsDownload = async () => true;
+    engine.storage.getChunkIndices = async () => [];
+    let mergeCalls = 0;
+    engine.storage.mergeChunks = async () => {
+      mergeCalls++;
+      if (mergeCalls === 1) {
+        return { chromeDownloadId: 'cd-1', savedPath: 'x.ts', absoluteTarget: null, metadata: null };
+      }
+      throw new Error('File is too large for data-URL download and no object-URL channel is available');
+    };
+    const task = {
+      id: 'd-audio',
+      url: 'https://cdn.test/large/master.m3u8',
+      filename: 'large.ts',
+      audioFilename: 'large.ts.audio.ts',
+      pageUrl: 'https://site.test/videos/2',
+      canonicalKey: 'https://cdn.test/large/master.m3u8',
+      kind: 'media',
+      status: 'downloading',
+      audioSegmentCount: 1,
+      totalChunks: 1,
+      totalSize: 10,
+      chunkSize: 10
+    };
+    await engine.startDownload(task);
+    // The video landed and the task failed as before — the page was not handed
+    // to yt-dlp, which would re-download a file that is already on disk.
+    expect(calls.filter((call) => call.url === 'https://site.test/videos/2')).toHaveLength(0);
+    const row = calls.find((call) => call.id === 'd-audio' && call.patch && call.patch.status === 'failed');
+    expect(row).toBeTruthy();
   });
 });
 
@@ -5760,9 +6015,26 @@ describe('cancel-all (one worker pass over the live rows)', () => {
     const { bg, store } = seededEngine([
       { id: 'quiet-c', status: 'hub-queued', url: 'https://cdn.test/c.mp4', hubJobId: 'job-c' }
     ], { hubItemStates: async () => null });
+    const realGet = bg.chrome.storage.local.get;
+    bg.chrome.storage.local.get = async (keys) => (
+      Array.isArray(keys) && keys.includes('useHub') ? { useHub: true } : realGet(keys));
     const result = await bg.reconcileHubRows();
     expect(result.settled).toBe(0);
+    expect(result.reason).toBe('hub-unreachable');
     expect(store.get('quiet-c').status).toBe('hub-queued');
+  });
+
+  test('reconcile reports hub-off when the hub is disabled', async () => {
+    const { bg, store } = seededEngine([
+      { id: 'off-c', status: 'hub-queued', url: 'https://cdn.test/c.mp4', hubJobId: 'job-c' }
+    ], { hubItemStates: async () => { throw new Error('should not be asked'); } });
+    const realGet = bg.chrome.storage.local.get;
+    bg.chrome.storage.local.get = async (keys) => (
+      Array.isArray(keys) && keys.includes('useHub') ? { useHub: false } : realGet(keys));
+    const result = await bg.reconcileHubRows();
+    expect(result.settled).toBe(0);
+    expect(result.reason).toBe('hub-off');
+    expect(store.get('off-c').status).toBe('hub-queued');
   });
 
   test('reconcile with nothing parked does not ask the hub', async () => {

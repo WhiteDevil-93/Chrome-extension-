@@ -32,19 +32,19 @@ and skips blacklisted hosts.
 A detected video is one click from a download; the lanes, tokens and engines
 stay invisible to the person.
 
-- Owner: `npx jest tests/stream-sentinel-e2e.test.js`
+- Owner: `npx jest tests/stream-sentinel-e2e.test.js -t "two videos on one page"`
 - Owner kind: assert
-- Plant: break the sentinel→queue wiring so a Queue click sends the wrong action; the e2e must go red.
-- Plant command: NONE
+- Plant: break the lane promise — a DRM manifest must come back tagged widepipe; neuter the widepipe return and the e2e must go red.
+- Plant command: sed -i "s/return 'widepipe';/return 'server-safe';/" background.js && npx jest tests/stream-sentinel-e2e.test.js -t "two videos on one page"
 
 ## E3 — The badge is an honest status light
 The toolbar badge counts tabs with detections, reflects live hub jobs, and goes
 green on completion — and never lies about a state that has ended.
 
-- Owner: `npx jest tests/stream-sentinel-e2e.test.js`
+- Owner: `npx jest tests/stream-sentinel-e2e.test.js -t "the badge is the status light"`
 - Owner kind: assert
-- Plant: stop the badge clearing on job settle; the badge-cycle e2e must go red.
-- Plant command: NONE
+- Plant: a settled job never leaves the count — neuter the hubActiveJobs decrement and the badge stops telling the truth on settle; the e2e must go red.
+- Plant command: sed -i "s/hubActiveJobs = Math.max(0, hubActiveJobs - 1);/hubActiveJobs = hubActiveJobs;/" background.js && npx jest tests/stream-sentinel-e2e.test.js -t "the badge is the status light"
 
 ## E4 — Smart naming comes from the page
 A queued stream is named from the page title and carries the tab URL as the

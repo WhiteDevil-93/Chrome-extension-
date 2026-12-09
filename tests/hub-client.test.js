@@ -259,11 +259,13 @@ describe('hub client authenticates both lanes', () => {
     const enqueue = calls.find((call) => call.path.startsWith('/enqueue'));
     const item = JSON.parse(enqueue.init.body).items[0];
     expect(item.namingHint).toBe('Presley elise - scene [1045825].mp4');
+    expect(item.laneTag).toBe('widepipe');
     expect(item.metadata).toEqual({
       figcaption: 'Presley elise',
       title: 'Presley elise - scene [1045825].mp4',
       pageUrl: 'https://www.sex.com/en/videos/1045825',
-      site: 'sex.com'
+      site: 'sex.com',
+      drmCandidate: true
     });
   });
 

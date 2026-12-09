@@ -1,5 +1,6 @@
 """Shared fixtures for hub tests."""
 
+import shutil
 import sys
 import threading
 import time
@@ -29,6 +30,24 @@ def tmp_hub(tmp_path):
         "paired_origin": None,
         "root_dir": str(tmp_path / "root"),
         "port": 0,
+        "widepipe": {
+            "enabled": True,
+            "python": sys.executable,
+            "root": str(Path(__file__).resolve().parents[2] / "widepipe"),
+            "engines": {
+                "127.0.0.1": {
+                    "provider": "clearkey",
+                    "licence_client": "clearkey",
+                    "executor": "mp4decrypt",
+                }
+            },
+            "tools": {
+                "mp4decrypt": shutil.which("mp4decrypt") or (
+                    r"C:\AI-Apps\Bento4\mp4decrypt.exe"
+                    if Path(r"C:\AI-Apps\Bento4\mp4decrypt.exe").is_file() else ""),
+                "ffmpeg": shutil.which("ffmpeg") or "",
+            },
+        },
     }
     db = HubDB(tmp_path / "hub.db")
     disk = DiskManager(Path(config["root_dir"]))
@@ -89,6 +108,16 @@ def tmp_hub(tmp_path):
 
     server.should_exit = True
     time.sleep(0.4)
+    # Stop the worker pool the way a graceful shutdown does and join it, so no
+    # thread outlives the db close below and prints "Cannot operate on a closed
+    # database" from teardown.
+    try:
+        ctx.app.state.worker_stop.set()
+        thread = ctx.app.state.worker_handle.get("thread")
+        if thread is not None:
+            thread.join(timeout=5)
+    except Exception:
+        pass
     db.close()
 
 

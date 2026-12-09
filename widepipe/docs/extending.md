@@ -45,6 +45,7 @@ never a grant of entitlement.
 | Widevine (`plugins/live_device.py`) | banked; fixture-green and public UAT proxy validated | an operator `.wvd`, `WIDEPIPE_WVD_PATH` |
 | ClearKey (`plugins/licence_clearkey.py`) | live-validated on JustFor.Fans 2026-12-09 | session Cookie + `x-csrf-token`; no device |
 | Executor (`plugins/mp4decrypt_executor.py`) | runs the constructed plan | `WIDEPIPE_EXECUTE=1`, mp4decrypt + ffmpeg |
+| Lane 3-widepipe (`hub/hub/lanes/lane3_widepipe.py`) | DRM candidates from the extension | hub `widepipe` engine config, session headers, `metadata.encryptedInput` |
 
 ## The interfaces
 

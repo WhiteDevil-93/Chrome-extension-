@@ -567,6 +567,7 @@ hub/
       lane1_page.py      # page-tapped: receive pushed chunks, stream to disk
       lane2_direct.py    # server-safe: direct fetch, re-harvest loop
       lane3_advanced.py  # yt-dlp/ffmpeg/aria2 subprocess launcher
+      lane3_widepipe.py  # DRM candidates: widepipe acquire --execute
   tests/
   config.json            # token (0600), root dir, port, one-shot pairing nonce
   pyproject.toml
@@ -625,6 +626,7 @@ a transport one; SMB flakiness lives only in the relocate step.
 | **Lane 2 (server-safe): hub direct fetch** | GREEN — per-host Referer/Origin rules are generated programmatically from observed page→asset relations (R3); the hub must apply the produced pairs | YELLOW — stdlib `requests` doesn't inherit CORS; needs explicit headers | GREEN — signed URLs carry TTL tracking; a 403/410 triggers a page-context re-harvest (R1/R4), so the refresh loop exists | YELLOW — direct fetch is fine for direct URLs; srcset/JSON-LD still needs extension-side harvest | YELLOW — hub-side needs the same adaptive concurrency | YELLOW — TLS fingerprint differs from browser (curl_cffi/curl-impersonate mitigates) |
 | **Lane 2 (server-safe): hub replay with exported cookies + impersonation** | GREEN — Referer + Origin injected | YELLOW — still needs CORS header handling | GREEN — cookie export (chrome.cookies.getCookieStore), SameSite-appropriate | YELLOW — same as above | YELLOW — same as above | YELLOW — JA3 fingerprint caveat (curl_cffi) |
 | **Lane 3 (advanced): yt-dlp/ffmpeg subprocess** | GREEN — yt-dlp handles referer/origin natively | YELLOW — yt-dlp is CORS-unaware for direct URLs; needs extension-side harvest for CORS walls | GREEN — yt-dlp accepts cookies (browser profile or exported) | GREEN — handles m3u8/mpd/srcset natively | YELLOW — yt-dlp has no per-host token bucket; wrap it | YELLOW — subprocess fingerprint differs from browser |
+| **Lane 3-widepipe** | DRM candidates (`drm-candidate`: manifest, `encryption=`, key endpoint) | **Hub runs the widepipe engine** (`python -m widepipe acquire … --execute`) | Engine per host from `widepipe.engines`; the item's own cookies/referer feed it; ClearKey CSRF from `targets.local.toml`. JSON receipt (`ok`, `executed`, `output`, `keyCount`) maps to the item row and `finalPath`. Missing engine is a named skip, never a lane-2 fallback. |
 | **Lane 3 (advanced): aria2/curl segmented** | YELLOW — needs programmatic Referer | YELLOW — same as above | GREEN — aria2 accepts cookies | YELLOW — handles m3u8 natively | YELLOW — no adaptive concurrency | YELLOW — curl fingerprint |
 
 **Where hub fetching weakens positions (the honest part):**

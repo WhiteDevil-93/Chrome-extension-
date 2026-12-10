@@ -598,13 +598,19 @@ def _civitai_article(url, headers):
     }, ensure_ascii=False)
 
 
+def _host_is(host: str, domain: str) -> bool:
+    """RT-012: a substring test matched `civitai.com.evil.com`. Only the bare
+    domain or a dotted subdomain counts."""
+    return host == domain or host.endswith("." + domain)
+
+
 def site_specific(url, cookie_header=None):
     parts = urlsplit(url)
     host = parts.netloc.lower().removeprefix("www.")
     headers = dict(HEADERS, Cookie=cookie_header) if cookie_header else HEADERS
-    if "civitai.com" in host:
+    if _host_is(host, "civitai.com"):
         return _civitai(url, cookie_header)
-    if "hypnotube.com" in host:
+    if _host_is(host, "hypnotube.com"):
         return _hypnotube(url, cookie_header)
     # Raw parser (not soup_of): site extractors need inline script text intact.
     # `headers` already carries the session cookie when one was supplied, so the

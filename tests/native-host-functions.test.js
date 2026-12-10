@@ -718,3 +718,31 @@ describe('ffmpeg refusals are classified, not just reported', () => {
     expect(host.remuxUnplayable(null)).toBe(false);
   });
 });
+
+describe('RT-016: an artifact outranks a non-zero exit', () => {
+  test('a postprocess failure over a real file reports done with a warning', () => {
+    expect(host.terminalOutcome(1, ['C:\\a.mp4']))
+      .toEqual({ state: 'done', warning: 'postprocess failed (exit 1)' });
+  });
+
+  test('a non-zero exit with no file is still a failure', () => {
+    expect(host.terminalOutcome(1, [])).toEqual({ state: 'failed' });
+  });
+
+  test('a clean exit is done and carries no warning', () => {
+    expect(host.terminalOutcome(0, ['C:\\a.mp4'])).toEqual({ state: 'done', warning: null });
+  });
+});
+
+describe('RT-013: a detail with newlines cannot forge log lines', () => {
+  test('breaks are escaped, not deleted', () => {
+    const before = fs.existsSync(path.join(__dirname, '..', 'native-host', 'host-stderr.log'))
+      ? fs.statSync(path.join(__dirname, '..', 'native-host', 'host-stderr.log')).size : 0;
+    host.logDiag('rt013', 'first\nsecond\r\nthird');
+    const log = path.join(__dirname, '..', 'native-host', 'host-stderr.log');
+    const text = fs.readFileSync(log, 'utf8');
+    const line = text.trimEnd().split('\n').pop();
+    expect(line).toContain('first\\nsecond\\nthird');
+    expect(text.length).toBeGreaterThan(before);
+  });
+});

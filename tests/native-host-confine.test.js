@@ -132,3 +132,106 @@ describe('yt-dlp progress grammar (UX pass 5: the chain was there, unpinned)', (
     expect(host.parseYtDlpProgressLine('[youtube] nsig extraction: done')).toBeNull();
   });
 });
+
+describe('RT-001/RT-002: writers are confined, override is explicit, unset roots fail closed', () => {
+  test('a download outputDir outside the roots is refused', async () => {
+    const writes = [];
+    const spawned = [];
+    jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      writes.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      return true;
+    });
+    host.setSpawnImpl((cmd, args) => { spawned.push([cmd, args]); return { unref: () => {} }; });
+    await host.handleDownload({
+      action: 'download', jobId: 'rt001-deny', url: 'http://127.0.0.1:1/x.mp4',
+      outputDir: path.join(outside, 'rt001-deny')
+    });
+    jest.restoreAllMocks();
+    host.setSpawnImpl(null);
+    expect(spawned).toHaveLength(0);
+    const reply = JSON.parse(Buffer.concat(writes).subarray(4).toString());
+    expect(reply.success).toBe(false);
+    expect(reply.error).toMatch(/outside configured roots/);
+  });
+
+  test('an explicit override lets the same outside directory through', () => {
+    const result = host.confinePath(path.join(outside, 'clip.mp4'), 'download outputDir',
+      { mutating: true, allowOutside: true });
+    expect(result.ok).toBe(true);
+  });
+
+  test('roots unset: a writing action is refused, a read still answers', () => {
+    jest.resetModules();
+    const saved = process.env.ABLIERATED_HOST_ROOTS;
+    delete process.env.ABLIERATED_HOST_ROOTS;
+    delete require.cache[require.resolve('../native-host/host.js')];
+    const bare = require('../native-host/host.js');
+    const outsidePath = path.join(outside, 'clip.mp4');
+    expect(bare.confinePath(outsidePath, 'download outputDir', { mutating: true }).ok).toBe(false);
+    expect(bare.confinePath(outsidePath, 'statFile').ok).toBe(true);
+    process.env.ABLIERATED_HOST_ROOTS = saved;
+    delete require.cache[require.resolve('../native-host/host.js')];
+  });
+
+  // RT-001's other half: handleWidevine confines message.device. The download
+  // tests above pin handleDownload; these pin the widevine device path.
+  test('a widevine device path outside the roots is refused (RT-001 widevine half)', async () => {
+    const writes = [];
+    const spawned = [];
+    jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      writes.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      return true;
+    });
+    host.setSpawnImpl((cmd, args) => { spawned.push([cmd, args]); return { unref: () => {} }; });
+    await host.handleWidevine({
+      action: 'widevine', requestId: 21,
+      device: path.join(outside, 'device.wvd'),
+      pssh: 'AAEC', licenseUrl: 'http://127.0.0.1:1/lic', manifestUrl: 'http://127.0.0.1:1/m.mpd'
+    });
+    jest.restoreAllMocks();
+    host.setSpawnImpl(null);
+    expect(spawned).toHaveLength(0);
+    const reply = JSON.parse(Buffer.concat(writes).subarray(4).toString());
+    expect(reply.requestId).toBe(21);
+    expect(reply.success).toBe(false);
+    expect(reply.error).toMatch(/outside configured roots/);
+  });
+
+  test('widevine device has no override: allowOutside in the message is ignored', async () => {
+    const writes = [];
+    jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      writes.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      return true;
+    });
+    host.setSpawnImpl(() => { throw new Error('must not spawn'); });
+    await host.handleWidevine({
+      action: 'widevine', requestId: 22,
+      device: path.join(outside, 'device.wvd'), allowOutside: true,
+      pssh: 'AAEC', licenseUrl: 'http://127.0.0.1:1/lic', manifestUrl: 'http://127.0.0.1:1/m.mpd'
+    });
+    jest.restoreAllMocks();
+    host.setSpawnImpl(null);
+    const reply = JSON.parse(Buffer.concat(writes).subarray(4).toString());
+    expect(reply.success).toBe(false);
+    expect(reply.error).toMatch(/outside configured roots/);
+  });
+
+  test('roots unset: the widevine device confinement is a read and passes (RT-002 rule)', () => {
+    jest.resetModules();
+    const saved = process.env.ABLIERATED_HOST_ROOTS;
+    delete process.env.ABLIERATED_HOST_ROOTS;
+    delete require.cache[require.resolve('../native-host/host.js')];
+    const bare = require('../native-host/host.js');
+    const devicePath = path.join(outside, 'device.wvd');
+    // handleWidevine calls confinePath(device, 'widevine device') with NO mutating
+    // flag, so under unset roots it follows the read-passes rule (RT-002). A
+    // mutating action under the same conditions is refused (pinned above). Pinning
+    // both directions documents that the device path is currently a read; making it
+    // fail closed would be a one-word change ({ mutating: true }) — a follow-up,
+    // not shipped here.
+    expect(bare.confinePath(devicePath, 'widevine device').ok).toBe(true);
+    expect(bare.confinePath(devicePath, 'widevine device', { mutating: true }).ok).toBe(false);
+    process.env.ABLIERATED_HOST_ROOTS = saved;
+    delete require.cache[require.resolve('../native-host/host.js')];
+  });
+});

@@ -18,8 +18,9 @@ from bs4 import BeautifulSoup
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
 
@@ -111,7 +112,7 @@ def amp_variants(url):
 
 def try_amp(url):
     for amp_url in amp_variants(url):
-        response = requests.get(amp_url, headers=HEADERS, timeout=15)
+        response = _browser_get(amp_url, timeout=15)
         if response.status_code == 200 and len(response.text) > 5000:
             result = text_from(soup_of(response.text), "amp")
             if result:
@@ -124,7 +125,7 @@ def try_rss(url):
     slug = parts.path.rsplit("/", 1)[-1].lower()
     for path in RSS_FEED_PATHS:
         feed_url = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
-        response = requests.get(feed_url, headers=HEADERS, timeout=15)
+        response = _browser_get(feed_url, timeout=15)
         if response.status_code != 200:
             continue
         soup = BeautifulSoup(response.text, "xml")
@@ -146,8 +147,8 @@ def try_rss(url):
 
 
 def try_archive_today(url):
-    response = requests.get(
-        "https://archive.ph/last/" + quote(url, safe=""), headers=HEADERS, timeout=15
+    response = _browser_get(
+        "https://archive.ph/last/" + quote(url, safe=""), timeout=15
     )
     if response.status_code == 200:
         soup = soup_of(response.text)
@@ -165,13 +166,13 @@ def try_wayback(url):
     # M-33: the archive lanes are third parties; the target URL is quoted so a
     # crafted URL cannot inject query parameters into their API, and the lane
     # is https so the URL does not cross the wire in the clear.
-    availability = requests.get(
+    availability = _browser_get(
         "https://archive.org/wayback/available?url=" + quote(url, safe=""), timeout=15
     ).json()
     closest = (availability.get("archived_snapshots") or {}).get("closest")
     if not closest:
         return None
-    response = requests.get(closest["url"], headers=HEADERS, timeout=20)
+    response = _browser_get(closest["url"], timeout=20)
     if response.status_code == 200:
         return text_from(soup_of(response.text), "web.archive.org")
     return None
@@ -179,7 +180,7 @@ def try_wayback(url):
 
 def try_incognito(url):
     # A cookie-free GET sees the server-rendered full text of CSS paywalls.
-    response = requests.get(url, headers=HEADERS, timeout=20)
+    response = _browser_get(url, timeout=20)
     if response.status_code == 200:
         return text_from(soup_of(response.text), "direct")
     return None
@@ -187,10 +188,12 @@ def try_incognito(url):
 
 def try_embedded_json(url):
     # Hard paywalls hydrate the full body from an embed JSON script tag.
-    response = requests.get(url, headers=HEADERS, timeout=20)
+    response = _browser_get(url, timeout=20)
     if response.status_code != 200:
         return None
-    soup = soup_of(response.text)
+    # Raw parser (not soup_of): the lane reads inline JSON out of the very
+    # <script> tags soup_of would decompose.
+    soup = BeautifulSoup(response.text, "html.parser")
     for script in soup.find_all("script", src=re.compile(r"article|story|content|embed", re.I)):
         try:
             data = json.loads(script.get_text())
@@ -296,8 +299,10 @@ def try_wayback_media(url):
                 urls = [urls]
             if not isinstance(urls, list):
                 continue
-            clean = sorted({proxy.sub("", u) for u in urls
-                            if isinstance(u, str) and not theme_noise.search(u)})
+            # Strip first: the theme rules also match archive.org URLs, so
+            # filtering before stripping would drop every proxied asset.
+            stripped = {proxy.sub("", u) for u in urls if isinstance(u, str)}
+            clean = sorted({u for u in stripped if not theme_noise.search(u)})
             if clean:
                 out.setdefault(key, set()).update(clean)
         return out
@@ -307,6 +312,10 @@ def try_wayback_media(url):
     for mt in ("exact", "prefix"):
         for _ in range(3):  # availability-style backoff: CDX throttles shared IPs
             try:
+                # Third-party archive API: cookie-free by design (the target site's
+                # session must not ride to archive.org). Bare requests here, not
+                # _browser_get, because the CDX API wants a params= dict and the
+                # call carries no credential either way.
                 probe = requests.get(
                     "https://web.archive.org/cdx/search/cdx",
                     params={"url": url, "matchType": mt, "output": "json",
@@ -515,7 +524,7 @@ def _hypnotube(url, cookie_header=None):
     headers = dict(HEADERS)
     if cookie_header:
         headers["Cookie"] = cookie_header
-    response = requests.get(url, headers=headers, timeout=20)
+    response = _browser_get(url, headers=headers, timeout=20)
     response.raise_for_status()
     soup = BeautifulSoup(response.text, "html.parser")
     found = {}
@@ -541,7 +550,7 @@ def _civitai(url, cookie_header=None):
     match = re.search(r"/models/(\d+)", urlsplit(url).path)
     if not match:
         return _civitai_article(url, headers)
-    data = requests.get(
+    data = _browser_get(
         f"https://civitai.com/api/v1/models/{match.group(1)}",
         headers=headers, timeout=20).json()
 
@@ -569,7 +578,7 @@ def _civitai(url, cookie_header=None):
 
 def _civitai_article(url, headers):
     # Article pages embed their images in Next.js flight data as escaped JSON.
-    response = requests.get(url, headers=headers, timeout=20)
+    response = _browser_get(url, headers=headers, timeout=20)
     response.raise_for_status()
     soup = BeautifulSoup(response.text, "html.parser")
     title = soup.find("meta", property="og:title")
@@ -598,8 +607,11 @@ def site_specific(url, cookie_header=None):
     if "hypnotube.com" in host:
         return _hypnotube(url, cookie_header)
     # Raw parser (not soup_of): site extractors need inline script text intact.
+    # `headers` already carries the session cookie when one was supplied, so the
+    # credential-ride path (_fetch_with_credentials) strips it on a cross-origin
+    # redirect rather than leaking it to a third-party CDN.
     soup = BeautifulSoup(
-        _fetch_with_credentials(url, headers if cookie_header else dict(HEADERS), 20).text,
+        _fetch_with_credentials(url, headers, 20).text,
         "html.parser")
 
     found = {}
@@ -654,15 +666,60 @@ def _loose_json(text):
 
 
 def bypass_paywall(url):
-    for attempt in (try_amp, try_rss, try_archive_today, try_wayback,
-                    try_incognito, try_embedded_json, try_bot_ua):
+    # Per-host tactic memory: the ladder is a fixed order, but a host that
+    # answers through one lane (say, AMP) will answer through the same lane for
+    # its next article. Record which lane produced text for each host and, on a
+    # repeat visit, run that lane first. The memory is in-process only (the host
+    # spawns bypass.py fresh per URL), so it bounds repeated work inside one
+    # batch — a card-crawl of fifty pages from the same site pays the dead lanes
+    # once, not fifty times. It is a hint, not a gate: a lane that failed last
+    # time still runs if the remembered one fails this time.
+    host = host_of(url)
+    order = _tactic_order(host)
+    for attempt in order:
         try:
             result = attempt(url)
             if result:
+                _note_tactic(host, attempt.__name__)
                 return result
         except Exception:
             continue
     return None
+
+
+# Lane order, weakest-to-strongest, matching the original ladder. The names are
+# the module-level function objects, so __name__ is stable.
+_LANE_LADDER = (
+    try_amp,
+    try_rss,
+    try_archive_today,
+    try_wayback,
+    try_incognito,
+    try_embedded_json,
+    try_bot_ua,
+)
+_LANE_BY_NAME = {fn.__name__: fn for fn in _LANE_LADDER}
+
+# host -> [lane names that have produced text for this host, most recent first]
+_TACTIC_MEMORY = {}
+
+
+def _tactic_order(host):
+    """The ladder with this host's proven-good lanes rotated to the front."""
+    remembered = list(_TACTIC_MEMORY.get(host, ()))
+    if not remembered:
+        return _LANE_LADDER
+    front = tuple(_LANE_BY_NAME[name] for name in remembered if name in _LANE_BY_NAME)
+    rest = tuple(fn for fn in _LANE_LADDER if fn.__name__ not in remembered)
+    return front + rest
+
+
+def _note_tactic(host, lane_name):
+    """Record that `lane_name` produced text for `host`, most recent first."""
+    if not host:
+        return
+    seen = [n for n in _TACTIC_MEMORY.get(host, ()) if n != lane_name]
+    _TACTIC_MEMORY[host] = (lane_name,) + tuple(seen)
 
 
 if __name__ == "__main__":

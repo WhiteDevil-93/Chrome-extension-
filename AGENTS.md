@@ -1,0 +1,76 @@
+# AGENTS.md — ablierated-media-downloader
+
+Read before changing anything in `native-host/`, `hub/` or the build.
+
+## The two shadow rules that are not in the code
+
+1. **`ABLIERATED_HOST_ROOTS` is the boundary.** `confinePath` confines against
+   it. Mutating handlers must call it (RT-001: `handleDownload.outputDir`,
+   `handleWidevine.device`). With roots unset, mutating actions fail closed and
+   reads pass (RT-002) — so a bare `node host.js` with no env can download
+   nothing, by design.
+2. **`allowOutside: true` is the only override**, and only for a user-chosen
+   directory. `background.js` sets it from `settings.ytDlpOutputDir`; it logs
+   `path-override`. Do not add it to a default path — Startup inside the default
+   keeps the vector scoped instead of closed.
+
+## ACLs are out of band
+
+`native-host/*.js|py|bat` and `keys/` were world-readable on this share.
+`git` does not carry ACLs, so a fresh clone inherits the share default
+(Authenticated Users: Modify) and RT-003 silently returns. After cloning, run
+the committed script to re-tighten the five native-host files:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File setup-acls.ps1          # apply
+powershell -NoProfile -ExecutionPolicy Bypass -File setup-acls.ps1 -Verify  # re-read, PASS/FAIL
+```
+
+Manual equivalent (Git Bash) if npm/PowerShell is unavailable:
+
+```bash
+for f in native-host/host.js native-host/bypass.py native-host/widevine.py \
+         native-host/convert_gif.py native-host/com.ablierated.media_downloader.bat; do
+  icacls "$(cygpath -w "$PWD/$f")" /inheritance:r /grant:r "anon3:F" "SYSTEM:F" "Administrators:F"
+done
+```
+
+Rollback is `/inheritance:e`. `keys/` and the download root are RT-004/005 and
+ship in their own window — `setup-acls.ps1` deliberately does not touch them.
+
+## Build
+
+`dist/` is generated. After editing `background.js` or anything in `lib/`:
+
+```
+node scripts/build-background.mjs   # inline lib/ into background.js
+node tor/build.mjs                  # regenerate dist + BUILD_INFO
+```
+
+`tests/build-consistency.test.js` compares a digest against
+`dist/BUILD_INFO.json` and will fail on a stale tree. Never commit a source
+edit without the rebuild.
+
+`background.js` is over the `max-lines` ceiling by design-adjacent history; if
+you need a line and the rule fires, raise the override in `.eslintrc.json` by a
+small margin rather than compressing code.
+
+## Tests
+
+`npm test` and `npx jest <suite>`. Two conventions that will bite:
+
+- Tests that exercise URL validation with **no roots configured** must pass
+  `allowOutside: true`, or path denial masks the URL assertion.
+- `tests/native-host-*.test.js` load `host.js` with `ABLIERATED_HOST_ROOTS` set
+  **before** the `require`, because roots are read once at module load. A test
+  that needs different roots must `jest.resetModules()` and clear the cache.
+
+## Engagement harness
+
+Outside the repo at `A:\rt-harness`: `snapshot.sh` (restore-on-exit net),
+`PROBE_TEMPLATE.md` (the contract probes must follow), `findings.md` (the
+report), `evidence/` (read-only, hashed). Evidence bundles elsewhere are
+read-only by `chmod`; `chmod -R u+w` before deleting one.
+
+`node host.js` reads stdin as length-prefixed JSON frames — 4-byte little-endian
+length, then the body. That is the only way to drive it without a browser.

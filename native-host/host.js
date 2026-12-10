@@ -124,7 +124,9 @@ let diagAppends = 0;
 
 function logDiag(label, detail) {
   try {
-    const text = String(detail);
+    // RT-013: a newline in detail forged extra log lines; one record must be one
+    // line. The escape keeps the break visible instead of deleting it.
+    const text = String(detail).replace(/\r\n|\r|\n/g, '\\n');
     const clipped = text.length > DIAG_LINE_MAX_CHARS
       ? `${text.slice(0, DIAG_LINE_MAX_CHARS)}... [+${text.length - DIAG_LINE_MAX_CHARS} chars]`
       : text;
@@ -1336,6 +1338,20 @@ function nonEmptyFiles(files) {
     }
   });
 }
+// RT-016: a non-zero exit can be a postprocess failure over a perfectly good
+// file (yt-dlp's ffmpeg step on a non-media body). An artifact on disk
+// outranks the exit code — a job marked failed over a file that is there sends
+// people hunting for a problem that does not exist.
+function terminalOutcome(exitCode, found) {
+  if (found.length === 0) {
+    return { state: 'failed' };
+  }
+  return {
+    state: 'done',
+    warning: exitCode === 0 ? null : `postprocess failed (exit ${exitCode})`
+  };
+}
+
 
 function scanOutputDir(outputDir, since) {
   try {
@@ -1638,6 +1654,15 @@ async function handleDownload(message) {
       }
       progress({ state: 'done', success: true, code, files: found, title: lastTitle });
     } else {
+      const found = nonEmptyFiles(files);
+      const outcome = terminalOutcome(code, found);
+      if (outcome.state === 'done') {
+        progress({
+          state: 'done', success: true, code, files: found, title: lastTitle,
+          warning: outcome.warning
+        });
+        return;
+      }
       progress({
         state: 'failed',
         success: false,
@@ -2318,6 +2343,8 @@ module.exports = {
   handleLibraryTarget,
   handleLogEvent,
   remuxUnplayable,
+  terminalOutcome,
+  logDiag,
   writeCookieJar,
   removeCookieJar,
   sweepStaleCookieJars,

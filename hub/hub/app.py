@@ -8,6 +8,7 @@ Deviations flagged in the phase report.
 from __future__ import annotations
 
 import concurrent.futures
+import errno
 import json
 import re
 import secrets
@@ -41,6 +42,7 @@ from .telemetry import Telemetry
 # 4 MiB: the extension sends 1 MiB chunks, so anything past this is a wrong client
 # and not a big file. Without a cap request.body() buffers whatever it is given.
 MAX_CHUNK_BYTES = 4 * 1024 * 1024
+MAX_CHUNK_INDEX = 262_144  # RT-015: index * 1 MiB = 256 GiB ceiling
 
 # Item statuses that are terminal (RT-010): a pause/resume against one is a
 # conflict (409), not a no-op and not a 404 — the item exists, it is just done.
@@ -174,6 +176,27 @@ def make_app(
     jobs = JobManager(db, disk, telemetry)
     port = config.get("port", 18789)
 
+    # RT-014: the hub only ever answers a loopback name. Loopback binding stops
+    # a remote host, but a rebinding page resolves its own domain to 127.0.0.1
+    # and the browser sends that domain in Host — so without this the socket is
+    # reachable from any page. `testserver` is the TestClient.
+    ALLOWED_HOSTNAMES = {"127.0.0.1", "localhost", "::1", "testserver"}
+
+    def _hostname(host_header: str) -> str:
+        h = host_header.strip()
+        if h.startswith("["):
+            return h[1:h.index("]")] if "]" in h else h
+        # One colon is host:port; several is a bare IPv6 literal.
+        return h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+
+    @app.middleware("http")
+    async def host_middleware(request: Request, call_next):
+        host = request.headers.get("host")
+        # A caller with no Host at all is HTTP/1.0-shaped; the token still gates it.
+        if host and _hostname(host).lower() not in ALLOWED_HOSTNAMES:
+            return JSONResponse(status_code=403, content=error_body("unauthorized", "bad-host"))
+        return await call_next(request)
+
     # CORS middleware: echo the request's exact Origin on every response.
     # Preflight is handled by the OPTIONS route below; this covers actual requests.
     @app.middleware("http")
@@ -272,14 +295,11 @@ def make_app(
         nonce = request.query_params.get("nonce")
         if not auth.check_nonce(nonce):
             # The nonce is the ONLY pairing credential, single-use for every
-            # caller. A paired origin used to re-pair without one (89961e2),
-            # but Origin is a self-asserted header: any local process can set
-            # it, and the extension id is public — origin-only re-pairing
-            # handed the token to whoever replayed last (caught by
-            # test_pair_nonce_is_single_use_and_rate_limited). A client that
-            # lost its storage pairs again with the current nonce from the tray
-            # ("Show nonce"), which is the one thing a local impostor cannot
-            # know.
+            # caller, and only a *successful* handshake burns it: a typo leaves
+            # the operator's displayed value valid (M-151 — rotating on every
+            # failed attempt was a one-typo lockout). Origin is a self-asserted
+            # header any local process can set, and the extension id is public,
+            # so a paired origin still needs the nonce to re-pair (89961e2).
             # M-09: the nonce is not echoed back. A bad nonce is the
             # operator's to fix — the tray tooltip carries the current one —
             # not a retry token for whoever asked.
@@ -363,6 +383,11 @@ def make_app(
         # ValueError inside the disk layer, answering 500 for a client mistake.
         if index < 0:
             return _error_response(400, "bad-request", "negative-chunk-index")
+        # RT-015: the index is a seek offset (index * 1 MiB) with no upper bound,
+        # so one bad client wrote a sparse file at the PB mark. 256 GiB of chunks
+        # is past any media here.
+        if index > MAX_CHUNK_INDEX:
+            return _error_response(400, "bad-request", "chunk-index-too-large")
         # M-43: stream behind the cap. request.body() buffers the whole body
         # before its length is ever compared, so an oversized upload was already
         # in memory by the time it was rejected.
@@ -407,7 +432,14 @@ def make_app(
         if item["status"] in ("complete", "failed", "expired"):
             return JSONResponse(status_code=200, content={"cancelled": True, "itemId": itemId})
 
-        result = jobs.ack_chunk(itemId, index, data)
+        try:
+            result = jobs.ack_chunk(itemId, index, data)
+        except OSError as error:
+            # RT-015: a sparse part can still outrun the volume. Report it as a
+            # storage condition, not an unexplained 500.
+            if getattr(error, "errno", None) == errno.ENOSPC:
+                return _error_response(507, "insufficient-storage", "disk-full")
+            raise
         if result.get("cancelled"):
             return JSONResponse(status_code=200, content=result)
         return JSONResponse(status_code=200, content=result)

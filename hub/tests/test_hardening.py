@@ -206,3 +206,67 @@ class _BusySocket:
 
     def bind(self, address):
         raise OSError("in use")
+
+
+def test_a_hostile_host_header_is_refused(tmp_hub, pair_token):
+    """RT-014: rebinding resolves the attacker's domain to 127.0.0.1, so the
+    Host header is the only thing that still says who is being talked to."""
+    r = tmp_hub.client.get("/health", headers={"host": "evil.example"})
+    assert r.status_code == 403
+    assert r.json()["code"] == "bad-host"
+
+
+def test_a_loopback_host_with_a_port_is_accepted(tmp_hub, pair_token):
+    r = tmp_hub.client.get("/health", headers={"host": "127.0.0.1:18790"})
+    assert r.status_code == 200
+    r = tmp_hub.client.get("/health", headers={"host": "[::1]:18790"})
+    assert r.status_code == 200
+
+
+def test_pair_is_host_checked_too(tmp_hub):
+    # /pair never reaches _check_auth, so the middleware has to cover it.
+    r = tmp_hub.client.post("/pair?nonce=x", headers={
+        "host": "evil.example", "origin": "chrome-extension://" + "a" * 32 + "/"})
+    assert r.status_code == 403
+    assert r.json()["code"] == "bad-host"
+
+
+def test_a_chunk_index_past_the_ceiling_is_refused(tmp_hub, pair_token):
+    _enqueue(tmp_hub)
+    r = tmp_hub.client.post("/chunk/item-h/262145", content=b"x")
+    assert r.status_code == 400
+    assert r.json()["code"] == "chunk-index-too-large"
+
+
+def test_a_chunk_index_at_the_ceiling_is_accepted(tmp_hub, pair_token):
+    """RT-015: the part must be marked sparse, or this write allocates 256 GiB.
+    Reaching 200 at the top index is the point of the flag, not incidental."""
+    import shutil
+    import subprocess
+    if shutil.which("fsutil") is None:
+        return
+    _enqueue(tmp_hub)
+    r = tmp_hub.client.post("/chunk/item-h/262144", content=b"x")
+    assert r.status_code == 200
+    item = tmp_hub.db.get_item("item-h")
+    part = item["partPath"]
+    import os
+    assert os.path.getsize(part) == 262144 * 1024 * 1024 + 1
+    flag = subprocess.run(["fsutil", "sparse", "queryflag", part],
+                          capture_output=True, text=True)
+    assert "set as sparse" in (flag.stdout or "").lower()
+
+
+def test_a_full_disk_is_507_not_500(tmp_hub, pair_token, monkeypatch):
+    """RT-015: sparse does not make the volume infinite. ENOSPC is a storage
+    condition the client can act on, not an unexplained internal error."""
+    import errno
+    _enqueue(tmp_hub)
+
+    def boom(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(tmp_hub.disk, "write_chunk", boom)
+    r = tmp_hub.client.post("/chunk/item-h/0", content=b"x")
+    assert r.status_code == 507
+    assert r.json()["code"] == "disk-full"

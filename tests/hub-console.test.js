@@ -58,8 +58,9 @@ function loadConsole(rows, fetchLog, fetchOverride) {
     return { ok: true, status: 200, json: async () => ({}) };
   });
   const eventSourceUrls = [];
+  const sources = [];
   class EventSource {
-    constructor(url) { this.url = url; eventSourceUrls.push(url); }
+    constructor(url) { this.url = url; eventSourceUrls.push(url); sources.push(this); }
     close() {}
   }
   const sandbox = {
@@ -81,7 +82,7 @@ function loadConsole(rows, fetchLog, fetchOverride) {
   const context = vm.createContext(sandbox);
   const source = fs.readFileSync(path.join(__dirname, '..', 'hub', 'hub', 'ui', 'console.js'), 'utf8');
   new vm.Script(source).runInContext(context);
-  return { context, elements, document, eventSourceUrls, fetchLog };
+  return { context, elements, document, eventSourceUrls, sources, fetchLog };
 }
 
 const ROWS = [
@@ -227,4 +228,22 @@ test('connectEvents falls back to ?token= when the ticket mint fails (RT-008)', 
   // no ticket was minted, so the EventSource URL carries the deprecated ?token=
   expect(eventSourceUrls.some(u => u.includes('/events?token=tok'))).toBe(true);
   expect(eventSourceUrls.some(u => u.includes('ticket='))).toBe(false);
+});
+test('a stream error re-mints a fresh ticket instead of reusing the spent URL (RT-008)', async () => {
+  const log = [];
+  const { context, sources, eventSourceUrls } = loadConsole(ROWS, log, async (url) => {
+    log.push({ url });
+    if (String(url).endsWith('/events-ticket')) {
+      return { ok: true, status: 200, json: async () => ({ ticket: `T${log.length}`, ttl: 15 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+  await context.connectEvents();
+  const first = log.filter(e => String(e.url).endsWith('/events-ticket')).length;
+
+  sources[0].onerror();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  expect(log.filter(e => String(e.url).endsWith('/events-ticket')).length).toBe(first + 1);
+  expect(eventSourceUrls[eventSourceUrls.length - 1]).toContain('ticket=');
 });

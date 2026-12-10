@@ -68,3 +68,13 @@ def test_events_ticket_streams(tmp_hub):
     with tmp_hub.client.stream("GET", f"/events?ticket={ticket}") as r:
         assert r.status_code == 200
         assert "text/event-stream" in r.headers.get("content-type", "")
+
+
+def test_a_ticket_with_a_foreign_origin_is_refused(tmp_hub):
+    """The header token is gone on this lane, so the Origin half of auth must
+    still run — a ticket alone should not open the stream to any page."""
+    ticket = _mint(tmp_hub)
+    r = httpx.get(f"http://127.0.0.1:{tmp_hub.port}/events?ticket={ticket}",
+                  headers={"origin": "https://evil.example"}, timeout=10.0)
+    assert r.status_code == 403
+    assert r.json()["code"] == "bad-origin"

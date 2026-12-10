@@ -15,19 +15,84 @@ const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 
 // M-27: a SIGKILLed run leaves its jar behind; the removal paths never see it.
 // Sweep jars older than a day on every write so wreckage has a bound.
-function sweepStaleCookieJars() {
+// RT-007: jars live in the operator's own profile, not %TEMP%. %TEMP% is
+// world-readable for any local account; this directory is created tight
+// (inheritance cut, owner + SYSTEM) the first time it is used. yt-dlp reads it
+// as the same user, so nothing about the invocation changes.
+let jarDirReady = false;
+
+function jarDir() {
+  return path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'Ablierated', 'jars');
+}
+
+function ensureJarDir() {
+  const dir = jarDir();
+  fs.mkdirSync(dir, { recursive: true });
+  if (jarDirReady) {
+    return dir;
+  }
+  jarDirReady = true;
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch (ignored) {
+      // Best effort; the mode is advisory beside the DACL.
+    }
+    return dir;
+  }
+  // Same shape as the hub's _tighten_acl: cut inheritance, grant owner and
+  // SYSTEM only. Best effort — a failure must not stop a download.
   try {
-    const dir = os.tmpdir();
+    const user = process.env.USERNAME || '';
+    if (!user) {
+      return dir;
+    }
+    require('child_process').execFileSync('icacls', [
+      dir, '/inheritance:r', '/grant:r', `${user}:(OI)(CI)F`, 'SYSTEM:(OI)(CI)F'
+    ], { stdio: 'ignore', timeout: 10000 });
+  } catch (ignored) {
+    // Already tight, or icacls refused; the jar still works.
+  }
+  return dir;
+}
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists but we may not signal it.
+    return error && error.code === 'EPERM';
+  }
+}
+
+// Every jar present at start belongs to a process that is gone, because a
+// running host keeps its own jar only for the life of the job. The name carries
+// the pid, so a second browser profile's host is spared: only dead pids go.
+function sweepStaleCookieJars() {
+  let dir;
+  try {
+    dir = jarDir();
+    if (!fs.existsSync(dir)) {
+      return;
+    }
+  } catch (ignored) {
+    return;
+  }
+  try {
     for (const name of fs.readdirSync(dir)) {
       if (!name.startsWith('ablierated-cookies-') || !name.endsWith('.txt')) {
         continue;
       }
-      const full = path.join(dir, name);
+      const owner = Number((name.match(/^ablierated-cookies-(\d+)-/) || [])[1]);
+      if (owner === process.pid) {
+        continue;
+      }
+      if (Number.isFinite(owner) && owner > 0 && pidAlive(owner)) {
+        continue;
+      }
       try {
-        const stat = fs.statSync(full);
-        if (Date.now() - stat.mtimeMs > 24 * 60 * 60 * 1000) {
-          fs.unlinkSync(full);
-        }
+        fs.unlinkSync(path.join(dir, name));
       } catch (ignored) {
         // Another run owns it, or it vanished mid-sweep; either is fine.
       }
@@ -1353,8 +1418,13 @@ function writeCookieJar(cookieHeader, targetUrl) {
   // M-27: pid+Date.now() is a guessable name for any local process that can
   // watch the temp dir. An unguessable suffix keeps the jar from being
   // pre-claimed or raced, and the sweep bounds what a SIGKILL leaves behind.
-  const jarPath = path.join(os.tmpdir(),
-    `ablierated-cookies-${process.pid}-${crypto.randomBytes(8).toString('hex')}.txt`);
+  let jarPath;
+  try {
+    jarPath = path.join(ensureJarDir(),
+      `ablierated-cookies-${process.pid}-${crypto.randomBytes(8).toString('hex')}.txt`);
+  } catch (error) {
+    return null; // fail closed; the caller reports the missing jar
+  }
   sweepStaleCookieJars();
   try {
     fs.writeFileSync(jarPath, lines.join('\n'), { encoding: 'utf8', mode: 0o600 });
@@ -1992,6 +2062,9 @@ async function handleWidepipeAcquire(message) {
 
 function main() {
   rotateDiagLog();
+  // RT-007: every jar present at start belongs to a dead process; the name
+  // carries the pid so a second profile's host is spared.
+  sweepStaleCookieJars();
   // One line per host launch. Chrome hands this process an environment nobody can
   // inspect from the browser, and every "native host unavailable" report so far has
   // been a launch or PATH problem rather than a code problem. This is the only way to
@@ -2247,6 +2320,9 @@ module.exports = {
   remuxUnplayable,
   writeCookieJar,
   removeCookieJar,
+  sweepStaleCookieJars,
+  ensureJarDir,
+  jarDir,
   // M-83: exported so the confinement tests can pin the primitive directly
   // instead of inferring it from handler refusals.
   confinePath

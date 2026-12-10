@@ -40,7 +40,7 @@ function makeElement(id) {
   return element;
 }
 
-function loadConsole(rows, fetchLog) {
+function loadConsole(rows, fetchLog, fetchOverride) {
   const elements = new Map();
   const document = {
     getElementById: (id) => {
@@ -50,15 +50,17 @@ function loadConsole(rows, fetchLog) {
     createElement: () => makeElement('div'),
     querySelectorAll: () => []
   };
-  const fetchImpl = async (url, options) => {
+  const fetchImpl = fetchOverride || (async (url, options) => {
     fetchLog.push({ url, options });
     if (String(url).endsWith('/api/jobs')) {
       return { ok: true, status: 200, json: async () => rows };
     }
     return { ok: true, status: 200, json: async () => ({}) };
-  };
+  });
+  const eventSourceUrls = [];
+  const sources = [];
   class EventSource {
-    constructor(url) { this.url = url; }
+    constructor(url) { this.url = url; eventSourceUrls.push(url); sources.push(this); }
     close() {}
   }
   const sandbox = {
@@ -80,7 +82,7 @@ function loadConsole(rows, fetchLog) {
   const context = vm.createContext(sandbox);
   const source = fs.readFileSync(path.join(__dirname, '..', 'hub', 'hub', 'ui', 'console.js'), 'utf8');
   new vm.Script(source).runInContext(context);
-  return { context, elements, document };
+  return { context, elements, document, eventSourceUrls, sources, fetchLog };
 }
 
 const ROWS = [
@@ -194,4 +196,54 @@ test('the enqueue box refuses a non-http URL before touching the hub', async () 
   await context.enqueueFromConsole();
   expect(log.find(entry => String(entry.url).endsWith('/enqueue'))).toBeUndefined();
   expect(elements.get('enqueueState').textContent).toBe('needs an http(s) URL');
+});
+
+test('connectEvents mints a ticket and opens EventSource with ?ticket= (RT-008)', async () => {
+  const log = [];
+  const { context, eventSourceUrls } = loadConsole(ROWS, log, async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/events-ticket')) {
+      return { ok: true, status: 200, json: async () => ({ ticket: 'TICKET-abc', ttl: 15 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+  await context.connectEvents();
+  const ticketPost = log.find(e => String(e.url).endsWith('/events-ticket'));
+  expect(ticketPost).toBeTruthy();
+  expect(ticketPost.options.method).toBe('POST');
+  expect(ticketPost.options.headers.authorization).toBe('Bearer tok');
+  expect(eventSourceUrls.some(u => u.includes('/events?ticket=TICKET-abc'))).toBe(true);
+});
+
+test('connectEvents falls back to ?token= when the ticket mint fails (RT-008)', async () => {
+  const log = [];
+  const { context, eventSourceUrls } = loadConsole(ROWS, log, async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/events-ticket')) {
+      return { ok: false, status: 500, json: async () => ({}) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+  await context.connectEvents();
+  // no ticket was minted, so the EventSource URL carries the deprecated ?token=
+  expect(eventSourceUrls.some(u => u.includes('/events?token=tok'))).toBe(true);
+  expect(eventSourceUrls.some(u => u.includes('ticket='))).toBe(false);
+});
+test('a stream error re-mints a fresh ticket instead of reusing the spent URL (RT-008)', async () => {
+  const log = [];
+  const { context, sources, eventSourceUrls } = loadConsole(ROWS, log, async (url) => {
+    log.push({ url });
+    if (String(url).endsWith('/events-ticket')) {
+      return { ok: true, status: 200, json: async () => ({ ticket: `T${log.length}`, ttl: 15 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+  await context.connectEvents();
+  const first = log.filter(e => String(e.url).endsWith('/events-ticket')).length;
+
+  sources[0].onerror();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  expect(log.filter(e => String(e.url).endsWith('/events-ticket')).length).toBe(first + 1);
+  expect(eventSourceUrls[eventSourceUrls.length - 1]).toContain('ticket=');
 });

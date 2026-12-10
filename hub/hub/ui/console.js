@@ -1,5 +1,6 @@
         const HUB_URL = window.location.origin;
         let eventSource = null;
+        let retryTimer = null;
         // The shell is public, the data is not: /api/jobs and /events need the
         // token. It arrives in the page URL once, after that from localStorage.
         let token = new URLSearchParams(window.location.search).get('token')
@@ -118,14 +119,43 @@
             return div.innerHTML;
         }
 
-        function connectEvents() {
+        async function connectEvents() {
             if (eventSource) {
                 eventSource.close();
             }
 
-            eventSource = new EventSource(`${HUB_URL}/events${authQuery()}`);
+            // RT-008: mint a short-lived single-use ticket so the bearer token
+            // stays out of the EventSource URL (and out of logs/history). The
+            // POST carries it in the Authorization header, which EventSource
+            // cannot do. Fall back to ?token= only if minting fails, so an old
+            // hub or a transient error does not cut the stream off.
+            let url = `${HUB_URL}/events${authQuery()}`;
+            if (token) {
+                try {
+                    const res = await fetch(`${HUB_URL}/events-ticket`, {
+                        method: 'POST',
+                        headers: { authorization: `Bearer ${token}` },
+                    });
+                    if (res.ok) {
+                        const body = await res.json();
+                        if (body && body.ticket) {
+                            url = `${HUB_URL}/events?ticket=${encodeURIComponent(body.ticket)}`;
+                        }
+                    }
+                } catch (e) {
+                    // fall through to the ?token= fallback below
+                }
+            }
+            eventSource = new EventSource(url);
             eventSource.onopen = () => updateStatus(true);
-            eventSource.onerror = () => updateStatus(false);
+            // RT-008: the ticket is single-use, and EventSource's native retry
+            // reuses the dead URL. Close and re-mint on a delay instead; the
+            // ?token= fallback made native retries harmless, the ticket is not.
+            eventSource.onerror = () => {
+                updateStatus(false);
+                if (retryTimer) clearTimeout(retryTimer);
+                retryTimer = setTimeout(() => { retryTimer = null; connectEvents(); }, 3000);
+            };
             eventSource.onmessage = (event) => {
                 try {
                     const data = JSON.parse(event.data);

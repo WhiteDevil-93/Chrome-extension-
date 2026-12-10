@@ -353,3 +353,25 @@ def test_site_specific_extracts_plyr_style_player_sources(origins):
     payload = json.loads(bypass.site_specific(base + "/clip"))
     assert payload["url"] == "https://cdn.tube.test/v/clip.mp4?token=abc"
     assert payload["source"].startswith("127.0.0.1:")
+
+def test_site_match_is_a_hostname_suffix_not_a_substring(monkeypatch):
+    """RT-012: `civitai.com` in host matched `civitai.com.evil.com`, which burnt
+    an API call on a stranger's page. Only the bare domain and dotted
+    subdomains may dispatch."""
+    calls = []
+    monkeypatch.setattr(bypass, "_civitai",
+                        lambda url, ck=None: calls.append(url) or '{"source":"civitai"}')
+    monkeypatch.setattr(bypass, "_hypnotube",
+                        lambda url, ck=None: calls.append(url) or '{"source":"hypnotube"}')
+    # The fall-through still fetches the page; keep it off the network.
+    class _Resp:
+        text = "<html></html>"
+    monkeypatch.setattr(bypass, "_fetch_with_credentials",
+                        lambda *a, **k: _Resp())
+
+    bypass.site_specific("https://evil.test/civitai.com.evil.com")  # not dispatched
+    assert calls == []
+    bypass.site_specific("https://civitai.com/x")
+    bypass.site_specific("https://www.civitai.com/x")
+    bypass.site_specific("https://edge.civitai.com/x")
+    assert len(calls) == 3

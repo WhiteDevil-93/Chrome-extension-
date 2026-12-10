@@ -345,7 +345,7 @@ re-derives ledger stages from the cache — it renders the chain from the hub's 
   No file paths, no job contents, no error stack traces in error strings — just the error class.
 - **Pairing nonce (hardening):** during first-run pairing, the hub displays a one-shot
   nonce in the **tray tooltip**. The extension must present this nonce alongside
-  `GET /pair` (`?nonce=<value>`) to receive the token. This closes the
+  `POST /pair` (`?nonce=<value>`) to receive the token. This closes the
   local-token-steal window during pairing — a process that can reach the port but
   can't read the tray tooltip can't get the token. One-shot: the nonce rotates on every
   `/pair` attempt, so a captured nonce is valid for one handshake.
@@ -410,7 +410,7 @@ derives from timestamps.
    (green/yellow/red). **Port:** the hub binds 18789; on conflict walks 18790–18795 and
    writes the winner to `hub/config.json`.
 3. **Token pairing UX** — first run: hub writes `hub/config.json` with the token,
-   broadcasts readiness on localhost (`/health` 200 + `/pair` GET), and the extension's
+   broadcasts readiness on localhost (`/health` 200 + `/pair` POST), and the extension's
    popup shows a "Pair hub" button. Click → extension fetches `/pair?nonce=<value>`
    (the one-shot nonce shown in the **tray tooltip**) → hub returns the token →
    extension stores it in `chrome.storage.local` → hub health check goes green.
@@ -720,7 +720,7 @@ numbered amendments.
 - `POST /command` — complete/pause/resume/reprioritize
 - `POST /cancel` — cancel item; returns cancelled event
 - `GET /health` — auth check + liveness
-- `GET /pair?nonce=` — one-shot pairing handshake
+- `POST /pair?nonce=` — one-shot pairing handshake (POST-only; GET is 405)
 - `POST /ledger-events` — batched ledger events (not a stream)
 - `GET /events` — SSE stream of all telemetry events
 

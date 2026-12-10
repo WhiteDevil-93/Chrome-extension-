@@ -41,6 +41,13 @@ from .telemetry import Telemetry
 # and not a big file. Without a cap request.body() buffers whatever it is given.
 MAX_CHUNK_BYTES = 4 * 1024 * 1024
 
+# Item statuses that are terminal (RT-010): a pause/resume against one is a
+# conflict (409), not a no-op and not a 404 — the item exists, it is just done.
+_TERMINAL_ITEM_STATUSES = frozenset(
+    s.value for s in (ItemState.COMPLETE, ItemState.FAILED,
+                      ItemState.EXPIRED, ItemState.CANCELLED)
+)
+
 
 START_TIME = time.time()
 
@@ -204,7 +211,6 @@ def make_app(
 
     # ---------------------------------------------------------------- pair
 
-    @app.get("/pair")
     @app.post("/pair")
     async def pair(request: Request):
         origin = request.headers.get("origin")
@@ -310,10 +316,34 @@ def make_app(
         # before its length is ever compared, so an oversized upload was already
         # in memory by the time it was rejected.
         data = bytearray()
+        over_cap = False
+        # Bounded drain: once over the cap we stop reading at 2x it. An
+        # unbounded drain answers only after the whole body arrives, so a
+        # 1 GB upload is 1 GB read before the client sees the 413. The
+        # ceiling plus Connection: close still lets a normal overshoot
+        # finish writing and read the answer. Do not "simplify" this back
+        # to a bare continue.
+        drain_ceiling = MAX_CHUNK_BYTES * 2
+        drained = 0
         async for piece in request.stream():
+            if over_cap:
+                drained += len(piece)
+                if drained > drain_ceiling:
+                    break
+                # RT-017: keep draining after the cap so the client finishes
+                # writing and reads the 413. Returning mid-stream without
+                # draining RSTs the socket (a WSAECONNABORTED abort on the
+                # client, which then looks like flaky transport, not a 413).
+                continue
             data.extend(piece)
             if len(data) > MAX_CHUNK_BYTES:
-                return _error_response(413, "bad-request", "chunk-too-large")
+                over_cap = True
+        if over_cap:
+            return JSONResponse(
+                status_code=413,
+                content=error_body("bad-request", "chunk-too-large"),
+                headers={"Connection": "close"},
+            )
         data = bytes(data)
         if not data:
             return _error_response(400, "bad-request", "empty-chunk")
@@ -419,12 +449,24 @@ def make_app(
         if payload.type == "pause":
             if not payload.itemId:
                 return _error_response(400, "bad-request", "pause-missing-item")
+            # RT-010: an unknown itemId is a 404, not a silent 200 {}; a
+            # terminal item is a 409 conflict, not a no-op. Mirrors reprioritize.
+            item = jobs.get_item(payload.itemId)
+            if not item:
+                return _error_response(404, "not-found", "item-unknown")
+            if item["status"] in _TERMINAL_ITEM_STATUSES:
+                return _error_response(409, "conflict", "item-terminal")
             event = jobs.set_state(payload.itemId, ItemState.PAUSED)
             return JSONResponse(status_code=200, content=event)
 
         if payload.type == "resume":
             if not payload.itemId:
                 return _error_response(400, "bad-request", "resume-missing-item")
+            item = jobs.get_item(payload.itemId)
+            if not item:
+                return _error_response(404, "not-found", "item-unknown")
+            if item["status"] in _TERMINAL_ITEM_STATUSES:
+                return _error_response(409, "conflict", "item-terminal")
             event = jobs.set_state(payload.itemId, ItemState.DOWNLOADING)
             return JSONResponse(status_code=200, content=event)
 

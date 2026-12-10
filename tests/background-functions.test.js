@@ -6700,3 +6700,16 @@ describe('the storage layer survives a message that outruns the open', () => {
     expect(storage.db).toBe(null);
   });
 });
+
+describe('RT-001 residual: saving outside the roots is explicit', () => {
+  test('the shipped default keeps the override off', () => {
+    expect(bg.DEFAULT_SETTINGS.allowOutsideRoots).toBe(false);
+  });
+
+  test('only the toggle widens, not the directory', () => {
+    const fn = bg.context.allowOutsideFrom || bg.allowOutsideFrom;
+    expect(fn({ ytDlpOutputDir: 'D:\\lib' })).toBe(false);
+    expect(fn({ ytDlpOutputDir: 'D:\\lib', allowOutsideRoots: true })).toBe(true);
+    expect(fn({ allowOutsideRoots: 'true' })).toBe(false);
+  });
+});

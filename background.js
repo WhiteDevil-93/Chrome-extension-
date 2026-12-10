@@ -14,6 +14,13 @@ const MAX_AUTO_DOWNLOADS_PER_TAB = 25;
 // scripts/build-background.mjs). The run-ledger wrappers reference runPageKey,
 // which stays in this file.
 
+// RT-001 residual: the host confines writes to its roots. Only the explicit
+// toggle widens that — a custom directory used to imply it, which made the
+// exception invisible.
+function allowOutsideFrom(settings) {
+  return settings && settings.allowOutsideRoots === true;
+}
+
 const DEFAULT_SETTINGS = {
   autoDownloadEnabled: true,
   // Background completions raise a system notification; a completion while the
@@ -40,6 +47,9 @@ const DEFAULT_SETTINGS = {
   // Empty means "let the native host resolve the OS Downloads folder". Hardcoding a
   // machine-specific path made every other install write nowhere useful.
   ytDlpOutputDir: '',
+  // RT-001 residual: writing outside the host's roots is explicit, not a side
+  // effect of setting a custom directory.
+  allowOutsideRoots: false,
   // Tags/cover art written into the file by yt-dlp. Off keeps the served bytes.
   embedMetadata: true,
   // Referer/Origin are what get past hotlink protection, but they also tell the CDN
@@ -9296,7 +9306,7 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
     return { success: true, skippedAll: true, downloadId: null, count: 0, skipped };
   }
 
-  const settings = await chrome.storage.local.get(['ytDlpOutputDir', 'filenameTemplate', 'ytDlpCookiesBrowser', 'embedMetadata']);
+  const settings = await chrome.storage.local.get(['ytDlpOutputDir', 'allowOutsideRoots', 'filenameTemplate', 'ytDlpCookiesBrowser', 'embedMetadata']);
   const outputDir = settings.ytDlpOutputDir || DEFAULT_SETTINGS.ytDlpOutputDir;
   const template = settings.filenameTemplate || DEFAULT_SETTINGS.filenameTemplate;
   // Session cookies the tab is already using, so yt-dlp reaches member streams
@@ -9332,7 +9342,7 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
       outputDir,
       // RT-001: a directory the user configured is an explicit opt-in to
       // write outside the confined roots; the default path needs no override.
-      allowOutside: Boolean(settings.ytDlpOutputDir),
+      allowOutside: allowOutsideFrom(settings),
       template,
       cookiesBrowser: settings.ytDlpCookiesBrowser || null,
       cookieHeader: (siteEntry && siteEntry.cookieHeader) || null,

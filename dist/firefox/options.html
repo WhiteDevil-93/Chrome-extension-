@@ -220,6 +220,12 @@
           </label>
 
           <label class="setting-item">
+            <span class="setting-label">Allow saving outside the library</span>
+            <input type="checkbox" id="allowOutsideRoots">
+            <span class="setting-description">The host confines writes to its configured roots. Tick this to let the Output Directory above sit anywhere (for example a Startup folder). Off by default: an outside path is refused with the reason, not written silently.</span>
+          </label>
+
+          <label class="setting-item">
             <span class="setting-label">yt-dlp Filename Template</span>
             <input type="text" id="filenameTemplate" class="select" style="max-width: 420px; width: 100%;" placeholder="%(title)s.%(ext)s">
             <span class="setting-description">yt-dlp naming pattern. Separate from the browser Filename Pattern above, because yt-dlp uses its own placeholder syntax.</span>

@@ -132,3 +132,44 @@ describe('yt-dlp progress grammar (UX pass 5: the chain was there, unpinned)', (
     expect(host.parseYtDlpProgressLine('[youtube] nsig extraction: done')).toBeNull();
   });
 });
+
+describe('RT-001/RT-002: writers are confined, override is explicit, unset roots fail closed', () => {
+  test('a download outputDir outside the roots is refused', async () => {
+    const writes = [];
+    const spawned = [];
+    jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      writes.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      return true;
+    });
+    host.setSpawnImpl((cmd, args) => { spawned.push([cmd, args]); return { unref: () => {} }; });
+    await host.handleDownload({
+      action: 'download', jobId: 'rt001-deny', url: 'http://127.0.0.1:1/x.mp4',
+      outputDir: path.join(outside, 'rt001-deny')
+    });
+    jest.restoreAllMocks();
+    host.setSpawnImpl(null);
+    expect(spawned).toHaveLength(0);
+    const reply = JSON.parse(Buffer.concat(writes).subarray(4).toString());
+    expect(reply.success).toBe(false);
+    expect(reply.error).toMatch(/outside configured roots/);
+  });
+
+  test('an explicit override lets the same outside directory through', () => {
+    const result = host.confinePath(path.join(outside, 'clip.mp4'), 'download outputDir',
+      { mutating: true, allowOutside: true });
+    expect(result.ok).toBe(true);
+  });
+
+  test('roots unset: a writing action is refused, a read still answers', () => {
+    jest.resetModules();
+    const saved = process.env.ABLIERATED_HOST_ROOTS;
+    delete process.env.ABLIERATED_HOST_ROOTS;
+    delete require.cache[require.resolve('../native-host/host.js')];
+    const bare = require('../native-host/host.js');
+    const outsidePath = path.join(outside, 'clip.mp4');
+    expect(bare.confinePath(outsidePath, 'download outputDir', { mutating: true }).ok).toBe(false);
+    expect(bare.confinePath(outsidePath, 'statFile').ok).toBe(true);
+    process.env.ABLIERATED_HOST_ROOTS = saved;
+    delete require.cache[require.resolve('../native-host/host.js')];
+  });
+});

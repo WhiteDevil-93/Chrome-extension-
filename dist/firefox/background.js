@@ -9330,6 +9330,9 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
       url: urls[0],
       urls: urls.length > 1 ? urls : null,
       outputDir,
+      
+      
+      allowOutside: Boolean(settings.ytDlpOutputDir),
       template,
       cookiesBrowser: settings.ytDlpCookiesBrowser || null,
       cookieHeader: (siteEntry && siteEntry.cookieHeader) || null,
@@ -11997,7 +12000,11 @@ async function applyDownloadHeaders(url, pairs) {
         
         
         
-        condition: { urlFilter: String(url).replace(/[\x00-\x1f]/g, '').slice(0, 1000).replace(/([*|^])/g, '\\$1') }
+        
+        
+        
+        
+        condition: { urlFilter: String(url).replace(/[\x00-\x1f]/g, '').slice(0, 1000).replace(/([*|^()+#!=,\\])/g, '\\$1') }
       }]
     });
     return id;
@@ -12154,6 +12161,12 @@ function collectPageOuterHtml() {
 
 
 
+const PAGE_FETCH_MAX_BYTES = 128 * 1024 * 1024;
+
+
+
+
+
 
 function fetchMediaBytesInPage(url, startByte, endByte) {
   return (async () => {
@@ -12263,8 +12276,6 @@ async function fetchTextInPageContext(tabId, url, budgetMs) {
 
 
 
-
-const PAGE_FETCH_MAX_BYTES = 128 * 1024 * 1024;
 
 function witnessMediaLoad(url) {
   return (async () => {
@@ -13033,23 +13044,58 @@ const PREVIEW_CONFIG_PATTERNS = [
   /"access"\s*:\s*"(?:preview|teaser|trailer)"/i
 ];
 
+
+
+
+
+
+const LD_JSON_BLOCKS = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+
+
+const PLAYER_CONFIG_GLOBALS =
+  /\b(?:window\.)?(?:[A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*)?\s*=\s*(\{[\s\S]*?\})\s*;?\s*(?:<\/script>|$)/g;
+
+function scriptSignalText(raw) {
+  const parts = [];
+  let match;
+  LD_JSON_BLOCKS.lastIndex = 0;
+  while ((match = LD_JSON_BLOCKS.exec(raw)) !== null) {
+    parts.push(match[1]);
+  }
+  PLAYER_CONFIG_GLOBALS.lastIndex = 0;
+  
+  
+  while ((match = PLAYER_CONFIG_GLOBALS.exec(raw)) !== null && parts.join('').length < 200000) {
+    parts.push(match[1].slice(0, 20000));
+  }
+  return parts.join('\n');
+}
+
 function paywallSignals(html) {
   const raw = String(html || '');
   
   
   
   
-  const text = raw
-    .replace(/<script(?![^>]*ld\+json)[\s\S]*?<\/script>/gi, ' ')
+  
+  const markup = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ');
-  if (text.length < 10) {
-    return { paywalled: false, preview: false, reasons: [] };
-  }
+  
+  
+  
+  
+  const scriptText = scriptSignalText(raw) + '\n' + raw;
+  
+  
+  
   const reasons = [];
-  if (PAYWALL_SCHEMA_PATTERNS.some((re) => re.test(text))) reasons.push('schema');
-  if (PAYWALL_META_PATTERNS.some((re) => re.test(text))) reasons.push('meta');
-  if (PAYWALL_CLASS_PATTERNS.some((re) => re.test(text))) reasons.push('markup');
-  const preview = PREVIEW_CONFIG_PATTERNS.some((re) => re.test(text));
+  if (PAYWALL_SCHEMA_PATTERNS.some((re) => re.test(scriptText))) reasons.push('schema');
+  if (markup.length >= 10) {
+    if (PAYWALL_META_PATTERNS.some((re) => re.test(markup))) reasons.push('meta');
+    if (PAYWALL_CLASS_PATTERNS.some((re) => re.test(markup))) reasons.push('markup');
+  }
+  const preview = PREVIEW_CONFIG_PATTERNS.some((re) => re.test(scriptText));
   if (preview) reasons.push('preview-config');
   return { paywalled: reasons.length > 0, preview, reasons };
 }

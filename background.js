@@ -9330,6 +9330,9 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
       url: urls[0],
       urls: urls.length > 1 ? urls : null,
       outputDir,
+      // RT-001: a directory the user configured is an explicit opt-in to
+      // write outside the confined roots; the default path needs no override.
+      allowOutside: Boolean(settings.ytDlpOutputDir),
       template,
       cookiesBrowser: settings.ytDlpCookiesBrowser || null,
       cookieHeader: (siteEntry && siteEntry.cookieHeader) || null,
@@ -11996,8 +11999,12 @@ async function applyDownloadHeaders(url, pairs) {
         // truncation must never land mid-escape. Strip, then clip, then escape.
         // M-139: this class is the point of the strip — the only control-
         // character regex in the tree, pinned here so the global rule can stay on.
+        // DNR urlFilter treats * | ^ ( ) + # ! = , as metacharacters; escape the
+        // whole set so a URL containing a literal ( or # (common in CDN paths and
+        // anchors) produces a valid filter rather than a malformed one that makes
+        // the rule add throw and the headers silently return null.
         // eslint-disable-next-line no-control-regex
-        condition: { urlFilter: String(url).replace(/[\x00-\x1f]/g, '').slice(0, 1000).replace(/([*|^])/g, '\\$1') }
+        condition: { urlFilter: String(url).replace(/[\x00-\x1f]/g, '').slice(0, 1000).replace(/([*|^()+#!=,\\])/g, '\\$1') }
       }]
     });
     return id;
@@ -12150,6 +12157,12 @@ function collectPageOuterHtml() {
   return document.documentElement ? document.documentElement.outerHTML : '';
 }
 
+// M-123/M-130: the page heap carries the whole body as a data URL and the worker
+// atob's its own copy — a huge response is two heaps of it. The cap matches the
+// worker's data-URL gate. Declared before fetchMediaBytesInPage, whose serialized
+// body reads it, so the ceiling is in scope at the one site that enforces it.
+const PAGE_FETCH_MAX_BYTES = 128 * 1024 * 1024;
+
 
 // Serialized into the page by chrome.scripting: fetches the asset in the page's
 // own context - same session, same referer posture as the player - and returns
@@ -12264,8 +12277,6 @@ async function fetchTextInPageContext(tabId, url, budgetMs) {
 // asset with its own headers and posture - the one lane nothing fingerprints.
 // The probe element is removed after the verdict. Returns { ok } only.
 // M-123: same ceiling as the worker's data-URL gate (M-130).
-const PAGE_FETCH_MAX_BYTES = 128 * 1024 * 1024;
-
 function witnessMediaLoad(url) {
   return (async () => {
     // M-124: callers filter schemes today; the probe itself is a request the
@@ -13033,23 +13044,58 @@ const PREVIEW_CONFIG_PATTERNS = [
   /"access"\s*:\s*"(?:preview|teaser|trailer)"/i
 ];
 
+// The strongest signals (JSON-LD access model, player preview flags) live *inside*
+// script bodies, which the markup scan strips so that ordinary JS mentioning the
+// word "paywall" cannot trip the detector. Harvest the script text first:
+// application/ld+json blocks and inline player-config assignments are the two
+// shapes that carry a paywall signal, so they are scanned before they leave.
+const LD_JSON_BLOCKS = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+// A global assignment whose right-hand side is a JSON-shaped object: the
+// framework's player config (window.playerConfig = {...}, __PRELOADED_STATE__ = ...).
+const PLAYER_CONFIG_GLOBALS =
+  /\b(?:window\.)?(?:[A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*)?\s*=\s*(\{[\s\S]*?\})\s*;?\s*(?:<\/script>|$)/g;
+
+function scriptSignalText(raw) {
+  const parts = [];
+  let match;
+  LD_JSON_BLOCKS.lastIndex = 0;
+  while ((match = LD_JSON_BLOCKS.exec(raw)) !== null) {
+    parts.push(match[1]);
+  }
+  PLAYER_CONFIG_GLOBALS.lastIndex = 0;
+  // Bound the pass: a pathological page can nest huge objects; the signal, if
+  // present, is near the top of the config.
+  while ((match = PLAYER_CONFIG_GLOBALS.exec(raw)) !== null && parts.join('').length < 200000) {
+    parts.push(match[1].slice(0, 20000));
+  }
+  return parts.join('\n');
+}
+
 function paywallSignals(html) {
   const raw = String(html || '');
   // M-73: the patterns scanned every byte, script and style included: a page
   // whose JS merely mentioned the word paywall tripped the detector. Markup is
-  // kept — the meta tags and the JSON-LD block are signals — but ordinary
-  // script and style bodies are not copy, so they leave the scan.
-  const text = raw
-    .replace(/<script(?![^>]*ld\+json)[\s\S]*?<\/script>/gi, ' ')
+  // kept — the meta tags are signals — but ordinary script and style bodies are
+  // not copy, so they leave the scan. The JSON-LD and player-config bodies are
+  // the exception: they are scanned separately, where the real signals live.
+  const markup = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ');
-  if (text.length < 10) {
-    return { paywalled: false, preview: false, reasons: [] };
-  }
+  // A whole input that is itself a JSON config blob (the documented unit case)
+  // carries no <script> wrapper, so the script harvest is empty; scan the raw
+  // text too so a bare config still reports. A full page's markup never matches
+  // these JSON-shaped patterns, so the extra pass is inert there.
+  const scriptText = scriptSignalText(raw) + '\n' + raw;
+  // The schema and preview-config patterns are JSON-shaped; they can only match
+  // inside config/script bodies, so run them over the harvested text, not the
+  // markup alone.
   const reasons = [];
-  if (PAYWALL_SCHEMA_PATTERNS.some((re) => re.test(text))) reasons.push('schema');
-  if (PAYWALL_META_PATTERNS.some((re) => re.test(text))) reasons.push('meta');
-  if (PAYWALL_CLASS_PATTERNS.some((re) => re.test(text))) reasons.push('markup');
-  const preview = PREVIEW_CONFIG_PATTERNS.some((re) => re.test(text));
+  if (PAYWALL_SCHEMA_PATTERNS.some((re) => re.test(scriptText))) reasons.push('schema');
+  if (markup.length >= 10) {
+    if (PAYWALL_META_PATTERNS.some((re) => re.test(markup))) reasons.push('meta');
+    if (PAYWALL_CLASS_PATTERNS.some((re) => re.test(markup))) reasons.push('markup');
+  }
+  const preview = PREVIEW_CONFIG_PATTERNS.some((re) => re.test(scriptText));
   if (preview) reasons.push('preview-config');
   return { paywalled: reasons.length > 0, preview, reasons };
 }

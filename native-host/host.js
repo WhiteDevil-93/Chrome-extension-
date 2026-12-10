@@ -781,13 +781,32 @@ const HOST_ROOTS = (process.env.ABLIERATED_HOST_ROOTS || '')
 const foldCase = process.platform === 'win32' ? (value) => value.toLowerCase() : (value) => value;
 let rootsWarned = false;
 
-function confinePath(candidate, what) {
+function confinePath(candidate, what, opts) {
+  const options = opts || {};
   const target = String(candidate || '');
   if (!target || !path.isAbsolute(target)) {
     return { ok: false, error: `${what} requires an absolute path` };
   }
   const abs = path.resolve(target);
+  // Caller-declared opt-in (RT-001). The extension sets this only for a
+  // user-configured output directory, so the default stays confined and the
+  // widening is a deliberate, logged act rather than the norm.
+  if (options.allowOutside === true) {
+    logDiag('path-override', `${what}: ${abs} permitted by caller override`);
+    return { ok: true, resolved: abs };
+  }
   if (HOST_ROOTS.length === 0) {
+    // RT-002: fail closed for anything that writes. A read (statFile, open
+    // folder) can still answer; a write with no boundary is the case that
+    // silently widens to the whole disk.
+    if (options.mutating === true) {
+      if (!rootsWarned) {
+        rootsWarned = true;
+        logDiag('roots-unconfigured', 'ABLIERATED_HOST_ROOTS is unset; confinement is off');
+      }
+      logDiag('roots-unconfigured-denied', `${what}: ${abs} refused, roots unset and this action writes`);
+      return { ok: false, error: `${what}: roots unconfigured — set ABLIERATED_HOST_ROOTS` };
+    }
     if (!rootsWarned) {
       rootsWarned = true;
       logDiag('roots-unconfigured', 'ABLIERATED_HOST_ROOTS is unset; path confinement is off');
@@ -1375,7 +1394,17 @@ async function handleDownload(message) {
     return;
   }
 
-  const outputDir = resolveOutputDir(message.outputDir);
+  const requestedDir = resolveOutputDir(message.outputDir);
+  // RT-001: this handler moved the most bytes and was the only one that skipped
+  // the primitive. Confine it, fail closed, and let a user-chosen directory
+  // through only via the explicit override.
+  const confinedDir = confinePath(requestedDir, 'download outputDir',
+    { mutating: true, allowOutside: message.allowOutside === true });
+  if (!confinedDir.ok) {
+    progress({ state: 'failed', success: false, error: confinedDir.error });
+    return;
+  }
+  const outputDir = confinedDir.resolved;
   try {
     fs.mkdirSync(outputDir, { recursive: true });
   } catch (error) {
@@ -1430,9 +1459,25 @@ async function handleDownload(message) {
     }
     args.push('-f', message.format);
   } else {
-    // Best quality only, skip previews/trailers
+    // Best quality only, skip previews/trailers.
     args.push('-f', 'bestvideo+bestaudio/best');
-    args.push('--reject-title', 'preview|trailer|teaser|sample|promo|thumb|poster');
+    // A preview/trailer rejection is a video concept: a "preview" video format is
+    // a trailer, but an audio track whose title is literally "sample" or "promo"
+    // is the content, not a teaser. When the source is clearly audio, the picked
+    // format is the audio itself, so a title word must not veto the whole download.
+    let primaryKind = null;
+    try {
+      primaryKind = MEDIA_KINDS.classifyMedia({
+        url: (Array.isArray(message.urls) && message.urls[0]) || message.url,
+        mimeType: message.mimeType || '',
+        streamType: message.streamType || ''
+      });
+    } catch (error) {
+      primaryKind = null;
+    }
+    if (primaryKind !== 'audio') {
+      args.push('--reject-title', 'preview|trailer|teaser|sample|promo|thumb|poster');
+    }
     args.push('--merge-output-format', 'mp4');
   }
   if (message.cookiesBrowser && /^\**[A-Za-z0-9_-]+(:[A-Za-z0-9._ -]+)?$/.test(String(message.cookiesBrowser))) {
@@ -1717,7 +1762,13 @@ async function handleWidevine(message) {
     });
     return;
   }
-  if (!fs.existsSync(message.device)) {
+  // RT-001: the device blob path was the other unconfined one.
+  const deviceConfined = confinePath(message.device, 'widevine device');
+  if (!deviceConfined.ok) {
+    sendMessage({ requestId: message.requestId, success: false, error: deviceConfined.error });
+    return;
+  }
+  if (!fs.existsSync(deviceConfined.resolved)) {
     sendMessage({
       requestId: message.requestId,
       success: false,

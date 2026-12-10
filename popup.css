@@ -537,14 +537,14 @@ header h1 {
 .filter-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 3px;
   margin-bottom: 8px;
 }
 
 .filter-chip {
-  min-height: 32px;
-  padding: 5px 11px;
-  font-size: 11.5px;
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 10px;
   color: var(--text-dim);
   background: var(--surface);
   border: 1px solid var(--surface-raised);
@@ -558,7 +558,7 @@ header h1 {
 
 .filter-chip.active {
   color: var(--text);
-  /* White on #4CAF50 is 2.77:1; the chip label is 11.5px, so it needs the
+  /* White on #4CAF50 is 2.77:1; the chip label is 10px, so it needs the
      full 4.5:1. The darker green passes under both themes. */
   background: #2e7d32;
   border-color: #2e7d32;
@@ -1295,13 +1295,9 @@ input:focus-visible,
 
 .kind-chips {
   display: flex;
-  gap: 5px;
+  gap: 3px;
   margin-top: 7px;
   flex-wrap: wrap;
-}
-
-.kind-chips .filter-chip {
-  font-size: 11.5px;
 }
 
 .kind-chips .filter-chip.active {

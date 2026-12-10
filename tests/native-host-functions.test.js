@@ -229,7 +229,9 @@ describe('download request rejection', () => {
   test('a non-http url is refused before any process starts', async () => {
     const output = captureOutput();
     try {
-      await host.handleDownload({ url: '-not-a-url', jobId: 'job-bad' });
+      // No roots in this file: the URL checks return before confinement, but pass
+      // the override so the path lane can never mask a URL assertion.
+      await host.handleDownload({ url: '-not-a-url', jobId: 'job-bad', allowOutside: true });
     } finally {
       output.restore();
     }
@@ -245,7 +247,8 @@ describe('download request rejection', () => {
       await host.handleDownload({
         url: 'https://example.com/watch',
         urls: ['javascript:void(0)', '#playlist', 'mailto:a@b'],
-        jobId: 'job-bad-list'
+        jobId: 'job-bad-list',
+        allowOutside: true
       });
     } finally {
       output.restore();

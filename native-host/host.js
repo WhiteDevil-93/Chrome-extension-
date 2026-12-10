@@ -13,27 +13,88 @@ const DEFAULT_TEMPLATE = '%(title)s.%(ext)s';
 // messages are small JSON; anything past this is a broken or hostile peer.
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 
-// M-27: a SIGKILLed run leaves its jar behind; the removal paths never see it.
-// Sweep jars older than a day on every write so wreckage has a bound.
-function sweepStaleCookieJars() {
+// RT-007: session jars live in a per-user scratch dir, not the shared %TEMP%.
+// %TEMP% inherits the share DACL, so a jar there was a live CDN session any
+// local account could read. The dir is created on first use and tightened to
+// owner + SYSTEM (the same icacls /inheritance:r pattern as _tighten_acl).
+// ABLIERATED_COOKIE_JAR_DIR overrides it so tests can point elsewhere.
+const ensuredJarDirs = new Set();
+
+function cookieJarDir() {
+  const override = String(process.env.ABLIERATED_COOKIE_JAR_DIR || '').trim();
+  if (override) {
+    return path.resolve(override);
+  }
+  const localAppData = process.env.LOCALAPPDATA
+    || path.join(os.homedir(), 'AppData', 'Local');
+  return path.join(localAppData, 'Ablierated', 'jars');
+}
+
+function ensureCookieJarDir() {
+  const dir = cookieJarDir();
   try {
-    const dir = os.tmpdir();
-    for (const name of fs.readdirSync(dir)) {
-      if (!name.startsWith('ablierated-cookies-') || !name.endsWith('.txt')) {
-        continue;
-      }
-      const full = path.join(dir, name);
-      try {
-        const stat = fs.statSync(full);
-        if (Date.now() - stat.mtimeMs > 24 * 60 * 60 * 1000) {
-          fs.unlinkSync(full);
-        }
-      } catch (ignored) {
-        // Another run owns it, or it vanished mid-sweep; either is fine.
-      }
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (error) {
+    return dir;
+  }
+  if (!ensuredJarDirs.has(dir)) {
+    ensuredJarDirs.add(dir);
+    // Best-effort: a failed icacls must not fail the download; the jar is still
+    // written, just under the directory's inherited DACL.
+    try {
+      const user = process.env.USERNAME || '';
+      const grants = user ? [`${user}:F`, 'SYSTEM:F'] : ['SYSTEM:F'];
+      require('child_process').execFileSync(
+        'icacls', [dir, '/inheritance:r', '/grant:r', ...grants],
+        { stdio: 'ignore', timeout: 10000 });
+    } catch (ignored) {
+      // Non-Windows, or icacls unavailable: keep the jar, inherit the DACL.
     }
-  } catch (ignored) {
-    // The sweep is best-effort; the download must not fail because of it.
+  }
+  return dir;
+}
+
+// RT-007: a jar is owned for the lifetime of the process that wrote it. At host
+// start every jar whose PID is no longer alive is wreckage from a dead run —
+// sweep it. A jar whose PID is still alive belongs to a concurrently running
+// host (two browser profiles), so keep it. The name carries the PID; age is no
+// longer the rule.
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: the process exists but this user cannot signal it.
+    return Boolean(error) && error.code === 'EPERM';
+  }
+}
+
+function sweepStaleCookieJars() {
+  // The new scratch dir (by PID liveness), plus the legacy %TEMP% dir, whose
+  // jars are all from pre-RT-007 runs — same naming, same rule.
+  for (const dir of new Set([cookieJarDir(), os.tmpdir()])) {
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        const match = /^ablierated-cookies-(\d+)-[0-9a-f]+\.txt$/.exec(name);
+        if (!match) {
+          continue;
+        }
+        const pid = Number(match[1]);
+        if (pidAlive(pid)) {
+          continue; // a live host owns it (including this one)
+        }
+        try {
+          fs.unlinkSync(path.join(dir, name));
+        } catch (ignored) {
+          // Vanished mid-sweep; either is fine.
+        }
+      }
+    } catch (ignored) {
+      // The sweep is best-effort; the download must not fail because of it.
+    }
   }
 }
 
@@ -1292,10 +1353,11 @@ function scanOutputDir(outputDir, since) {
 // The session cookie has to reach yt-dlp without landing in the command line.
 // argv is readable by anyone who can list processes (wmic, Process Explorer,
 // host-based EDR telemetry), so the secret leaves the host today even though
-// nothing sensitive is written back over the native pipe. A temp cookie jar
-// carries the same value without the exposure. The 0600 mode is advisory on
-// Windows (NTFS inherits the folder ACL), so the win here is the process list,
-// not the file permission.
+// nothing sensitive is written back over the native pipe. A cookie jar carries
+// the same value without the exposure. RT-007: the jar goes in a per-user
+// scratch dir tightened to owner + SYSTEM, not shared %TEMP% whose inherited
+// DACL let any local account read a live session. The 0600 mode is advisory on
+// Windows, so the dir ACL is the real control.
 // Returns null when the header cannot be expressed as a jar, and the caller
 // keeps --add-header rather than dropping the cookies.
 function writeCookieJar(cookieHeader, targetUrl) {
@@ -1350,10 +1412,11 @@ function writeCookieJar(cookieHeader, targetUrl) {
     return null;
   }
 
-  // M-27: pid+Date.now() is a guessable name for any local process that can
-  // watch the temp dir. An unguessable suffix keeps the jar from being
-  // pre-claimed or raced, and the sweep bounds what a SIGKILL leaves behind.
-  const jarPath = path.join(os.tmpdir(),
+  // RT-007: the per-user scratch dir (created + tightened on first use). The
+  // name carries this PID so a concurrent host's startup sweep leaves it alone
+  // while a dead run's is collected; the random suffix keeps it unguessable.
+  const dir = ensureCookieJarDir();
+  const jarPath = path.join(dir,
     `ablierated-cookies-${process.pid}-${crypto.randomBytes(8).toString('hex')}.txt`);
   sweepStaleCookieJars();
   try {
@@ -1371,7 +1434,8 @@ function removeCookieJar(jarPath) {
   try {
     fs.unlinkSync(jarPath);
   } catch (error) {
-    // Already gone, or the temp dir is read-only: nothing to report to the user.
+    // Already gone, or the dir is read-only: nothing to report to the user.
+    // A leftover is swept at the next host start by PID liveness (RT-007).
   }
 }
 

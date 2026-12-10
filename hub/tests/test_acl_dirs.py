@@ -23,8 +23,11 @@ def dacl(path):
 
 def grant_like_the_share(path):
     """%TEMP% has no Authenticated Users ACE; the share does. Plant it so the
-    test reproduces the condition instead of asserting on the parent's luck."""
-    subprocess.run(["icacls", str(path), "/grant", "*S-1-5-11:(OI)(CI)M"],
+    test reproduces the condition instead of asserting on the parent's luck.
+    The (OI)(CI) flags are silently ignored on a FILE — icacls reports success
+    and adds nothing — so they are only passed for a directory."""
+    flags = "(OI)(CI)" if path.is_dir() else ""
+    subprocess.run(["icacls", str(path), "/grant", f"*S-1-5-11:{flags}M"],
                    capture_output=True, timeout=15, check=True)
 
 

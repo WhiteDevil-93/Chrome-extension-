@@ -317,8 +317,19 @@ def make_app(
         # in memory by the time it was rejected.
         data = bytearray()
         over_cap = False
+        # Bounded drain: once over the cap we stop reading at 2x it. An
+        # unbounded drain answers only after the whole body arrives, so a
+        # 1 GB upload is 1 GB read before the client sees the 413. The
+        # ceiling plus Connection: close still lets a normal overshoot
+        # finish writing and read the answer. Do not "simplify" this back
+        # to a bare continue.
+        drain_ceiling = MAX_CHUNK_BYTES * 2
+        drained = 0
         async for piece in request.stream():
             if over_cap:
+                drained += len(piece)
+                if drained > drain_ceiling:
+                    break
                 # RT-017: keep draining after the cap so the client finishes
                 # writing and reads the 413. Returning mid-stream without
                 # draining RSTs the socket (a WSAECONNABORTED abort on the

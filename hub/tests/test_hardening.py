@@ -53,10 +53,23 @@ def test_a_chunk_body_is_capped(tmp_hub, pair_token, monkeypatch):
     monkeypatch.setattr("hub.app.MAX_CHUNK_BYTES", 16)
     response = tmp_hub.client.post("/chunk/item-h/0", content=b"y" * 32)
     assert response.status_code == 413
-    # RT-017: the whole body is drained before the 413, so the client reads the
-    # response instead of a connection reset (WSAECONNABORTED / WinError 10053).
+    # RT-017: the body is drained (bounded) before the 413, so the client reads
+    # the response instead of a connection reset (WSAECONNABORTED / WinError
+    # 10053), and Connection: close stops it writing into a dead socket.
     assert response.content  # a parsed body, not a mid-send abort
     assert b"chunk-too-large" in response.content
+    assert response.headers.get("connection", "").lower() == "close"
+
+def test_the_oversize_drain_stops_at_twice_the_cap(tmp_hub, pair_token, monkeypatch):
+    """An unbounded drain answers only after the whole body, so a 1 GB
+    upload is 1 GB read. Twice the cap is the ceiling; a body far past it
+    must still answer 413 and close."""
+    _enqueue(tmp_hub)
+    monkeypatch.setattr("hub.app.MAX_CHUNK_BYTES", 16)
+    response = tmp_hub.client.post("/chunk/item-h/0", content=b"z" * 5000)
+    assert response.status_code == 413
+    assert response.headers.get("connection", "").lower() == "close"
+
 
 
 def test_reprioritize_writes_the_item_priority(tmp_hub, pair_token):

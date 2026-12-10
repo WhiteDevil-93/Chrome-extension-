@@ -14,6 +14,13 @@ const MAX_AUTO_DOWNLOADS_PER_TAB = 25;
 
 
 
+
+
+
+function allowOutsideFrom(settings) {
+  return settings && settings.allowOutsideRoots === true;
+}
+
 const DEFAULT_SETTINGS = {
   autoDownloadEnabled: true,
   
@@ -40,6 +47,9 @@ const DEFAULT_SETTINGS = {
   
   
   ytDlpOutputDir: '',
+  
+  
+  allowOutsideRoots: false,
   
   embedMetadata: true,
   
@@ -9296,7 +9306,7 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
     return { success: true, skippedAll: true, downloadId: null, count: 0, skipped };
   }
 
-  const settings = await chrome.storage.local.get(['ytDlpOutputDir', 'filenameTemplate', 'ytDlpCookiesBrowser', 'embedMetadata']);
+  const settings = await chrome.storage.local.get(['ytDlpOutputDir', 'allowOutsideRoots', 'filenameTemplate', 'ytDlpCookiesBrowser', 'embedMetadata']);
   const outputDir = settings.ytDlpOutputDir || DEFAULT_SETTINGS.ytDlpOutputDir;
   const template = settings.filenameTemplate || DEFAULT_SETTINGS.filenameTemplate;
   
@@ -9332,7 +9342,7 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
       outputDir,
       
       
-      allowOutside: Boolean(settings.ytDlpOutputDir),
+      allowOutside: allowOutsideFrom(settings),
       template,
       cookiesBrowser: settings.ytDlpCookiesBrowser || null,
       cookieHeader: (siteEntry && siteEntry.cookieHeader) || null,

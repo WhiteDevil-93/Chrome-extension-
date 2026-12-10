@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -100,16 +101,97 @@ def load_config(path: Path, root_dir: Optional[str] = None) -> dict:
     return cfg
 
 
+def _acl_is_tight(path: Path) -> bool:
+    """True when the DACL already has the owner and no broad principal.
+
+    Rewriting a DACL on every boot churns it and logs for nothing. Read it and
+    decide first; an error or an unreadable path counts as not tight so the
+    apply still runs."""
+    try:
+        out = subprocess.run(["icacls", str(path)], capture_output=True,
+                             text=True, errors="replace", timeout=10).stdout
+    except Exception:
+        return False
+    if not out:
+        return False
+    if "Authenticated Users" in out or "BUILTIN\\Users" in out:
+        return False
+    if "(I)" in out:
+        return False
+    user = os.environ.get("USERNAME") or ""
+    flat = out.replace(" ", "")
+    # Owner plus the two service principals; a directory ACE carries
+    # (OI)(CI) between the name and the right.
+    return (bool(user) and f"{user}:" in flat and "(F)" in flat
+            and "SYSTEM:" in flat and "Administrators:" in flat)
+
+
+def _tighten_acl(path: Path) -> None:
+    """Windows ACL equals "only this user" for a file os.chmod cannot touch.
+
+    On an SMB/UNC share the parent's inherited ACEs hand every Authenticated
+    User read access, so a 0600 from os.chmod (a no-op on Windows) still leaves
+    the hub token, the sealed cookie jar and the signing key readable by any
+    other local account. /inheritance:r with a single grant to the current
+    user cuts the inherited ACEs; os.chmod stays as the POSIX path.
+
+    Idempotent: a path that is already tight is left alone. A directory gets
+    (OI)(CI) so files created under it inherit the tight DACL."""
+    try:
+        on_disk = path.is_dir() if hasattr(path, "is_dir") else False
+        if os.name != "nt":
+            os.chmod(path, 0o700 if on_disk else 0o600)
+            return
+        if _acl_is_tight(path):
+            return
+        user = os.environ.get("USERNAME") or ""
+        if not user:
+            return
+        qual = "(OI)(CI)" if on_disk else ""
+        # Owner plus the service principals, same shape the ACL script uses.
+        grants = [f"{user}:{qual}F", f"SYSTEM:{qual}F", f"Administrators:{qual}F"]
+        # inheritance:r cuts what the parent hands down; the explicit remove
+        # covers an ACE someone granted by hand (and the share's own copy,
+        # which is explicit on this box). Both before the owner grant, so a
+        # stale broad ACE cannot ride along.
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r",
+             "/remove:g", "*S-1-5-11", "*S-1-5-32-545"],
+            capture_output=True, check=False, timeout=10,
+        )
+        subprocess.run(
+            ["icacls", str(path), "/grant:r", *grants],
+            capture_output=True, check=False, timeout=10,
+        )
+    except Exception as e:
+        print(f"hub: could not restrict permissions on {path}: {e}", file=sys.stderr)
+
+
+def _tighten_data_dirs(cfg: dict) -> None:
+    """RT-004/005: the library root and keys/ are the hub's own data.
+
+    Both inherit the share default (Authenticated Users: Modify), so every
+    local account can rewrite a download or lift a device blob. A failure here
+    must not stop the hub booting — it is hardening, not a dependency."""
+    targets = [Path(cfg.get("root_dir") or "")]
+    try:
+        targets.append(Path(__file__).resolve().parent.parent.parent / "keys")
+    except Exception:
+        pass
+    for target in targets:
+        if not str(target):
+            continue
+        try:
+            _tighten_acl(target)
+        except Exception as e:
+            print(f"hub: ACL not applied to {target}: {e}", file=sys.stderr)
+
+
 def save_config(path: Path, cfg: dict) -> None:
     # The token rides in cfg for the process's life but never touches disk.
     on_disk = {k: v for k, v in cfg.items() if k != "token"}
     path.write_text(json.dumps(on_disk, indent=2), encoding="utf-8")
-    try:
-        os.chmod(path, 0o600)
-    except Exception as e:
-        # M-41: a chmod that fails leaves the config world-readable; say so
-        # instead of swallowing it, the way the keychain write already does.
-        print(f"hub: could not restrict config permissions: {e}", file=sys.stderr)
+    _tighten_acl(path)
 
 
 def socks_from_config(cfg: dict) -> Optional[str]:
@@ -290,6 +372,11 @@ def main() -> None:
     db = HubDB(config_path.parent / "hub.db")
     assert db_lock is not None  # the name keeps the OS lock alive until exit
     disk = DiskManager(Path(cfg["root_dir"]))
+    # RT-004/005: tighten the library root and keys/ now that the root exists.
+    try:
+        _tighten_data_dirs(cfg)
+    except Exception as e:
+        print(f"hub: data-dir ACLs skipped: {e}", file=sys.stderr)
     # A hub process that died mid-job leaves rows stuck in-flight; no worker
     # will ever re-pick them, so fail them at boot before the sweep below.
     reclaimed = db.reclaim_stale_inflight()
@@ -312,7 +399,8 @@ def main() -> None:
                        paired_origins=cfg.get("paired_origins"),
                        self_origins=[f"http://127.0.0.1:{cfg['port']}", f"http://localhost:{cfg['port']}"])
 
-    # refresh the one-shot nonce in config (rotate on every /pair attempt is handled by AuthManager)
+    # refresh the one-shot nonce in config (a successful /pair burns it; a
+    # failed attempt leaves it valid so one typo is not a lockout — M-151)
     save_config(config_path, cfg)
 
     def _persist(c):

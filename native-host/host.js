@@ -2235,6 +2235,9 @@ module.exports = {
   handleConvert,
   handleExtractAudio,
   handleDownload,
+  // RT-001: exported so the widevine-half confinement test can call it
+  // directly, the same way handleDownload is exposed for the download half.
+  handleWidevine,
   handleMoveFile,
   handleStatFile,
   libraryTargetCandidates,

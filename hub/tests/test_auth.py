@@ -49,17 +49,29 @@ def test_pair_post_burns_nonce_for_an_unpaired_origin(tmp_hub):
     assert r2.status_code == 403
 
 
-def test_a_paired_origin_re_pairs_without_a_nonce(tmp_hub):
-    """Losing extension storage must not strand a client behind the tray
-    tooltip it already spent once: the hub remembers the origin."""
+def test_a_paired_origin_still_needs_the_nonce_to_re_pair(tmp_hub):
+    """The nonce is the ONLY pairing credential, single-use for every caller.
+
+    A paired origin used to re-pair without one (89961e2), but Origin is a
+    self-asserted header any local process can set and the extension id is
+    public — origin-only re-pairing handed the token to whoever replayed last
+    (widepipe adversarial test_pair_nonce_is_single_use_and_rate_limited). A
+    client that lost its storage pairs again with the current nonce from the
+    tray."""
     first = tmp_hub.client.post("/pair?nonce=test-nonce-xyz789", headers={"origin": ORIGIN})
     assert first.status_code == 200
+    # No nonce: refused even for a paired origin.
     again = tmp_hub.client.post("/pair", headers={"origin": ORIGIN})
-    assert again.status_code == 200
-    assert again.json()["token"] == first.json()["token"]
-    # A wrong nonce is equally fine for an origin the hub already paired.
+    assert again.status_code == 403
+    assert again.json()["code"] == "bad-nonce"
+    # A wrong nonce is refused too — being paired is not a credential.
     wrong = tmp_hub.client.post("/pair?nonce=not-it", headers={"origin": ORIGIN})
-    assert wrong.status_code == 200
+    assert wrong.status_code == 403
+    # The current (freshly rotated) nonce from the tray re-pairs it.
+    fresh = tmp_hub.client.post(
+        f"/pair?nonce={tmp_hub.auth.current_nonce()}", headers={"origin": ORIGIN})
+    assert fresh.status_code == 200
+    assert fresh.json()["token"] == first.json()["token"]
 
 
 def test_pair_post_still_requires_an_extension_origin(tmp_hub):

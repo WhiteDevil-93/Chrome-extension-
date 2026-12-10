@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Embed the .metadata sidecar into the media container, losslessly.
+r"""Embed the .metadata sidecar into the media container, losslessly.
 
 The sidecar (`.metadata/<stem>.json`) is the record; a player does not read
 JSON, so this copies the same fields into the container's own tags with a
@@ -18,7 +18,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 CONTAINERS = {'.mp4', '.m4v', '.mov', '.mkv', '.webm', '.m4a'}
@@ -36,7 +35,7 @@ SEGMENT_NOISE = re.compile(r'^(?:\d+x\d+|\d+|v\d+|hd|sd|uhd|[0-9a-f]{6,}|[A-Za-z
 
 def humanize(url: str) -> str:
     try:
-        from urllib.parse import urlsplit, unquote
+        from urllib.parse import unquote, urlsplit
         parts = [p for p in urlsplit(url).path.split('/') if p]
     except Exception:
         return ''

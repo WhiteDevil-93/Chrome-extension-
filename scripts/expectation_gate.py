@@ -147,7 +147,14 @@ def main() -> int:
     print(f"EOF {owned_n}/{len(rows)} owned · {sat_n}/{len(rows)} satisfied · "
           f"{fals_n}/{len(rows)} falsifiable")
     if all_met:
-        print("verdict: every expectation owned, satisfied and falsifiable.")
+        if fals_n == len(rows):
+            print("verdict: every expectation owned, satisfied and falsifiable.")
+        else:
+            # met == True only means "nothing flagged": without --plants a
+            # falsifiable verdict is unknown, not proven. The old wording
+            # claimed falsifiability it had never tested.
+            print("verdict: every expectation owned and satisfied; "
+                  "falsifiability not verified in this run (pass --plants).")
         return 0
     flags = [r[0]["id"] for r in rows if not r[5]]
     print(f"verdict: FLAGGED — {', '.join(flags)} not fully owned/satisfied/"

@@ -105,8 +105,10 @@ class AuthManager:
     def is_paired_origin(self, origin: Optional[str]) -> bool:
         """True when this origin completed the handshake at least once.
 
-        A paired origin may re-pair without a nonce (app.pair): losing extension
-        storage must not strand a client behind a tray tooltip it already spent.
+        NOT a pairing credential: the set is used for CORS echoing only.
+        Origin is a self-asserted header any local process can set, so a
+        paired origin still needs the one-shot nonce to (re-)pair — see the
+        /pair handler and test_pair_nonce_is_single_use_and_rate_limited.
         """
         return bool(origin) and canonical_origin(origin) in self.paired_origins
 

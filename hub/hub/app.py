@@ -41,6 +41,13 @@ from .telemetry import Telemetry
 # and not a big file. Without a cap request.body() buffers whatever it is given.
 MAX_CHUNK_BYTES = 4 * 1024 * 1024
 
+# Item statuses that are terminal (RT-010): a pause/resume against one is a
+# conflict (409), not a no-op and not a 404 — the item exists, it is just done.
+_TERMINAL_ITEM_STATUSES = frozenset(
+    s.value for s in (ItemState.COMPLETE, ItemState.FAILED,
+                      ItemState.EXPIRED, ItemState.CANCELLED)
+)
+
 
 START_TIME = time.time()
 
@@ -419,12 +426,24 @@ def make_app(
         if payload.type == "pause":
             if not payload.itemId:
                 return _error_response(400, "bad-request", "pause-missing-item")
+            # RT-010: an unknown itemId is a 404, not a silent 200 {}; a
+            # terminal item is a 409 conflict, not a no-op. Mirrors reprioritize.
+            item = jobs.get_item(payload.itemId)
+            if not item:
+                return _error_response(404, "not-found", "item-unknown")
+            if item["status"] in _TERMINAL_ITEM_STATUSES:
+                return _error_response(409, "conflict", "item-terminal")
             event = jobs.set_state(payload.itemId, ItemState.PAUSED)
             return JSONResponse(status_code=200, content=event)
 
         if payload.type == "resume":
             if not payload.itemId:
                 return _error_response(400, "bad-request", "resume-missing-item")
+            item = jobs.get_item(payload.itemId)
+            if not item:
+                return _error_response(404, "not-found", "item-unknown")
+            if item["status"] in _TERMINAL_ITEM_STATUSES:
+                return _error_response(409, "conflict", "item-terminal")
             event = jobs.set_state(payload.itemId, ItemState.DOWNLOADING)
             return JSONResponse(status_code=200, content=event)
 

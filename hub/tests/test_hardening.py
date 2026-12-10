@@ -64,6 +64,39 @@ def test_reprioritize_writes_the_item_priority(tmp_hub, pair_token):
     assert tmp_hub.db.get_item("item-h")["priority"] == 5
 
 
+def test_pause_and_resume_of_an_unknown_item_are_404(tmp_hub, pair_token):
+    """RT-010: a typo'd itemId must not be indistinguishable from success.
+    set_state returns {} for a missing item; the branch must ask first."""
+    r = tmp_hub.client.post("/command", json={"type": "pause", "itemId": "no-such-item"})
+    assert r.status_code == 404
+    assert r.json()["code"] == "item-unknown"
+    r = tmp_hub.client.post("/command", json={"type": "resume", "itemId": "no-such-item"})
+    assert r.status_code == 404
+    assert r.json()["code"] == "item-unknown"
+
+
+def test_pause_resume_of_a_completed_item_is_409_not_404(tmp_hub, pair_token):
+    """RT-010: a terminal item exists, so it is not a 404. Pausing/resuming a
+    finished item is a conflict (409) — the choice pinned here per the gauntlet."""
+    _enqueue(tmp_hub, item_id="item-done")
+    tmp_hub.db.update_item("item-done", status="complete")
+    for verb in ("pause", "resume"):
+        r = tmp_hub.client.post("/command", json={"type": verb, "itemId": "item-done"})
+        assert r.status_code == 409, f"{verb} on a complete item: {r.status_code}"
+        assert r.json()["code"] == "item-terminal"
+
+
+def test_pause_on_a_live_item_still_200(tmp_hub, pair_token):
+    """RT-010 regression guard: the 404/409 split must not break the live case."""
+    _enqueue(tmp_hub, item_id="item-live")
+    r = tmp_hub.client.post("/command", json={"type": "pause", "itemId": "item-live"})
+    assert r.status_code == 200
+    assert tmp_hub.db.get_item("item-live")["status"] == "paused"
+    r = tmp_hub.client.post("/command", json={"type": "resume", "itemId": "item-live"})
+    assert r.status_code == 200
+    assert tmp_hub.db.get_item("item-live")["status"] == "downloading"
+
+
 def test_fail_item_releases_the_name_and_drops_the_part(tmp_hub, pair_token):
     _enqueue(tmp_hub, item_id="item-fail")
     jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)

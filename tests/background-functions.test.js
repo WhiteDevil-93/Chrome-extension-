@@ -6713,3 +6713,83 @@ describe('RT-001 residual: saving outside the roots is explicit', () => {
     expect(fn({ allowOutsideRoots: 'true' })).toBe(false);
   });
 });
+
+describe('RT-001 V3: the allowOutside migration is conservative', () => {
+  const bs = String.fromCharCode(92);
+  const p = (...parts) => parts.join(bs);
+
+  test('inside by equality, subdirectory, case and separators', () => {
+    const fn = bg.context.insideRoots;
+    expect(fn(p('D:', 'lib'), [p('d:', 'lib')])).toBe(true);
+    expect(fn(p('D:', 'lib', 'deep', 'x.mp4'), [p('D:', 'lib')])).toBe(true);
+    expect(fn('D:/lib/x.mp4', [p('D:', 'lib')])).toBe(true);
+    expect(fn(p('D:', 'lib') + bs, [p('D:', 'lib')])).toBe(true);
+  });
+
+  test('a sibling with the same prefix is outside', () => {
+    const fn = bg.context.insideRoots;
+    expect(fn(p('D:', 'lib2'), [p('D:', 'lib')])).toBe(false);
+    expect(fn(p('D:', 'lib2', 'x'), [p('D:', 'lib')])).toBe(false);
+  });
+
+  test('empty directory is stamped without asking the host', async () => {
+    const tBg = loadBackground();
+    const sets = [];
+    tBg.chrome.storage.local.get = async () => ({ ytDlpOutputDir: '' });
+    tBg.chrome.storage.local.set = async (v) => { sets.push(v); };
+    let asked = 0;
+    tBg.context.requestRoots = async () => { asked++; return []; };
+
+    await tBg.context.migrateAllowOutsideRoots({});
+
+    expect(asked).toBe(0);
+    expect(sets).toEqual([{ allowOutsideRootsChecked: true }]);
+  });
+
+  test('an unknown host answer stamps nothing and is retried next connect', async () => {
+    const tBg = loadBackground();
+    const sets = [];
+    tBg.chrome.storage.local.get = async () => ({ ytDlpOutputDir: 'D:\\lib' });
+    tBg.chrome.storage.local.set = async (v) => { sets.push(v); };
+    tBg.context.requestRoots = async () => null;
+
+    await tBg.context.migrateAllowOutsideRoots({});
+
+    expect(sets).toEqual([]);
+  });
+
+  test('a directory inside the roots is widened and stamped', async () => {
+    const tBg = loadBackground();
+    const sets = [];
+    tBg.chrome.storage.local.get = async () => ({ ytDlpOutputDir: 'D:\\lib\\sub' });
+    tBg.chrome.storage.local.set = async (v) => { sets.push(v); };
+    tBg.context.requestRoots = async () => ['C:\\x', 'd:\\LIB'];
+
+    await tBg.context.migrateAllowOutsideRoots({});
+
+    expect(sets).toEqual([{ allowOutsideRootsChecked: true, allowOutsideRoots: true }]);
+  });
+
+  test('a directory outside is stamped but not widened', async () => {
+    const tBg = loadBackground();
+    const sets = [];
+    tBg.chrome.storage.local.get = async () => ({ ytDlpOutputDir: 'D:\\elsewhere' });
+    tBg.chrome.storage.local.set = async (v) => { sets.push(v); };
+    tBg.context.requestRoots = async () => ['C:\\x'];
+
+    await tBg.context.migrateAllowOutsideRoots({});
+
+    expect(sets).toEqual([{ allowOutsideRootsChecked: true }]);
+  });
+
+  test('an evaluated profile is not asked again', async () => {
+    const tBg = loadBackground();
+    let asked = 0;
+    tBg.chrome.storage.local.get = async () => ({ ytDlpOutputDir: 'D:\\lib', allowOutsideRootsChecked: true });
+    tBg.context.requestRoots = async () => { asked++; return ['D:\\lib']; };
+
+    await tBg.context.migrateAllowOutsideRoots({});
+
+    expect(asked).toBe(0);
+  });
+});

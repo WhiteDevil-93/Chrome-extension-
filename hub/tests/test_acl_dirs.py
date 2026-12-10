@@ -73,6 +73,47 @@ def test_a_missing_root_does_not_raise(tmp_path):
     assert True
 
 
+def test_existing_files_lose_the_broad_grant(tmp_path):
+    """(OI)(CI) does not rewrite a file already in the directory."""
+    target = tmp_path / "keys"
+    target.mkdir()
+    key = target / "extension-key.pem"
+    key.write_text("secret")
+    nested = target / "devices"
+    nested.mkdir()
+    blob = nested / "device.wvd"
+    blob.write_text("wvd")
+    for path in (target, key, nested, blob):
+        grant_like_the_share(path)
+
+    _tighten_acl(target)
+
+    for path in (target, key, nested, blob):
+        assert "Authenticated Users" not in dacl(path), path
+
+
+def test_a_tight_directory_still_seals_a_preexisting_loose_file(tmp_path):
+    """A directory DACL that is already tight must not hide loose children.
+
+    Bypass traverse checking opens a known path under the file ACL, so a later
+    boot that only re-reads the directory would leave extension-key.pem broad.
+    """
+    target = tmp_path / "keys"
+    target.mkdir()
+    _tighten_acl(target)
+    assert _acl_is_tight(target) is True
+
+    planted = target / "extension-key.pem"
+    planted.write_text("secret")
+    grant_like_the_share(planted)
+    assert "Authenticated Users" in dacl(planted)
+
+    _tighten_acl(target)
+
+    assert "Authenticated Users" not in dacl(planted)
+    assert _acl_is_tight(target) is True
+
+
 def test_a_tight_directory_is_not_rewritten(tmp_path, monkeypatch):
     """The early return must be real: no icacls write on an already-tight dir."""
     target = tmp_path / "library"

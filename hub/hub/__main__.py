@@ -136,33 +136,42 @@ def _tighten_acl(path: Path) -> None:
     user cuts the inherited ACEs; os.chmod stays as the POSIX path.
 
     Idempotent: a path that is already tight is left alone. A directory gets
-    (OI)(CI) so files created under it inherit the tight DACL."""
+    (OI)(CI) so files created under it inherit the tight DACL. Inheritance is
+    not retroactive, and bypass traverse checking lets a known path open under
+    the old file ACL, so existing children are tightened too — including when
+    this directory's own DACL is already tight."""
     try:
         on_disk = path.is_dir() if hasattr(path, "is_dir") else False
         if os.name != "nt":
             os.chmod(path, 0o700 if on_disk else 0o600)
             return
-        if _acl_is_tight(path):
+        # icacls follows a link and would rewrite the target, which may sit
+        # outside this tree. Don't walk through one either — that cycles.
+        if hasattr(path, "is_symlink") and path.is_symlink():
             return
-        user = os.environ.get("USERNAME") or ""
-        if not user:
-            return
-        qual = "(OI)(CI)" if on_disk else ""
-        # Owner plus the service principals, same shape the ACL script uses.
-        grants = [f"{user}:{qual}F", f"SYSTEM:{qual}F", f"Administrators:{qual}F"]
-        # inheritance:r cuts what the parent hands down; the explicit remove
-        # covers an ACE someone granted by hand (and the share's own copy,
-        # which is explicit on this box). Both before the owner grant, so a
-        # stale broad ACE cannot ride along.
-        subprocess.run(
-            ["icacls", str(path), "/inheritance:r",
-             "/remove:g", "*S-1-5-11", "*S-1-5-32-545"],
-            capture_output=True, check=False, timeout=10,
-        )
-        subprocess.run(
-            ["icacls", str(path), "/grant:r", *grants],
-            capture_output=True, check=False, timeout=10,
-        )
+        if not _acl_is_tight(path):
+            user = os.environ.get("USERNAME") or ""
+            if not user:
+                return
+            qual = "(OI)(CI)" if on_disk else ""
+            # Owner plus the service principals, same shape the ACL script uses.
+            grants = [f"{user}:{qual}F", f"SYSTEM:{qual}F", f"Administrators:{qual}F"]
+            # inheritance:r cuts what the parent hands down; the explicit remove
+            # covers an ACE someone granted by hand (and the share's own copy,
+            # which is explicit on this box). Both before the owner grant, so a
+            # stale broad ACE cannot ride along.
+            subprocess.run(
+                ["icacls", str(path), "/inheritance:r",
+                 "/remove:g", "*S-1-5-11", "*S-1-5-32-545"],
+                capture_output=True, check=False, timeout=10,
+            )
+            subprocess.run(
+                ["icacls", str(path), "/grant:r", *grants],
+                capture_output=True, check=False, timeout=10,
+            )
+        if on_disk:
+            for child in path.iterdir():
+                _tighten_acl(child)
     except Exception as e:
         print(f"hub: could not restrict permissions on {path}: {e}", file=sys.stderr)
 

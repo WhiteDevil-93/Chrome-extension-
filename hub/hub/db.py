@@ -324,11 +324,21 @@ class HubDB:
 
         self.conn = LockedConnection(self.path)
 
+        self.conn.execute("PRAGMA journal_mode=WAL")
+
+        self.conn.execute("PRAGMA busy_timeout=20000")
+
+        self.conn.execute("PRAGMA foreign_keys=ON")
+
+        self._migrate()
+
         # M-152: the DB carries the sealed cookie jar and every item URL; the
-        # WAL/SHM siblings inherit the row data too. The hub token is protected
-        # at 0600 but the rows beside it were world-readable — a different
-        # local user on this box could read a live CDN jar straight out of the
-        # WAL. Seal the file and its siblings at creation.
+        # WAL/SHM siblings hold those pages too. A clean shutdown deletes
+        # -wal/-shm. The next start recreates them — the journal_mode pragma
+        # on a database already in WAL mode, the first write inside _migrate
+        # on a new file — with the parent directory's inherited DACL. os.chmod
+        # does not change that DACL, so seal the files only after they exist
+        # and before any later cookie or URL page (including the re-seal).
         for sibling in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm")):
             try:
                 if sibling.exists():
@@ -337,14 +347,6 @@ class HubDB:
                         _tighten_windows_acl(sibling)
             except OSError:
                 pass
-
-        self.conn.execute("PRAGMA journal_mode=WAL")
-
-        self.conn.execute("PRAGMA busy_timeout=20000")
-
-        self.conn.execute("PRAGMA foreign_keys=ON")
-
-        self._migrate()
 
 
 

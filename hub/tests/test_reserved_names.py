@@ -19,3 +19,19 @@ def test_extensionless_reserved_stem_is_remapped(tmp_hub, pair_token):
     assert dm.resolve_final_name("CON.mp4", url, "i-conext") == "CON.mp4"
     # an ordinary name is untouched
     assert dm.resolve_final_name("clip", url, "i-clip") == "clip"
+
+
+def test_remapped_stem_still_dedupes_against_an_existing_file(tmp_hub, pair_token):
+    """RT-011 collision: the remap must not clobber. A remapped 'CON' -> 'CON_'
+    or an already-underscored 'con_' that collides with an existing file still
+    gets the normal (2) counter, and a name that merely looks reserved ('_CON',
+    'con_') is not remapped again."""
+    dm = tmp_hub.disk
+    url = "https://x.test/media"
+    # names that are not themselves reserved are left as-is
+    assert dm.resolve_final_name("_CON", url, "i-uc") == "_CON"
+    assert dm.resolve_final_name("con_", url, "i-lc") == "con_"
+    # an existing file forces the dedupe counter instead of a clobber
+    import os
+    (dm.root / "con_").write_bytes(b"x")
+    assert dm.resolve_final_name("con_", url, "i-collide") == "con_ (2)"

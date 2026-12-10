@@ -53,6 +53,10 @@ def test_a_chunk_body_is_capped(tmp_hub, pair_token, monkeypatch):
     monkeypatch.setattr("hub.app.MAX_CHUNK_BYTES", 16)
     response = tmp_hub.client.post("/chunk/item-h/0", content=b"y" * 32)
     assert response.status_code == 413
+    # RT-017: the whole body is drained before the 413, so the client reads the
+    # response instead of a connection reset (WSAECONNABORTED / WinError 10053).
+    assert response.content  # a parsed body, not a mid-send abort
+    assert b"chunk-too-large" in response.content
 
 
 def test_reprioritize_writes_the_item_priority(tmp_hub, pair_token):
@@ -95,6 +99,21 @@ def test_pause_on_a_live_item_still_200(tmp_hub, pair_token):
     r = tmp_hub.client.post("/command", json={"type": "resume", "itemId": "item-live"})
     assert r.status_code == 200
     assert tmp_hub.db.get_item("item-live")["status"] == "downloading"
+
+
+def test_pause_and_resume_are_idempotent_on_their_own_state(tmp_hub, pair_token):
+    """RT-010 semantics: pause on an already-paused item is 200, not 409 — a
+    client reconciling state must not get a conflict for asking twice. Only a
+    *terminal* item is a 409."""
+    _enqueue(tmp_hub, item_id="item-idem")
+    assert tmp_hub.client.post("/command", json={"type": "pause", "itemId": "item-idem"}).status_code == 200
+    assert tmp_hub.db.get_item("item-idem")["status"] == "paused"
+    # pausing again is still 200 (idempotent), not 409
+    again = tmp_hub.client.post("/command", json={"type": "pause", "itemId": "item-idem"})
+    assert again.status_code == 200
+    # resuming a live/downloading item is 200; resuming again is 200
+    assert tmp_hub.client.post("/command", json={"type": "resume", "itemId": "item-idem"}).status_code == 200
+    assert tmp_hub.client.post("/command", json={"type": "resume", "itemId": "item-idem"}).status_code == 200
 
 
 def test_fail_item_releases_the_name_and_drops_the_part(tmp_hub, pair_token):

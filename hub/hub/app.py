@@ -316,10 +316,23 @@ def make_app(
         # before its length is ever compared, so an oversized upload was already
         # in memory by the time it was rejected.
         data = bytearray()
+        over_cap = False
         async for piece in request.stream():
+            if over_cap:
+                # RT-017: keep draining after the cap so the client finishes
+                # writing and reads the 413. Returning mid-stream without
+                # draining RSTs the socket (a WSAECONNABORTED abort on the
+                # client, which then looks like flaky transport, not a 413).
+                continue
             data.extend(piece)
             if len(data) > MAX_CHUNK_BYTES:
-                return _error_response(413, "bad-request", "chunk-too-large")
+                over_cap = True
+        if over_cap:
+            return JSONResponse(
+                status_code=413,
+                content=error_body("bad-request", "chunk-too-large"),
+                headers={"Connection": "close"},
+            )
         data = bytes(data)
         if not data:
             return _error_response(400, "bad-request", "empty-chunk")

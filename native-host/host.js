@@ -669,6 +669,17 @@ async function toolVersion(tool, args) {
   return (stdout.split(/\r?\n/)[0] || '').trim() || null;
 }
 
+// RT-001 residual: the extension cannot observe the roots, so it cannot tell
+// whether a user's custom directory is inside them. This answers that — the
+// list, not a constant, so a configured root set is what is compared against.
+function handleRootsInfo(message) {
+  sendMessage({
+    requestId: message && message.requestId,
+    success: true,
+    roots: HOST_ROOTS
+  });
+}
+
 async function handlePing(message) {
   const [ffmpeg, ytdlp] = await Promise.all([
     toolVersion(FFMPEG_PATH, ['-version']),
@@ -2270,6 +2281,8 @@ function handleMessage(message) {
       return handleWriteMetadata(message);
     case 'statFile':
       return handleStatFile(message);
+    case 'rootsInfo':
+      return handleRootsInfo(message);
     case 'libraryTarget':
       return handleLibraryTarget(message);
     case 'logEvent':

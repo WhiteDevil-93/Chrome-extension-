@@ -9613,6 +9613,69 @@ const lateNativeRequests = new Map();
 const lateNativeAnswers = new Map();
 const nativeJobs = new Map();
 
+// RT-001 residual (V3): existing profiles had a custom output directory that was
+// allowed implicitly before the toggle existed. Once per profile, ask the host for
+// the roots and widen only when the directory is actually inside them. A stamp
+// means the profile was EVALUATED, not that it was widened: an outside directory is
+// stamped too and never rechecked. No answer from the host means no stamp and a
+// retry on the next connect.
+function insideRoots(candidate, roots) {
+  const norm = (value) => String(value || '').toLowerCase()
+    .replace(/\//g, '\\')
+    .replace(/\\+$/, '');
+  const target = norm(candidate);
+  if (!target) return false;
+  return (roots || []).some((root) => {
+    const r = norm(root);
+    if (!r) return false;
+    return target === r || target.startsWith(r + '\\');
+  });
+}
+
+function requestRoots(port, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    const requestId = crypto.randomUUID();
+    const timer = setTimeout(() => {
+      nativePending.delete(requestId);
+      resolve(null);
+    }, timeoutMs);
+    nativePending.set(requestId, {
+      timer,
+      resolve: (response) => {
+        clearTimeout(timer);
+        resolve(response && Array.isArray(response.roots) ? response.roots : null);
+      },
+      reject: () => resolve(null)
+    });
+    try {
+      port.postMessage({ action: 'rootsInfo', requestId });
+    } catch (error) {
+      clearTimeout(timer);
+      nativePending.delete(requestId);
+      resolve(null);
+    }
+  });
+}
+
+async function migrateAllowOutsideRoots(port) {
+  try {
+    const stored = await chrome.storage.local.get(['ytDlpOutputDir', 'allowOutsideRootsChecked']);
+    if (stored.allowOutsideRootsChecked) return;
+    if (!stored.ytDlpOutputDir) {
+      // Empty means the default Download folder, which the host roots carry.
+      await chrome.storage.local.set({ allowOutsideRootsChecked: true });
+      return;
+    }
+    const roots = await requestRoots(port);
+    if (!roots) return; // unknown: no stamp, retried next connect
+    const values = { allowOutsideRootsChecked: true };
+    if (insideRoots(stored.ytDlpOutputDir, roots)) values.allowOutsideRoots = true;
+    await chrome.storage.local.set(values);
+  } catch (error) {
+    // Best effort; an unevaluated profile retries on the next connect.
+  }
+}
+
 function getNativePort() {
   if (nativePort) {
     return nativePort;
@@ -9635,6 +9698,8 @@ function getNativePort() {
       nativeJobs.delete(jobId);
     }
   });
+  // fires on connect, not at startup: startup is when the host is absent
+  migrateAllowOutsideRoots(nativePort).catch(() => {});
   return nativePort;
 }
 

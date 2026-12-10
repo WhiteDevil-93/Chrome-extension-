@@ -410,7 +410,7 @@
         // the per-handler wrappers. Same cap family, same drift.
         // 12300 → 12400 for the Bypass lane (the task flag, the lane branch
         // and the handler). Same cap family, same drift.
-        "max-lines": ["error", { "max": 12420, "skipBlankLines": true, "skipComments": true }]
+        "max-lines": ["error", { "max": 12480, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

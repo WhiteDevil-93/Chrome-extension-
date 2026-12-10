@@ -38,6 +38,12 @@ done
 Rollback is `/inheritance:e`. `keys/` and the download root are RT-004/005 and
 ship in their own window — `setup-acls.ps1` deliberately does not touch them.
 
+**Any operation that rewrites a file drops its explicit DACL.** git replays by
+write-and-rename, and the new inode inherits from the directory, so `checkout`,
+`merge`, `rebase`, `stash pop` and `reset` all silently restore
+Authenticated Users. Observed on `host.js`, `bypass.py` and the applier itself
+after a merge. Run `-Verify` after any of those and re-apply on a failure.
+
 ## Build
 
 `dist/` is generated. After editing `background.js` or anything in `lib/`:

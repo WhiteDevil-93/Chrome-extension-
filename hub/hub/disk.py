@@ -33,6 +33,15 @@ def sanitize_filename(name: str, fallback: str = "untitled") -> str:
 
 MANIFEST_CONTAINER_EXT = {".m3u8": ".mp4", ".mpd": ".mp4", ".ism": ".mp4", ".mss": ".mp4"}
 
+# Windows device names that are unreachable as a bare filename component
+# (RT-011). An extensionless final name that is one of these is a file no
+# cmd-core tool (certutil, type, copy) can open by name.
+_RESERVED_STEMS = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
 
 def guess_extension(url: str) -> str:
     """Pre-download placeholder extension from the URL path — NOT the final
@@ -109,6 +118,11 @@ class DiskManager:
             ext = ""
         if ext:
             ext = known
+        if not ext and base.upper() in _RESERVED_STEMS:
+            # RT-011: an extensionless stem that is a Windows device name lands
+            # as a file no cmd-core tool can open. Append an underscore so it is
+            # reachable. Extensionless only — CON.mp4 is an ordinary filename.
+            base = base + "_"
         candidate = base + ext
         n = 1
         while candidate in existing or (candidate + ".part") in existing:

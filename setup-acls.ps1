@@ -43,7 +43,9 @@ $Files = @(
     'native-host\bypass.py',
     'native-host\widevine.py',
     'native-host\convert_gif.py',
-    'native-host\com.ablierated.media_downloader.bat'
+    'native-host\com.ablierated.media_downloader.bat',
+    # The applier is itself a no-op if a local account can edit it.
+    'setup-acls.ps1'
 )
 
 $failures = 0
@@ -82,9 +84,9 @@ if ($Verify) {
         Write-Host ("`n{0} file(s) FAILED verification -- RT-003 is not held." -f $failures) -ForegroundColor Red
         exit 1
     }
-    Write-Host "`nAll five files PASS verification." -ForegroundColor Green
+    Write-Host "`nAll six files PASS verification." -ForegroundColor Green
     exit 0
 }
 
-Write-Host "`nACLs applied to the five native-host files. Run with -Verify to confirm."
+Write-Host "`nACLs applied to the five native-host files and the applier. Run with -Verify to confirm."
 exit 0

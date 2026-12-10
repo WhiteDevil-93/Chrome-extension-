@@ -17,7 +17,16 @@ Read before changing anything in `native-host/`, `hub/` or the build.
 ## ACLs are out of band
 
 `native-host/*.js|py|bat` and `keys/` were world-readable on this share.
-`git` does not carry ACLs. After a fresh clone:
+`git` does not carry ACLs, so a fresh clone inherits the share default
+(Authenticated Users: Modify) and RT-003 silently returns. After cloning, run
+the committed script to re-tighten the five native-host files:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File setup-acls.ps1          # apply
+powershell -NoProfile -ExecutionPolicy Bypass -File setup-acls.ps1 -Verify  # re-read, PASS/FAIL
+```
+
+Manual equivalent (Git Bash) if npm/PowerShell is unavailable:
 
 ```bash
 for f in native-host/host.js native-host/bypass.py native-host/widevine.py \
@@ -26,7 +35,8 @@ for f in native-host/host.js native-host/bypass.py native-host/widevine.py \
 done
 ```
 
-Rollback is `/inheritance:e`.
+Rollback is `/inheritance:e`. `keys/` and the download root are RT-004/005 and
+ship in their own window — `setup-acls.ps1` deliberately does not touch them.
 
 ## Build
 

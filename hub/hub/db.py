@@ -17,6 +17,7 @@ bumps don't require nuking state.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -24,6 +25,23 @@ from pathlib import Path
 from typing import Optional
 
 from .secret_box import seal_cookies, unseal_cookies
+
+
+def _tighten_windows_acl(path) -> None:
+    """Cut inherited ACEs so only the current user reads this file. os.chmod is
+    a no-op on Windows, and an SMB share's inherited ACEs grant Authenticated
+    Users read — which is exactly the cookie-jar leak M-152 closes."""
+    try:
+        import subprocess
+        user = os.environ.get("USERNAME") or ""
+        if not user:
+            return
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
+            capture_output=True, check=False, timeout=10,
+        )
+    except Exception:
+        pass
 
 SCHEMA_V1 = """
 
@@ -305,6 +323,20 @@ class HubDB:
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
         self.conn = LockedConnection(self.path)
+
+        # M-152: the DB carries the sealed cookie jar and every item URL; the
+        # WAL/SHM siblings inherit the row data too. The hub token is protected
+        # at 0600 but the rows beside it were world-readable — a different
+        # local user on this box could read a live CDN jar straight out of the
+        # WAL. Seal the file and its siblings at creation.
+        for sibling in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm")):
+            try:
+                if sibling.exists():
+                    os.chmod(sibling, 0o600)
+                    if os.name == "nt":
+                        _tighten_windows_acl(sibling)
+            except OSError:
+                pass
 
         self.conn.execute("PRAGMA journal_mode=WAL")
 
@@ -1085,6 +1117,36 @@ class HubDB:
     # ------------------------------------------------------------- pruning
 
 
+
+    def reseal_legacy_secrets(self) -> dict:
+        """RT-006: re-seal rows written before M-36/M-116.
+
+        Those rows carry plaintext JSON in the cookie and header columns, so a
+        copy of hub.db hands a live CDN grant to whoever holds it. A sealed
+        value is base64 and does not start with '{'; anything that parses as
+        JSON is legacy. Re-seal in place, and leave the row alone when no key
+        is available (fail closed — the app already reads a sealed-only column
+        as "no cookies")."""
+        stats = {"cookies": 0, "headers": 0, "skipped": 0}
+        for column in ("cookies", "headers"):
+            rows = self.conn.execute(
+                f"SELECT itemId, {column} FROM items "
+                f"WHERE {column} IS NOT NULL AND {column} != ''"
+            ).fetchall()
+            for item_id, value in rows:
+                if not str(value).lstrip().startswith(("{", "[")):
+                    continue
+                sealed = seal_cookies(value)
+                if sealed is None:
+                    stats["skipped"] += 1
+                    continue
+                self.conn.execute(
+                    f"UPDATE items SET {column} = ? WHERE itemId = ?", (sealed, item_id)
+                )
+                stats[column] += 1
+        if stats["cookies"] or stats["headers"]:
+            self.conn.commit()
+        return stats
 
     def prune_terminal(self, days: int = 7, keep_events: int = 1000) -> dict:
 

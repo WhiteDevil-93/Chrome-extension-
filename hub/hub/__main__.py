@@ -377,6 +377,17 @@ def main() -> None:
         _tighten_data_dirs(cfg)
     except Exception as e:
         print(f"hub: data-dir ACLs skipped: {e}", file=sys.stderr)
+    # RT-006: rows from before the seal carry plaintext JSON; re-seal at boot.
+    try:
+        resealed = db.reseal_legacy_secrets()
+        if resealed["cookies"] or resealed["headers"]:
+            print(f"[hub] re-sealed {resealed['cookies']} cookie and "
+                  f"{resealed['headers']} header row(s) left plaintext")
+        if resealed["skipped"]:
+            print(f"[hub] {resealed['skipped']} row(s) stay plaintext: no seal key",
+                  file=sys.stderr)
+    except Exception as e:
+        print(f"hub: legacy cookie re-seal skipped: {e}", file=sys.stderr)
     # A hub process that died mid-job leaves rows stuck in-flight; no worker
     # will ever re-pick them, so fail them at boot before the sweep below.
     reclaimed = db.reclaim_stale_inflight()

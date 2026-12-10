@@ -10,6 +10,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import re
+import secrets
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -102,6 +103,45 @@ def make_app(
     MAX_EVENT_STREAMS = 8
     open_event_streams = 0
 
+    # RT-008: the SSE stream authenticates with a short-lived single-use ticket
+    # instead of the bearer token in the URL. A ticket is minted by an
+    # authenticated POST /events-ticket, handed to EventSource as ?ticket=, and
+    # consumed on first use. ?token= keeps working as a deprecated fallback so
+    # an old client is not cut off; the ticket is the path that keeps the
+    # credential out of URLs, logs and history.
+    EVENT_TICKET_TTL_SEC = 15.0
+    EVENT_TICKET_MAX = 64
+    _tickets: dict = {}
+    _tickets_lock = threading.Lock()
+
+    def _prune_tickets(now: float) -> None:
+        # Caller holds _tickets_lock. Drop expired entries; if still over the
+        # cap, drop the soonest-to-expire until under it.
+        expired = [t for t, exp in _tickets.items() if exp <= now]
+        for t in expired:
+            _tickets.pop(t, None)
+        while len(_tickets) >= EVENT_TICKET_MAX:
+            oldest = min(_tickets, key=_tickets.get)
+            _tickets.pop(oldest, None)
+
+    def _mint_ticket() -> str:
+        ticket = secrets.token_urlsafe(16)  # 128 bits
+        now = time.time()
+        with _tickets_lock:
+            _prune_tickets(now)
+            _tickets[ticket] = now + EVENT_TICKET_TTL_SEC
+        return ticket
+
+    def _consume_ticket(ticket: str) -> bool:
+        # Single use: a ticket validates once, then is gone. Atomic under the
+        # lock so two concurrent streams cannot both spend it.
+        if not ticket:
+            return False
+        now = time.time()
+        with _tickets_lock:
+            exp = _tickets.pop(ticket, None)
+        return exp is not None and exp > now
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
@@ -128,6 +168,9 @@ def make_app(
     # M-150: exposed so the shutdown test can join the pool thread the way a
     # quit does, instead of only watching the event flag.
     app.state.worker_handle = worker_handle
+    # RT-008 test seam: the SSE ticket store, so a test can age an entry instead
+    # of waiting out the TTL. Not used by the routes.
+    app.state.event_tickets = _tickets
     jobs = JobManager(db, disk, telemetry)
     port = config.get("port", 18789)
 
@@ -146,6 +189,14 @@ def make_app(
 
     # ---------------------------------------------------------------- helpers
 
+    def _check_origin(request: Request) -> Optional[JSONResponse]:
+        """The Origin half of auth, split out so the ticket lane — which has no
+        bearer token to check — still refuses a foreign page."""
+        origin = request.headers.get("origin")
+        if origin and not auth.check_origin(origin):
+            return JSONResponse(status_code=403, content=error_body("unauthorized", "bad-origin"))
+        return None
+
     def _check_auth(request: Request) -> Optional[JSONResponse]:
         """Returns an error response, or None if authorized.
 
@@ -158,9 +209,9 @@ def make_app(
         which the client calls with POST because browsers do send Origin on
         cross-site POSTs.
         """
-        origin = request.headers.get("origin")
-        if origin and not auth.check_origin(origin):
-            return JSONResponse(status_code=403, content=error_body("unauthorized", "bad-origin"))
+        origin_err = _check_origin(request)
+        if origin_err:
+            return origin_err
         auth_header = request.headers.get("authorization")
         # EventSource cannot set headers, so the SSE stream authenticates with
         # ?token= instead. The header always wins when both are present.
@@ -502,12 +553,34 @@ def make_app(
 
     # ---------------------------------------------------------------- events (SSE)
 
-    @app.get("/events")
-    async def events(request: Request):
-        nonlocal open_event_streams
+    @app.post("/events-ticket")
+    async def events_ticket(request: Request):
+        """Mint a short-lived single-use ticket for the SSE stream. Bearer via
+        header only (the console's EventSource cannot set headers, so it POSTs
+        with the Authorization header it already holds for /api/jobs)."""
         err = _check_auth(request)
         if err:
             return err
+        return JSONResponse(status_code=200, content={"ticket": _mint_ticket(), "ttl": EVENT_TICKET_TTL_SEC})
+
+    @app.get("/events")
+    async def events(request: Request):
+        nonlocal open_event_streams
+        # RT-008: prefer ?ticket= (single-use, 15s). ?token= still works as a
+        # deprecated fallback so an old client is not cut off; the header path
+        # (Authorization: Bearer) is unaffected. A ticket on any other route is
+        # not a credential — only /events reads it.
+        ticket = request.query_params.get("ticket")
+        if ticket:
+            origin_err = _check_origin(request)
+            if origin_err:
+                return origin_err
+            if not _consume_ticket(ticket):
+                return JSONResponse(status_code=403, content=error_body("unauthorized", "bad-ticket"))
+        else:
+            err = _check_auth(request)
+            if err:
+                return err
         # M-40: one UI tab is one stream; a loop of reconnecting clients used to
         # each hold a queue and a generator forever. Bound the concurrent
         # streams and refuse past the cap.

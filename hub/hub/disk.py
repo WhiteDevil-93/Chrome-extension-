@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -138,17 +140,34 @@ class DiskManager:
     def final_path(self, finalName: str, subdir: Optional[str] = None) -> Path:
         return self._dir(subdir) / finalName
 
+    @staticmethod
+    def _mark_sparse(path: Path) -> None:
+        """RT-015: make the .part sparse before it is written past EOF.
+
+        Without the flag Windows keeps Valid Data Length at EOF and zero-fills
+        the gap on every seek-write, allocating it for real — a chunk at index
+        262144 costs 256 GiB on an NTFS volume that reports sparse support only
+        once the file is marked. Best effort: an unwritable flag just means the
+        old zero-fill behaviour."""
+        if os.name != "nt":
+            return
+        try:
+            subprocess.run(["fsutil", "sparse", "setflag", str(path)],
+                           capture_output=True, timeout=10, check=False)
+        except Exception:
+            pass
+
     def write_chunk(self, finalName: str, index: int, data: bytes, subdir: Optional[str] = None) -> int:
         """Write the chunk at its offset. Returns the byte offset after the
         chunk. Idempotent for the same (index, data) — overwrite.
         Uses r+b/w+b (never ab). Truncation happens in complete_item."""
         path = self.part_path(finalName, subdir)
         offset = index * CHUNK_SIZE
-        if path.exists():
-            mode = "r+b"
-        else:
-            mode = "w+b"
-        with open(path, mode) as f:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            self._mark_sparse(path)
+        with open(path, "r+b") as f:
             f.seek(offset)
             f.write(data)
         return offset + len(data)

@@ -211,7 +211,6 @@ def make_app(
 
     # ---------------------------------------------------------------- pair
 
-    @app.get("/pair")
     @app.post("/pair")
     async def pair(request: Request):
         origin = request.headers.get("origin")

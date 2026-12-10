@@ -88,21 +88,35 @@ def test_pair_rate_limit_exempt_after_pairing(tmp_hub, pair_token):
 
 
 def test_pair_rate_limit_on_unpaired(tmp_hub):
-    # 11 /pair attempts in the window → last one is 429
+    # 11 /pair attempts in the window → last one is 429. POST: the verb is
+    # POST-only (RT-009); the rate limit and nonce semantics are verb-agnostic.
     for _ in range(10):
-        r = tmp_hub.client.get("/pair?nonce=wrong")
+        r = tmp_hub.client.post("/pair?nonce=wrong")
         assert r.status_code == 403  # nonce mismatch, not rate-limit
-    r = tmp_hub.client.get("/pair?nonce=wrong")
+    r = tmp_hub.client.post("/pair?nonce=wrong")
     assert r.status_code == 429
 
 
 def test_pair_burns_nonce(tmp_hub):
-    r1 = tmp_hub.client.get("/pair?nonce=test-nonce-xyz789")
+    r1 = tmp_hub.client.post("/pair?nonce=test-nonce-xyz789")
     assert r1.status_code == 200
     # the same nonce must not work twice for an origin the hub has not seen
-    r2 = tmp_hub.client.get("/pair?nonce=test-nonce-xyz789",
-                            headers={"origin": "chrome-extension://" + "c" * 32 + "/"})
+    r2 = tmp_hub.client.post("/pair?nonce=test-nonce-xyz789",
+                             headers={"origin": "chrome-extension://" + "c" * 32 + "/"})
     assert r2.status_code == 403
+
+
+def test_pair_is_post_only_get_is_405(tmp_hub):
+    """RT-009: /pair is POST-only. A GET — even with a valid extension origin
+    and the current nonce — is refused 405 Method Not Allowed, so the nonce
+    never rides a GET URL and the handshake cannot be replayed cross-site.
+    POST with the same nonce still pairs (the GET did not burn it)."""
+    nonce = tmp_hub.config["nonce"]
+    r = tmp_hub.client.get("/pair", params={"nonce": nonce}, headers={"origin": ORIGIN})
+    assert r.status_code == 405
+    r = tmp_hub.client.post(f"/pair?nonce={nonce}", headers={"origin": ORIGIN})
+    assert r.status_code == 200
+    assert r.json()["token"]
 
 
 def test_every_route_echoes_paired_origin(tmp_hub, pair_token):
@@ -147,7 +161,7 @@ def test_origin_slash_is_optional_after_pairing_slash(tmp_hub, pair_token):
 def test_origin_slash_is_optional_after_pairing_without(tmp_hub):
     """Paired without a slash: a later request that carries one must still pass."""
     origin = ORIGIN.rstrip("/")
-    r = tmp_hub.client.get(f"/pair?nonce={tmp_hub.auth.current_nonce()}", headers={"origin": origin})
+    r = tmp_hub.client.post(f"/pair?nonce={tmp_hub.auth.current_nonce()}", headers={"origin": origin})
     assert r.status_code == 200
     token = r.json()["token"]
     r = tmp_hub.client.get("/health", headers={"origin": ORIGIN, "authorization": f"Bearer {token}"})

@@ -1,0 +1,48 @@
+"""The desktop app's testable surface.
+
+The window itself needs a display and a Qt event loop; these tests pin the
+piece the attach/own decision rests on — probe_port — and that the module
+imports cleanly against the refactored boot path.
+"""
+
+import http.server
+import threading
+
+import pytest
+
+from hub.desktop_app import probe_port
+
+
+def test_probe_port_is_none_for_a_dead_port():
+    assert probe_port(1, timeout=0.5) is None
+
+
+def test_probe_port_reports_any_http_answer():
+    # /health-style gating is the hub's; the probe only needs SOME answer,
+    # including an error status — a 401 still proves the process is up.
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert probe_port(server.server_address[1], timeout=2.0) == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_desktop_app_module_imports():
+    import hub.desktop_app as desktop_app
+    assert callable(desktop_app.main)
+    assert callable(desktop_app.probe_port)
+    # The boot path is shared with the tray/headless entry, not duplicated.
+    from hub.__main__ import boot_server
+    assert callable(boot_server)

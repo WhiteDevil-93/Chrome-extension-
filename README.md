@@ -40,22 +40,25 @@ A Chrome MV3 extension that sniffs and downloads web media through chunked, HLS,
 
 ## Installation
 
-### The hub (open it like an app)
+### The hub (an app, not a webpage)
 
-The hub is a local FastAPI server with a web console and an optional tray icon.
-It opens like any other program:
+The hub is a local FastAPI server with a web console, and it opens as a
+**native desktop window** — QtWebEngine, no browser tab:
 
 - **Desktop shortcut** — run `hub\create-shortcut.cmd` once; it puts an
   "Ablierated Hub" shortcut on the desktop (idempotent, refreshes on re-run).
-- **Direct** — double-click `hub\open-hub.cmd`. It starts the hub if one is not
-  already listening on the configured port, waits for it, and opens the console
-  at `http://127.0.0.1:<port>/`. Already running? It just opens the console.
-- **Hidden** — the desktop shortcut goes through `hub\open-hub-hidden.vbs`, so
-  no console window flashes. The tray icon (when `pystray` is installed) carries
-  the pairing nonce and a Quit item; closing the hub is the tray's Quit, not a
-  window close.
+- **Direct** — double-click `hub\open-hub.cmd`. It launches the native app
+  (`pythonw -m hub.desktop_app`): the app attaches to a hub that is already
+  listening, or starts one (same boot path as `python -m hub`), waits for it,
+  and shows the console in a window with a system-tray icon.
+- **Tray** — the icon carries "Open console", "Show nonce" (the pairing
+  nonce) and "Quit". Closing the window hides it; the tray keeps the app —
+  and, when the app owns the server, the hub — alive. Quit stops both.
+- **Fallback** — with no windowed python (or no Qt), the launcher opens the
+  console in the browser instead and says so.
 
-Manual equivalent: `cd hub && python -m hub` (add `--no-tray` to run headless).
+Manual equivalent: `cd hub && python -m hub.desktop_app` (windowed app) or
+`python -m hub` (tray + server, headless with `--no-tray`).
 
 ### From Source
 

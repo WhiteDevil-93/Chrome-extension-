@@ -320,61 +320,38 @@ def _start_server(app, port: int, no_tray: bool, icon_state: list):
     return servers, t
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Ablierated download hub")
-    parser.add_argument("--config", type=str, default=None,
-                        help="Path to hub config.json (default: hub/config.json)")
-    parser.add_argument("--root", type=str, default=None,
-                        help="Root download directory (default: ~/Downloads/Ablierated)")
-    parser.add_argument("--socks-proxy", type=str, default=None,
-                        help="SOCKS5 proxy address (e.g., 127.0.0.1:9050) for Tor routing")
-    parser.add_argument("--no-tray", action="store_true",
-                        help="Run headless (no tray icon)")
-    parser.add_argument("--port", type=int, default=None,
-                        help="Port to bind (default: walk 18789-18795 for a free one; "
-                             "an explicit port is bind-probed like the walk)")
-    parser.add_argument("--version", action="store_true", help="Print version and exit")
-    args = parser.parse_args()
-
-    if args.socks_proxy:
-        # No local `import os` here: a function-scoped import would shadow the
-        # module-level os for the whole of main() and break later readers of it.
-        os.environ["ABL_HUB_SOCKS_PROXY"] = args.socks_proxy
-        print(f"SOCKS proxy configured: {args.socks_proxy}")
-
-    if args.version:
-        print(f"ablierated-hub {__version__}")
-        return
-
-    config_path = Path(args.config) if args.config else Path(__file__).parent.parent / "config.json"
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-
-    # load/create config (never silently regenerate a token on every start)
-    cfg = load_config(config_path, root_dir=args.root)
-
+def boot_server(config_path: Path, cfg: dict, explicit_port: Optional[int] = None,
+               root_dir: Optional[str] = None):
+    """Port resolution plus the full server boot: SOCKS from config, db lock,
+    stale-row reclaim, orphan sweep, retention prune, legacy re-seal, auth and
+    the app itself. Shared by the tray/headless entry and the desktop app so
+    boot semantics live in one place. Returns (app, db_lock, port); keep
+    db_lock alive for the process's life — it is the single-owner guard on
+    hub.db, and a second hub sharing it quits instead of corrupting.
+    """
     cfg_socks = socks_from_config(cfg)
     if cfg_socks and not os.environ.get("ABL_HUB_SOCKS_PROXY"):
         os.environ["ABL_HUB_SOCKS_PROXY"] = cfg_socks
         print(f"SOCKS proxy from config: {cfg_socks}")
 
     # port: explicit flag wins; else recorded port; else walk
-    if args.port:
+    if explicit_port:
         # M-85: an explicit port is not exempt from the probe. The walk was the
         # only path that tested a socket, so --port on a busy port reached
         # uvicorn's bind failure — the confusing shape of a known problem.
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             try:
-                probe.bind(("127.0.0.1", args.port))
+                probe.bind(("127.0.0.1", explicit_port))
             except OSError:
                 raise SystemExit(
-                    f"[hub] port {args.port} is busy; free it or pass another") from None
-        port = args.port
+                    f"[hub] port {explicit_port} is busy; free it or pass another") from None
+        port = explicit_port
     elif cfg.get("port") in PORT_FALLBACK_RANGE:
         port = cfg["port"]
     else:
         port = _walk_ports()
     cfg["port"] = port
-    cfg["root_dir"] = args.root or cfg.get("root_dir") or _default_root()
+    cfg["root_dir"] = root_dir or cfg.get("root_dir") or _default_root()
 
     # persistence
     db_lock = acquire_db_lock(config_path.parent / "hub.db")  # held for the process's life
@@ -431,6 +408,43 @@ def main() -> None:
         on_shutdown=None,
         persist_config=_persist,
     )
+    return app, db_lock, port
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Ablierated download hub")
+    parser.add_argument("--config", type=str, default=None,
+                        help="Path to hub config.json (default: hub/config.json)")
+    parser.add_argument("--root", type=str, default=None,
+                        help="Root download directory (default: ~/Downloads/Ablierated)")
+    parser.add_argument("--socks-proxy", type=str, default=None,
+                        help="SOCKS5 proxy address (e.g., 127.0.0.1:9050) for Tor routing")
+    parser.add_argument("--no-tray", action="store_true",
+                        help="Run headless (no tray icon)")
+    parser.add_argument("--port", type=int, default=None,
+                        help="Port to bind (default: walk 18789-18795 for a free one; "
+                             "an explicit port is bind-probed like the walk)")
+    parser.add_argument("--version", action="store_true", help="Print version and exit")
+    args = parser.parse_args()
+
+    if args.socks_proxy:
+        # No local `import os` here: a function-scoped import would shadow the
+        # module-level os for the whole of main() and break later readers of it.
+        os.environ["ABL_HUB_SOCKS_PROXY"] = args.socks_proxy
+        print(f"SOCKS proxy configured: {args.socks_proxy}")
+
+    if args.version:
+        print(f"ablierated-hub {__version__}")
+        return
+
+    config_path = Path(args.config) if args.config else Path(__file__).parent.parent / "config.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # load/create config (never silently regenerate a token on every start)
+    cfg = load_config(config_path, root_dir=args.root)
+
+    app, db_lock, port = boot_server(config_path, cfg,
+                                    explicit_port=args.port, root_dir=args.root)
 
     if args.no_tray:
         print(f"[hub] starting on 127.0.0.1:{port} (headless) — root: {cfg['root_dir']}")

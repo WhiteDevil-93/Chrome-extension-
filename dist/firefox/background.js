@@ -6973,6 +6973,12 @@ class DownloadEngine {
         
         console.log('Non-media content type but payload looks like media; downloading anyway:', redactUrl(downloadTask.url).slice(0, 80));
       } else {
+        
+        
+        
+        if (await escalateToYtDlp(downloadTask, 'page-as-media')) {
+          return false;
+        }
         throw new Error(
           `Refusing to save non-media response (${(fileInfo.contentType || 'unknown').split(';')[0].trim()}) ` +
           'for ' + downloadTask.url.slice(0, 80)
@@ -7172,6 +7178,15 @@ class DownloadEngine {
   }
 
   async runHlsDownload(downloadTask) {
+    
+    
+    
+    
+    
+    
+    if (await escalateToYtDlp(downloadTask, 'hls-manifest')) {
+      return false;
+    }
     let playlistUrl = downloadTask.url;
     let playlistText = await this.fetchTextWithRetry(playlistUrl, this.maxRetryAttempts, downloadTask.pageUrl, downloadTask.tabId);
 
@@ -12908,7 +12923,10 @@ async function mediaUrlInHtml(url) {
     const hit = html.match(pattern);
     if (!hit || !hit[1]) continue;
     try {
-      const resolved = new URL(hit[1].replace(/&amp;/g, '&'), base).href;
+      
+      
+      
+      const resolved = new URL(hit[1].replace(/&amp;/g, '&').replace(/\\\//g, '/'), base).href;
       if (/^https?:/i.test(resolved) && resolved !== url) {
         return resolved;
       }

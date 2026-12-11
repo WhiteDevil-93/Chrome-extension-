@@ -7016,3 +7016,71 @@ describe('fetchArticleText — classified misses and the learned ladder', () => 
     expect(laneCalls[0]).toMatch(/amp=1|\/amp$/);
   });
 });
+
+// The pmvhaven-shaped failures: a page URL queued as media, an HLS manifest
+// whose merge died on the browser port limits, and the page→media discovery
+// that missed escaped slashes in embedded JSON. All three now hand the work
+// to yt-dlp (or resolve it) instead of failing in the staging lane.
+
+function htmlResponse(html, url, contentType) {
+  return {
+    ok: true,
+    status: 200,
+    url,
+    headers: {
+      get: (name) => (name === 'Content-Type'
+        ? (contentType || 'text/html; charset=utf-8')
+        : null)
+    },
+    text: async () => html,
+    json: async () => ({}),
+    arrayBuffer: async () => new TextEncoder().encode(html)
+  };
+}
+
+describe('manifests and pages go to yt-dlp instead of the staging lane', () => {
+  test('an HLS manifest hands the page to yt-dlp before any segment work', async () => {
+    const tBg = loadBackground();
+    const calls = [];
+    tBg.context.escalateToYtDlp = async (task, reason) => {
+      calls.push([task.url, reason]);
+      return true;
+    };
+    const result = await tBg.downloadEngine.runHlsDownload({
+      url: 'https://cdn.test/v/master.m3u8',
+      pageUrl: 'https://page.test/v',
+      id: 't-hls'
+    });
+    expect(result).toBe(false);
+    expect(calls).toEqual([['https://cdn.test/v/master.m3u8', 'hls-manifest']]);
+  });
+
+  test('mediaUrlInHtml finds an escaped-slash manifest in embedded JSON', async () => {
+    const html = '<html><script>{"videoUrl":"https:\\/\\/cdn.test\\/v\\/master.m3u8?token=1"}</script></html>';
+    const tBg = loadBackground({
+      fetch: async () => htmlResponse(html, 'https://page.test/v')
+    });
+    const found = await tBg.context.mediaUrlInHtml('https://page.test/v');
+    expect(found).toBe('https://cdn.test/v/master.m3u8?token=1');
+  });
+
+  test('a page served as media escalates to yt-dlp before refusing', async () => {
+    const html = '<html><body><p>no media here, just a page</p></body></html>';
+    const tBg = loadBackground({
+      fetch: async () => htmlResponse(html, 'https://page.test/v')
+    });
+    const calls = [];
+    tBg.context.escalateToYtDlp = async (task, reason) => {
+      calls.push(reason);
+      return true;
+    };
+    const result = await tBg.downloadEngine.runHttpDownload({
+      url: 'https://page.test/v',
+      pageUrl: null,
+      id: 't-page',
+      filename: 'x.mp4'
+    });
+    expect(result).toBe(false);
+    expect(calls).toContain('page-as-media');
+  });
+});

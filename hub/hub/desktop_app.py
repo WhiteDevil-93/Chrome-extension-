@@ -35,6 +35,35 @@ from .__main__ import (
 ICON_PATH = REPO_ROOT / "icons" / "icon128.png"
 
 
+def read_hub_token(cfg: dict) -> str:
+    """The hub token from the credential store, falling back to config.json.
+
+    The same source the hub reads at boot, so the app never guesses at a
+    second credential. Empty when neither holds one."""
+    try:
+        import keyring
+        token = keyring.get_password(HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT) or ""
+    except Exception:
+        token = ""
+    return token or str(cfg.get("token") or "")
+
+
+def build_console_url(port: int, token: str) -> str:
+    """The console URL for the app's own window.
+
+    The console accepts the token in the page URL once and then keeps it in
+    localStorage, so the app's window opens already authenticated: the token
+    gate exists for browser pages and other sessions — a drive-by fetch to
+    loopback still has no credential — and the app is the operator's own
+    process on their own machine, where pasting it back would be friction
+    with nothing to show for it."""
+    url = f"http://127.0.0.1:{port}/"
+    if token:
+        from urllib.parse import quote_plus
+        url = f"{url}?token={quote_plus(token)}"
+    return url
+
+
 def probe_port(port: int, timeout: float = 2.0) -> Optional[int]:
     """Any HTTP answer means a hub is listening: /health is token-gated, / is
     not, and a 401 still proves the process is up. None when nothing answers."""
@@ -62,7 +91,7 @@ def main(argv: Optional[list] = None) -> int:
         while time.time() < deadline and probe_port(port) is None:
             time.sleep(0.25)
 
-    url = f"http://127.0.0.1:{port}/"
+    url = build_console_url(port, read_hub_token(cfg))
 
     try:
         from PySide6.QtGui import QIcon
@@ -122,16 +151,9 @@ def main(argv: Optional[list] = None) -> int:
 
     def copy_token():
         # The console's token bar and any raw-API caller need the same token
-        # the hub reads from the credential store; config.json stopped carrying
-        # it once, so this is the one place a person can get it from.
-        token = ""
-        try:
-            import keyring
-            token = keyring.get_password(HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT) or ""
-        except Exception:
-            token = ""
-        if not token:
-            token = str(cfg.get("token") or "")
+        # the hub reads from the credential store; this is the one place a
+        # person can get it from for the browser surface.
+        token = read_hub_token(cfg)
         if token:
             QApplication.clipboard().setText(token)
             QMessageBox.information(None, "Ablierated Hub",

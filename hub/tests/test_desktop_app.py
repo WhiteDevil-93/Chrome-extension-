@@ -46,3 +46,11 @@ def test_desktop_app_module_imports():
     # The boot path is shared with the tray/headless entry, not duplicated.
     from hub.__main__ import boot_server
     assert callable(boot_server)
+
+def test_console_url_carries_the_token_only_when_there_is_one():
+    from hub.desktop_app import build_console_url
+    plain = build_console_url(18790, "")
+    assert plain == "http://127.0.0.1:18790/"
+    with_token = build_console_url(18790, "tok&=/+")
+    assert with_token.startswith("http://127.0.0.1:18790/?token=")
+    assert "tok%26%3D%2F%2B" in with_token

@@ -50,7 +50,17 @@ The hub is a local FastAPI server with a web console, and it opens as a
 - **Direct** — double-click `hub\open-hub.cmd`. It launches the native app
   (`pythonw -m hub.desktop_app`): the app attaches to a hub that is already
   listening, or starts one (same boot path as `python -m hub`), waits for it,
-  and shows the console in a window with a system-tray icon.
+  and shows the console in a window with a system-tray icon. The window opens
+  **already authenticated** — the app reads the hub token from the credential
+  store and hands it to the console once; no pasting, no token bar in the app.
+- **The token, and who it is for** — the hub is loopback-only, so the token is
+  not defending the network (the loopback bind and the Host allowlist do that).
+  It defends the surfaces a web page can reach: any site you visit can
+  fetch/form-POST against `127.0.0.1` — CORS blocks reading the answer, not
+  sending it — and other OS sessions have no keyring access. The app's window
+  is the operator's own process on the operator's own machine, so it skips the
+  gate; the **browser** console keeps it, and the tray's **Copy token** is
+  where the browser surface gets it.
 - **Tray** — the icon carries "Open console", "Show nonce" (the pairing
   nonce) and "Quit". Closing the window hides it; the tray keeps the app —
   and, when the app owns the server, the hub — alive. Quit stops both.

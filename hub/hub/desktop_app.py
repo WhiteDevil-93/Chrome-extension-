@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Optional
 
 from .__main__ import (
+    HUB_TOKEN_ACCOUNT,
+    HUB_TOKEN_SERVICE,
     PORT_FALLBACK_RANGE,
     REPO_ROOT,
     _start_server,
@@ -101,6 +103,7 @@ def main(argv: Optional[list] = None) -> int:
     tray.setToolTip("Ablierated Hub" + (" (attached to a running hub)" if attached else ""))
     menu = QMenu()
     action_open = menu.addAction("Open console")
+    action_token = menu.addAction("Copy token")
     action_nonce = menu.addAction("Show nonce")
     menu.addSeparator()
     action_quit = menu.addAction("Quit")
@@ -117,6 +120,28 @@ def main(argv: Optional[list] = None) -> int:
             None, "Ablierated Hub",
             "Pairing nonce (single use):\n\n" + str(cfg.get("nonce") or ""))
 
+    def copy_token():
+        # The console's token bar and any raw-API caller need the same token
+        # the hub reads from the credential store; config.json stopped carrying
+        # it once, so this is the one place a person can get it from.
+        token = ""
+        try:
+            import keyring
+            token = keyring.get_password(HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT) or ""
+        except Exception:
+            token = ""
+        if not token:
+            token = str(cfg.get("token") or "")
+        if token:
+            QApplication.clipboard().setText(token)
+            QMessageBox.information(None, "Ablierated Hub",
+                                    "Hub token copied to the clipboard.")
+        else:
+            QMessageBox.information(
+                None, "Ablierated Hub",
+                "No token found — check the credential store "
+                f"({HUB_TOKEN_SERVICE}/{HUB_TOKEN_ACCOUNT}).")
+
     def stop_server():
         if servers:
             for server in servers:
@@ -129,6 +154,7 @@ def main(argv: Optional[list] = None) -> int:
 
     qt.aboutToQuit.connect(stop_server)
     action_open.triggered.connect(show_window)
+    action_token.triggered.connect(copy_token)
     action_nonce.triggered.connect(show_nonce)
     action_quit.triggered.connect(quit_app)
     tray.activated.connect(

@@ -70,6 +70,22 @@ The hub is a local FastAPI server with a web console, and it opens as a
 Manual equivalent: `cd hub && python -m hub.desktop_app` (windowed app) or
 `python -m hub` (tray + server, headless with `--no-tray`).
 
+### Native host confinement (and its two grants)
+
+The native host confines every filesystem entry point to `ABLIERATED_HOST_ROOTS`
+(the platform path-list the launcher sets). Two operator-side grants widen it —
+both are read once at host start and logged, and neither is a field the
+extension's messages can set:
+
+- `ABLIERATED_HOST_EXTRA_ROOTS` — additional roots (same delimiter), for a
+  user-configured download directory that should live outside the default set.
+- `ABLIERATED_HOST_ALLOW_OUTSIDE=1` — the blunt instrument: any absolute path is
+  accepted. For operators who need write-anywhere without enumerating roots.
+
+The sender-side `allowOutside` flag is inert: `confinePath` ignores it, so a
+compromised client cannot widen the boundary by setting a field (RT-001
+residual closure; the refusal message names the remedy).
+
 ### From Source
 
 1. Clone this repository or download the extension files

@@ -229,9 +229,11 @@ describe('download request rejection', () => {
   test('a non-http url is refused before any process starts', async () => {
     const output = captureOutput();
     try {
-      // No roots in this file: the URL checks return before confinement, but pass
-      // the override so the path lane can never mask a URL assertion.
-      await host.handleDownload({ url: '-not-a-url', jobId: 'job-bad', allowOutside: true });
+      // No roots in this file: the URL checks return before confinement, so
+      // the path lane can never mask a URL assertion. (The sender-side
+      // allowOutside flag is inert since the RT-001 residual fix, so there is
+      // nothing to pass.)
+      await host.handleDownload({ url: '-not-a-url', jobId: 'job-bad' });
     } finally {
       output.restore();
     }
@@ -247,8 +249,7 @@ describe('download request rejection', () => {
       await host.handleDownload({
         url: 'https://example.com/watch',
         urls: ['javascript:void(0)', '#playlist', 'mailto:a@b'],
-        jobId: 'job-bad-list',
-        allowOutside: true
+        jobId: 'job-bad-list'
       });
     } finally {
       output.restore();
@@ -820,5 +821,133 @@ describe('RT-016 cause: a non-media body is not asked for ffmpeg embedding', () 
   test('an unknown or extensionless body keeps today behaviour', () => {
     expect(host.bodyIsMedia('http://x.test/stream')).toBe(true);
     expect(host.bodyIsMedia('http://x.test/v.mkv?token=1')).toBe(true);
+  });
+});
+
+// RT-001 residual closure: the widening is an operator grant read from the
+// environment at host start, logged once, and the sender's allowOutside
+// message flag is inert. These tests pin all three directions: the extra
+// root works, the message flag does not, the blunt grant works, and
+// handleDownload refuses an outside outputDir even with the flag set.
+
+describe('RT-001 residual: the widening is an operator grant, not a message flag', () => {
+  function captureOutput() {
+    const frames = [];
+    const original = process.stdout.write;
+    process.stdout.write = (chunk, callback) => {
+      frames.push(Buffer.from(chunk));
+      if (typeof callback === 'function') {
+        callback();
+      }
+      return true;
+    };
+    return {
+      frames,
+      restore: () => { process.stdout.write = original; }
+    };
+  }
+
+  // Frames are a 4-byte little-endian length followed by JSON, the native
+  // messaging wire format.
+  function decode(frames) {
+    return frames.map((frame) => JSON.parse(frame.subarray(4).toString('utf8')));
+  }
+
+  // host.js reads its environment once at module load, so each case needs a
+  // fresh module with its own env.
+  function loadHostWithEnv(env) {
+    jest.resetModules();
+    const keys = ['ABLIERATED_HOST_ROOTS', 'ABLIERATED_HOST_EXTRA_ROOTS',
+      'ABLIERATED_HOST_ALLOW_OUTSIDE'];
+    const previous = {};
+    for (const key of keys) {
+      previous[key] = process.env[key];
+      if (env[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = env[key];
+      }
+    }
+    const mod = require('../native-host/host.js');
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    return mod;
+  }
+
+  function tempDir() {
+    return fs.mkdtempSync(path.join(os.tmpdir(), 'abl-rt001-'));
+  }
+
+  test('an extra root from the environment is honoured', () => {
+    const roots = tempDir();
+    const extra = tempDir();
+    try {
+      const mod = loadHostWithEnv({
+        ABLIERATED_HOST_ROOTS: roots,
+        ABLIERATED_HOST_EXTRA_ROOTS: extra
+      });
+      const res = mod.confinePath(path.join(extra, 'x.mp4'), 'test', { mutating: true });
+      expect(res.ok).toBe(true);
+    } finally {
+      fs.rmSync(roots, { recursive: true, force: true });
+      fs.rmSync(extra, { recursive: true, force: true });
+    }
+  });
+
+  test('a message-level allowOutside is inert, and the refusal names the remedy', () => {
+    const roots = tempDir();
+    const outside = tempDir();
+    try {
+      const mod = loadHostWithEnv({ ABLIERATED_HOST_ROOTS: roots });
+      const res = mod.confinePath(path.join(outside, 'x.mp4'), 'test',
+        { mutating: true, allowOutside: true });
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/ABLIERATED_HOST_EXTRA_ROOTS/);
+    } finally {
+      fs.rmSync(roots, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test('the blunt grant accepts any absolute path', () => {
+    const roots = tempDir();
+    try {
+      const mod = loadHostWithEnv({
+        ABLIERATED_HOST_ROOTS: roots,
+        ABLIERATED_HOST_ALLOW_OUTSIDE: '1'
+      });
+      const res = mod.confinePath(path.join(os.tmpdir(), 'elsewhere.mp4'), 'test',
+        { mutating: true });
+      expect(res.ok).toBe(true);
+    } finally {
+      fs.rmSync(roots, { recursive: true, force: true });
+    }
+  });
+
+  test('handleDownload refuses an outside outputDir even with the message flag', async () => {
+    const roots = tempDir();
+    const outside = tempDir();
+    const output = captureOutput();
+    try {
+      const mod = loadHostWithEnv({ ABLIERATED_HOST_ROOTS: roots });
+      await mod.handleDownload({
+        url: 'https://example.test/a.mp4',
+        jobId: 'j-rt001-residual',
+        outputDir: outside,
+        allowOutside: true
+      });
+    } finally {
+      output.restore();
+      fs.rmSync(roots, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+    const failure = decode(output.frames).find((event) => event.state === 'failed');
+    expect(failure).toBeDefined();
+    expect(failure.error).toMatch(/outside configured roots/);
   });
 });

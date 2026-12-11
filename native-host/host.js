@@ -878,6 +878,29 @@ const HOST_ROOTS = (process.env.ABLIERATED_HOST_ROOTS || '')
   .map((entry) => entry.trim())
   .filter(Boolean)
   .map((root) => path.resolve(root));
+// RT-001 residual closure: the widening is an operator grant, not a message
+// flag. ABLIERATED_HOST_EXTRA_ROOTS adds roots (same delimiter as the main
+// list) for a user-configured output directory; ABLIERATED_HOST_ALLOW_OUTSIDE
+// is the blunt instrument for an operator who needs write-anywhere. Both are
+// logged once at startup. The sender's allowOutside message flag is inert:
+// confinePath no longer reads it, so a compromised or malicious client cannot
+// widen the boundary by setting a field.
+const HOST_EXTRA_ROOTS = (process.env.ABLIERATED_HOST_EXTRA_ROOTS || '')
+  .split(path.delimiter)
+  .map((entry) => entry.trim())
+  .filter(Boolean)
+  .map((root) => path.resolve(root));
+const HOST_ALLOW_OUTSIDE = process.env.ABLIERATED_HOST_ALLOW_OUTSIDE === '1'
+  || String(process.env.ABLIERATED_HOST_ALLOW_OUTSIDE || '').toLowerCase() === 'true';
+for (const extra of HOST_EXTRA_ROOTS) {
+  HOST_ROOTS.push(extra);
+}
+if (HOST_EXTRA_ROOTS.length > 0) {
+  logDiag('roots-extra', `extra roots from ABLIERATED_HOST_EXTRA_ROOTS: ${HOST_EXTRA_ROOTS.join(path.delimiter)}`);
+}
+if (HOST_ALLOW_OUTSIDE) {
+  logDiag('roots-allow-outside', 'ABLIERATED_HOST_ALLOW_OUTSIDE is set; confinement accepts any absolute path');
+}
 const foldCase = process.platform === 'win32' ? (value) => value.toLowerCase() : (value) => value;
 let rootsWarned = false;
 
@@ -888,11 +911,11 @@ function confinePath(candidate, what, opts) {
     return { ok: false, error: `${what} requires an absolute path` };
   }
   const abs = path.resolve(target);
-  // Caller-declared opt-in (RT-001). The extension sets this only for a
-  // user-configured output directory, so the default stays confined and the
-  // widening is a deliberate, logged act rather than the norm.
-  if (options.allowOutside === true) {
-    logDiag('path-override', `${what}: ${abs} permitted by caller override`);
+  // Operator grant (RT-001 residual closure). The widening is an environment
+  // grant logged at startup, not a flag the message sender controls; the
+  // sender's allowOutside is inert and confinePath ignores it.
+  if (HOST_ALLOW_OUTSIDE) {
+    logDiag('path-override', `${what}: ${abs} permitted by operator grant`);
     return { ok: true, resolved: abs };
   }
   if (HOST_ROOTS.length === 0) {
@@ -931,7 +954,8 @@ function confinePath(candidate, what, opts) {
     return { ok: true, resolved: real };
   }
   logDiag('path-denied', `${what}: ${abs} outside configured roots`);
-  return { ok: false, error: `${what}: path outside configured roots: ${abs}` };
+  return { ok: false, error: `${what}: path outside configured roots: ${abs}`
+    + ' — add it to ABLIERATED_HOST_EXTRA_ROOTS, or set ABLIERATED_HOST_ALLOW_OUTSIDE=1' };
 }
 
 // Both engines confine chrome.downloads.download to the browser's own download folder,
@@ -1536,6 +1560,19 @@ async function handleDownload(message) {
     progress({ state: 'failed', success: false, error: `not an http(s) url: ${message.url}` });
     return;
   }
+  // One job can carry many pages: yt-dlp accepts a list of URLs and works through
+  // them in order, which is what makes "download every related video" one click.
+  // The same http(s) guard that protects message.url has to cover the list too:
+  // these come off the page, and a bare argument starting with "-" is an option.
+  // Validated before any filesystem work: a refused list should not depend on
+  // which roots happen to be configured.
+  const targets = (Array.isArray(message.urls) && message.urls.length > 0
+    ? message.urls.filter(Boolean)
+    : [message.url]).filter(url => /^https?:\/\//i.test(String(url)));
+  if (targets.length === 0) {
+    progress({ state: 'failed', success: false, error: 'no http(s) urls to download' });
+    return;
+  }
   if (jobs.has(jobId)) {
     progress({ state: 'failed', success: false, error: `job ${jobId} is already running` });
     return;
@@ -1543,10 +1580,11 @@ async function handleDownload(message) {
 
   const requestedDir = resolveOutputDir(message.outputDir);
   // RT-001: this handler moved the most bytes and was the only one that skipped
-  // the primitive. Confine it, fail closed, and let a user-chosen directory
-  // through only via the explicit override.
+  // the primitive. Confine it, fail closed. The widening for a user-chosen
+  // directory is an operator grant (ABLIERATED_HOST_EXTRA_ROOTS /
+  // ABLIERATED_HOST_ALLOW_OUTSIDE), not a field the message can set.
   const confinedDir = confinePath(requestedDir, 'download outputDir',
-    { mutating: true, allowOutside: message.allowOutside === true });
+    { mutating: true });
   if (!confinedDir.ok) {
     progress({ state: 'failed', success: false, error: confinedDir.error });
     return;
@@ -1655,17 +1693,8 @@ async function handleDownload(message) {
     }
   }
 
-  // One job can carry many pages: yt-dlp accepts a list of URLs and works through
-  // them in order, which is what makes "download every related video" one click.
-  // The same http(s) guard that protects message.url has to cover the list too:
-  // these come off the page, and a bare argument starting with "-" is an option.
-  const targets = (Array.isArray(message.urls) && message.urls.length > 0
-    ? message.urls.filter(Boolean)
-    : [message.url]).filter(url => /^https?:\/\//i.test(String(url)));
-  if (targets.length === 0) {
-    progress({ state: 'failed', success: false, error: 'no http(s) urls to download' });
-    return;
-  }
+  // The targets list was validated and guarded next to message.url above,
+  // before any filesystem work; args carries it through untouched.
   args.push(...targets);
 
   const destinations = new Set();

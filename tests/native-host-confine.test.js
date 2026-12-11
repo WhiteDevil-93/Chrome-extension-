@@ -154,10 +154,51 @@ describe('RT-001/RT-002: writers are confined, override is explicit, unset roots
     expect(reply.error).toMatch(/outside configured roots/);
   });
 
-  test('an explicit override lets the same outside directory through', () => {
-    const result = host.confinePath(path.join(outside, 'clip.mp4'), 'download outputDir',
+  test('the widening is an operator grant: the message flag is inert, the env grants work', () => {
+    // RT-001 residual closure: the sender's flag widens nothing.
+    const refused = host.confinePath(path.join(outside, 'clip.mp4'), 'download outputDir',
       { mutating: true, allowOutside: true });
-    expect(result.ok).toBe(true);
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toMatch(/ABLIERATED_HOST_EXTRA_ROOTS/);
+
+    jest.resetModules();
+    const saved = {
+      ABLIERATED_HOST_ROOTS: process.env.ABLIERATED_HOST_ROOTS,
+      ABLIERATED_HOST_EXTRA_ROOTS: process.env.ABLIERATED_HOST_EXTRA_ROOTS,
+      ABLIERATED_HOST_ALLOW_OUTSIDE: process.env.ABLIERATED_HOST_ALLOW_OUTSIDE
+    };
+    const extra = fs.mkdtempSync(path.join(outside, 'extra'));
+    const outsidePath = path.join(outside, 'clip.mp4');
+    try {
+      process.env.ABLIERATED_HOST_EXTRA_ROOTS = extra;
+      jest.resetModules();
+      delete require.cache[require.resolve('../native-host/host.js')];
+      const granted = require('../native-host/host.js');
+      expect(granted.confinePath(path.join(extra, 'x.mp4'), 'download outputDir',
+        { mutating: true }).ok).toBe(true);
+      expect(granted.confinePath(outsidePath, 'download outputDir',
+        { mutating: true }).ok).toBe(false);
+
+      process.env.ABLIERATED_HOST_ALLOW_OUTSIDE = '1';
+      delete require.cache[require.resolve('../native-host/host.js')];
+      // jest keeps its own module registry: delete require.cache alone does
+      // not evict it, so every fresh-env require needs a reset first.
+      jest.resetModules();
+      delete require.cache[require.resolve('../native-host/host.js')];
+      const blunt = require('../native-host/host.js');
+      expect(blunt.confinePath(outsidePath, 'download outputDir',
+        { mutating: true }).ok).toBe(true);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+      delete require.cache[require.resolve('../native-host/host.js')];
+      require('../native-host/host.js');
+    }
   });
 
   test('roots unset: a writing action is refused, a read still answers', () => {

@@ -14,7 +14,7 @@
     AGENTS.md:
       icacls <file> /inheritance:r /grant:r "<owner>:F" "SYSTEM:F" "Administrators:F"
 
-    It covers the RT-003 native-host files only. keys/ and the download root
+    It covers the RT-003 native-host files, the applier and keys/ (RT-005).
     are RT-004 / RT-005 and ship in their own window.
 
 .PARAMETER Verify
@@ -45,7 +45,10 @@ $Files = @(
     'native-host\convert_gif.py',
     'native-host\com.ablierated.media_downloader.bat',
     # The applier is itself a no-op if a local account can edit it.
-    'setup-acls.ps1'
+    'setup-acls.ps1',
+    # RT-005: keys/ holds the device blobs and the signing key. The live
+    # copy was tightened by hand; without this a fresh clone leaves it broad.
+    'keys'
 )
 
 $failures = 0
@@ -84,9 +87,9 @@ if ($Verify) {
         Write-Host ("`n{0} file(s) FAILED verification -- RT-003 is not held." -f $failures) -ForegroundColor Red
         exit 1
     }
-    Write-Host "`nAll six files PASS verification." -ForegroundColor Green
+    Write-Host "`nAll seven files PASS verification." -ForegroundColor Green
     exit 0
 }
 
-Write-Host "`nACLs applied to the five native-host files and the applier. Run with -Verify to confirm."
+Write-Host "`nACLs applied to the native-host files, the applier and keys/. Run with -Verify to confirm."
 exit 0

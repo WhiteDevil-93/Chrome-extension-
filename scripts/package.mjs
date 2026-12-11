@@ -169,6 +169,13 @@ function writeRegisterScript(extensionId) {
   fs.writeFileSync(registerScript,
     '@echo off\r\n' +
     'rem Registers the Ablierated native host for this extension id, then load the build.\r\n' +
+    'rem\r\n' +
+    'rem Host confinement grants (operator-side, read once at host start):\r\n' +
+    'rem   ABLIERATED_HOST_EXTRA_ROOTS    additional roots, same delimiter as ABLIERATED_HOST_ROOTS\r\n' +
+    'rem   ABLIERATED_HOST_ALLOW_OUTSIDE=1   blunt grant: any absolute path is accepted\r\n' +
+    'rem Set them as user environment variables before the host starts (the desktop\r\n' +
+    'rem app\'s tray has a Host grants... action). The sender\'s allowOutside message\r\n' +
+    'rem flag is inert; confinePath ignores it.\r\n' +
     `powershell -ExecutionPolicy Bypass -File "${path.join(ROOT, 'scripts', 'register-native-host.ps1')}" -ExtensionId ${extensionId}\r\n`);
   return registerScript;
 }

@@ -86,6 +86,11 @@ The sender-side `allowOutside` flag is inert: `confinePath` ignores it, so a
 compromised client cannot widen the boundary by setting a field (RT-001
 residual closure; the refusal message names the remedy).
 
+Setting a grant: the desktop app's tray has a **Host grants…** action that
+edits both at user level, or set them by hand before the host starts —
+`dist\register-host.cmd` and the host launcher note the variables. A grant
+takes effect on the next host start, not mid-session.
+
 ### From Source
 
 1. Clone this repository or download the extension files

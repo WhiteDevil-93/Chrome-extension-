@@ -770,14 +770,18 @@ describe('RT-016: an artifact outranks a non-zero exit', () => {
 
 describe('RT-013: a detail with newlines cannot forge log lines', () => {
   test('breaks are escaped, not deleted', () => {
-    const before = fs.existsSync(path.join(__dirname, '..', 'native-host', 'host-stderr.log'))
-      ? fs.statSync(path.join(__dirname, '..', 'native-host', 'host-stderr.log')).size : 0;
-    host.logDiag('rt013', 'first\nsecond\r\nthird');
+    // A unique marker proves THIS call appended: an older rt013 line from
+    // a previous run would satisfy a bare contains-check vacuously. The
+    // size growth this replaces was a rotation race - rotateDiagLog
+    // truncates the shared log every 500 appends and any suite can cross
+    // that line mid-test, which reads as "the log shrank".
+    const marker = `rt013-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    host.logDiag('rt013', `first\nsecond\r\nthird ${marker}`);
     const log = path.join(__dirname, '..', 'native-host', 'host-stderr.log');
     const text = fs.readFileSync(log, 'utf8');
     const line = text.trimEnd().split('\n').pop();
     expect(line).toContain('first\\nsecond\\nthird');
-    expect(text.length).toBeGreaterThan(before);
+    expect(line).toContain(marker);
   });
 });
 

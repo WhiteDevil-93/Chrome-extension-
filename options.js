@@ -18,7 +18,6 @@ const CHECKBOX_SETTING_MAP = {
 
 const TEXT_SETTINGS = [
   'ytDlpOutputDir',
-  'allowOutsideRoots',
   'filenameTemplate',
   'torSocks',
   'torProxy',
@@ -65,7 +64,6 @@ const DEFAULTS = {
   useYtDlp: true,
   useHub: true,
   ytDlpOutputDir: '',
-  allowOutsideRoots: false,
   filenameTemplate: '%(title)s [%(id)s].%(ext)s',
   theme: 'dark',
   torSocks: 'socks5h://127.0.0.1:9150',

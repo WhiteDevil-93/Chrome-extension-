@@ -14,6 +14,8 @@ rather than dying silently.
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import time
 import urllib.error
@@ -133,6 +135,7 @@ def main(argv: Optional[list] = None) -> int:
     menu = QMenu()
     action_open = menu.addAction("Open console")
     action_token = menu.addAction("Copy token")
+    action_grants = menu.addAction("Host grants…")
     action_nonce = menu.addAction("Show nonce")
     menu.addSeparator()
     action_quit = menu.addAction("Quit")
@@ -164,6 +167,71 @@ def main(argv: Optional[list] = None) -> int:
                 "No token found — check the credential store "
                 f"({HUB_TOKEN_SERVICE}/{HUB_TOKEN_ACCOUNT}).")
 
+    # The confinement grants have to live somewhere an operator can reach them:
+    # user-level environment variables, edited here instead of by hand. The
+    # host reads them once at start, so the dialog says so out loud.
+    def read_user_grant(name: str) -> str:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment') as key:
+                value, _ = winreg.QueryValueEx(key, name)
+            return str(value or '')
+        except Exception:
+            return os.environ.get(name, '')
+
+    def write_user_grant(name: str, value: str) -> None:
+        if value:
+            subprocess.run(['setx', name, value], capture_output=True)
+        else:
+            subprocess.run(['reg', 'delete', r'HKCU\Environment', '/v', name, '/f'],
+                           capture_output=True)
+
+    def show_host_grants():
+        from PySide6.QtWidgets import (
+            QDialog, QFileDialog, QLabel, QPushButton, QVBoxLayout,
+        )
+        extra_name = 'ABLIERATED_HOST_EXTRA_ROOTS'
+        blunt_name = 'ABLIERATED_HOST_ALLOW_OUTSIDE'
+        dlg = QDialog(view.window() or view)
+        dlg.setWindowTitle('Host grants')
+        layout = QVBoxLayout(dlg)
+        info = QLabel()
+        layout.addWidget(info)
+
+        def refresh():
+            extra = read_user_grant(extra_name)
+            blunt = read_user_grant(blunt_name)
+            info.setText(
+                'The native host reads its grants once, at start. After a change '
+                'here, restart the host (hub tray Quit, or relaunch the browser).'
+                '\n\n'
+                f'{extra_name}: {extra or "(unset)"}\n'
+                f'{blunt_name}: {"1 (any absolute path)" if blunt else "(unset)"}')
+
+        def add_root():
+            folder = QFileDialog.getExistingDirectory(dlg, 'Folder to add as a host root')
+            if not folder:
+                return
+            parts = [p for p in read_user_grant(extra_name).split(';') if p.strip()]
+            if folder not in parts:
+                parts.append(folder)
+                write_user_grant(extra_name, ';'.join(parts))
+            refresh()
+
+        def toggle_blunt():
+            current = read_user_grant(blunt_name)
+            write_user_grant(blunt_name, '' if current else '1')
+            refresh()
+
+        add_btn = QPushButton('Add folder as extra root…')
+        add_btn.clicked.connect(add_root)
+        blunt_btn = QPushButton('Toggle blunt allow-outside grant')
+        blunt_btn.clicked.connect(toggle_blunt)
+        layout.addWidget(add_btn)
+        layout.addWidget(blunt_btn)
+        refresh()
+        dlg.exec()
+
     def stop_server():
         if servers:
             for server in servers:
@@ -177,6 +245,7 @@ def main(argv: Optional[list] = None) -> int:
     qt.aboutToQuit.connect(stop_server)
     action_open.triggered.connect(show_window)
     action_token.triggered.connect(copy_token)
+    action_grants.triggered.connect(show_host_grants)
     action_nonce.triggered.connect(show_nonce)
     action_quit.triggered.connect(quit_app)
     tray.activated.connect(

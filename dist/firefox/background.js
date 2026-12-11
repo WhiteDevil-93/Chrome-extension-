@@ -17,10 +17,6 @@ const MAX_AUTO_DOWNLOADS_PER_TAB = 25;
 
 
 
-function allowOutsideFrom(settings) {
-  return settings && settings.allowOutsideRoots === true;
-}
-
 const DEFAULT_SETTINGS = {
   autoDownloadEnabled: true,
   
@@ -49,7 +45,6 @@ const DEFAULT_SETTINGS = {
   ytDlpOutputDir: '',
   
   
-  allowOutsideRoots: false,
   
   embedMetadata: true,
   
@@ -9521,7 +9516,7 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
     return { success: true, skippedAll: true, downloadId: null, count: 0, skipped };
   }
 
-  const settings = await chrome.storage.local.get(['ytDlpOutputDir', 'allowOutsideRoots', 'filenameTemplate', 'ytDlpCookiesBrowser', 'embedMetadata']);
+  const settings = await chrome.storage.local.get(['ytDlpOutputDir', 'filenameTemplate', 'ytDlpCookiesBrowser', 'embedMetadata']);
   const outputDir = settings.ytDlpOutputDir || DEFAULT_SETTINGS.ytDlpOutputDir;
   const template = settings.filenameTemplate || DEFAULT_SETTINGS.filenameTemplate;
   
@@ -9555,9 +9550,6 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
       url: urls[0],
       urls: urls.length > 1 ? urls : null,
       outputDir,
-      
-      
-      allowOutside: allowOutsideFrom(settings),
       template,
       cookiesBrowser: settings.ytDlpCookiesBrowser || null,
       cookieHeader: (siteEntry && siteEntry.cookieHeader) || null,
@@ -9869,62 +9861,8 @@ const nativeJobs = new Map();
 
 
 
-function insideRoots(candidate, roots) {
-  const norm = (value) => String(value || '').toLowerCase()
-    .replace(/\//g, '\\')
-    .replace(/\\+$/, '');
-  const target = norm(candidate);
-  if (!target) return false;
-  return (roots || []).some((root) => {
-    const r = norm(root);
-    if (!r) return false;
-    return target === r || target.startsWith(r + '\\');
-  });
-}
 
-function requestRoots(port, timeoutMs = 5000) {
-  return new Promise((resolve) => {
-    const requestId = crypto.randomUUID();
-    const timer = setTimeout(() => {
-      nativePending.delete(requestId);
-      resolve(null);
-    }, timeoutMs);
-    nativePending.set(requestId, {
-      timer,
-      resolve: (response) => {
-        clearTimeout(timer);
-        resolve(response && Array.isArray(response.roots) ? response.roots : null);
-      },
-      reject: () => resolve(null)
-    });
-    try {
-      port.postMessage({ action: 'rootsInfo', requestId });
-    } catch (error) {
-      clearTimeout(timer);
-      nativePending.delete(requestId);
-      resolve(null);
-    }
-  });
-}
 
-async function migrateAllowOutsideRoots(port) {
-  try {
-    const stored = await chrome.storage.local.get(['ytDlpOutputDir', 'allowOutsideRootsChecked']);
-    if (stored.allowOutsideRootsChecked) return;
-    if (!stored.ytDlpOutputDir) {
-      
-      await chrome.storage.local.set({ allowOutsideRootsChecked: true });
-      return;
-    }
-    const roots = await requestRoots(port);
-    if (!roots) return; 
-    const values = { allowOutsideRootsChecked: true };
-    if (insideRoots(stored.ytDlpOutputDir, roots)) values.allowOutsideRoots = true;
-    await chrome.storage.local.set(values);
-  } catch (error) {
-    
-  }
-}
 
 function getNativePort() {
   if (nativePort) {
@@ -9949,7 +9887,6 @@ function getNativePort() {
     }
   });
   
-  migrateAllowOutsideRoots(nativePort).catch(() => {});
   return nativePort;
 }
 

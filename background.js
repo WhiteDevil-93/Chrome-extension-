@@ -17,10 +17,6 @@ const MAX_AUTO_DOWNLOADS_PER_TAB = 25;
 // RT-001 residual: the host confines writes to its roots. Only the explicit
 // toggle widens that — a custom directory used to imply it, which made the
 // exception invisible.
-function allowOutsideFrom(settings) {
-  return settings && settings.allowOutsideRoots === true;
-}
-
 const DEFAULT_SETTINGS = {
   autoDownloadEnabled: true,
   // Background completions raise a system notification; a completion while the
@@ -49,7 +45,6 @@ const DEFAULT_SETTINGS = {
   ytDlpOutputDir: '',
   // RT-001 residual: writing outside the host's roots is explicit, not a side
   // effect of setting a custom directory.
-  allowOutsideRoots: false,
   // Tags/cover art written into the file by yt-dlp. Off keeps the served bytes.
   embedMetadata: true,
   // Referer/Origin are what get past hotlink protection, but they also tell the CDN
@@ -6978,6 +6973,12 @@ class DownloadEngine {
         // The payload is real media (or we can't tell); proceed with the download.
         console.log('Non-media content type but payload looks like media; downloading anyway:', redactUrl(downloadTask.url).slice(0, 80));
       } else {
+        // The page says HTML and nothing in it resolved to media: yt-dlp's page
+        // extractors are the last instrument before refusing. A page URL queued
+        // as media (the pmvhaven shape) is exactly what they are for.
+        if (await escalateToYtDlp(downloadTask, 'page-as-media')) {
+          return false;
+        }
         throw new Error(
           `Refusing to save non-media response (${(fileInfo.contentType || 'unknown').split(';')[0].trim()}) ` +
           'for ' + downloadTask.url.slice(0, 80)
@@ -7177,6 +7178,15 @@ class DownloadEngine {
   }
 
   async runHlsDownload(downloadTask) {
+    // A manifest is yt-dlp's home turf: it parses the playlist, picks the best
+    // rendition and writes the file itself, with no chunk staging and no browser
+    // port in the path — the 64 MiB port limit and the "did not land" readback
+    // are both artifacts of the staging lane, not of the stream. The segment
+    // lane below stays the fallback for builds that ship no host and for a
+    // user who turned yt-dlp off.
+    if (await escalateToYtDlp(downloadTask, 'hls-manifest')) {
+      return false;
+    }
     let playlistUrl = downloadTask.url;
     let playlistText = await this.fetchTextWithRetry(playlistUrl, this.maxRetryAttempts, downloadTask.pageUrl, downloadTask.tabId);
 
@@ -9521,7 +9531,7 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
     return { success: true, skippedAll: true, downloadId: null, count: 0, skipped };
   }
 
-  const settings = await chrome.storage.local.get(['ytDlpOutputDir', 'allowOutsideRoots', 'filenameTemplate', 'ytDlpCookiesBrowser', 'embedMetadata']);
+  const settings = await chrome.storage.local.get(['ytDlpOutputDir', 'filenameTemplate', 'ytDlpCookiesBrowser', 'embedMetadata']);
   const outputDir = settings.ytDlpOutputDir || DEFAULT_SETTINGS.ytDlpOutputDir;
   const template = settings.filenameTemplate || DEFAULT_SETTINGS.filenameTemplate;
   // Session cookies the tab is already using, so yt-dlp reaches member streams
@@ -9555,9 +9565,6 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
       url: urls[0],
       urls: urls.length > 1 ? urls : null,
       outputDir,
-      // RT-001: a directory the user configured is an explicit opt-in to
-      // write outside the confined roots; the default path needs no override.
-      allowOutside: allowOutsideFrom(settings),
       template,
       cookiesBrowser: settings.ytDlpCookiesBrowser || null,
       cookieHeader: (siteEntry && siteEntry.cookieHeader) || null,
@@ -9869,62 +9876,8 @@ const nativeJobs = new Map();
 // means the profile was EVALUATED, not that it was widened: an outside directory is
 // stamped too and never rechecked. No answer from the host means no stamp and a
 // retry on the next connect.
-function insideRoots(candidate, roots) {
-  const norm = (value) => String(value || '').toLowerCase()
-    .replace(/\//g, '\\')
-    .replace(/\\+$/, '');
-  const target = norm(candidate);
-  if (!target) return false;
-  return (roots || []).some((root) => {
-    const r = norm(root);
-    if (!r) return false;
-    return target === r || target.startsWith(r + '\\');
-  });
-}
 
-function requestRoots(port, timeoutMs = 5000) {
-  return new Promise((resolve) => {
-    const requestId = crypto.randomUUID();
-    const timer = setTimeout(() => {
-      nativePending.delete(requestId);
-      resolve(null);
-    }, timeoutMs);
-    nativePending.set(requestId, {
-      timer,
-      resolve: (response) => {
-        clearTimeout(timer);
-        resolve(response && Array.isArray(response.roots) ? response.roots : null);
-      },
-      reject: () => resolve(null)
-    });
-    try {
-      port.postMessage({ action: 'rootsInfo', requestId });
-    } catch (error) {
-      clearTimeout(timer);
-      nativePending.delete(requestId);
-      resolve(null);
-    }
-  });
-}
 
-async function migrateAllowOutsideRoots(port) {
-  try {
-    const stored = await chrome.storage.local.get(['ytDlpOutputDir', 'allowOutsideRootsChecked']);
-    if (stored.allowOutsideRootsChecked) return;
-    if (!stored.ytDlpOutputDir) {
-      // Empty means the default Download folder, which the host roots carry.
-      await chrome.storage.local.set({ allowOutsideRootsChecked: true });
-      return;
-    }
-    const roots = await requestRoots(port);
-    if (!roots) return; // unknown: no stamp, retried next connect
-    const values = { allowOutsideRootsChecked: true };
-    if (insideRoots(stored.ytDlpOutputDir, roots)) values.allowOutsideRoots = true;
-    await chrome.storage.local.set(values);
-  } catch (error) {
-    // Best effort; an unevaluated profile retries on the next connect.
-  }
-}
 
 function getNativePort() {
   if (nativePort) {
@@ -9949,7 +9902,6 @@ function getNativePort() {
     }
   });
   // fires on connect, not at startup: startup is when the host is absent
-  migrateAllowOutsideRoots(nativePort).catch(() => {});
   return nativePort;
 }
 
@@ -12971,7 +12923,10 @@ async function mediaUrlInHtml(url) {
     const hit = html.match(pattern);
     if (!hit || !hit[1]) continue;
     try {
-      const resolved = new URL(hit[1].replace(/&amp;/g, '&'), base).href;
+      // JSON embeds URLs with escaped slashes (https:\/\/host\/x.m3u8); without
+      // the unescape every such hit fails URL resolution and the page reads as
+      // having no media at all.
+      const resolved = new URL(hit[1].replace(/&amp;/g, '&').replace(/\\\//g, '/'), base).href;
       if (/^https?:/i.test(resolved) && resolved !== url) {
         return resolved;
       }

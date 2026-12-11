@@ -9,10 +9,14 @@ Read before changing anything in `native-host/`, `hub/` or the build.
    `handleWidevine.device`). With roots unset, mutating actions fail closed and
    reads pass (RT-002) — so a bare `node host.js` with no env can download
    nothing, by design.
-2. **`allowOutside: true` is the only override**, and only for a user-chosen
-   directory. `background.js` sets it from `settings.ytDlpOutputDir`; it logs
-   `path-override`. Do not add it to a default path — Startup inside the default
-   keeps the vector scoped instead of closed.
+2. **The widening is an operator grant, not a message field.** Two environment
+   variables, read once at host start and logged: `ABLIERATED_HOST_EXTRA_ROOTS`
+   (additional roots, same delimiter as the main list) and
+   `ABLIERATED_HOST_ALLOW_OUTSIDE=1` (blunt: any absolute path). The sender-side
+   `allowOutside` is inert — `confinePath` ignores it (RT-001 residual closure);
+   the extension does not send it and the options toggle no longer exists. The
+   refusal message names the remedy. Do not re-add a sender-controlled flag: the
+   payload chain needed only one, and a compromised client sets fields.
 
 ## ACLs are out of band
 
@@ -65,8 +69,10 @@ small margin rather than compressing code.
 
 `npm test` and `npx jest <suite>`. Two conventions that will bite:
 
-- Tests that exercise URL validation with **no roots configured** must pass
-  `allowOutside: true`, or path denial masks the URL assertion.
+- Tests that exercise URL validation with **no roots configured** rely on the
+  URL and list checks running before confinement — `handleDownload` validates
+  targets before any filesystem work, and `allowOutside` in a message is inert
+  and no longer helps one.
 - `tests/native-host-*.test.js` load `host.js` with `ABLIERATED_HOST_ROOTS` set
   **before** the `require`, because roots are read once at module load. A test
   that needs different roots must `jest.resetModules()` and clear the cache.

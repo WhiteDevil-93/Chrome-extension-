@@ -19,6 +19,10 @@ rem download's move out of the download folder (the 2026-12-07 move-failed
 rem lines), leaving completed files stranded where the library never sees
 rem them. Override by defining ABLIERATED_HOST_ROOTS in the environment, or
 rem extend this list with ';' separators.
+rem Confinement grants are operator-side environment variables, read once by
+rem host.js at start: ABLIERATED_HOST_EXTRA_ROOTS (additional roots) and
+rem ABLIERATED_HOST_ALLOW_OUTSIDE=1 (blunt). They pass through untouched; the
+rem sender's allowOutside message flag is inert.
 if not defined ABLIERATED_HOST_ROOTS set "ABLIERATED_HOST_ROOTS=A:\Downloads\Ablierated;\\10.254.46.1\A\Downloads\Ablierated;A:\Users\anon3\Downloads;C:\Users\anon3\Downloads"
 if exist "%NODE_EXE%" goto :run
 rem Nothing found. stdout is the browser message pipe, so the reason goes to a

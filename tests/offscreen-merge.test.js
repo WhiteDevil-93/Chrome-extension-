@@ -22,6 +22,7 @@ function loadDocument({ downloadImpl = null } = {}) {
     removedListeners: [],
     closed: 0,
     revoked: [],
+    blobs: [],
     connectHandler: null
   };
   const chrome = {
@@ -50,10 +51,11 @@ function loadDocument({ downloadImpl = null } = {}) {
   const sandbox = {
     chrome,
     URL: {
-      createObjectURL: (blob) => URL.createObjectURL(blob),
+      createObjectURL: (blob) => { state.blobs.push(blob); return URL.createObjectURL(blob); },
       revokeObjectURL: (url) => state.revoked.push(url)
     },
     Blob,
+    atob,
     // The idle-close clock completes on the next tick: the guard checks
     // (ports, downloads) still run first, so an active merge never closes.
     setTimeout: (fn) => { Promise.resolve().then(fn); return 1; },
@@ -138,6 +140,18 @@ describe('offscreen-merge document', () => {
     await settle();
     expect(state.revoked).toEqual([state.downloads[0].url]);
     expect(state.closed).toBe(1);
+  });
+
+  test('base64 batches reassemble the exact bytes', async () => {
+    const { state } = loadDocument();
+    const port = fakePort(state);
+    const expected = Uint8Array.from([0, 1, 2, 127, 128, 255, 42]);
+    port.__message({ type: 'chunk-batch', parts: [Buffer.from(expected).toString('base64')] });
+    port.__message({ type: 'save', mime: 'video/mp4', filename: 'merged.mp4' });
+    await settle();
+
+    expect(state.downloads).toHaveLength(1);
+    expect(new Uint8Array(await state.blobs[0].arrayBuffer())).toEqual(expected);
   });
 
   test('a refused download answers the worker with an error, not a hang', async () => {

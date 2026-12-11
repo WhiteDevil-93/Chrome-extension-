@@ -797,17 +797,9 @@ describe('content-hash deduplication', () => {
           removeListener: () => {}
         },
         postMessage: (msg) => {
-          // Mirror what the real runtime port does: a structured clone
-          // serializes each typed array's ENTIRE backing buffer, not the view,
-          // and Chrome refuses any single message over 64 MiB. Recording the
-          // view's byteLength instead would hide a part shipped as a subarray
-          // view of a larger buffer -- the exact shape that blew the cap.
-          if (msg.type === 'chunk-batch') {
-            const cloned = msg.parts.reduce(
-              (sum, part) => sum + (part.buffer ? part.buffer.byteLength : part.byteLength), 0);
-            if (cloned > 64 * 1024 * 1024) {
-              throw new Error('Message exceeded maximum allowed size of 64MiB.');
-            }
+          const serialized = Buffer.byteLength(JSON.stringify(msg));
+          if (serialized > 64 * 1024 * 1024) {
+            throw new Error('Message exceeded maximum allowed size of 64MiB.');
           }
           sent.push(msg);
           if (msg.type === 'save' && answer !== undefined) {
@@ -852,9 +844,11 @@ describe('content-hash deduplication', () => {
       const port = ports[0];
       const save = port.sent.find(message => message.type === 'save');
       expect(save.filename).toBe('merged.mp4');
-      const streamed = port.sent
-        .filter(message => message.type === 'chunk-batch')
-        .reduce((total, message) => total + message.parts.reduce((sum, part) => sum + part.byteLength, 0), 0);
+      const batches = port.sent.filter(message => message.type === 'chunk-batch');
+      expect(batches.every(message => message.parts.every(part => typeof part === 'string'))).toBe(true);
+      expect(batches.every(message => Buffer.byteLength(JSON.stringify(message)) <= 64 * 1024 * 1024)).toBe(true);
+      const streamed = batches.reduce((total, message) => total + message.parts.reduce(
+        (sum, part) => sum + Buffer.from(part, 'base64').byteLength, 0), 0);
       expect(streamed).toBe(128 * 1024 * 1024 + 1);
     } finally {
       URL.createObjectURL = original;
@@ -925,6 +919,55 @@ describe('content-hash deduplication', () => {
       URL.createObjectURL = original;
     }
   }, 30000);
+
+  test('an unverified browser path is neither retried nor remembered as content', async () => {
+    const { dedupBg, storage, downloads } = setupDedup();
+    dedupBg.chrome.downloads.search = async ({ id }) => [{ id, state: 'interrupted' }];
+    await stage(storage, 'unverified', [4, 3, 2, 1]);
+
+    const result = await storage.mergeChunks('unverified', 'unverified.mp4');
+
+    expect(result.savedPath).toBe(null);
+    expect(downloads).toHaveLength(1);
+    expect(await storage.hashCount()).toBe(0);
+  });
+
+  test('an active browser download finishes through its terminal event after the poll budget', async () => {
+    const pendingBg = loadBackground();
+    let onChange = null;
+    let complete = false;
+    pendingBg.chrome.downloads.onChanged.addListener = (fn) => { onChange = fn; };
+    pendingBg.chrome.downloads.onChanged.removeListener = () => {};
+    pendingBg.chrome.downloads.search = async ({ id }) => [complete
+      ? { id, state: 'complete', absolutePath: 'D:\\DWhelper\\event.mp4' }
+      : { id, state: 'in_progress', bytesReceived: 0 }];
+
+    const pending = pendingBg.downloadEngine.storage.resolveSavedPath(55, 0);
+    expect(onChange).toBeTruthy();
+    complete = true;
+    onChange({ id: 55, state: { current: 'complete' } });
+
+    await expect(pending).resolves.toBe('D:\\DWhelper\\event.mp4');
+  });
+
+  test('a failed in-flight hash lets the concurrent copy save instead of skipping it', async () => {
+    const { dedupBg, storage, downloads } = setupDedup();
+    dedupBg.chrome.downloads.search = async ({ id }) => [id === 1
+      ? { id, state: 'interrupted' }
+      : { id, state: 'complete', absolutePath: 'D:\\DWhelper\\second.mp4' }];
+    await stage(storage, 'first-fails', [8, 8, 8]);
+    await stage(storage, 'second-saves', [8, 8, 8]);
+
+    const results = await Promise.all([
+      storage.mergeChunks('first-fails', 'first.mp4'),
+      storage.mergeChunks('second-saves', 'second.mp4')
+    ]);
+
+    expect(results[0].savedPath).toBe(null);
+    expect(results[1].savedPath).toBe('D:\\DWhelper\\second.mp4');
+    expect(downloads).toHaveLength(2);
+    expect(await storage.hashCount()).toBe(1);
+  });
 
   // The index used to be one storage key rewritten in full per save, so a
   // concurrent read-modify-write dropped entries; an unrecorded hash is exactly
@@ -2416,6 +2459,28 @@ describe('yt-dlp Unsupported URL falls back to the built-in engine', () => {
     expect(updates.at(-1)).toMatchObject({ status: 'complete', savedPath: 'built-in engine' });
   });
 
+  test('a batch display label never becomes an internal fallback title', async () => {
+    const pageUrl = 'https://site.test/watch/10';
+    const tab = { id: 9, url: pageUrl, title: 'Real page title' };
+    const { ytBg, queued } = setup({
+      id: 'batch-name',
+      url: 'https://cdn.test/a.mp4',
+      urls: ['https://cdn.test/a.mp4', 'https://cdn.test/b.mp4'],
+      filename: 'yt-dlp (10 videos)',
+      pageUrl
+    });
+    ytBg.chrome.tabs.query = async () => [tab];
+    ytBg.chrome.tabs.get = async () => tab;
+
+    await ytBg.handleYtDlpEvent('batch-name', failed('ERROR: Unsupported URL'));
+
+    expect(queued).toHaveLength(2);
+    expect(queued.map(item => item.title)).toEqual([null, null]);
+    expect(queued.map(item => item.sharedFallbackTitle)).toEqual(['Real page title', 'Real page title']);
+    expect(queued.map(item => item.index)).toEqual([0, 1]);
+    expect(queued.every(item => item.uniqueSuffix === true)).toBe(true);
+  });
+
   test('a page URL is resolved to its media first', async () => {
     const { ytBg, queued } = setup({ id: 'd2', url: 'https://site.test/watch/1', filename: 'p' });
     ytBg.videoScraper.scrapeVideoPage = async () => [
@@ -2459,6 +2524,64 @@ describe('yt-dlp Unsupported URL falls back to the built-in engine', () => {
 
     expect(queued).toBe(0);
     expect(updates.at(-1)).toMatchObject({ status: 'failed', errorMessage: expect.stringContaining('403') });
+  });
+});
+
+describe('yt-dlp detected-media fallback naming', () => {
+  test('item and page metadata replace the batch display label', async () => {
+    const ytBg = loadBackground();
+    const pageUrl = 'https://site.test/watch/10';
+    const record = {
+      id: 'detected-batch',
+      url: pageUrl,
+      pageUrl,
+      filename: 'yt-dlp (10 videos)'
+    };
+    const updates = [];
+    const queued = [];
+    ytBg.downloadEngine.storage.getDownload = async () => record;
+    ytBg.downloadEngine.storage.updateDownload = async (id, patch) => { updates.push(patch); };
+    ytBg.downloadEngine.addToQueue = async (options) => { queued.push(options); return `q${queued.length}`; };
+    const tab = { id: 7, url: pageUrl, title: 'Shared page title' };
+    ytBg.chrome.tabs.query = async () => [tab];
+    ytBg.chrome.tabs.get = async () => tab;
+    ytBg.detectedMediaByTab.set(tab.id, new Map([
+      ['https://cdn.test/a.mp4', {
+        url: 'https://cdn.test/a.mp4',
+        itemTitle: 'Actual clip',
+        contentDispositionName: 'server-clip.mp4',
+        mimeType: 'video/mp4',
+        size: 10000000,
+        timestamp: 2
+      }],
+      ['https://cdn.test/b.mp4', {
+        url: 'https://cdn.test/b.mp4',
+        contentType: 'video/mp4',
+        size: 9000000,
+        timestamp: 1
+      }]
+    ]));
+
+    await ytBg.handleYtDlpEvent(record.id, { state: 'failed', error: 'ERROR: HTTP Error 403: Forbidden' });
+
+    expect(queued).toHaveLength(2);
+    expect(queued[0]).toMatchObject({
+      title: 'Actual clip',
+      sharedFallbackTitle: 'Shared page title',
+      contentDispositionName: 'server-clip.mp4',
+      mimeType: 'video/mp4',
+      index: 0,
+      uniqueSuffix: true
+    });
+    expect(queued[1]).toMatchObject({
+      title: null,
+      sharedFallbackTitle: 'Shared page title',
+      mimeType: 'video/mp4',
+      index: 1,
+      uniqueSuffix: true
+    });
+    expect(queued.some(item => String(item.title).includes('yt-dlp'))).toBe(false);
+    expect(updates.at(-1)).toMatchObject({ status: 'complete', savedPath: 'built-in engine (2)' });
   });
 });
 
@@ -2805,6 +2928,22 @@ describe('media in escaped framework props', () => {
       'https://cdn.test/linked.webm'
     ]);
     expect(found.every((item) => item.pageUrl === 'https://site.test/videos/vr')).toBe(true);
+  });
+
+  test('JSON slash escapes and Nuxt unicode escapes produce their real CDN URLs', async () => {
+    const html = String.raw`<script>{"src":"https:\/\/cdn.test\/one.mp4","src":"https:\u002F\u002Fcdn.test\u002Ftwo.m3u8"}</script>`;
+    const found = bg.videoScraper.scrapeHtmlWithRegex(html, 'https://site.test/videos/vr');
+    expect(found.map(item => item.url)).toEqual([
+      'https://cdn.test/one.mp4',
+      'https://cdn.test/two.m3u8'
+    ]);
+
+    const recoveryBg = loadBackground({ fetch: async () => ({ ok: true, text: async () => html }) });
+    const recovered = await recoveryBg.downloadEngine.mediaLinksInPage('https://site.test/videos/vr');
+    expect(recovered.map(item => item.url)).toEqual([
+      'https://cdn.test/one.mp4',
+      'https://cdn.test/two.m3u8'
+    ]);
   });
 });
 
@@ -3274,6 +3413,26 @@ describe('v2.2.8 root-cause fix 1: detection that does not depend on when the wo
     });
     expect(await tBg.harvestTabHistory(7)).toBe(0);
     expect(tBg.detectedMediaByTab.has(7)).toBe(false);
+  });
+
+  test('history recovery keeps extensionless media only when the resource carries a media hint', () => {
+    const context = vm.createContext({
+      performance: {
+        getEntriesByType: () => [
+          { name: 'https://cdn.test/extensionless', initiatorType: 'video', transferSize: 1000 },
+          { name: 'https://cdn.test/manifest', contentType: 'application/vnd.apple.mpegurl', transferSize: 1000 },
+          { name: 'https://cdn.test/api/manifest?format=m3u8', initiatorType: 'fetch', transferSize: 1000 },
+          { name: 'https://cdn.test/api/feed', initiatorType: 'fetch', transferSize: 1000 }
+        ]
+      },
+      document: { querySelectorAll: () => [] }
+    });
+    const found = vm.runInContext(`(${bg.collectPageMediaHistory.toString()})()`, context);
+    expect(found.map(item => item.url)).toEqual([
+      'https://cdn.test/extensionless',
+      'https://cdn.test/manifest',
+      'https://cdn.test/api/manifest?format=m3u8'
+    ]);
   });
 
   test('the collector is self-contained because chrome.scripting serializes it', () => {
@@ -3913,6 +4072,22 @@ describe('scanned page art is waved off instead of saved', () => {
     expect(source).toContain('junkDropped,');
     // Every scan-derived queue site has to opt in, or the gate silently protects nothing.
     expect(source.match(/scan: true/g)).toHaveLength(5);
+  });
+});
+
+describe('scrape failures leave a named event', () => {
+  test('an HTTP failure is logged instead of becoming an unexplained empty page', async () => {
+    const failingBg = loadBackground({ fetch: async () => ({ ok: false, status: 503 }) });
+    const events = [];
+    failingBg.context.logNativeEvent = (name, detail) => { events.push({ name, detail }); };
+
+    const found = await failingBg.videoScraper.scrapeVideoPage('https://site.test/watch/1');
+
+    expect(found).toEqual([]);
+    expect(events).toContainEqual({
+      name: 'scrape-failed',
+      detail: { stage: 'page', pageUrl: 'https://site.test/watch/1', error: expect.stringContaining('503') }
+    });
   });
 });
 
@@ -6259,6 +6434,27 @@ describe('a crashed worker must not dedupe every later download', () => {
     const result = await engine.addToQueue({ url, filename: 'clip.mp4' }, report);
     expect(result).toBe(liveId);
     expect(report.deduped).toBe('record');
+  });
+});
+
+describe('HLS master and quality playlists are one video', () => {
+  test('same-directory PMV renditions collapse to the master without hiding another video', () => {
+    const groupedBg = loadBackground();
+    const mk = (url, timestamp) => ({ url, timestamp, size: null, mimeType: 'application/vnd.apple.mpegurl' });
+    const root = 'https://cdn.test/videos/clip.mp4';
+    groupedBg.detectedMediaByTab.set(1, new Map([
+      mk(`${root}/master.m3u8`, 5),
+      mk(`${root}/1080p.m3u8`, 4),
+      mk(`${root}/720p.m3u8`, 3),
+      mk(`${root}/480p.m3u8`, 2),
+      mk(`${root}/360p.m3u8`, 1),
+      mk('https://cdn.test/videos/other.mp4/master.m3u8', 6)
+    ].map(item => [item.url, item])));
+
+    const listed = groupedBg.getDetectedMediaForTab(1).map(item => item.url);
+    expect(listed).toHaveLength(2);
+    expect(listed).toContain(`${root}/master.m3u8`);
+    expect(listed).toContain('https://cdn.test/videos/other.mp4/master.m3u8');
   });
 });
 

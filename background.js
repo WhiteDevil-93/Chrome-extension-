@@ -1415,6 +1415,10 @@ async function blobToDataUrl(blob) {
 }
 
 const contentHashesInFlight = new Set();
+// How long the terminal-event lane waits before declaring the wait is on the
+// user (an unanswered Save As prompt) rather than on Chrome.
+const PENDING_USER_GRACE_MS = 120000;
+const contentHashCompletions = new Map();
 
 async function hashBlob(blob) {
   const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
@@ -1442,8 +1446,8 @@ async function findContentHash(hash) {
   return downloadEngine.storage.findHash(hash);
 }
 
-async function rememberContentHash(hash, filename, savedPath) {
-  const write = () => downloadEngine.storage.rememberHash(hash, filename, savedPath);
+async function rememberContentHash(hash, filename, savedPath, verified = false) {
+  const write = () => downloadEngine.storage.rememberHash(hash, filename, savedPath, verified);
   const chained = contentHashWriteChain.then(write, write);
   contentHashWriteChain = chained.catch(() => {});
   return chained;
@@ -2669,6 +2673,12 @@ function planScraping({ pageUrl, tabId, exclude = [], order = null } = {}) {
   }
   return plan;
 }
+function decodeMediaText(text) {
+  return decodeEntities(String(text || ''))
+    .replace(/\\u([0-9a-f]{4})/gi, (whole, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\x([0-9a-f]{2})/gi, (whole, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\([/"'\\])/g, '$1');
+}
 function isListingPageUrl(pageUrl) {
   try {
     const path = new URL(pageUrl).pathname;
@@ -3035,6 +3045,7 @@ if (typeof module !== 'undefined' && module.exports) {
     remuxPlan,
     isInitOnlyMp4,
     decodeEntities,
+    decodeMediaText,
     isListingPageUrl,
     planScraping,
     isVideoPageUrl,
@@ -3093,8 +3104,31 @@ function notePaywall(pageUrl, html) {
   return verdict;
 }
 
+// A bounded ring of structured failures. noteScrapeFailure used to log only,
+// so the popup could say "No media found" over a page whose listing fetch had
+// returned 403 — the failure existed and nothing could show it.
+const scrapeFailures = [];
+const SCRAPE_FAILURE_LIMIT = 50;
+
+function noteScrapeFailure(stage, pageUrl, error) {
+  const message = String((error && error.message) || error);
+  const url = redactUrl(pageUrl || '');
+  logNativeEvent('scrape-failed', { stage, pageUrl: url, error: message });
+  scrapeFailures.push({ at: Date.now(), stage, pageUrl: url, error: message });
+  while (scrapeFailures.length > SCRAPE_FAILURE_LIMIT) {
+    scrapeFailures.shift();
+  }
+}
+
+function drainScrapeFailures(since) {
+  return scrapeFailures.filter((entry) => entry.at >= since);
+}
+
 async function scrapePageHtml(pageUrl, tabId) {
-  return videoScraper.scrapeVideoPage(pageUrl, tabId).catch(() => []);
+  return videoScraper.scrapeVideoPage(pageUrl, tabId).catch(error => {
+    noteScrapeFailure('page-dispatch', pageUrl, error);
+    return [];
+  });
 }
 
 // The native host's parse: manifests and paywalled DOM, optional and disabled
@@ -4303,43 +4337,114 @@ class DownloadStorage {
   // Resolves where a chrome.downloads item actually landed on disk. The extension
   // previously discarded this, which is why there was no way to tell where a finished
   // download went.
+  // The outcome, not just a path: "complete but no path" is a different fact
+  // from "no file", and a search that threw is an API failure, not proof the
+  // download failed. resolveSavedPath keeps its string|null contract by taking
+  // .path from here.
+  // The outcome of the last resolveSavedPath call, so a caller that needs to
+  // tell "complete but no path" from "nothing landed" can. Kept as a property
+  // rather than a changed return type: two call sites read .savedPath.
+  lastPathOutcome = null;
+
   async resolveSavedPath(chromeDownloadId, timeoutMs = 120000) {
     const deadline = Date.now() + timeoutMs;
-    // M-20: the slot rides this poll, so a stalled transfer must not hold it
-    // for the whole byte-scaled cap. Three seconds at the same byte count is a
-    // stalled transfer, not a slow one — a real transfer moves bytes between
-    // half-second polls at every rate saveDeadlineForBytes budgets for.
-    let lastBytes = -1;
-    let stillBytes = 0;
+    let searchErrors = 0;
+    this.lastPathOutcome = null;
+    // A pending Save As prompt or a stalled transfer has no usable path yet.
+    // Neither is evidence of failure: wait for Chrome's terminal event instead.
     while (Date.now() < deadline) {
       try {
         const results = await chrome.downloads.search({ id: chromeDownloadId });
         const item = results && results[0];
+        searchErrors = 0;
         if (item) {
           if (item.state === 'complete') {
-            return item.absolutePath || item.filename || null;
+            const path = item.absolutePath || item.filename || null;
+            this.lastPathOutcome = path ? 'path' : 'complete-no-path';
+            return path;
           }
           if (item.state === 'interrupted') {
+            this.lastPathOutcome = 'interrupted';
             return null;
           }
-          const bytes = Number(item.bytesReceived);
-          if (Number.isFinite(bytes) && bytes === lastBytes) {
-            stillBytes += 1;
-            if (stillBytes >= 6) {
-              return item.absolutePath || item.filename || null;
-            }
-          } else {
-            stillBytes = 0;
-          }
-          lastBytes = bytes;
         }
       } catch (error) {
-        return null;
+        // A transient API/read failure. Returning here turned one failed
+        // chrome.downloads.search into a failed download.
+        searchErrors += 1;
+        if (searchErrors >= 6) {
+          this.lastPathOutcome = 'search-failed';
+          break;
+        }
       }
       await new Promise(resolve => setTimeout(resolve, 500));
     }
-    return null;
+    if (!chrome.downloads.onChanged || typeof chrome.downloads.onChanged.addListener !== 'function') {
+      this.lastPathOutcome = this.lastPathOutcome || 'timeout';
+      return null;
+    }
+    return new Promise(resolve => {
+      let settled = false;
+      let timer = null;
+      const finish = (value, outcome) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+        }
+        try {
+          chrome.downloads.onChanged.removeListener(onChange);
+        } catch (error) {
+          // already gone
+        }
+        this.lastPathOutcome = outcome;
+        resolve(value);
+      };
+      const onChange = (delta) => {
+        if (delta.id !== chromeDownloadId || !delta.state) {
+          return;
+        }
+        const state = delta.state.current;
+        if (state !== 'complete' && state !== 'interrupted') {
+          return;
+        }
+        if (state === 'interrupted') {
+          finish(null, 'interrupted');
+          return;
+        }
+        chrome.downloads.search({ id: chromeDownloadId }).then(results => {
+          const item = results && results[0];
+          const path = item ? (item.absolutePath || item.filename || null) : null;
+          finish(path, path ? 'path' : 'complete-no-path');
+        }).catch(() => finish(null, 'search-failed'));
+      };
+      // An unanswered Save As prompt produces no terminal event, so this lane
+      // used to hold the queue slot until the user noticed. The bound is armed
+      // only when a real budget was given: timeoutMs=0 means "skip the poll and
+      // wait for the event", and expiring that immediately would turn the wait
+      // into an instant null.
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          logNativeEvent('download-pending-user', {
+            chromeDownloadId,
+            waitedMs: PENDING_USER_GRACE_MS
+          });
+          finish(null, 'pending-user');
+        }, PENDING_USER_GRACE_MS);
+      }
+      chrome.downloads.onChanged.addListener(onChange);
+      logNativeEvent('download-pending', { chromeDownloadId });
+      chrome.downloads.search({ id: chromeDownloadId }).then(results => {
+        const item = results && results[0];
+        if (item && (item.state === 'complete' || item.state === 'interrupted')) {
+          onChange({ id: chromeDownloadId, state: { current: item.state } });
+        }
+      }).catch(() => finish(null, 'search-failed'));
+    });
   }
+
 
   async findHash(hash) {
     if (!hash) {
@@ -4348,20 +4453,84 @@ class DownloadStorage {
     if (!this.db && !this.usingMemory) {
       this.useMemoryStorage('no database handle');
     }
-    if (this.usingMemory) {
-      return this.memory.hashes.get(hash) || null;
+    const row = this.usingMemory
+      ? (this.memory.hashes.get(hash) || null)
+      : await this.readHashRow(hash);
+    if (!row) {
+      return null;
     }
+    // A repair stopped NEW false receipts; old ones were still trusted, and a
+    // receipt whose file is gone suppresses the retry forever. Validate the
+    // unverified ones once, against the disk, and mark them.
+    if (row.verified !== true) {
+      if (await this.receiptIsStale(row)) {
+        await this.forgetHash(hash);
+        return null;
+      }
+      await this.markHashVerified(hash, row);
+    }
+    return row;
+  }
+
+  async readHashRow(hash) {
     try {
       const transaction = this.db.transaction(['hashes'], 'readonly');
-      const row = await promisifyIdb(transaction.objectStore('hashes').get(hash));
-      return row || null;
+      return await promisifyIdb(transaction.objectStore('hashes').get(hash)) || null;
     } catch (error) {
       return null;
     }
   }
 
-  async rememberHash(hash, filename, savedPath) {
-    const row = { hash, filename, savedPath: savedPath || filename, at: Date.now() };
+  async forgetHash(hash) {
+    if (!hash) {
+      return;
+    }
+    if (this.usingMemory) {
+      this.memory.hashes.delete(hash);
+      return;
+    }
+    try {
+      const transaction = this.db.transaction(['hashes'], 'readwrite');
+      await promisifyIdb(transaction.objectStore('hashes').delete(hash));
+    } catch (error) {
+      // Best effort: a receipt that cannot be deleted is a receipt that cannot
+      // mislead twice.
+    }
+  }
+
+  async markHashVerified(hash, row) {
+    if (!row) {
+      return;
+    }
+    await this.rememberHash(hash, row.filename, row.savedPath, true);
+  }
+
+  // Definitive only: a host that is down or refuses is "unknown", and unknown
+  // keeps the receipt rather than triggering a re-download of a good file.
+  async receiptIsStale(row) {
+    const savedPath = row && row.savedPath;
+    if (!savedPath || typeof savedPath !== 'string' || !/^[a-zA-Z]:[\\/]/.test(savedPath)) {
+      return false;
+    }
+    try {
+      const stat = await nativeRequest({ action: 'statFile', path: savedPath }, 15000);
+      if (!stat || stat.success === false) {
+        return false;
+      }
+      return stat.exists === false;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  async rememberHash(hash, filename, savedPath, verified = false) {
+    const row = {
+      hash,
+      filename,
+      savedPath: savedPath || filename,
+      at: Date.now(),
+      verified: verified === true
+    };
     if (!this.db && !this.usingMemory) {
       this.useMemoryStorage('no database handle');
     }
@@ -4451,14 +4620,23 @@ class DownloadStorage {
     });
     const hash = await hashBlob(blob);
     const existing = await this.findHash(hash);
-    if (existing || contentHashesInFlight.has(hash)) {
-      return {
-        duplicate: true,
-        savedPath: existing ? existing.savedPath : null,
-        filename: existing ? existing.filename : null
-      };
+    if (existing) {
+      return { duplicate: true, savedPath: existing.savedPath, filename: existing.filename };
+    }
+    while (contentHashesInFlight.has(hash)) {
+      const completion = contentHashCompletions.get(hash);
+      if (!completion) {
+        return { duplicate: true, savedPath: null, filename: null };
+      }
+      await completion;
+      const landed = await this.findHash(hash);
+      if (landed) {
+        return { duplicate: true, savedPath: landed.savedPath, filename: landed.filename };
+      }
     }
     contentHashesInFlight.add(hash);
+    let completeInflight;
+    contentHashCompletions.set(hash, new Promise(resolve => { completeInflight = resolve; }));
 
     let downloadUrl;
     let objectUrl = null;
@@ -4539,7 +4717,7 @@ class DownloadStorage {
 
           // Subdirectory rejected for any reason. Rather than lose the file, retry at the
           // root of the download folder.
-          if (!result || !result.savedPath) {
+          if (!result) {
             result = await this.startDownload(downloadUrl, leaf, null, null, null, blob.size);
             result.fellBackFrom = folder.sub;
           }
@@ -4550,7 +4728,11 @@ class DownloadStorage {
         }
       }
 
-      await this.rememberHash(hash, filename, result.savedPath);
+      if (result.savedPath) {
+        // The path came from a download Chrome reported complete, so the
+        // receipt is born verified and never pays the statFile check.
+        await this.rememberHash(hash, filename, result.savedPath, true);
+      }
       return result;
     } catch (error) {
       // Large-file merge failures are hard to diagnose from the message alone.
@@ -4561,6 +4743,8 @@ class DownloadStorage {
       }
       throw error;
     } finally {
+      completeInflight();
+      contentHashCompletions.delete(hash);
       contentHashesInFlight.delete(hash);
       if (objectUrl) {
         // M-131: the terminal download event revokes it; the clock is the
@@ -4596,7 +4780,7 @@ class DownloadStorage {
       }
       // Subdirectory rejected for any reason. Rather than lose the file, retry
       // at the root of the download folder — the same ladder startDownload runs.
-      if (!result || !result.savedPath) {
+      if (!result) {
         result = await save(leaf);
         result.fellBackFrom = folder.sub;
       }
@@ -6579,7 +6763,7 @@ class DownloadEngine {
               console.warn(`Sidecar into "${folder.sub}" was rejected (${error.message}); retrying at the download root`);
               result = null;
             }
-            if (!result || !result.savedPath) {
+            if (!result) {
               result = await this.storage.startDownload(
                 job.url, sidecarName, downloadTask.pageUrl, null, sidecarRecord(downloadTask));
             }
@@ -6902,7 +7086,7 @@ class DownloadEngine {
           console.warn(`Direct stream into "${folder.sub}" was rejected (${error.message}); retrying at the download root`);
           result = null;
         }
-        if (!result || !result.savedPath) {
+        if (!result) {
           result = await this.storage.startDownload(
             downloadTask.url, leaf, downloadTask.pageUrl, null, null, downloadTask.totalSize);
           result.fellBackFrom = folder.sub;
@@ -6914,8 +7098,8 @@ class DownloadEngine {
       }
       if (!result || !result.savedPath) {
         throw new Error(
-          `the browser download of ${String(downloadTask.url).slice(0, 80)} was not confirmed ` +
-          'within 2 minutes; it may still be finishing in chrome://downloads');
+          `the browser download of ${String(downloadTask.url).slice(0, 80)} was interrupted ` +
+          'or completed without a readable path; inspect chrome://downloads');
       }
       downloadTask.savedPath = result.savedPath;
       // Carry the relocate context so the completion block can relocate after the
@@ -8203,7 +8387,7 @@ class VideoScraper {
         rawHtml = await response.text();
       }
 
-      const html = decodeEntities(rawHtml);
+      const html = decodeMediaText(rawHtml);
 
       if (typeof DOMParser === 'undefined') {
         return this.scrapeHtmlWithRegex(html, pageUrl);
@@ -8253,13 +8437,23 @@ class VideoScraper {
         });
       });
 
-      const allVideos = this.deduplicateAndSortVideos([...videos]);
+      const scripted = this.scrapeHtmlWithRegex(rawHtml, pageUrl);
+      const allVideos = this.deduplicateAndSortVideos([...videos, ...scripted]);
+      // seenUrls was copied into local sets and never written back, so every
+      // scrape re-walked the same URLs. Queue dedup stopped the duplicate
+      // downloads; the repeat work was still paid.
+      for (const video of allVideos) {
+        if (video && video.url) {
+          this.seenUrls.add(video.url);
+        }
+      }
 
       const relatedVideos = await this.findRelatedVideos(doc, pageUrl);
       return [...allVideos, ...relatedVideos];
 
     } catch (error) {
       console.error('Scrape error:', error);
+      noteScrapeFailure('page', pageUrl, error);
       return [];
     }
   }
@@ -8270,7 +8464,7 @@ class VideoScraper {
     // Framework-rendered grids put their media in escaped props:
     // sources="[{&quot;src&quot;:&quot;https://…/preview.mp4&quot;}". Leaving the
     // entities in means the URL regexes see `[{&quot;src` and miss every card.
-    const html = decodeEntities(String(rawHtml || ''));
+    const html = decodeMediaText(rawHtml);
 
     const srcPattern = /(?:src|data-src)\s*=\s*["']([^"']+)["']/gi;
     const hrefPattern = /href\s*=\s*["']([^"']*(?:\/video\/|\/watch\?v=|\/embed\/|\/shorts\/|\.(?:mp4|webm|m4v|mkv|mov|m3u8|mpd))[^"']*)["']/gi;
@@ -8305,6 +8499,7 @@ class VideoScraper {
         const normalized = this.normalizeUrl(raw, pageUrl);
         if (normalized && normalized.startsWith('http') && !seen.has(normalized)) {
           seen.add(normalized);
+          this.seenUrls.add(normalized);
           videos.push({
             url: normalized,
             kind: 'media',
@@ -8532,7 +8727,7 @@ class VideoScraper {
   normalizeUrl(url, baseUrl) {
     if (!url) return null;
 
-    url = url.trim();
+    url = decodeMediaText(url).trim();
 
     if (url.startsWith('http')) {
       try {
@@ -8682,7 +8877,21 @@ class VideoScraper {
             continue;
           }
           seen.add(normalized);
-          links.push(normalized);
+          // The anchor's own text and image are the page's naming metadata;
+          // flattening to a URL string threw them away, so every crawled item
+          // had to be re-named from scratch and often got a generic one.
+          const title = (element.getAttribute('title')
+            || element.getAttribute('aria-label')
+            || (element.textContent || '').trim()
+            || element.querySelector?.('img')?.getAttribute('alt')
+            || '').slice(0, 200);
+          const image = element.querySelector?.('img')?.getAttribute('src') || null;
+          links.push({
+            url: normalized,
+            title: title || null,
+            thumbnail: image ? this.normalizeUrl(image, pageUrl) : null,
+            kind
+          });
         }
       }
     }
@@ -8962,7 +9171,6 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
       media.size === null || media.size === 0 || media.size >= 1024);
   const images = all.filter(isImageMedia);
   const streams = all.filter(media => !isImageMedia(media));
-  const manifestEntries = streams.filter(isManifestMedia);
   const segmentEntries = streams.filter(isSegmentMedia);
 
   // X and other DASH/HLS hosts expose separate audio (32000/128000 bitrate
@@ -8974,10 +9182,15 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
   // one (a gallery of /clip-01.mp4 ... /clip-24.mp4) pass through untouched.
   const postKeyFor = (url) => {
     try {
-      const parts = new URL(url).pathname.split('/').filter(Boolean);
+      const parsed = new URL(url);
+      const parts = parsed.pathname.split('/').filter(Boolean);
       for (let i = 0; i < parts.length - 1; i++) {
         const segment = parts[i].replace(/\.[a-z0-9]{1,5}$/i, '');
         if (/^\d{10,}$/.test(segment)) return segment;
+      }
+      const leaf = parts[parts.length - 1] || '';
+      if (/^(?:master|playlist|index|\d{3,4}p|\d{3,4}x\d{3,4})\.(?:m3u8|mpd)$/i.test(leaf)) {
+        return `manifest:${parsed.origin}/${parts.slice(0, -1).join('/')}`;
       }
     } catch (error) { /* not parseable: no grouping */ }
     return null;
@@ -9002,9 +9215,10 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
     if (group.length < 2) { consolidated = consolidated.concat(group); continue; }
     const manifests = group.filter(media => isManifestMedia(media));
     if (manifests.length > 0) {
-      // A manifest is parsed into the full stream with its audio muxed, so the
-      // loose rendition URLs beside it are duplicates.
-      consolidated = consolidated.concat(manifests);
+      const master = manifests.find(media =>
+        /\/(?:master|playlist|index)\.(?:m3u8|mpd)(?:[?#]|$)/i.test(media.url));
+      const quality = (media) => Number(String(media.url).match(/\/(\d{3,4})p\./i)?.[1] || 0);
+      consolidated.push(master || manifests.slice().sort((a, b) => quality(b) - quality(a))[0]);
       continue;
     }
     const videos = group.filter(media => !isAudioRendition(media.url));
@@ -9013,7 +9227,8 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
     consolidated = consolidated.concat(pool.slice(0, 1));
   }
 
-  if (manifestEntries.length > 0) {
+  const consolidatedManifests = consolidated.filter(isManifestMedia);
+  if (consolidatedManifests.length > 0) {
     // One manifest means one adaptive stream; it does NOT mean every other
     // video on the page is that stream's fragment. The old >= 50 MB gate kept
     // only the manifest and retired every normal-sized video alongside it —
@@ -9022,7 +9237,7 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
     // below decide what the popup puts first.
     const otherStreams = consolidated.filter(media =>
       !isSegmentMedia(media) && !isManifestMedia(media));
-    return manifestEntries
+    return consolidatedManifests
       .concat(otherStreams.filter(media => !PREVIEW_URL_PATTERN.test(media.url) ||
         !otherStreams.some(other => other !== media && (other.size || 0) >= 5 * 1024 * 1024)))
       .concat(images);
@@ -9486,6 +9701,16 @@ async function handleYtDlpEvent(downloadId, event) {
   }
 }
 
+async function fallbackPageTitle(pageUrl, tabId = null) {
+  const ownerTabId = Number.isFinite(tabId)
+    ? tabId
+    : await tabIdForPageUrl(pageUrl).catch(() => null);
+  const tab = Number.isFinite(ownerTabId)
+    ? await chrome.tabs.get(ownerTabId).catch(() => null)
+    : null;
+  return (tab && tab.title) || slugTitleFromUrl(pageUrl || '') || null;
+}
+
 // A yt-dlp job is created for the PAGE, while the sniffer holds the actual
 // files that page requested. When the job fails, those files are the honest
 // fallback — otherwise the user sees one red row and 24 untouched assets.
@@ -9506,12 +9731,21 @@ async function fallbackToDetectedPageMedia(downloadId) {
   const detected = getDetectedMediaForTab(tabId).filter(media =>
     !isImageMedia(media) && !isSegmentMedia(media));
   if (detected.length === 0) return false;
+  const sharedFallbackTitle = await fallbackPageTitle(pageUrl, tabId);
   const queuedFromTab = [];
-  for (const media of detected) {
+  for (const [index, media] of detected.entries()) {
     await forgetDownloadKey(normalizeMediaUrl(media.url)).catch(() => {});
     const id = await downloadEngine.addToQueue({
-      url: media.url, filename: filenameFromUrl(media.url),
-      title: record.filename || null, pageUrl, tabId
+      url: media.url,
+      filename: media.filename || filenameFromUrl(media.url),
+      title: media.itemTitle || media.title || null,
+      sharedFallbackTitle,
+      contentDispositionName: media.contentDispositionName || null,
+      mimeType: media.mimeType || media.contentType || null,
+      pageUrl,
+      tabId,
+      index,
+      uniqueSuffix: detected.length > 1
     }).catch(() => null);
     if (id) queuedFromTab.push(id);
   }
@@ -9542,23 +9776,33 @@ async function fallbackToInternalEngine(downloadId) {
 
   const candidates = record.urls && record.urls.length ? record.urls : [record.url];
   const queued = [];
-  for (const raw of candidates) {
+  for (const [index, raw] of candidates.entries()) {
     if (xProfileName(raw)) {
       const profile = await resolveXProfile(raw).catch(() => null);
       if (!profile) continue;
-      for (const media of profile.media) {
+      const sharedFallbackTitle = await fallbackPageTitle(raw, profile.tabId);
+      for (const [mediaIndex, media] of profile.media.entries()) {
         await forgetDownloadKey(normalizeMediaUrl(media.url));
         const id = await downloadEngine.addToQueue({
-          url: media.url, filename: filenameFromUrl(media.url),
-          pageUrl: raw, tabId: profile.tabId
+          url: media.url,
+          filename: media.filename || filenameFromUrl(media.url),
+          title: media.itemTitle || media.title || null,
+          sharedFallbackTitle,
+          contentDispositionName: media.contentDispositionName || null,
+          mimeType: media.mimeType || media.contentType || null,
+          pageUrl: raw,
+          tabId: profile.tabId,
+          index: mediaIndex,
+          uniqueSuffix: profile.media.length > 1
         });
         if (id) queued.push(id);
       }
       continue;
     }
     let target = raw;
+    let resolved = null;
     if (looksLikePageUrl(raw)) {
-      const resolved = await resolvePageToMedia(raw).catch(() => null);
+      resolved = await resolvePageToMedia(raw).catch(() => null);
       if (!resolved || !resolved.url) {
         if (candidates.length === 1) {
           return false;
@@ -9572,11 +9816,17 @@ async function fallbackToInternalEngine(downloadId) {
     if (key) {
       await forgetDownloadKey(key);
     }
+    const pageUrl = looksLikePageUrl(raw) ? raw : (record.pageUrl || null);
     const queuedId = await downloadEngine.addToQueue({
       url: target,
-      filename: filenameFromUrl(target),
-      title: record.filename || null,
-      pageUrl: looksLikePageUrl(raw) ? raw : (record.pageUrl || null)
+      filename: (resolved && resolved.filename) || filenameFromUrl(target),
+      title: (resolved && (resolved.itemTitle || resolved.title)) || null,
+      sharedFallbackTitle: await fallbackPageTitle(pageUrl),
+      contentDispositionName: (resolved && resolved.contentDispositionName) || null,
+      mimeType: (resolved && (resolved.mimeType || resolved.contentType)) || null,
+      pageUrl,
+      index,
+      uniqueSuffix: candidates.length > 1
     });
     if (queuedId) {
       queued.push(queuedId);
@@ -12196,7 +12446,11 @@ function collectPageMediaHistory() {
   try {
     for (const entry of performance.getEntriesByType('resource')) {
       const name = entry && entry.name;
-      if (name && pattern.test(name)) {
+      const contentType = String(entry.contentType || '');
+      const mediaResponse = /^(?:video|audio)\/|mpegurl|dash\+xml/i.test(contentType);
+      const mediaElement = /^(?:video|audio|media)$/i.test(String(entry.initiatorType || ''));
+      const mediaQuery = /[?&](?:format|type|container)=(?:m3u8|mpd|mp4|webm|mp3|m4a)(?:&|$)/i.test(name || '');
+      if (name && (pattern.test(name) || mediaResponse || mediaElement || mediaQuery)) {
         // transferSize is 0 for a cross-origin response without Timing-Allow-Origin,
         // which is the common case; a null size stays "unknown" rather than becoming
         // a 0-byte file that the size filter would then discard.
@@ -12258,10 +12512,45 @@ function fetchMediaBytesInPage(url, startByte, endByte) {
           retryAfter: response.headers.get('Retry-After') || null
         };
       }
-      const blob = await response.blob();
+      // Cap before reading: a full-body read that then rejects the cap makes
+      // the worker fall back and re-fetch the same range — the page pays for
+      // a body nobody will use, twice. Content-Length first, then a bounded
+      // stream read that cancels the moment the ceiling is passed.
+      const declared = Number(response.headers.get('Content-Length'));
+      if (Number.isFinite(declared) && declared > PAGE_FETCH_MAX_BYTES) {
+        return {
+          ok: false,
+          error: `body ${declared} bytes exceeds the page fetch cap`
+        };
+      }
+      let blob;
+      if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        const parts = [];
+        let size = 0;
+        for (;;) {
+          const piece = await reader.read();
+          if (piece.done) {
+            break;
+          }
+          parts.push(piece.value);
+          size += piece.value.byteLength;
+          if (size > PAGE_FETCH_MAX_BYTES) {
+            try { await reader.cancel(); } catch (cancelError) { /* best effort */ }
+            return {
+              ok: false,
+              error: `body over ${size} bytes exceeds the page fetch cap`
+            };
+          }
+        }
+        blob = new Blob(parts, { type: response.headers.get('Content-Type') || '' });
+      } else {
+        blob = await response.blob();
+      }
       // M-123: the page heap carries the whole body as a data URL and the
       // worker atob's its own copy — a huge response is two heaps of it. The
-      // cap matches the worker's data-URL gate (M-130).
+      // cap matches the worker's data-URL gate (M-130). Safety net for
+      // chunked responses whose Content-Length was absent or a lie.
       if (blob.size > PAGE_FETCH_MAX_BYTES) {
         return {
           ok: false,
@@ -12595,7 +12884,7 @@ async function mediaUrlInHtml(url) {
   if (!response.ok) {
     return null;
   }
-  const html = await response.text();
+  const html = decodeMediaText(await response.text());
   const base = response.url || url;
   const patterns = [
     /<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"'\s>]+)/i,
@@ -12627,9 +12916,12 @@ async function mediaLinksInPage(pageUrl) {
     credentials: 'include'
   });
   if (!response.ok) {
+    // Returning [] over a 403/503 used to look like "the page has no media
+    // links" — the same silence that made bot-walls read as empty pages.
+    console.warn('media link scan got HTTP', response.status, 'for', pageUrl);
     return [];
   }
-  const html = decodeEntities(await response.text());
+  const html = decodeMediaText(await response.text());
   notePaywall(pageUrl, html);
   const out = [];
   const seen = new Set();
@@ -15021,6 +15313,7 @@ async function handleMsgCancelCrawlCardsInTabs(request, respond, _sender) {
 
 async function handleMsgScanLinks(request, respond, sender) {
 {
+  const startedAt = Date.now();
   // One-level crawl of the current page: every linked video/gallery/
   // pagination URL it lists, scraped for its media. "Page 1, get them all."
   if (!request.url) {
@@ -15038,6 +15331,7 @@ async function handleMsgScanLinks(request, respond, sender) {
     const kinds = Array.isArray(request.kinds) && request.kinds.length > 0
       ? request.kinds
       : ['video', 'shorts', 'gallery', 'page'];
+    const listingMeta = new Map();
     let links = [];
     try {
       const response = await fetchWithTimeout(request.url, {
@@ -15051,11 +15345,36 @@ async function handleMsgScanLinks(request, respond, sender) {
           links = extractVideoPageLinks(html, request.url).map(link => link.url);
         } else {
           const doc = new DOMParser().parseFromString(html, 'text/html');
-          links = videoScraper.findListingLinks(doc, request.url, kinds);
+          // findListingLinks keeps each anchor's title/thumbnail; a Set of
+          // objects would not dedupe, so the metadata rides in a side map
+          // keyed by URL and `links` stays a list of strings.
+          const found = videoScraper.findListingLinks(doc, request.url, kinds);
+          for (const link of found) {
+            if (link && link.url && !listingMeta.has(link.url)) {
+              listingMeta.set(link.url, {
+                title: link.title || null,
+                thumbnail: link.thumbnail || null
+              });
+            }
+          }
+          links = found.map(link => link.url);
         }
+        // A 200 with zero links is the shape of a JavaScript-rendered
+        // listing, not an empty page — record which it was.
+        if (links.length === 0) {
+          noteScrapeFailure('listing-empty', request.url,
+            new Error('listing returned 200 with no links — page may be JavaScript-rendered'));
+        }
+      } else {
+        // A 403/503 listing used to fall through silently and the scan then
+        // reported "no links found" over an error the operator never saw.
+        const failure = new Error(`listing fetch returned HTTP ${response.status}`);
+        console.warn('Link listing fetch failed:', failure.message);
+        noteScrapeFailure('listing', request.url, failure);
       }
     } catch (error) {
       console.warn('Link listing fetch failed:', error.message);
+      noteScrapeFailure('listing', request.url, error);
     }
 
     const pages = listing
@@ -15080,6 +15399,11 @@ async function handleMsgScanLinks(request, respond, sender) {
         video_sources: [],
         images: []
       };
+      const listingEntry = listingMeta.get(url);
+      if (listingEntry) {
+        pageMedia.listingTitle = listingEntry.title;
+        pageMedia.listingThumbnail = listingEntry.thumbnail;
+      }
       // The plan says which methods run for this page; the helpers say
       // what each one does. The tab-local methods (sniff, harvest) stay
       // excluded, but the scrape keeps the caller's tab when this is the
@@ -15127,7 +15451,13 @@ async function handleMsgScanLinks(request, respond, sender) {
         media.push(pageMedia);
       }
     }
-    respond({ success: true, pages: media, scanned: media.length, linksFound: pages.length });
+    respond({
+      success: true,
+      pages: media,
+      scanned: media.length,
+      linksFound: pages.length,
+      failures: drainScrapeFailures(startedAt).slice(0, 5)
+    });
   } catch (error) {
     respond({ success: false, error: error.message });
   }
@@ -15178,6 +15508,7 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
   // first because a player parked in an iframe is the common case; one
   // inaccessible frame rejects the whole call, so retry the top frame alone.
   const reviveTab = async (tab) => {
+    let lastError = null;
     for (const allFrames of [true, false]) {
       try {
         await chrome.scripting.executeScript({
@@ -15185,11 +15516,15 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
           files: ['content.js']
         });
         return true;
-      } catch {
-        // Unreadable tab (chrome://, restricted frame); the next attempt or the
-        // pass itself continues regardless.
+      } catch (error) {
+        lastError = error;
       }
     }
+    // Both passes failed: a player parked in an inaccessible iframe is not
+    // recoverable from the top frame, and the tab then reads as empty with no
+    // record of why.
+    noteScrapeFailure('revive', tab.url,
+      lastError || new Error('content script injection rejected on both passes'));
     return false;
   };
 
@@ -15272,7 +15607,10 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
       }
       const index = nextIndex++;
       const tab = queue[index];
-      const outcome = await scrapeOneTab(tab).catch(() => ({ items: [], injected: false }));
+      const outcome = await scrapeOneTab(tab).catch(error => {
+        noteScrapeFailure('tab', tab.url, error);
+        return { items: [], injected: false };
+      });
       results[index] = { tab, items: outcome.items };
       scanned++;
       if (outcome.injected) {
@@ -15563,16 +15901,44 @@ async function handleMsgDownloadInlineData(request, respond, _sender) {
   const blob = await (await fetchWithTimeout(url, { timeoutMs: FETCH_CHUNK_TIMEOUT_MS })).blob();
   const hash = await hashBlob(blob);
   const existing = await findContentHash(hash);
-  if (existing || contentHashesInFlight.has(hash)) {
+  if (existing) {
     respond({
       success: true,
       skipped: true,
       reason: 'duplicate-content',
-      savedPath: existing ? existing.savedPath : null
+      savedPath: existing.savedPath
     });
     return;
   }
+  // An in-flight twin is not proof the file lands: it may fail after this
+  // response said "duplicate". Wait for the twin to settle and re-check the
+  // receipt, so a failed first save cannot permanently skip this one.
+  while (contentHashesInFlight.has(hash)) {
+    const completion = contentHashCompletions.get(hash);
+    if (!completion) {
+      respond({
+        success: true,
+        skipped: true,
+        reason: 'duplicate-content',
+        savedPath: null
+      });
+      return;
+    }
+    await completion;
+    const landed = await findContentHash(hash);
+    if (landed) {
+      respond({
+        success: true,
+        skipped: true,
+        reason: 'duplicate-content',
+        savedPath: landed.savedPath
+      });
+      return;
+    }
+  }
   contentHashesInFlight.add(hash);
+  let completeInflight;
+  contentHashCompletions.set(hash, new Promise(resolve => { completeInflight = resolve; }));
   try {
     let outputFilename = filename;
     const title = sanitizeFilename(mediaInfo.title || '').replace(/[. ]+$/, '');
@@ -15618,10 +15984,14 @@ async function handleMsgDownloadInlineData(request, respond, _sender) {
         try { URL.revokeObjectURL(downloadUrl); } catch (error) { /* ignore */ }
       }, 30000);
     }
-    await rememberContentHash(hash, outputFilename, outputFilename);
+    // Unverified on purpose: the receipt records the intent, and findHash's
+    // statFile check decides whether the file is actually on disk.
+    await rememberContentHash(hash, outputFilename, outputFilename, false);
     respond({ success: true });
   } finally {
     contentHashesInFlight.delete(hash);
+    completeInflight();
+    contentHashCompletions.delete(hash);
   }
   return;
 }
@@ -16533,7 +16903,7 @@ async function handleMsgWidevineDeviceFingerprint(request, respond, _sender) {
 // chrome.downloads id back and resolves the path through its ordinary flow.
 // The document side lives in offscreen-merge.js; Gecko builds ship no
 // chrome.offscreen and keep their working direct path.
-const OFFSCREEN_MERGE_BATCH_BYTES = 16 * 1024 * 1024;
+const OFFSCREEN_MERGE_BATCH_BYTES = 4 * 1024 * 1024;
 const OFFSCREEN_MERGE_ANSWER_MS = 120000;
 
 function offscreenMergeLaneAvailable() {
@@ -16581,6 +16951,24 @@ async function ensureOffscreenMergeDocument() {
 // itself and revokes the URL when that download finishes. Returns the
 // chrome.downloads id. Throws on any step — the caller falls back to the
 // data-URL / source-URL chain and logs which lane died.
+function mergeBytesView(part) {
+  if (part && part.buffer && typeof part.byteLength === 'number') {
+    return new Uint8Array(part.buffer, part.byteOffset || 0, part.byteLength);
+  }
+  if (part && typeof part.byteLength === 'number') {
+    return new Uint8Array(part);
+  }
+  return new Uint8Array(0);
+}
+
+function encodeMergePart(part) {
+  let binary = '';
+  for (let offset = 0; offset < part.byteLength; offset += 0x8000) {
+    binary += String.fromCharCode.apply(null, part.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
 async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
   await ensureOffscreenMergeDocument();
   const port = chrome.runtime.connect();
@@ -16663,47 +17051,39 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
         finish(reject, new Error(`offscreen document did not answer within ${OFFSCREEN_MERGE_ANSWER_MS}ms`));
       }, OFFSCREEN_MERGE_ANSWER_MS);
       port.onMessage.addListener(onMessage);
-      // Batch by bytes, not count: eight 8 MiB chunks is a 64 MiB runtime
-      // message, which Chrome refuses before the document ever sees it.
       let batch = [];
       let bytes = 0;
       const flush = () => {
         if (!batch.length) { return; }
-        port.postMessage({ type: 'chunk-batch', parts: batch });
+        port.postMessage({ type: 'chunk-batch', parts: batch.map(encodeMergePart) });
         batch = [];
         bytes = 0;
       };
-      for (const part of chunks) {
-        const length = (part && (part.byteLength ?? part.length)) || 0;
-        if (length > OFFSCREEN_MERGE_BATCH_BYTES) {
-          flush();
-          const view = part instanceof ArrayBuffer ? new Uint8Array(part) : part;
-          for (let offset = 0; offset < view.length; offset += OFFSCREEN_MERGE_BATCH_BYTES) {
-            // slice(), not subarray(): a structured clone of a typed array
-            // copies its ENTIRE backing buffer, so a subarray view would ship
-            // the whole part on every message and blow Chrome's 64 MiB
-            // per-message cap once the part exceeds it. slice() copies into a
-            // fresh exact-size buffer, so each message carries only its slice.
-            port.postMessage({
-              type: 'chunk-batch',
-              parts: [view.slice(offset, offset + OFFSCREEN_MERGE_BATCH_BYTES)]
-            });
+      try {
+        for (const part of chunks) {
+          const view = mergeBytesView(part);
+          for (let offset = 0; offset < view.byteLength; offset += OFFSCREEN_MERGE_BATCH_BYTES) {
+            const slice = view.subarray(offset, Math.min(offset + OFFSCREEN_MERGE_BATCH_BYTES, view.byteLength));
+            if (batch.length && bytes + slice.byteLength > OFFSCREEN_MERGE_BATCH_BYTES) {
+              flush();
+            }
+            batch.push(slice);
+            bytes += slice.byteLength;
+            if (bytes === OFFSCREEN_MERGE_BATCH_BYTES) {
+              flush();
+            }
           }
-          continue;
         }
-        if (batch.length && bytes + length > OFFSCREEN_MERGE_BATCH_BYTES) {
-          flush();
-        }
-        batch.push(part);
-        bytes += length;
+        flush();
+        port.postMessage({
+          type: 'save',
+          mime: mime || 'application/octet-stream',
+          filename: downloadOptions.filename,
+          conflictAction: downloadOptions.conflictAction || 'uniquify'
+        });
+      } catch (error) {
+        finish(reject, error);
       }
-      flush();
-      port.postMessage({
-        type: 'save',
-        mime: mime || 'application/octet-stream',
-        filename: downloadOptions.filename,
-        conflictAction: downloadOptions.conflictAction || 'uniquify'
-      });
     });
   } finally {
     if (!keepPort) {

@@ -769,15 +769,6 @@ document.addEventListener('DOMContentLoaded', async () => {
           await refreshDownloads();
           return;
         }
-        // yt-dlp did not take the job. The picker below still holds the
-        // detected files, so fall through instead of dead-ending here.
-        if (kind === 'video' && !noNativeTools() && ytDlpPreferred) {
-          // Nothing was attempted, so silence here reads as a dead button.
-          showStatus(nativeHostDown
-            ? 'Could not start yt-dlp - the local tools are not reachable (Settings & tools)'
-            : 'Could not start yt-dlp for this page');
-          return;
-        }
       }
 
       const title = await getActiveTabTitle();
@@ -950,7 +941,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         } else if (kind !== 'auto' && others > 0) {
           showStatus(`No ${kind}s here - ${others} other item${others === 1 ? '' : 's'} detected. Switch the type, or use Auto`);
         } else {
-          showStatus(kind === 'auto' ? 'No media found here' : `No ${kind}s found here`);
+          const failure = scanFailureLine() || lastScrapeNote;
+          showStatus(failure
+            ? `${failure} — not "no media"`
+            : (kind === 'auto' ? 'No media found here' : `No ${kind}s found here`));
         }
         return;
       }
@@ -1226,6 +1220,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     gif: ['gallery', 'page']
   };
 
+  // Structured failures from the worker, so an empty result can say why instead
+  // of "No media found". Set by every scan that reports them.
+  let lastScanFailures = [];
+
+  function scanFailureLine() {
+    const first = lastScanFailures && lastScanFailures[0];
+    if (!first) {
+      return null;
+    }
+    return `${first.stage || 'scan'} failed: ${first.error}`;
+  }
+
   async function collectFromLinkedPages(kind, tab) {
     if (!tab || !tab.url || !/^https?:/i.test(tab.url)) {
       return [];
@@ -1241,6 +1247,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }).catch(() => null);
     if (!response || !response.success) {
       return [];
+    }
+    if (Array.isArray(response.failures) && response.failures.length > 0) {
+      lastScanFailures = response.failures;
+      const first = response.failures[0];
+      lastScrapeNote = `linked-page scan: ${first.stage || 'scan'} failed: ${first.error}`;
     }
     const out = [];
     for (const page of response.pages || []) {

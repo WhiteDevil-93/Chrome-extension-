@@ -76,6 +76,13 @@ describe('asset id derivation', () => {
   });
 });
 
+describe('media text decoding', () => {
+  test('HTML entities and JavaScript URL escapes share one decoder', () => {
+    const escaped = String.raw`{"src":"https:\u002F\u002Fcdn.test\/clip.mp4?a=1&amp;b=2"}`;
+    expect(naming.decodeMediaText(escaped)).toBe('{"src":"https://cdn.test/clip.mp4?a=1&b=2"}');
+  });
+});
+
 describe('extension handling', () => {
   test('a stale image extension is replaced by the arriving container', () => {
     expect(naming.ensureMediaExtension('thumb.jpg', 'video/mp4')).toBe('thumb.mp4');

@@ -618,8 +618,8 @@ test('a type with no matches says what was there instead', async () => {
   expect(toast.textContent).toMatch(/4 other items detected/);
 });
 
-test('a video request with the local tools down blames the embeds, not the page', async () => {
-  const { ready, elements } = boot(ITEMS, {
+test('a video request falls back to the internal queue when local tools fail', async () => {
+  const { ready, elements, queued } = boot(ITEMS, {
     nativeStatus: { success: false, error: 'Native host disconnected' }
   });
   await ready[0]();
@@ -635,9 +635,8 @@ test('a video request with the local tools down blames the embeds, not the page'
     }
   });
 
-  // ITEMS has a clip, but the video-single path sends it to yt-dlp, which the
-  // mock rejects as unsupported, so the picker empties the toast.
-  expect(elements.get('toast').textContent).toMatch(/local tools|No videos here/);
+  expect(queued.map(item => item.url)).toEqual(['https://cdn.test/clip.mp4']);
+  expect(elements.get('toast').textContent).not.toMatch(/Could not start yt-dlp/);
 });
 
 test('include linked pages folds the crawl into a bulk pass', async () => {

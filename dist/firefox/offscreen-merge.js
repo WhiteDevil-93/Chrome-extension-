@@ -5,15 +5,15 @@
 // A Chrome MV3 service worker has no URL.createObjectURL (the static lives in
 // document contexts only), so a merged download blob — the chunks the engine
 // staged in IndexedDB — has no URL to hand chrome.downloads. An offscreen
-// document is a real document context that can: the worker streams the staged
-// chunks over a runtime port (structured clones, no base64 round-trip), this
+// document is a real document context that can: the worker streams bounded
+// base64 batches over a runtime port (Chrome messages use JSON), this
 // document assembles the blob, mints the blob: URL, starts the download
 // itself, and revokes the URL when that download reaches a terminal state.
 // Keeping URL, download and revocation in one context is the documented
 // offscreen pattern and leaves no cross-context lifetime to reason about.
 //
 // Protocol, one port per merge:
-//   worker -> document: { type: 'chunk-batch', parts: [Uint8Array, ...] }  (1..n)
+//   worker -> document: { type: 'chunk-batch', parts: [base64, ...] }  (1..n)
 //   worker -> document: { type: 'save', mime, filename, conflictAction }
 //   document -> worker: { type: 'saved', chromeDownloadId } | { type: 'error', message }
 //
@@ -70,7 +70,16 @@ chrome.runtime.onConnect.addListener((port) => {
     }
     if (message.type === 'chunk-batch') {
       for (const part of message.parts || []) {
-        parts.push(part);
+        if (typeof part !== 'string') {
+          parts.push(part);
+          continue;
+        }
+        const binary = atob(part);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        parts.push(bytes);
       }
       return;
     }

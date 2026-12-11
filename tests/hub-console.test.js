@@ -40,7 +40,7 @@ function makeElement(id) {
   return element;
 }
 
-function loadConsole(rows, fetchLog, fetchOverride) {
+function loadConsole(rows, fetchLog, fetchOverride, sandboxExtras) {
   const elements = new Map();
   const document = {
     getElementById: (id) => {
@@ -79,6 +79,9 @@ function loadConsole(rows, fetchLog, fetchOverride) {
     Date,
     encodeURIComponent
   };
+  if (sandboxExtras) {
+    Object.assign(sandbox, sandboxExtras);
+  }
   const context = vm.createContext(sandbox);
   const source = fs.readFileSync(path.join(__dirname, '..', 'hub', 'hub', 'ui', 'console.js'), 'utf8');
   new vm.Script(source).runInContext(context);
@@ -246,4 +249,43 @@ test('a stream error re-mints a fresh ticket instead of reusing the spent URL (R
 
   expect(log.filter(e => String(e.url).endsWith('/events-ticket')).length).toBe(first + 1);
   expect(eventSourceUrls[eventSourceUrls.length - 1]).toContain('ticket=');
+});
+
+// The text-size controls: the popup's mechanism (body zoom, clamped 0.8-1.5)
+// with the console's persistence. The harness document has no body, so these
+// pin the preference path and the clamp, not the zoom write itself.
+
+function scaleStore(initial) {
+  const store = { ...(initial || {}) };
+  return {
+    store,
+    getItem: (key) => (key in store ? store[key] : null),
+    setItem: (key, value) => { store[key] = String(value); }
+  };
+}
+
+test('the text-size buttons resize the console and persist, clamped like the popup', () => {
+  const log = [];
+  const storage = scaleStore();
+  const { elements } = loadConsole(ROWS, log, null, { localStorage: storage });
+  const larger = elements.get('fontLarger');
+  const smaller = elements.get('fontSmaller');
+  larger.listeners.click({});
+  larger.listeners.click({});
+  expect(storage.store.consoleUiScale).toBe('1.2');
+  smaller.listeners.click({});
+  smaller.listeners.click({});
+  smaller.listeners.click({});
+  smaller.listeners.click({});
+  smaller.listeners.click({});
+  // 1.2 -> 1.1 -> 1.0 -> 0.9 -> 0.8 -> clamped at the floor
+  expect(storage.store.consoleUiScale).toBe('0.8');
+});
+
+test('applyUiScale clamps to the popup range', () => {
+  const log = [];
+  const { context } = loadConsole(ROWS, log);
+  expect(context.applyUiScale(99)).toBe(1.5);
+  expect(context.applyUiScale(0.01)).toBe(0.8);
+  expect(context.applyUiScale('nonsense')).toBe(1);
 });

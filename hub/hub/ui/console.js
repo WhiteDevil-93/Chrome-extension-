@@ -25,6 +25,44 @@
             refreshJobs();
         }
 
+        // Text size: the extension popup's mechanism (body zoom, clamped) and
+        // the popup's clamp, 0.8 to 1.5 in 0.1 steps, so muscle memory carries
+        // across surfaces. Body zoom because the console CSS is px-heavy and a
+        // root font-size would not move it. The preference persists like the
+        // token does.
+        const UI_SCALE_MIN = 0.8;
+        const UI_SCALE_MAX = 1.5;
+        const UI_SCALE_STEP = 0.1;
+        const UI_SCALE_KEY = 'consoleUiScale';
+
+        function applyUiScale(scale) {
+            const clamped = Math.min(UI_SCALE_MAX,
+                Math.max(UI_SCALE_MIN, Number(scale) || 1));
+            if (document.body) {
+                document.body.style.zoom = String(clamped);
+            }
+            return clamped;
+        }
+
+        function storedUiScale() {
+            try {
+                return Number(localStorage.getItem(UI_SCALE_KEY)) || 1;
+            } catch (error) {
+                return 1;
+            }
+        }
+
+        function shiftUiScale(delta) {
+            const raw = storedUiScale() + delta;
+            const next = applyUiScale(Math.round(raw * 10) / 10);
+            try {
+                localStorage.setItem(UI_SCALE_KEY, String(next));
+            } catch (error) {
+                // Losing the preference costs the setting, not this session.
+            }
+            return next;
+        }
+
         function updateStatus(online) {
             const el = document.getElementById('hubStatus');
             if (online) {
@@ -330,6 +368,17 @@
         document.getElementById('tokenInput').addEventListener('keydown', (event) => {
             if (event.key === 'Enter') saveToken();
         });
+
+        const fontSmallerButton = document.getElementById('fontSmaller');
+        const fontLargerButton = document.getElementById('fontLarger');
+        if (fontSmallerButton) {
+            fontSmallerButton.addEventListener('click', () => shiftUiScale(-UI_SCALE_STEP));
+        }
+        if (fontLargerButton) {
+            fontLargerButton.addEventListener('click', () => shiftUiScale(UI_SCALE_STEP));
+        }
+        applyUiScale(storedUiScale());
+
         if (!token) showTokenBar('paste the token to see the queue');
 
         // Initial load

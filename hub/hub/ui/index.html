@@ -16,6 +16,11 @@
         .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;
           position: sticky; top: 0; z-index: 10; background: #1a1a2e; padding: 12px 0; }
         .header h1 { font-size: 24px; color: #4CAF50; }
+        .header-right { display: flex; align-items: center; gap: 12px; }
+        .font-scale { display: flex; gap: 4px; }
+        .font-scale button { min-width: 34px; padding: 4px 8px; border-radius: 6px; border: 1px solid #333;
+                             background: #15151c; color: inherit; cursor: pointer; font-weight: 700; }
+        .font-scale button:hover { border-color: #4CAF50; }
         .status { padding: 8px 16px; border-radius: 20px; font-size: 14px; }
         /* Contrast, not taste: white on #4CAF50 is 2.77:1 and on #f44336 4.0:1,
            both under the 4.5:1 a status pill needs. The darker pair passes. */
@@ -70,7 +75,13 @@
 <body>
     <div class="header">
         <h1>Ablierated Hub</h1>
-        <div id="hubStatus" class="status offline">Connecting...</div>
+        <div class="header-right">
+            <div class="font-scale" role="group" aria-label="Text size">
+                <button id="fontSmaller" type="button" title="Smaller text" aria-label="Smaller text">A-</button>
+                <button id="fontLarger" type="button" title="Larger text" aria-label="Larger text">A+</button>
+            </div>
+            <div id="hubStatus" class="status offline">Connecting...</div>
+        </div>
     </div>
 
     <main>

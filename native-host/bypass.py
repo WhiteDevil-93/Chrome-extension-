@@ -830,11 +830,11 @@ def bypass_paywall(url):
     # Per-host tactic memory: the ladder is a fixed order, but a host that
     # answers through one lane (say, AMP) will answer through the same lane for
     # its next article. Record which lane produced text for each host and, on a
-    # repeat visit, run that lane first. The memory is in-process only (the host
-    # spawns bypass.py fresh per URL), so it bounds repeated work inside one
-    # batch — a card-crawl of fifty pages from the same site pays the dead lanes
-    # once, not fifty times. It is a hint, not a gate: a lane that failed last
-    # time still runs if the remembered one fails this time.
+    # repeat visit, run that lane first. The memory is on disk (lane-memory.json,
+    # 7-day TTL) — the host spawns bypass.py fresh per URL, so anything else
+    # would die between runs and a card-crawl would pay the dead lanes every
+    # time. It is a hint, not a gate: a lane that failed last time still runs
+    # if the remembered one fails this time.
     host = host_of(url)
     order = _tactic_order(host)
     for attempt in order:

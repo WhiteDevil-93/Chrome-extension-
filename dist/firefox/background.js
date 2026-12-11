@@ -10201,104 +10201,179 @@ async function fetchArticleText(pageUrl) {
     
     
     
-    
     return {
       success: false,
       error: 'in-page HTML extraction is unavailable in this build (service workers '
         + 'have no DOM parser) - install the native host for full-text parsing'
     };
   }
-  const attempts = [
-    ampVariants(pageUrl),
-    RSS_FEED_PATHS.map(path => new URL(path, pageUrl).href),
-    [`https://archive.ph/newest/${pageUrl}`],
-    [async () => {
+
+  
+  
+  
+  const lastSignal = { status: null, text: '' };
+  const remember = (response, text) => {
+    lastSignal.status = response && response.status;
+    lastSignal.text = String(text || '').slice(0, 200000);
+  };
+
+  const articleFrom = async (target, options = {}) => {
+    const response = await fetchWithTimeout(target, {
+      headers: options.headers || ARTICLE_HEADERS,
+      credentials: options.credentials,
+      timeoutMs: FETCH_PAGE_TIMEOUT_MS
+    });
+    
+    
+    const html = await response.text().catch(() => '');
+    remember(response, html);
+    if (!response.ok) {
+      return null;
+    }
+    const isFeed = options.isFeed || /rss|feed|wp-json/i.test(target);
+    const article = isFeed
+      ? extractRssItemText(html, pageUrl)
+      : extractArticleText(html, target);
+    if (!article) {
+      return null;
+    }
+    return {
+      source: options.source || new URL(target).hostname,
+      url: article.url,
+      text: article.text
+    };
+  };
+
+  
+  
+  const lanes = {
+    'amp': async () => {
+      for (const target of ampVariants(pageUrl)) {
+        const article = await articleFrom(target);
+        if (article) {
+          return article;
+        }
+      }
+      return null;
+    },
+    'rss': async () => {
+      for (const path of RSS_FEED_PATHS) {
+        const article = await articleFrom(new URL(path, pageUrl).href, { isFeed: true });
+        if (article) {
+          return article;
+        }
+      }
+      return null;
+    },
+    'archive-ph': async () => articleFrom(`https://archive.ph/newest/${pageUrl}`),
+    'wayback': async () => {
       const availability = await (await fetchWithTimeout(
         `https://archive.org/wayback/available?url=${encodeURIComponent(pageUrl)}`)).json();
       const snapshot = availability && availability.archived_snapshots
         && availability.archived_snapshots.closest;
-      return snapshot ? snapshot.url : null;
-    }]
-  ];
-
-  for (const group of attempts) {
-    for (const attempt of group) {
-      try {
-        const target = typeof attempt === 'function' ? await attempt() : attempt;
-        if (!target) {
-          continue;
-        }
-        const response = await fetchWithTimeout(target, { headers: ARTICLE_HEADERS, timeoutMs: FETCH_PAGE_TIMEOUT_MS });
-        if (!response.ok) {
-          continue;
-        }
-        const isFeed = /rss|feed|wp-json/i.test(target);
-        const article = isFeed
-          ? extractRssItemText(await response.text(), pageUrl)
-          : extractArticleText(await response.text(), target);
-        if (article) {
-          return { success: true, source: new URL(target).hostname, ...article };
-        }
-      } catch (error) {
-        console.warn('Article fetch attempt failed:', error.message);
+      return snapshot ? articleFrom(snapshot.url) : null;
+    },
+    'session': async () => {
+      
+      
+      const response = await fetchWithTimeout(pageUrl, {
+        timeoutMs: FETCH_PAGE_TIMEOUT_MS,
+        headers: { ...ARTICLE_HEADERS, ...(await authHeadersFor(pageUrl)) },
+        credentials: 'include'
+      });
+      const html = await response.text().catch(() => '');
+      remember(response, html);
+      if (!response.ok) {
+        return null;
       }
-    }
-  }
-
-  
-  
-  try {
-    const response = await fetchWithTimeout(pageUrl, {
-      timeoutMs: FETCH_PAGE_TIMEOUT_MS,
-      headers: { ...ARTICLE_HEADERS, ...(await authHeadersFor(pageUrl)) },
-      credentials: 'include'
-    });
-    if (response.ok) {
-      const html = await response.text();
       const article = extractArticleText(html, pageUrl);
       if (article) {
-        return { success: true, source: new URL(pageUrl).hostname, ...article };
+        return { source: new URL(pageUrl).hostname, url: article.url, text: article.text };
       }
       const embedded = extractEmbeddedJsonText(html, pageUrl);
       if (embedded) {
-        return { success: true, source: `${new URL(pageUrl).hostname} (api)`, ...embedded };
+        return { source: `${new URL(pageUrl).hostname} (api)`, url: embedded.url, text: embedded.text };
       }
+      return null;
+    },
+    'meter-reset': async () => {
+      
+      await resetMeterCookies(pageUrl);
+      const response = await fetchWithTimeout(pageUrl, {
+        headers: ARTICLE_HEADERS,
+        timeoutMs: FETCH_PAGE_TIMEOUT_MS
+      });
+      const html = await response.text().catch(() => '');
+      remember(response, html);
+      if (!response.ok) {
+        return null;
+      }
+      const article = extractArticleText(html, pageUrl);
+      if (article) {
+        return {
+          source: `${new URL(pageUrl).hostname} (meter reset)`,
+          url: article.url,
+          text: article.text
+        };
+      }
+      return null;
+    },
+    'bot-ua': async () => {
+      
+      const response = await fetchWithTimeout(pageUrl, {
+        timeoutMs: FETCH_PAGE_TIMEOUT_MS,
+        headers: { ...ARTICLE_HEADERS, 'User-Agent': BOT_USER_AGENT }
+      });
+      const html = await response.text().catch(() => '');
+      remember(response, html);
+      if (!response.ok) {
+        return null;
+      }
+      const article = extractArticleText(html, pageUrl);
+      if (article) {
+        return {
+          source: `${new URL(pageUrl).hostname} (bot)`,
+          url: article.url,
+          text: article.text
+        };
+      }
+      return null;
     }
-  } catch (error) {
-    console.warn('Direct article fetch failed:', error.message);
+  };
+
+  
+  
+  
+  
+  const advisor = new LaneAdvisor();
+  const host = hostFromBypassUrl(pageUrl);
+  const order = await advisor.order(host, BYPASS_LANE_ORDER);
+
+  for (const lane of order) {
+    const run = lanes[lane];
+    if (!run) {
+      continue;
+    }
+    let article = null;
+    try {
+      article = await run();
+    } catch (error) {
+      console.warn(`Article lane ${lane} failed:`, error.message);
+    }
+    await advisor.note(host, lane, Boolean(article));
+    if (article) {
+      return { success: true, source: article.source, url: article.url, text: article.text };
+    }
   }
 
   
-  try {
-    await resetMeterCookies(pageUrl);
-    const response = await fetchWithTimeout(pageUrl, { headers: ARTICLE_HEADERS, timeoutMs: FETCH_PAGE_TIMEOUT_MS });
-    if (response.ok) {
-      const article = extractArticleText(await response.text(), pageUrl);
-      if (article) {
-        return { success: true, source: `${new URL(pageUrl).hostname} (meter reset)`, ...article };
-      }
-    }
-  } catch (error) {
-    console.warn('Meter-reset article fetch failed:', error.message);
-  }
-
   
-  try {
-    const response = await fetchWithTimeout(pageUrl, {
-      timeoutMs: FETCH_PAGE_TIMEOUT_MS,
-      headers: { ...ARTICLE_HEADERS, 'User-Agent': BOT_USER_AGENT }
-    });
-    if (response.ok) {
-      const article = extractArticleText(await response.text(), pageUrl);
-      if (article) {
-        return { success: true, source: `${new URL(pageUrl).hostname} (bot)`, ...article };
-      }
-    }
-  } catch (error) {
-    console.warn('Bot-UA article fetch failed:', error.message);
-  }
-
-  return { success: false, error: 'No full text found in AMP, feeds, archives, meter reset, bot UA, or the page itself' };
+  const status = classifyArticleMiss(lastSignal);
+  return {
+    success: false,
+    status,
+    error: `No full text found (${order.join(', ')}) — ${BYPASS_REASON_WORDS[status] || status}`
+  };
 }
 
 async function sendNativeJob(message, onEvent) {
@@ -17196,6 +17271,232 @@ if (typeof module !== 'undefined' && module.exports) {
     looksLikeSvgHead,
     looksLikeJsonHead,
     looksLikeMarkupHead
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+const BYPASS_MEMORY_KEY = 'bypassLaneMemory';
+const BYPASS_MEMORY_TTL_MS = 7 * 24 * 3600 * 1000;
+const BYPASS_DEMOTE_AFTER = 3;
+
+
+
+const BYPASS_BLOCKED_MARKERS = [
+  'just a moment', 'cf-chl', 'enable javascript and cookies',
+  'captcha', 'unusual traffic', 'access denied'
+];
+const BYPASS_ENTITLEMENT_MARKERS = [
+  'hit subscribe', 'subscribe to unlock', 'pay-per-view',
+  'members-only', 'member only', 'start free trial',
+  'this video is for subscribers'
+];
+
+const BYPASS_STATUS = {
+  ok: 'ok',
+  noMedia: 'no-media',
+  blocked: 'blocked',
+  entitlement: 'entitlement',
+  noExtractor: 'no-extractor'
+};
+
+
+
+const BYPASS_REASON_WORDS = {
+  'ok': 'found text',
+  'no-media': 'no readable text on any lane',
+  'blocked': 'the site blocked the request (bot wall or hotlink gate)',
+  'entitlement': 'members-only content — this needs the site session, not a bypass lane',
+  'no-extractor': 'the page is an unrendered shell (no server-rendered text to read)'
+};
+
+
+const BYPASS_LANE_ORDER = [
+  'amp', 'rss', 'archive-ph', 'wayback', 'session', 'meter-reset', 'bot-ua'
+];
+
+
+
+
+function normalizeBypassHost(raw) {
+  let host = String(raw == null ? '' : raw).trim().toLowerCase();
+  if (!host) {
+    return '';
+  }
+  host = host.split('/')[0].split('?')[0].split('#')[0];
+  if (host.includes('@')) {
+    host = host.split('@').pop();
+  }
+  if (host.startsWith('[')) {
+    host = host.split(']')[0].replace(/^\[/, '');
+  } else {
+    host = host.split(':')[0];
+  }
+  host = host.replace(/\.+$/, '');
+  if (host.startsWith('www.')) {
+    host = host.slice(4);
+  }
+  
+  
+  try {
+    const parsed = new URL('http://' + host);
+    if (parsed.hostname) {
+      host = parsed.hostname;
+    }
+  } catch (error) {
+    
+  }
+  return host;
+}
+
+function hostFromBypassUrl(url) {
+  try {
+    return normalizeBypassHost(new URL(url).host);
+  } catch (error) {
+    return '';
+  }
+}
+
+
+
+
+function classifyArticleMiss(signal) {
+  const status = signal && signal.status;
+  const low = String((signal && signal.text) || '').slice(0, 200000).toLowerCase();
+  const blocked = status === 401 || status === 403 || status === 429
+    || BYPASS_BLOCKED_MARKERS.some(marker => low.includes(marker));
+  const entitlement = BYPASS_ENTITLEMENT_MARKERS.some(marker => low.includes(marker));
+  const shell = status === 200 && low.length < 20000
+    && !low.includes('<video') && !low.includes('mediadefinitions')
+    && !low.includes('plyr') && !low.includes('jwplayer');
+  if (entitlement) {
+    return BYPASS_STATUS.entitlement;
+  }
+  if (blocked) {
+    return BYPASS_STATUS.blocked;
+  }
+  if (shell) {
+    return BYPASS_STATUS.noExtractor;
+  }
+  return BYPASS_STATUS.noMedia;
+}
+
+
+
+
+
+class LaneAdvisor {
+  constructor(store) {
+    this.store = store
+      || (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local)
+      || null;
+  }
+
+  async _load() {
+    if (!this.store) {
+      return {};
+    }
+    try {
+      const all = await this.store.get(BYPASS_MEMORY_KEY);
+      const data = all && all[BYPASS_MEMORY_KEY];
+      return data && typeof data === 'object' ? data : {};
+    } catch (error) {
+      return {};
+    }
+  }
+
+  async _save(memory) {
+    if (!this.store) {
+      return;
+    }
+    try {
+      await this.store.set({ [BYPASS_MEMORY_KEY]: memory });
+    } catch (error) {
+      
+    }
+  }
+
+  async order(host, lanes) {
+    const names = Array.isArray(lanes) ? lanes.slice() : [];
+    if (!host || names.length === 0) {
+      return names;
+    }
+    const memory = await this._load();
+    const perHost = memory[host] || {};
+    const now = Date.now();
+    const fresh = {};
+    for (const [lane, record] of Object.entries(perHost)) {
+      if (!record || typeof record !== 'object') {
+        continue;
+      }
+      const ts = Number(record.ts) || 0;
+      if (now - ts < BYPASS_MEMORY_TTL_MS) {
+        fresh[lane] = record;
+      }
+    }
+    const counts = (record) => [Number(record.ok) || 0, Number(record.fail) || 0];
+    const good = Object.entries(fresh)
+      .filter(([, record]) => counts(record)[0] > 0 && counts(record)[1] < BYPASS_DEMOTE_AFTER)
+      .sort((a, b) => (Number(b[1].ts) || 0) - (Number(a[1].ts) || 0))
+      .map(([lane]) => lane)
+      .filter(lane => names.includes(lane));
+    const bad = Object.entries(fresh)
+      .filter(([, record]) => counts(record)[1] >= BYPASS_DEMOTE_AFTER)
+      .map(([lane]) => lane)
+      .filter(lane => names.includes(lane));
+    const rest = names.filter(lane => !good.includes(lane) && !bad.includes(lane));
+    const ordered = good.concat(rest, bad);
+    return ordered.length ? ordered : names;
+  }
+
+  async note(host, lane, ok) {
+    if (!host || !lane) {
+      return;
+    }
+    const memory = await this._load();
+    const perHost = memory[host] || (memory[host] = {});
+    let record = perHost[lane];
+    if (!record || typeof record !== 'object') {
+      record = { ok: 0, fail: 0, ts: 0 };
+    }
+    if (ok) {
+      record.ok = (Number(record.ok) || 0) + 1;
+      record.fail = 0;
+    } else {
+      record.fail = (Number(record.fail) || 0) + 1;
+    }
+    record.ts = Date.now();
+    perHost[lane] = record;
+    await this._save(memory);
+  }
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    normalizeBypassHost,
+    hostFromBypassUrl,
+    classifyArticleMiss,
+    LaneAdvisor,
+    BYPASS_STATUS,
+    BYPASS_REASON_WORDS,
+    BYPASS_LANE_ORDER,
+    BYPASS_BLOCKED_MARKERS,
+    BYPASS_ENTITLEMENT_MARKERS,
+    BYPASS_MEMORY_KEY,
+    BYPASS_MEMORY_TTL_MS,
+    BYPASS_DEMOTE_AFTER
   };
 }
 

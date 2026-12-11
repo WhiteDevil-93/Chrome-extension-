@@ -414,7 +414,9 @@
         // 12500 → 12600 for verified browser completion and scraper repairs.
         // 12600 → 12840 for the round-4 defect repairs (receipt validation,
         // outcome-bearing path resolution, bounded listener, failure ring).
-        "max-lines": ["error", { "max": 12840, "skipBlankLines": true, "skipComments": true }]
+        // 12840 → 13100 for lib/bypass-advisor.js: the extension-side mirror
+        // of the host's learned bypass lanes.
+        "max-lines": ["error", { "max": 13100, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

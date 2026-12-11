@@ -471,3 +471,61 @@ def test_the_app_api_lane_is_silent_for_an_unknown_host(monkeypatch):
     monkeypatch.setattr(bypass, "_browser_get",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not fetch")))
     assert bypass._try_app_api("https://news.example/article") is None
+
+
+# Parity pin with tests/bypass-advisor.test.js: the extension-side mirror
+# (lib/bypass-advisor.js) must normalise and classify exactly like this module,
+# or a trailing dot matches in one lane and misses in another. Keep the corpus
+# and the marker lists identical on both sides.
+# normalize_host takes a netloc/host string, not a full URL: host_of() splits
+# the URL before calling it. Keep this corpus identical to the JS one in
+# tests/bypass-advisor.test.js.
+NORMALIZE_CORPUS = [
+    ("WWW.Example.COM/path?x=1#frag", "example.com"),
+    ("Example.COM.", "example.com"),
+    ("user:pass@Example.com:8080", "example.com"),
+    ("[::1]:8080", "::1"),
+    ("  Host.COM  ", "host.com"),
+    ("no-scheme.example.com/path", "no-scheme.example.com"),
+    ("www.www.example.com", "www.example.com"),
+    ("xn--caf-dma.com", "xn--caf-dma.com"),
+    ("", ""),
+    (None, ""),
+]
+
+
+@pytest.mark.parametrize("raw,expected", NORMALIZE_CORPUS)
+def test_normalize_host_matches_the_extension_corpus(raw, expected):
+    assert bypass.normalize_host(raw) == expected
+
+
+def test_normalize_host_puncodes_idn_like_the_js_url_parser():
+    # host_of() splits the URL first; normalize_host takes the netloc form.
+    assert bypass.host_of("https://café.example/x") == "xn--caf-dma.example"
+
+
+def test_blocked_and_entitlement_markers_are_pinned():
+    assert bypass._BLOCKED_MARKERS == (
+        "just a moment", "cf-chl", "enable javascript and cookies",
+        "captcha", "unusual traffic", "access denied")
+    assert bypass._ENTITLEMENT_MARKERS == (
+        "hit subscribe", "subscribe to unlock", "pay-per-view",
+        "members-only", "member only", "start free trial",
+        "this video is for subscribers")
+
+
+def test_classify_reports_the_miss_reason_in_priority_order():
+    last = dict(bypass._LAST)
+    try:
+        bypass._LAST.update({"entitlement": True, "blocked": True, "shell": True})
+        assert bypass.classify(False) == bypass.STATUS_ENTITLEMENT
+        bypass._LAST.update({"entitlement": False, "blocked": True, "shell": True})
+        assert bypass.classify(False) == bypass.STATUS_BLOCKED
+        bypass._LAST.update({"entitlement": False, "blocked": False, "shell": True})
+        assert bypass.classify(False) == bypass.STATUS_NO_EXTRACTOR
+        bypass._LAST.update({"entitlement": False, "blocked": False, "shell": False})
+        assert bypass.classify(False) == bypass.STATUS_NO_MEDIA
+        assert bypass.classify(True) == bypass.STATUS_OK
+    finally:
+        bypass._LAST.clear()
+        bypass._LAST.update(last)

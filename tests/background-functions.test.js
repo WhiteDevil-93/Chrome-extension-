@@ -159,7 +159,8 @@ const EXPORT_NAMES = [
   'noteYtDlpEscalation',
   'pickBaseFilename',
   'GENERATED_TITLE_PATTERN',
-  'fallbackToDetectedPageMedia'
+  'fallbackToDetectedPageMedia',
+  'fetchArticleText'
 ];
 
 function deepStub(name) {
@@ -6987,5 +6988,106 @@ describe('RT-001 V3: the allowOutside migration is conservative', () => {
     await tBg.context.migrateAllowOutsideRoots({});
 
     expect(asked).toBe(0);
+  });
+});
+
+// The article ladder learned to say why it missed and to reorder itself per
+// host (lib/bypass-advisor.js mirrors the host's lane memory). These tests pin
+// the classification of the miss and the success shape; the advisor's ordering
+// semantics are pinned in tests/bypass-advisor.test.js against the same corpus
+// as bypass.py.
+describe('fetchArticleText — classified misses and the learned ladder', () => {
+  // The sandbox has no DOMParser; the ladder's guard would otherwise answer
+  // before any lane runs. The stub parses nothing: selectors find nothing and
+  // the body text is fixed per test, which is all extraction needs.
+  const makeDomGlobals = (bodyText) => ({
+    DOMParser: class {
+      parseFromString() {
+        return {
+          querySelectorAll: () => [],
+          querySelector: () => null,
+          body: { textContent: bodyText }
+        };
+      }
+    }
+  });
+
+  const respondWith = (status, body) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    text: () => Promise.resolve(body),
+    json: () => Promise.resolve({})
+  });
+
+  test('a bot wall classifies as blocked, not as "nothing found"', async () => {
+    const bgx = loadBackground({
+      fetch: () => Promise.resolve(respondWith(403, '')),
+      globals: makeDomGlobals('short body')
+    });
+    const result = await bgx.fetchArticleText('https://example.test/article');
+    expect(result.success).toBe(false);
+    expect(result.status).toBe('blocked');
+    expect(result.error).toMatch(/No full text found/);
+    expect(result.error).toMatch(/blocked the request/);
+  });
+
+  test('a members-only page classifies as entitlement', async () => {
+    const bgx = loadBackground({
+      fetch: () => Promise.resolve(respondWith(200, 'please hit subscribe to unlock this article')),
+      globals: makeDomGlobals('short body')
+    });
+    const result = await bgx.fetchArticleText('https://example.test/article');
+    expect(result.status).toBe('entitlement');
+    expect(result.error).toMatch(/site session/);
+  });
+
+  test('an unrendered shell classifies as no-extractor, not no-media', async () => {
+    const bgx = loadBackground({
+      fetch: () => Promise.resolve(respondWith(200, '<html><body><div id="root"></div></body></html>')),
+      globals: makeDomGlobals('short body')
+    });
+    const result = await bgx.fetchArticleText('https://example.test/article');
+    expect(result.status).toBe('no-extractor');
+  });
+
+  test('a long page with no readable article is plain no-media', async () => {
+    const bgx = loadBackground({
+      fetch: () => Promise.resolve(respondWith(200, 'a'.repeat(20001))),
+      globals: makeDomGlobals('short body')
+    });
+    const result = await bgx.fetchArticleText('https://example.test/article');
+    expect(result.status).toBe('no-media');
+  });
+
+  test('a readable page succeeds with the historical shape', async () => {
+    const longBody = 'word '.repeat(80);
+    const bgx = loadBackground({
+      fetch: () => Promise.resolve(respondWith(200, 'page '.repeat(5000))),
+      globals: makeDomGlobals(longBody)
+    });
+    const result = await bgx.fetchArticleText('https://example.test/article');
+    expect(result.success).toBe(true);
+    expect(result.source).toBe('example.test');
+    expect(result.text).toBe(longBody.trim());
+    expect(typeof result.url).toBe('string');
+  });
+
+  test('the first successful lane ends the ladder', async () => {
+    const seen = [];
+    const bgx = loadBackground({
+      fetch: (url) => {
+        seen.push(String(url));
+        return Promise.resolve(respondWith(200, 'page '.repeat(5000)));
+      },
+      globals: makeDomGlobals('word '.repeat(80))
+    });
+    const result = await bgx.fetchArticleText('https://example.test/article');
+    expect(result.success).toBe(true);
+    // The amp variants run before anything else; a success there must not pay
+    // for archive or bot lanes. The bundle's own startup probe also fetches,
+    // so judge the lane calls only.
+    const laneCalls = seen.filter((url) => url.includes('example.test'));
+    expect(laneCalls.length).toBeLessThanOrEqual(2);
+    expect(laneCalls[0]).toMatch(/amp=1|\/amp$/);
   });
 });

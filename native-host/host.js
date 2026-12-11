@@ -2208,6 +2208,27 @@ function writableDirectory(candidate) {
   }
 }
 
+// Read-only view of the bypass lane memory bypass.py keeps on disk
+// (lane-memory.json), so the extension and the UI can see what the host has
+// learned per host without re-running the ladder. No memory yet is a fact,
+// not a failure: the action still answers success with an empty object.
+function laneMemoryPath() {
+  return path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'Ablierated', 'lane-memory.json');
+}
+
+function handleLaneStats(message) {
+  let memory = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(laneMemoryPath(), 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      memory = parsed;
+    }
+  } catch (error) {
+    memory = {};
+  }
+  sendMessage({ requestId: message.requestId, success: true, memory });
+}
+
 function handleLibraryTarget(message) {
   const candidates = libraryTargetCandidates();
   for (const candidate of candidates) {
@@ -2335,6 +2356,8 @@ function handleMessage(message) {
       return handleRootsInfo(message);
     case 'libraryTarget':
       return handleLibraryTarget(message);
+    case 'laneStats':
+      return handleLaneStats(message);
     case 'logEvent':
       return handleLogEvent(message);
     case 'mux':
@@ -2404,6 +2427,8 @@ module.exports = {
   libraryTargetCandidates,
   writableDirectory,
   handleLibraryTarget,
+  handleLaneStats,
+  laneMemoryPath,
   handleLogEvent,
   remuxUnplayable,
   terminalOutcome,

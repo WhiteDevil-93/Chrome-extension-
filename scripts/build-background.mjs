@@ -31,6 +31,7 @@ const MODULES = [
   { file: 'lib/media-naming.js', guard: 'function sanitizeFilename' },
   { file: 'lib/adaptive-throttle.js', guard: 'async function paceForHost' },
   { file: 'lib/failure-memory.js', guard: 'function noteFailureMemory' },
+  { file: 'lib/bypass-advisor.js', guard: 'function normalizeBypassHost' },
   { file: 'lib/header-engine.js', guard: 'function hotlinkHeadersFor' },
   { file: 'lib/page-acquisition.js', guard: 'function collectPageMediaHistory' },
   { file: 'lib/offscreen-merge-lane.js', guard: 'function offscreenMergeLaneAvailable' },

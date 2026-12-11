@@ -370,6 +370,39 @@ describe('library target and diagnostics', () => {
     });
     expect(reply).toEqual({ requestId: 'ev-1', success: true });
   });
+
+  test('laneStats reads the host lane memory without running the ladder', () => {
+    // The extension consults what bypass.py learned; the memory file is the
+    // source, and a missing file is a fact (empty memory), not an error.
+    const fakeAppData = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-lanestats-'));
+    const previous = process.env.LOCALAPPDATA;
+    process.env.LOCALAPPDATA = fakeAppData;
+    try {
+      const missing = replyFor(host.handleLaneStats, { action: 'laneStats', requestId: 'ls-1' });
+      expect(missing).toEqual({ requestId: 'ls-1', success: true, memory: {} });
+
+      const memoryDir = path.join(fakeAppData, 'Ablierated');
+      fs.mkdirSync(memoryDir, { recursive: true });
+      const memoryPath = path.join(memoryDir, 'lane-memory.json');
+      const memory = { 'example.com': { amp: { ok: 2, fail: 0, ts: 1 } } };
+      fs.writeFileSync(memoryPath, JSON.stringify(memory));
+      expect(host.laneMemoryPath()).toBe(memoryPath);
+      const reply = replyFor(host.handleLaneStats, { action: 'laneStats', requestId: 'ls-2' });
+      expect(reply.success).toBe(true);
+      expect(reply.memory).toEqual(memory);
+
+      fs.writeFileSync(memoryPath, 'not json');
+      const broken = replyFor(host.handleLaneStats, { action: 'laneStats', requestId: 'ls-3' });
+      expect(broken).toEqual({ requestId: 'ls-3', success: true, memory: {} });
+    } finally {
+      if (previous === undefined) {
+        delete process.env.LOCALAPPDATA;
+      } else {
+        process.env.LOCALAPPDATA = previous;
+      }
+      fs.rmSync(fakeAppData, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('tool locations come from the machine, not the environment', () => {

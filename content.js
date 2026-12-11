@@ -267,7 +267,7 @@ MediaDetector = class MediaDetector {
         detectedUrl,
         filename: this.suggestFilename(detectedUrl),
         title: this.pageTitle(),
-        itemTitle: this.itemTitle(node),
+        itemTitle: this.tidyItemTitle(this.itemTitle(node)),
         metadata: this.itemMetadata(node),
         site: this.siteName(),
         tags: this.pageTags(),
@@ -443,6 +443,18 @@ MediaDetector = class MediaDetector {
       }
     }
     return raw.trim() || null;
+  }
+
+  tidyItemTitle(raw) {
+    // Same furniture strip as lib/media-naming's tidyTitle: content.js is a
+    // standalone script and cannot import it, so the three lines live twice.
+    if (!raw) {
+      return raw;
+    }
+    let t = String(raw).replace(/\s+/g, ' ').trim();
+    t = t.replace(/\s*\(\s*[0-9a-f]{6,16}\s*\)\s*$/i, '');
+    t = t.replace(/\s*\(\s*[0-9a-f]{6,16}\s*$/i, '');
+    return t.trim() || null;
   }
 
   itemTitle(node) {
@@ -722,7 +734,7 @@ MediaDetector = class MediaDetector {
             url: src,
             filename,
             pageUrl: location.href,
-            title: this.itemTitle(element)
+            title: this.tidyItemTitle(this.itemTitle(element))
           }
         }).catch(() => {});
       } catch {

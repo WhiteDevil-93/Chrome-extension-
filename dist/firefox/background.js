@@ -1851,15 +1851,36 @@ const WINDOWS_RESERVED_NAME = /^(CON|PRN|AUX|CLOCK\$|NUL|COM[0-9]|LPT[0-9])$/i;
 const JUNK_LITERALS = /^(null|undefined|nan|empty\s*string|alt\s*=|n\/a|none|nil|void|nothing|no\s*title|missing)$/i;
 
 
-function truncateOnCodePoint(name, maxCodePoints) {
-  const codePoints = Array.from(name);
-  return codePoints.length <= maxCodePoints ? name : codePoints.slice(0, maxCodePoints).join('');
-}
 function isJunkName(value) {
   const raw = String(value == null ? '' : value).trim();
   if (!raw) return true;
   return JUNK_LITERALS.test(raw);
 }
+
+
+
+function tidyTitle(raw) {
+  let t = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+  t = t.replace(/\s*\(\s*[0-9a-f]{6,16}\s*\)\s*$/i, '');
+  t = t.replace(/\s*\(\s*[0-9a-f]{6,16}\s*$/i, '');
+  return t.trim();
+}
+
+
+
+
+function truncateTitle(cleaned, limit) {
+  
+  
+  const chars = Array.from(cleaned);
+  if (chars.length <= limit) {
+    return cleaned;
+  }
+  const cut = chars.slice(0, limit).join('');
+  const space = cut.lastIndexOf(' ');
+  return (space > limit * 0.6 ? cut.slice(0, space) : cut).trim();
+}
+
 function sanitizeFilename(name) {
   if (isJunkName(name)) {
     return '';
@@ -1874,7 +1895,11 @@ function sanitizeFilename(name) {
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  cleaned = truncateOnCodePoint(cleaned, 100).replace(WINDOWS_ILLEGAL_FINAL_CHARS, '');
+  cleaned = truncateTitle(cleaned, 100);
+  
+  
+  cleaned = cleaned.replace(/\s*\([^()]*$/, '');
+  cleaned = cleaned.replace(WINDOWS_ILLEGAL_FINAL_CHARS, '');
   if (WINDOWS_RESERVED_NAME.test(cleaned)) {
     cleaned += '_';
   }
@@ -2035,7 +2060,7 @@ function resolveItemTitle(sources, index) {
   const contentType = String(s.contentType || '').trim();
   const candidates = [s.figcaption, s.figure, s.contentDispositionName, s.alt, s.nextDataAlt, s.ariaLabel, s.datasetName, s.jsonLdName, s.title, pageTitle ? `${pageTitle}_${i + 1}` : null, contentType ? contentTypeNoun(contentType) : null, `item_${i + 1}`];
   for (const candidate of candidates) {
-    const cleaned = sanitizeFilename(candidate);
+    const cleaned = sanitizeFilename(tidyTitle(candidate));
     if (cleaned) return cleaned;
   }
   return `item_${i + 1}`;
@@ -3008,6 +3033,7 @@ async function discoverQualityVariants(url) {
 }
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
+    tidyTitle,
     GENERIC_FILENAME_PATTERN,
     KNOWN_MEDIA_EXTENSIONS: mediaKinds().knownMediaExtensions,
     IMAGE_MEDIA_EXTENSIONS: mediaKinds().imageMediaExtensions,
@@ -12923,7 +12949,6 @@ async function mediaUrlInHtml(url) {
     const hit = html.match(pattern);
     if (!hit || !hit[1]) continue;
     try {
-      
       
       
       const resolved = new URL(hit[1].replace(/&amp;/g, '&').replace(/\\\//g, '/'), base).href;

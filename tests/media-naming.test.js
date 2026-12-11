@@ -508,3 +508,36 @@ describe('a DASH init segment is not a playable video', () => {
     expect(naming.isInitOnlyMp4(truncated)).toBe(false);
   });
 });
+
+// The pmvhaven filename: site title furniture ("( 6c204ccd)") plus a
+// mid-token truncation that left a dangling paren. VDH's name for the same
+// video carried neither.
+describe('title furniture and truncation', () => {
+  const { tidyTitle, sanitizeFilename, resolveItemTitle } = require('../lib/media-naming.js');
+
+  test('tidyTitle strips a trailing id paren, closed or dangling', () => {
+    expect(tidyTitle('Some Credits (A Series PMV) ( 6c204ccd)'))
+      .toBe('Some Credits (A Series PMV)');
+    expect(tidyTitle('Some Credits ( 6c204ccd'))
+      .toBe('Some Credits');
+    expect(tidyTitle('Some Credits (A Series PMV)'))
+      .toBe('Some Credits (A Series PMV)');
+  });
+
+  test('sanitizeFilename cuts on a word, never mid-token', () => {
+    const title = 'word '.repeat(20).trim();
+    const out = sanitizeFilename(title);
+    expect(out.length).toBeLessThanOrEqual(100);
+    expect(out.endsWith('word')).toBe(true);
+  });
+
+  test('sanitizeFilename drops a dangling open paren left by truncation', () => {
+    expect(sanitizeFilename('Some Credits (part')).toBe('Some Credits');
+    expect(sanitizeFilename('Some Credits ( 6c204ccd')).toBe('Some Credits');
+  });
+
+  test('resolveItemTitle keeps the id paren out of the name', () => {
+    const name = resolveItemTitle({ jsonLdName: 'Episode Four Credits ( 6c204ccd)' }, 0);
+    expect(name).toBe('Episode Four Credits');
+  });
+});

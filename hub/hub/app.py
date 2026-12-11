@@ -24,6 +24,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import __version__
+from . import lane_memory
 from .auth import AuthManager
 from .db import HubDB
 from .disk import DiskManager
@@ -65,15 +66,31 @@ def _redact_url(value) -> str:
     return re.sub(r"\?[^\s\"']+", "?[REDACTED-QUERY]", str(value if value is not None else ""))
 
 
-def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe):
+def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe, db=None):
     """Pure dispatch: DRM candidates only to widepipe; normal only to lane 2.
 
     A `widepipe` item never falls back to lane 2 — its URL is a manifest, not a
     file. The advanced lane keeps its own tag and its availability gate.
+
+    With a db, the host's lane ledger can promote: an untagged item whose host
+    has repeatedly failed the plain lane routes to the advanced lane when that
+    lane is available AND has proven itself on this host. The widepipe rule and
+    the explicit advanced tag are structural and stay untouched — the ledger is
+    a hint over the default order, never an override of it.
     """
     lane = item.get("lane")
     if lane == "widepipe":
         return lane3_widepipe
+    if db is not None:
+        host = (urlsplit(item.get("url") or "").hostname or "").lower()
+        if host and lane != "advanced":
+            memory = lane_memory.fresh_memory(db.lane_outcomes(host))
+            direct = memory.get("Lane2Direct") or {}
+            advanced = memory.get("Lane3Advanced") or {}
+            if (lane_memory.counts(direct)[1] >= lane_memory.DEMOTE_AFTER
+                    and lane3_advanced.available()
+                    and lane_memory.counts(advanced)[0] > 0):
+                return lane3_advanced
     if lane == "advanced" and lane3_advanced.available():
         return lane3_advanced
     return lane2
@@ -343,6 +360,22 @@ def make_app(
                 targets.append({"name": name, "host": target_host})
         return JSONResponse(status_code=200,
                             content={"url": url, "host": host, "targets": targets})
+
+    @app.get("/lane-stats")
+    async def lane_stats(request: Request):
+        """Read-only: what the host's lane ledger has learned, one host at a
+        time. Expired records are dropped and the shape matches the hint the
+        dispatcher uses, so the caller sees exactly what the hub will do next.
+        No ledger row is created — a read is indistinguishable from no read."""
+        err = _check_auth(request)
+        if err:
+            return err
+        host = (request.query_params.get("host") or "").lower()
+        if not host:
+            return _error_response(400, "bad-request", "host required")
+        memory = lane_memory.fresh_memory(jobs.db.lane_outcomes(host))
+        return JSONResponse(status_code=200,
+                            content={"host": host, "lanes": memory})
 
     # ---------------------------------------------------------------- enqueue
 
@@ -680,10 +713,22 @@ def make_app(
                     print(f"Progress emit error: {e}")
             
             lane = choose_lane(item, lane2=lane2, lane3_advanced=lane3,
-                              lane3_widepipe=lane3_widepipe)
+                              lane3_widepipe=lane3_widepipe, db=jobs.db)
+            host = (urlsplit(item.get("url") or "").hostname or "").lower()
+            lane_name = type(lane).__name__
             result = lane.fetch_item(item, on_progress=on_progress)
-            if result.get("degraded"):
+            if result.get("degraded") and lane_name != "Lane2Direct":
+                # The degraded lane already failed this host's item once; the
+                # retry below is the plain lane's outcome, recorded under its
+                # own name so the ledger learns both facts.
+                jobs.db.note_lane_outcome(
+                    host, lane_name, False,
+                    lane_memory.classify_lane_error(result.get("code") or "degraded"))
+                lane_name = "Lane2Direct"
                 result = lane2.fetch_item(item, on_progress=on_progress)
+            status = (lane_memory.classify_lane_error(result.get("code"))
+                      if result.get("error") else None)
+            jobs.db.note_lane_outcome(host, lane_name, not result.get("error"), status)
             if result.get("error"):
                 print(f"Worker: error for {item_id}: {_redact_url(result['error'])}")
                 jobs.fail_item(item_id, result.get("error") or ErrorClass.HUB_OFFLINE, result.get("code"))

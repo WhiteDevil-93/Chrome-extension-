@@ -1,0 +1,87 @@
+"""Per-host lane memory for the hub — the server-side half of the learned bypass.
+
+bypass.py keeps lane outcomes per host on disk (lane-memory.json); the
+extension mirrors them on chrome.storage (lib/bypass-advisor.js). This is the
+hub's copy: the ledger lives in hub.db (schema v11, table lane_outcomes), and
+the rules are the same everywhere — proven lanes rotate to the front, a lane
+that fails three times is demoted, memory expires after seven days.
+
+The rules are pure functions over a {lane: record} dict so the db layer stays
+dumb and the tests can pin the semantics without a database.
+"""
+
+from __future__ import annotations
+
+import time
+
+MEMORY_TTL_SEC = 7 * 24 * 3600
+DEMOTE_AFTER = 3
+
+# The lane's bare error code becomes a word — the hub mirror of bypass.py's
+# classify. A members-only wall and a bot wall are different facts: one needs
+# the account, the other needs a different lane.
+ENTITLEMENT_HINTS = ("session-gated", "not-a-file", "members", "subscribe",
+                     "pay-per-view")
+BLOCKED_HINTS = ("http-401", "http-403", "http-429", "stream-broken",
+                 "access-denied")
+
+
+def classify_lane_error(code) -> str:
+    """entitlement | blocked | unavailable | internal — from a lane's error
+    code. Unknown codes are internal: the honest default when nothing in the
+    string says what happened."""
+    low = str(code or "").lower()
+    if any(hint in low for hint in ENTITLEMENT_HINTS):
+        return "entitlement"
+    if any(hint in low for hint in BLOCKED_HINTS):
+        return "blocked"
+    if "hub-offline" in low or "http-5" in low:
+        return "unavailable"
+    return "internal"
+
+
+def fresh_memory(per_host: dict, *, now: float | None = None) -> dict:
+    """The memory with expired records dropped. Records that are not dicts go
+    with them — a corrupt row is not a lane to learn from."""
+    now = time.time() if now is None else now
+    fresh = {}
+    for lane, record in (per_host or {}).items():
+        if not isinstance(record, dict):
+            continue
+        try:
+            ts = float(record.get("ts") or 0)
+        except (TypeError, ValueError):
+            continue
+        if now - ts < MEMORY_TTL_SEC:
+            fresh[lane] = record
+    return fresh
+
+
+def counts(record: dict) -> tuple[int, int]:
+    try:
+        return int(record.get("ok") or 0), int(record.get("fail") or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+
+
+def lane_order(host: str, lanes: list, per_host: dict, *,
+               now: float | None = None) -> list:
+    """`lanes` in the order this host's memory says to try them: proven lanes
+    to the front (most recent first), repeatedly-failing lanes to the back,
+    everything else in the given order. Empty memory is exactly the given
+    order — the hint never fights the default, it only reinforces evidence."""
+    names = list(lanes)
+    if not host or not names:
+        return names
+    fresh = fresh_memory(per_host, now=now)
+    good = sorted(
+        (lane for lane, record in fresh.items()
+         if counts(record)[0] > 0 and counts(record)[1] < DEMOTE_AFTER),
+        key=lambda lane: -float(fresh[lane].get("ts") or 0))
+    bad = [lane for lane, record in fresh.items()
+           if counts(record)[1] >= DEMOTE_AFTER]
+    front = [lane for lane in good if lane in names]
+    back = [lane for lane in bad if lane in names]
+    rest = [lane for lane in names if lane not in front and lane not in back]
+    ordered = front + rest + back
+    return ordered or names

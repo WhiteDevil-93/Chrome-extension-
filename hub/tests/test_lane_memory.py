@@ -1,0 +1,250 @@
+"""The hub's half of the learned bypass: the per-host lane ledger.
+
+bypass.py keeps lane outcomes per host on disk; the extension mirrors them on
+chrome.storage; the hub keeps them in hub.db (schema v11). These tests pin the
+semantics shared by all three — proven lanes rotate to the front, three
+failures demote, seven days of memory — and the dispatch hint that reads them.
+"""
+
+import time
+
+import pytest
+
+from hub.db import HubDB
+from hub import lane_memory
+
+
+class Lane2Direct:
+    def available(self):
+        return True
+
+
+class Lane3Advanced:
+    def __init__(self, available=True):
+        self._available = available
+
+    def available(self):
+        return self._available
+
+
+class Lane3Widepipe:
+    def available(self):
+        return True
+
+
+def item(url, lane=None):
+    out = {"url": url}
+    if lane:
+        out["lane"] = lane
+    return out
+
+
+# ---------------------------------------------------------------- pure rules
+
+
+def test_lane_order_empty_memory_is_exactly_the_default():
+    lanes = ["Lane2Direct", "Lane3Advanced", "Lane3Widepipe"]
+    assert lane_memory.lane_order("example.com", lanes, {}) == lanes
+
+
+def test_lane_order_proven_lane_rotates_to_the_front():
+    lanes = ["Lane2Direct", "Lane3Advanced"]
+    now = time.time()
+    memory = {"Lane3Advanced": {"ok": 2, "fail": 0, "ts": now}}
+    assert lane_memory.lane_order("example.com", lanes, memory, now=now) == \
+        ["Lane3Advanced", "Lane2Direct"]
+
+
+def test_lane_order_three_failures_demote():
+    lanes = ["Lane2Direct", "Lane3Advanced"]
+    now = time.time()
+    memory = {"Lane2Direct": {"ok": 0, "fail": lane_memory.DEMOTE_AFTER, "ts": now}}
+    order = lane_memory.lane_order("example.com", lanes, memory, now=now)
+    assert order == ["Lane3Advanced", "Lane2Direct"]
+
+
+def test_lane_order_a_failed_record_stays_demoted_despite_one_success():
+    lanes = ["Lane2Direct", "Lane3Advanced"]
+    now = time.time()
+    memory = {"Lane2Direct": {"ok": 1, "fail": lane_memory.DEMOTE_AFTER, "ts": now}}
+    # The ordering rule reads the raw record: fail >= DEMOTE_AFTER is the back,
+    # ok > 0 and fail < DEMOTE_AFTER is the front. A record that carries both
+    # counts is demoted — the reset lives in note_lane_outcome (pinned below),
+    # so a hand-edited or half-written record cannot promote itself.
+    order = lane_memory.lane_order("example.com", lanes, memory, now=now)
+    assert order == ["Lane3Advanced", "Lane2Direct"]
+
+
+def test_lane_order_expired_memory_does_not_reorder():
+    lanes = ["Lane2Direct", "Lane3Advanced"]
+    stale = time.time() - lane_memory.MEMORY_TTL_SEC - 10
+    memory = {"Lane3Advanced": {"ok": 5, "fail": 0, "ts": stale}}
+    assert lane_memory.lane_order("example.com", lanes, memory) == lanes
+
+
+def test_lane_order_unknown_lanes_are_ignored():
+    lanes = ["Lane2Direct"]
+    now = time.time()
+    memory = {"Ghost": {"ok": 9, "fail": 0, "ts": now}}
+    assert lane_memory.lane_order("example.com", lanes, memory, now=now) == lanes
+
+
+def test_fresh_memory_drops_non_dict_records():
+    now = time.time()
+    memory = {"ok": {"ok": 1, "fail": 0, "ts": now}, "bad": "not-a-record"}
+    assert lane_memory.fresh_memory(memory, now=now) == {"ok": memory["ok"]}
+
+
+def test_classify_lane_error_separates_the_facts():
+    assert lane_memory.classify_lane_error(
+        "not-a-file: markup body under a media URL (session-gated host?)") == "entitlement"
+    assert lane_memory.classify_lane_error("http-403") == "blocked"
+    assert lane_memory.classify_lane_error("http-429") == "blocked"
+    assert lane_memory.classify_lane_error("stream-broken:Timeout on re-GET") == "blocked"
+    assert lane_memory.classify_lane_error("hub-offline") == "unavailable"
+    assert lane_memory.classify_lane_error("http-503") == "unavailable"
+    assert lane_memory.classify_lane_error("something-else") == "internal"
+    assert lane_memory.classify_lane_error(None) == "internal"
+
+
+# ---------------------------------------------------------------- the ledger
+
+
+def test_migration_creates_the_ledger(tmp_path):
+    db = HubDB(tmp_path / "hub.db")
+    rows = db.conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='lane_outcomes'"
+    ).fetchall()
+    assert rows
+    version = db.conn.execute(
+        "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").fetchone()
+    assert version[0] >= 11
+
+
+def test_note_and_read_back(tmp_path):
+    db = HubDB(tmp_path / "hub.db")
+    db.note_lane_outcome("example.com", "Lane2Direct", True)
+    db.note_lane_outcome("example.com", "Lane2Direct", False)
+    db.note_lane_outcome("example.com", "Lane2Direct", False, status="blocked")
+    record = db.lane_outcomes("example.com")["Lane2Direct"]
+    assert record["ok"] == 1
+    assert record["fail"] == 2
+    assert record["status"] == "blocked"
+
+    db.note_lane_outcome("example.com", "Lane2Direct", True)
+    record = db.lane_outcomes("example.com")["Lane2Direct"]
+    assert record["ok"] == 2
+    assert record["fail"] == 0  # a success resets the fail count
+
+
+def test_note_is_namespaced_per_host_and_best_effort(tmp_path):
+    db = HubDB(tmp_path / "hub.db")
+    db.note_lane_outcome("a.test", "Lane2Direct", True)
+    db.note_lane_outcome("b.test", "Lane2Direct", False)
+    assert db.lane_outcomes("a.test")["Lane2Direct"]["ok"] == 1
+    assert db.lane_outcomes("b.test")["Lane2Direct"]["fail"] == 1
+    # empty host or lane: no row, no raise
+    db.note_lane_outcome("", "Lane2Direct", True)
+    db.note_lane_outcome("a.test", "", True)
+    assert db.lane_outcomes("") == {}
+
+
+# ---------------------------------------------------------------- dispatch
+
+
+def test_choose_lane_default_without_memory():
+    from hub.app import choose_lane
+    lane2 = Lane2Direct()
+    advanced = Lane3Advanced()
+    widepipe = Lane3Widepipe()
+    chosen = choose_lane(
+        item("https://example.com/a.mp4"),
+        lane2=lane2, lane3_advanced=advanced, lane3_widepipe=widepipe)
+    assert chosen is lane2
+
+
+def test_choose_lane_widepipe_is_structural():
+    from hub.app import choose_lane
+    widepipe = Lane3Widepipe()
+    chosen = choose_lane(item("https://example.com/m.m3u8", lane="widepipe"),
+                         lane2=Lane2Direct(), lane3_advanced=Lane3Advanced(),
+                         lane3_widepipe=widepipe, db=_MemoryDb({}))
+    assert chosen is widepipe
+
+
+def test_choose_lane_promotes_when_direct_is_demoted_and_advanced_proven(tmp_path):
+    from hub.app import choose_lane
+    db = HubDB(tmp_path / "hub.db")
+    now = time.time()
+    db.note_lane_outcome("example.com", "Lane2Direct", False)
+    db.note_lane_outcome("example.com", "Lane2Direct", False)
+    db.note_lane_outcome("example.com", "Lane2Direct", False, status="blocked")
+    db.note_lane_outcome("example.com", "Lane3Advanced", True)
+    lane2 = Lane2Direct()
+    advanced = Lane3Advanced(available=True)
+    chosen = choose_lane(item("https://example.com/a.mp4"),
+                         lane2=lane2, lane3_advanced=advanced,
+                         lane3_widepipe=Lane3Widepipe(), db=db)
+    assert chosen is advanced
+
+
+def test_choose_lane_does_not_promote_without_proof(tmp_path):
+    from hub.app import choose_lane
+    db = HubDB(tmp_path / "hub.db")
+    for _ in range(3):
+        db.note_lane_outcome("example.com", "Lane2Direct", False)
+    # advanced available but never proven on this host: the default stands
+    lane2 = Lane2Direct()
+    advanced = Lane3Advanced(available=True)
+    chosen = choose_lane(item("https://example.com/a.mp4"),
+                         lane2=lane2, lane3_advanced=advanced,
+                         lane3_widepipe=Lane3Widepipe(), db=db)
+    assert chosen is lane2
+
+
+def test_choose_lane_advanced_tag_is_untouched(tmp_path):
+    from hub.app import choose_lane
+    db = HubDB(tmp_path / "hub.db")
+    db.note_lane_outcome("example.com", "Lane2Direct", False)
+    advanced = Lane3Advanced(available=True)
+    chosen = choose_lane(item("https://example.com/a.mp4", lane="advanced"),
+                         lane2=Lane2Direct(), lane3_advanced=advanced,
+                         lane3_widepipe=Lane3Widepipe(), db=db)
+    assert chosen is advanced
+
+
+class _MemoryDb:
+    """A db stand-in for the pure dispatch tests: fixed lane outcomes."""
+
+    def __init__(self, outcomes):
+        self._outcomes = outcomes
+
+    def lane_outcomes(self, host):
+        return self._outcomes.get(host, {})
+
+
+# ---------------------------------------------------------------- the route
+
+
+def test_lane_stats_requires_a_host(tmp_hub):
+    # The fixture client carries the bearer header by default.
+    r = tmp_hub.client.get("/lane-stats")
+    assert r.status_code == 400
+
+
+def test_lane_stats_reads_the_ledger(tmp_hub):
+    tmp_hub.db.note_lane_outcome("example.com", "Lane2Direct", True)
+    r = tmp_hub.client.get("/lane-stats?host=example.com")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["host"] == "example.com"
+    assert body["lanes"]["Lane2Direct"]["ok"] == 1
+
+
+def test_lane_stats_needs_auth(tmp_hub):
+    # The fixture client carries the bearer header by default; a plain client
+    # is the unauthenticated caller the route must refuse.
+    import httpx
+    plain = httpx.Client(base_url=f"http://127.0.0.1:{tmp_hub.port}", timeout=10.0)
+    r = plain.get("/lane-stats?host=example.com")
+    assert r.status_code in (401, 403)

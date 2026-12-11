@@ -214,6 +214,24 @@ ALTER TABLE items ADD COLUMN segmentsSource TEXT;
 SCHEMA_V10 = """ALTER TABLE items ADD COLUMN headers TEXT;
 """
 
+# v11: the per-host lane ledger — the hub's half of the learned bypass.
+# bypass.py keeps lane outcomes per host on disk and the extension mirrors
+# them on chrome.storage; the hub had neither, so a lane that answered through
+# one host kept paying the same dead strategy on the next item from it. One row
+# per (host, lane): outcome counts, the classified reason of the last failure,
+# and the last-outcome time. Same semantics everywhere: proven lanes rotate to
+# the front, three failures demote, seven days of memory.
+SCHEMA_V11 = """CREATE TABLE IF NOT EXISTS lane_outcomes (
+  host TEXT NOT NULL,
+  lane TEXT NOT NULL,
+  ok INTEGER NOT NULL DEFAULT 0,
+  fail INTEGER NOT NULL DEFAULT 0,
+  status TEXT,
+  ts REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (host, lane)
+);
+"""
+
 SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
 ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
 ALTER TABLE items ADD COLUMN keyCount INTEGER DEFAULT 0;
@@ -658,6 +676,73 @@ class HubDB:
             )
 
             self.conn.commit()
+        if current < 11:
+
+            for stmt in SCHEMA_V11.split(";"):
+
+                stmt = stmt.strip()
+
+                if stmt:
+
+                    try:
+
+                        cur.execute(stmt)
+
+                    except sqlite3.OperationalError:
+
+                        pass  # table already present on a hand-migrated DB
+
+            cur.execute(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (11, ?)",
+                (_utcnow_iso(),),
+
+            )
+
+            self.conn.commit()
+
+    # ------------------------------------------------------------- lane memory
+
+    def lane_outcomes(self, host: str) -> dict:
+        """Per-lane outcome records for one host: lane -> {ok, fail, status, ts}.
+
+        The hub mirror of bypass.py's lane-memory.json: which lane produced this
+        host's media, and which keep failing. Shaping is raw — the TTL and the
+        demotion rule live in lane_memory so every caller agrees on them.
+        """
+        rows = self.conn.execute(
+            "SELECT lane, ok, fail, status, ts FROM lane_outcomes WHERE host = ?",
+            (host,)).fetchall()
+        return {
+            row[0]: {"ok": row[1], "fail": row[2], "status": row[3], "ts": row[4]}
+            for row in rows
+        }
+
+    def note_lane_outcome(self, host: str, lane: str, ok: bool, status=None) -> None:
+        """Record one lane outcome for one host. bypass.py semantics: a success
+        resets the fail count, ts is the last-outcome time. Best effort like the
+        rest of the memory: a record that cannot be written must not break the
+        download it describes.
+        """
+        if not host or not lane:
+            return
+        try:
+            existing = self.lane_outcomes(host).get(lane) or {}
+            ok_n = int(existing.get("ok") or 0)
+            fail_n = int(existing.get("fail") or 0)
+            if ok:
+                ok_n += 1
+                fail_n = 0
+            else:
+                fail_n += 1
+            self.conn.execute(
+                "INSERT INTO lane_outcomes(host, lane, ok, fail, status, ts) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(host, lane) DO UPDATE SET ok = excluded.ok, "
+                "fail = excluded.fail, status = excluded.status, ts = excluded.ts",
+                (host, lane, ok_n, fail_n, status, time.time()))
+            self.conn.commit()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------- jobs
 

@@ -40,6 +40,23 @@ A Chrome MV3 extension that sniffs and downloads web media through chunked, HLS,
 
 ## Installation
 
+### The hub (open it like an app)
+
+The hub is a local FastAPI server with a web console and an optional tray icon.
+It opens like any other program:
+
+- **Desktop shortcut** — run `hub\create-shortcut.cmd` once; it puts an
+  "Ablierated Hub" shortcut on the desktop (idempotent, refreshes on re-run).
+- **Direct** — double-click `hub\open-hub.cmd`. It starts the hub if one is not
+  already listening on the configured port, waits for it, and opens the console
+  at `http://127.0.0.1:<port>/`. Already running? It just opens the console.
+- **Hidden** — the desktop shortcut goes through `hub\open-hub-hidden.vbs`, so
+  no console window flashes. The tray icon (when `pystray` is installed) carries
+  the pairing nonce and a Quit item; closing the hub is the tray's Quit, not a
+  window close.
+
+Manual equivalent: `cd hub && python -m hub` (add `--no-tray` to run headless).
+
 ### From Source
 
 1. Clone this repository or download the extension files

@@ -478,6 +478,28 @@ function sendMessage(message) {
 // a rename. Off means a byte-for-byte copy of what the site served. The cover needs
 // ffmpeg and cannot live in webm, so that format gets metadata plus the info.json
 // sidecar only.
+// RT-016's cause, not its reporting: yt-dlp's ffmpeg postprocessors try to read
+// the file they were handed, and a text or launcher body is not readable as
+// media. The download is still correct, so the fix is to not ask for embedding
+// on a body that cannot carry it. An unknown extension keeps today's behaviour.
+const NON_MEDIA_EXTENSIONS = new Set([
+  'txt', 'html', 'htm', 'cmd', 'bat', 'js', 'mjs', 'json', 'xml', 'css', 'csv',
+  'md', 'log', 'ini', 'yaml', 'yml', 'sh', 'ps1', 'py', 'cfg', 'conf', 'svg'
+]);
+
+function bodyIsMedia(url) {
+  try {
+    const last = new URL(String(url)).pathname.split('/').pop() || '';
+    const ext = last.includes('.') ? last.split('.').pop().toLowerCase() : '';
+    if (!ext) {
+      return true;
+    }
+    return !NON_MEDIA_EXTENSIONS.has(ext);
+  } catch (error) {
+    return true;
+  }
+}
+
 function metadataArgs({ hasFfmpeg, format, wanted }) {
   if (wanted === false) {
     return [];
@@ -1390,6 +1412,37 @@ function scanOutputDir(outputDir, since) {
 // not the file permission.
 // Returns null when the header cannot be expressed as a jar, and the caller
 // keeps --add-header rather than dropping the cookies.
+// RT-019: split on ';' only outside double quotes, and honour the backslash
+// escape. A naive split turned `b="quoted"\; c=trailing` into two cookie
+// records, so the jar carried a cookie the site never sent — and the jar is the
+// credential file handed to yt-dlp.
+function splitCookieHeader(header) {
+  const parts = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < String(header).length; i += 1) {
+    const ch = String(header)[i];
+    if (ch === '\\' && inQuotes && String(header)[i + 1] === ';') {
+      current += ';';
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+      continue;
+    }
+    if (ch === ';' && !inQuotes) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  parts.push(current);
+  return parts.map((pair) => pair.trim()).filter(Boolean);
+}
+
 function writeCookieJar(cookieHeader, targetUrl) {
   let hostname = '';
   try {
@@ -1401,10 +1454,7 @@ function writeCookieJar(cookieHeader, targetUrl) {
     return null;
   }
 
-  const pairs = String(cookieHeader)
-    .split(';')
-    .map((pair) => pair.trim())
-    .filter(Boolean);
+  const pairs = splitCookieHeader(cookieHeader);
   if (pairs.length === 0) {
     return null;
   }
@@ -1535,7 +1585,7 @@ async function handleDownload(message) {
   args.push(...metadataArgs({
     hasFfmpeg: Boolean(FFMPEG_PATH && fs.existsSync(FFMPEG_PATH)),
     format: message.format,
-    wanted: message.embedMetadata !== false
+    wanted: message.embedMetadata !== false && bodyIsMedia(message.url)
   }));
   if (socksUrl) {
     args.push('--proxy', socksUrl);
@@ -2359,6 +2409,8 @@ module.exports = {
   terminalOutcome,
   logDiag,
   writeCookieJar,
+  splitCookieHeader,
+  bodyIsMedia,
   removeCookieJar,
   sweepStaleCookieJars,
   ensureJarDir,

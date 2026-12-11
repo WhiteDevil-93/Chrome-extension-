@@ -10,6 +10,8 @@ import json
 import os
 import re
 import sys
+import tempfile
+import time
 from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit, urlunsplit
 
 import requests
@@ -39,6 +41,75 @@ def soup_of(html):
     return soup
 
 
+# ---------------------------------------------------------------- classification
+#
+# RT-018-era finding: an empty video_sources/hls_streams/images list was the
+# same answer for "no media on the page", "bot-walled", "entitlement-gated" and
+# "no extractor branch". Those are four different facts and the ladder could not
+# tell them apart, so nothing downstream could learn from a miss.
+
+STATUS_OK = "ok"
+STATUS_NO_MEDIA = "no-media"
+STATUS_BLOCKED = "blocked"
+STATUS_ENTITLEMENT = "entitlement"
+STATUS_NO_EXTRACTOR = "no-extractor"
+
+_BLOCKED_MARKERS = ("just a moment", "cf-chl", "enable javascript and cookies",
+                    "captcha", "unusual traffic", "access denied")
+_ENTITLEMENT_MARKERS = ("hit subscribe", "subscribe to unlock", "pay-per-view",
+                        "members-only", "member only", "start free trial",
+                        "this video is for subscribers")
+
+# What the last fetch saw. The lanes run in sequence, so this describes the
+# request that most recently explained the miss.
+_LAST = {"status": None, "bytes": 0, "blocked": False, "entitlement": False,
+         "shell": False}
+
+
+def _record_response(response, url):
+    """Remember what the last fetch said, so a miss can be classified instead of
+    returned as an empty list. Best effort: a lane that never fetched leaves the
+    previous record alone rather than inventing one."""
+    try:
+        body = response.text or ""
+    except Exception:
+        body = ""
+    status = getattr(response, "status_code", None)
+    low = body[:200000].lower()
+    _LAST["status"] = status
+    _LAST["bytes"] = len(body)
+    _LAST["blocked"] = bool(status in (401, 403, 429)) or any(
+        marker in low for marker in _BLOCKED_MARKERS)
+    _LAST["entitlement"] = any(marker in low for marker in _ENTITLEMENT_MARKERS)
+    # A shell: a 200, small, and carrying no player or media shape at all. This
+    # is the SPA case — the page is not free, it is unrendered.
+    _LAST["shell"] = bool(status == 200 and len(body) < 20000
+                          and "<video" not in low and "mediadefinitions" not in low
+                          and "plyr" not in low and "jwplayer" not in low)
+
+
+def classify(has_result):
+    """The one place a miss becomes a word. `has_result` is whatever the ladder
+    produced; the reason comes from what the last fetch saw."""
+    if has_result:
+        return STATUS_OK
+    if _LAST["entitlement"]:
+        return STATUS_ENTITLEMENT
+    if _LAST["blocked"]:
+        return STATUS_BLOCKED
+    if _LAST["shell"]:
+        # No SSR to read and no extractor branch for the host: saying "no media"
+        # would be wrong, and saying "free" would be worse.
+        return STATUS_NO_EXTRACTOR
+    return STATUS_NO_MEDIA
+
+
+def _payload(status, **extra):
+    out = {"status": status}
+    out.update(extra)
+    return json.dumps(out, ensure_ascii=False)
+
+
 def _browser_get(url, headers=None, timeout=20, allow_redirects=True):
     """Cloudflare checks TLS fingerprints: a bare requests client gets 403
     where a Chrome handshake passes. curl_cffi (optional pip install beside
@@ -49,10 +120,12 @@ def _browser_get(url, headers=None, timeout=20, allow_redirects=True):
         # default UA, which disagreed with the requests lane below.
         kwargs = {"impersonate": "chrome", "timeout": timeout,
                   "headers": headers or HEADERS, "allow_redirects": allow_redirects}
-        return _cffi.get(url, **kwargs)
+        response = _cffi.get(url, **kwargs)
     except ImportError:
-        return requests.get(url, headers=headers or HEADERS, timeout=timeout,
-                            allow_redirects=allow_redirects)
+        response = requests.get(url, headers=headers or HEADERS, timeout=timeout,
+                                allow_redirects=allow_redirects)
+    _record_response(response, url)
+    return response
 
 
 def _origin_of(url):
@@ -392,6 +465,55 @@ def _stream_keys(node, found):
             _stream_keys(entry, found)
 
 
+def _media_definitions(soup, found):
+    """The tube shape the barrier survey found dominant: one JSON array of
+    renditions under a known key. `_stream_keys` already walks lists generically
+    but demands a clean .m3u8/.mp4/.mpd suffix and only reads `url`; signed
+    tokens and `src` break both. This pass takes either key and does not require
+    the suffix, so one generic extractor covers more ground than the hand-written
+    branches -- which then become exceptions, not the mechanism."""
+    for script in soup.find_all("script", src=None):
+        text = script.get_text()
+        if "mediaDefinitions" not in text and "media_definitions" not in text:
+            continue
+        pattern = r'"media[_-]?[Dd]efinitions"\s*:\s*(\[.*?\])'
+        for match in re.finditer(pattern, text, re.S):
+            try:
+                entries = json.loads(match.group(1))
+            except ValueError:
+                continue
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                for key in ("url", "src", "file"):
+                    value = entry.get(key)
+                    if isinstance(value, str) and value.startswith("http"):
+                        label = str(entry.get("quality") or entry.get("label") or "")
+                        found.setdefault(
+                            "mediaDefinitions_" + (label or "auto"),
+                            {"url": value.replace("\\/", "/"), "label": label})
+
+
+def _media_definitions_json(node, found):
+    """The same shape, for a parsed JSON body rather than a script tag."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key.lower().replace("_", "") == "mediadefinitions" and isinstance(value, list):
+                for entry in value:
+                    if isinstance(entry, dict):
+                        for field in ("url", "src", "file"):
+                            if isinstance(entry.get(field), str) and entry[field].startswith("http"):
+                                found.setdefault("mediaDefinitions_auto",
+                                                 {"url": entry[field], "label": ""})
+            else:
+                _media_definitions_json(value, found)
+    elif isinstance(node, list):
+        for entry in node:
+            _media_definitions_json(entry, found)
+
+
 def _embed_iframe(soup):
     # Blanket embed fallback: many sites (tube syndication, news, galleries)
     # put the player in an iframe whose query string carries the stream URL.
@@ -514,8 +636,34 @@ def _walk_streams(node, found):
             _walk_streams(entry, found)
 
 
+def normalize_host(raw):
+    """One normalizer for every matcher (RT-020 and the drift class behind it).
+
+    Lowercase, no port, no userinfo, no trailing dot, no www., IDN to punycode.
+    `bypass.py` lowercased and stripped www. while `_host_is` compared the bare
+    netloc, so a trailing dot matched in one lane and missed in another."""
+    host = (raw or "").strip().lower()
+    if not host:
+        return ""
+    host = host.split("/")[0].split("?")[0].split("#")[0]
+    if "@" in host:
+        host = host.rsplit("@", 1)[1]
+    if host.startswith("["):
+        host = host.split("]")[0].lstrip("[")
+    else:
+        host = host.split(":")[0]
+    host = host.rstrip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    try:
+        host = host.encode("idna").decode("ascii")
+    except Exception:
+        pass
+    return host
+
+
 def host_of(url):
-    return urlsplit(url).netloc.lower().removeprefix("www.")
+    return normalize_host(urlsplit(url).netloc)
 
 
 def _hypnotube(url, cookie_header=None):
@@ -600,13 +748,16 @@ def _civitai_article(url, headers):
 
 def _host_is(host: str, domain: str) -> bool:
     """RT-012: a substring test matched `civitai.com.evil.com`. Only the bare
-    domain or a dotted subdomain counts."""
-    return host == domain or host.endswith("." + domain)
+    domain or a dotted subdomain counts. Both sides go through normalize_host
+    so a trailing dot, a port or an uppercase host cannot split the match."""
+    h = normalize_host(host)
+    d = normalize_host(domain)
+    return bool(h) and bool(d) and (h == d or h.endswith("." + d))
 
 
 def site_specific(url, cookie_header=None):
     parts = urlsplit(url)
-    host = parts.netloc.lower().removeprefix("www.")
+    host = normalize_host(parts.netloc)
     headers = dict(HEADERS, Cookie=cookie_header) if cookie_header else HEADERS
     if _host_is(host, "civitai.com"):
         return _civitai(url, cookie_header)
@@ -642,6 +793,7 @@ def site_specific(url, cookie_header=None):
     for script in soup.find_all("script", src=None):
         text = script.get_text()
         _stream_keys(_loose_json(text), found)
+        _media_definitions(soup, found)
         _plyr_sources(text, found)
         _escaped_slash_urls(text, found)
     found.update({k: v for k, v in _og_video(soup).items() if k not in found})
@@ -654,7 +806,10 @@ def site_specific(url, cookie_header=None):
         return None
     # Prefer the rendition with a query string (signed CDN tokens), then the longest URL.
     best = max(found.values(), key=lambda s: ("?" in s["url"], len(s["url"])))
-    return json.dumps({"source": host, **best}, ensure_ascii=False)
+    # `source` keeps the original netloc, port included: the normalized host is
+    # for matching, and a loopback fixture with no port is indistinguishable
+    # from the next one.
+    return json.dumps({"source": parts.netloc, **best}, ensure_ascii=False)
 
 
 def _loose_json(text):
@@ -685,16 +840,63 @@ def bypass_paywall(url):
     for attempt in order:
         try:
             result = attempt(url)
-            if result:
-                _note_tactic(host, attempt.__name__)
-                return result
         except Exception:
+            _note_tactic(host, attempt.__name__, False)
             continue
-    return None
+        if result:
+            _note_tactic(host, attempt.__name__, True)
+            payload = json.loads(result)
+            payload["status"] = STATUS_OK
+            return json.dumps(payload, ensure_ascii=False)
+        _note_tactic(host, attempt.__name__, False)
+    # Nothing produced. Say why rather than returning an empty list: the four
+    # kinds of miss are different facts and only one of them is "no media".
+    return _payload(classify(False))
 
 
 # Lane order, weakest-to-strongest, matching the original ladder. The names are
 # the module-level function objects, so __name__ is stable.
+# The SPA case: a 200 shell with no media is not "free", it is unrendered, and
+# the page's own XHR surface is the next thing worth asking. Only hosts with a
+# known public endpoint are tried, and a miss here changes nothing but the
+# reason we report -- the classification already says no-extractor or entitlement
+# rather than returning an empty list.
+SITE_API = {
+    "onlyfans.com": "/api2/v2/users/{name}/posts?limit=5&offset=0",
+}
+
+
+def _try_app_api(url):
+    host = host_of(url)
+    template = SITE_API.get(host)
+    if not template:
+        return None
+    path_parts = urlsplit(url).path.strip("/").split("/")
+    name = path_parts[0] if path_parts and path_parts[0] else ""
+    if not name:
+        return None
+    api_url = (urlsplit(url).scheme + "://" + host + template.format(name=quote(name)))
+    try:
+        response = _browser_get(api_url,
+                                headers={**HEADERS, "accept": "application/json"},
+                                timeout=20)
+    except Exception:
+        return None
+    if getattr(response, "status_code", None) != 200:
+        return None
+    try:
+        entries = response.json()
+    except Exception:
+        return None
+    found = {}
+    _stream_keys(entries, found)
+    _media_definitions_json(entries, found)
+    if not found:
+        return None
+    best = max(found.values(), key=lambda item: ("?" in item["url"], len(item["url"])))
+    return json.dumps({"source": host, "via": "app-api", **best}, ensure_ascii=False)
+
+
 _LANE_LADDER = (
     try_amp,
     try_rss,
@@ -703,29 +905,100 @@ _LANE_LADDER = (
     try_incognito,
     try_embedded_json,
     try_bot_ua,
+    _try_app_api,
 )
 _LANE_BY_NAME = {fn.__name__: fn for fn in _LANE_LADDER}
 
-# host -> [lane names that have produced text for this host, most recent first]
-_TACTIC_MEMORY = {}
+# host -> {lane: {"ok": n, "fail": n, "ts": epoch}}
+#
+# The in-process dict this replaces died with the host, so a card-crawl of fifty
+# pages paid the dead lanes once per run and then paid them again next run. The
+# host spawns bypass.py fresh per URL, so the memory has to be on disk to mean
+# anything across runs. A lane that keeps failing is demoted to the back, not
+# deleted: it still runs when the remembered lane fails this time.
+MEMORY_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(),
+                          "Ablierated")
+MEMORY_PATH = os.path.join(MEMORY_DIR, "lane-memory.json")
+MEMORY_TTL_SEC = 7 * 24 * 3600
+MEMORY_DEMOTE_AFTER = 3
+
+_MEMORY = None
+
+
+def _memory_load():
+    global _MEMORY
+    if _MEMORY is not None:
+        return _MEMORY
+    try:
+        with open(MEMORY_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+        _MEMORY = data if isinstance(data, dict) else {}
+    except Exception:
+        _MEMORY = {}
+    return _MEMORY
+
+
+def _memory_save():
+    try:
+        os.makedirs(MEMORY_DIR, exist_ok=True)
+        with open(MEMORY_PATH, "w", encoding="utf-8") as handle:
+            json.dump(_MEMORY, handle)
+    except Exception:
+        pass
 
 
 def _tactic_order(host):
-    """The ladder with this host's proven-good lanes rotated to the front."""
-    remembered = list(_TACTIC_MEMORY.get(host, ()))
-    if not remembered:
-        return _LANE_LADDER
-    front = tuple(_LANE_BY_NAME[name] for name in remembered if name in _LANE_BY_NAME)
-    rest = tuple(fn for fn in _LANE_LADDER if fn.__name__ not in remembered)
-    return front + rest
+    """The ladder with this host's proven-good lanes rotated to the front and
+    its repeatedly-failing lanes pushed to the back."""
+    now = time.time()
+    per_host = _memory_load().get(host) or {}
+    fresh = {}
+    for lane, record in per_host.items():
+        if not isinstance(record, dict):
+            continue
+        try:
+            age = now - float(record.get("ts") or 0)
+        except (TypeError, ValueError):
+            continue
+        if age < MEMORY_TTL_SEC:
+            fresh[lane] = record
+    names = [fn.__name__ for fn in _LANE_LADDER]
+
+    def counts(record):
+        try:
+            return int(record.get("ok") or 0), int(record.get("fail") or 0)
+        except (TypeError, ValueError):
+            return 0, 0
+
+    good = sorted(
+        (lane for lane, record in fresh.items() if counts(record)[0] > 0
+         and counts(record)[1] < MEMORY_DEMOTE_AFTER),
+        key=lambda lane: -float(fresh[lane].get("ts") or 0))
+    bad = [lane for lane, record in fresh.items()
+           if counts(record)[1] >= MEMORY_DEMOTE_AFTER]
+    front = [n for n in good if n in names]
+    back = [n for n in bad if n in names]
+    rest = [n for n in names if n not in front and n not in back]
+    ordered = tuple(_LANE_BY_NAME[n] for n in front + rest + back)
+    return ordered or _LANE_LADDER
 
 
-def _note_tactic(host, lane_name):
-    """Record that `lane_name` produced text for `host`, most recent first."""
+def _note_tactic(host, lane_name, ok):
+    """Record an outcome for one lane on one host, durable across runs."""
     if not host:
         return
-    seen = [n for n in _TACTIC_MEMORY.get(host, ()) if n != lane_name]
-    _TACTIC_MEMORY[host] = (lane_name,) + tuple(seen)
+    per_host = _memory_load().setdefault(host, {})
+    record = per_host.setdefault(lane_name, {"ok": 0, "fail": 0, "ts": 0})
+    if not isinstance(record, dict):
+        record = {"ok": 0, "fail": 0, "ts": 0}
+        per_host[lane_name] = record
+    if ok:
+        record["ok"] = int(record.get("ok") or 0) + 1
+        record["fail"] = 0
+    else:
+        record["fail"] = int(record.get("fail") or 0) + 1
+    record["ts"] = time.time()
+    _memory_save()
 
 
 if __name__ == "__main__":
@@ -742,12 +1015,25 @@ if __name__ == "__main__":
         sys.argv[3] if len(sys.argv) > 3 else None
     )
     if mode == "media":
-        print(site_specific(sys.argv[1], cookie_header)
-              or extract_media_urls(sys.argv[1], cookie_header)
-              or try_wayback_media(sys.argv[1])
-              or json.dumps({"video_sources": [], "hls_streams": [], "images": []}))
+        # The chain keeps its None contract; only the top level classifies, so
+        # an internal lane still falls through to the next one.
+        for attempt in (lambda: site_specific(sys.argv[1], cookie_header),
+                        lambda: extract_media_urls(sys.argv[1], cookie_header),
+                        lambda: try_wayback_media(sys.argv[1])):
+            raw = attempt()
+            if raw:
+                try:
+                    payload = json.loads(raw)
+                    payload["status"] = STATUS_OK
+                    raw = json.dumps(payload, ensure_ascii=False)
+                except ValueError:
+                    pass
+                print(raw)
+                sys.exit(0)
+        print(_payload(classify(False), video_sources=[], hls_streams=[], images=[]))
         sys.exit(0)
     payload = bypass_paywall(sys.argv[1])
-    if payload is None:
-        sys.exit(2)
+    # bypass_paywall now always returns a classified payload, so the caller gets
+    # a reason instead of an exit code and an empty stdout.
     print(payload)
+    sys.exit(0)

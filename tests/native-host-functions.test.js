@@ -746,3 +746,46 @@ describe('RT-013: a detail with newlines cannot forge log lines', () => {
     expect(text.length).toBeGreaterThan(before);
   });
 });
+
+describe('RT-019: a semicolon inside a cookie value stays inside it', () => {
+  test('a quoted value containing a raw semicolon stays one record', () => {
+    // The old split turned this into three cookies, so the jar carried a cookie
+    // the site never sent.
+    expect(host.splitCookieHeader('a=1; b="a;b"; c=3')).toEqual(['a=1', 'b="a;b"', 'c=3']);
+  });
+
+  test('a backslash outside quotes is value, not an escape', () => {
+    // RFC 6265 has no backslash escape; a trailing backslash is part of the
+    // value and the semicolon after it is a real separator.
+    expect(host.splitCookieHeader('a=1; b="quoted"\\; c=trailing'))
+      .toEqual(['a=1', 'b="quoted"\\', 'c=trailing']);
+  });
+
+  test('a plain header still splits on every semicolon', () => {
+    expect(host.splitCookieHeader('a=1; b=2; c=3')).toEqual(['a=1', 'b=2', 'c=3']);
+  });
+
+  test('an unquoted semicolon still splits', () => {
+    expect(host.splitCookieHeader('a=1;b=2')).toEqual(['a=1', 'b=2']);
+  });
+});
+
+describe('RT-016 cause: a non-media body is not asked for ffmpeg embedding', () => {
+  test('a launcher or text body is not media', () => {
+    for (const url of ['http://x.test/p.cmd', 'http://x.test/p.js', 'http://x.test/p.txt',
+                       'http://x.test/p.html']) {
+      expect(host.bodyIsMedia(url)).toBe(false);
+    }
+  });
+
+  test('a media body is still embedded', () => {
+    for (const url of ['http://x.test/v.mp4', 'http://x.test/v.m3u8', 'http://x.test/v.wav']) {
+      expect(host.bodyIsMedia(url)).toBe(true);
+    }
+  });
+
+  test('an unknown or extensionless body keeps today behaviour', () => {
+    expect(host.bodyIsMedia('http://x.test/stream')).toBe(true);
+    expect(host.bodyIsMedia('http://x.test/v.mkv?token=1')).toBe(true);
+  });
+});

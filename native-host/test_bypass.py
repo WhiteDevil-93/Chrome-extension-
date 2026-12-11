@@ -86,11 +86,17 @@ def origins():
 
 
 @pytest.fixture(autouse=True)
-def _clear_tactic_memory():
-    """The ladder memory is module-global; keep tests from leaking hosts."""
-    bypass._TACTIC_MEMORY.clear()
+def _clear_tactic_memory(tmp_path, monkeypatch):
+    """The ladder memory is on disk and shared across runs, so a test that
+    records a host would otherwise write into the operator's real store.
+    Point it at a temp file and reset the cached copy."""
+    monkeypatch.setattr(bypass, "MEMORY_DIR", str(tmp_path))
+    monkeypatch.setattr(bypass, "MEMORY_PATH", str(tmp_path / "lane-memory.json"))
+    bypass._LAST.update({"status": None, "bytes": 0, "blocked": False,
+                         "entitlement": False, "shell": False})
+    bypass._MEMORY = {}
     yield
-    bypass._TACTIC_MEMORY.clear()
+    bypass._MEMORY = None
 
 
 def test_amp_lane_returns_article_text(origins):
@@ -200,8 +206,8 @@ def test_credential_rides_only_on_the_original_origin(origins):
 
 
 def test_tactic_order_rotates_remembered_lanes_to_the_front():
-    bypass._note_tactic("site.test", "try_rss")
-    bypass._note_tactic("site.test", "try_amp")
+    bypass._note_tactic("site.test", "try_rss", True)
+    bypass._note_tactic("site.test", "try_amp", True)
     order = bypass._tactic_order("site.test")
     assert [fn.__name__ for fn in order[:2]] == ["try_amp", "try_rss"]
     assert {fn for fn in order} == set(bypass._LANE_LADDER)
@@ -213,10 +219,12 @@ def test_bypass_paywall_runs_the_ladder_and_remembers_the_lane(origins):
     url = base + "/article"
     payload = json.loads(bypass.bypass_paywall(url))
     assert payload["source"] == "amp"
-    assert bypass._TACTIC_MEMORY[bypass.host_of(url)] == ("try_amp",)
+    assert payload["status"] == bypass.STATUS_OK
+    stored = bypass._memory_load()[bypass.host_of(url)]["try_amp"]
+    assert stored["ok"] >= 1
 
 
-def test_bypass_paywall_returns_none_when_every_lane_fails(monkeypatch):
+def test_bypass_paywall_classifies_the_miss_when_every_lane_fails(monkeypatch):
     class Dead:
         status_code = 404
         text = ""
@@ -227,7 +235,9 @@ def test_bypass_paywall_returns_none_when_every_lane_fails(monkeypatch):
 
     monkeypatch.setattr(bypass, "_browser_get",
                         lambda url, headers=None, timeout=20, allow_redirects=True: Dead())
-    assert bypass.bypass_paywall("https://news.example/article") is None
+    payload = json.loads(bypass.bypass_paywall("https://news.example/article"))
+    assert payload["status"] in (bypass.STATUS_NO_MEDIA, bypass.STATUS_BLOCKED,
+                                 bypass.STATUS_NO_EXTRACTOR)
 
 
 def test_archive_today_lane_quotes_the_target_and_parses_the_reader(monkeypatch):
@@ -375,3 +385,89 @@ def test_site_match_is_a_hostname_suffix_not_a_substring(monkeypatch):
     bypass.site_specific("https://www.civitai.com/x")
     bypass.site_specific("https://edge.civitai.com/x")
     assert len(calls) == 3
+
+
+# --------------------------------------------------------------------------
+# Round 4: classification, the generic extractor, and the host normalizer.
+# Fixtures live in fixtures/extractors so a branch is testable without the
+# live site -- the harness already loopback-mocks the hub lanes; the extractors
+# had no equivalent.
+# --------------------------------------------------------------------------
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "extractors"
+
+
+def fixture(name):
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def test_a_spa_shell_is_reported_as_no_extractor_not_as_free(origins):
+    base, _ = origins({"/clip": page(fixture("shell.html"))})
+    payload = json.loads(bypass.bypass_paywall(base + "/clip"))
+    assert payload["status"] == bypass.STATUS_NO_EXTRACTOR
+
+
+def test_a_challenge_page_is_reported_as_blocked(origins):
+    base, _ = origins({"/clip": page(fixture("blocked.html"))})
+    payload = json.loads(bypass.bypass_paywall(base + "/clip"))
+    assert payload["status"] == bypass.STATUS_BLOCKED
+
+
+def test_a_subscribe_page_is_reported_as_entitlement(origins):
+    base, _ = origins({"/clip": page(fixture("entitlement.html"))})
+    payload = json.loads(bypass.bypass_paywall(base + "/clip"))
+    assert payload["status"] == bypass.STATUS_ENTITLEMENT
+
+
+def test_the_generic_extractor_takes_src_and_a_signed_token(origins):
+    """The tube shape the barrier survey found dominant. `_stream_keys` demands
+    a clean .m3u8/.mp4 suffix and only reads `url`; this body carries both a
+    `src` with a token and no suffix, and a `url` with a signature."""
+    base, _ = origins({"/clip": page(fixture("media-definitions.html"))})
+    payload = json.loads(bypass.extract_media_urls(base + "/clip"))
+    found = json.dumps(payload)
+    assert "cdn.tube.test" in found
+    assert "token=abc" in found or "sig=zzz" in found
+
+
+def test_the_plyr_fixture_still_extracts(origins):
+    base, _ = origins({"/clip": page(fixture("plyr.html"))})
+    payload = json.loads(bypass.site_specific(base + "/clip"))
+    assert payload["url"] == "https://cdn.tube.test/v/clip.mp4?token=abc"
+
+
+def test_a_trailing_dot_host_still_matches():
+    """RT-020: an FQDN with a trailing dot is the same site, and the old
+    comparison made the extractor silent on it."""
+    assert bypass._host_is("adulttime.com.", "adulttime.com") is True
+    assert bypass._host_is("ADULTTIME.COM.", "adulttime.com") is True
+    assert bypass._host_is("adulttime.com:443", "adulttime.com") is True
+    assert bypass._host_is("adulttime.com.evil.com", "adulttime.com") is False
+
+
+def test_the_app_api_lane_is_tried_for_a_known_spa(monkeypatch):
+    class Resp:
+        status_code = 200
+        text = "{}"
+
+        def json(self):
+            return {"posts": [{"mediaDefinitions": [
+                {"url": "https://cdn.of.test/v/clip.m3u8?sig=1", "quality": "1080"}]}]}
+
+    seen = []
+
+    def fake_get(url, headers=None, timeout=20, allow_redirects=True):
+        seen.append(url)
+        return Resp()
+
+    monkeypatch.setattr(bypass, "_browser_get", fake_get)
+    payload = json.loads(bypass._try_app_api("https://onlyfans.com/someuser/12345"))
+    assert payload["via"] == "app-api"
+    assert payload["url"] == "https://cdn.of.test/v/clip.m3u8?sig=1"
+    assert any("api2" in url for url in seen)
+
+
+def test_the_app_api_lane_is_silent_for_an_unknown_host(monkeypatch):
+    monkeypatch.setattr(bypass, "_browser_get",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not fetch")))
+    assert bypass._try_app_api("https://news.example/article") is None

@@ -2,13 +2,13 @@
 
 - page: http://t3qi4hdmvqo752lhyglhyb5ysoutggsdocmkxhuojfn62ntpcyydwmqd.onion/
 - lane: onion-socks  ·  mode: -
-- run: 2026-12-12 13:39
+- run: 2026-12-12 14:40
 - verdict: **PENDING**
 
 ## Repo side
 
 - state: miss
-- assets yielded: 2048
+- assets yielded: 9937
 - miss reason: onion media did not download over socks
 
 ## VDH side

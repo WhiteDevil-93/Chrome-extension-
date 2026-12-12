@@ -2,7 +2,7 @@
 
 - page: https://www.redgifs.com/watch/unusedeasygoingtadpole
 - lane: scraper  ·  mode: -
-- run: 2026-12-12 13:39
+- run: 2026-12-12 14:40
 - verdict: **PENDING**
 
 > note: watch page is client-rendered; the known-good lane for this site is the redgifs adapter (api.redgifs.com temp auth -> urls.hd), recorded here so a miss below reads as a gap, not a surprise

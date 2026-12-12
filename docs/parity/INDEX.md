@@ -1,6 +1,6 @@
 # Parity index — VDH (W10)
 
-- run: 2026-12-12 13:39  ·  mode: remote-probe
+- run: 2026-12-12 14:40  ·  mode: remote-probe
 - verdicts: 0 pass, 0 fail, 6 pending
 
 | site | verdict | repo | vdh |

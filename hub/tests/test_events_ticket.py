@@ -2,6 +2,7 @@
 not the bearer token in the URL. ?token= is kept as a deprecated fallback so an
 old client is not cut off — that fallback is the regression pin."""
 
+import threading
 import time
 
 import httpx
@@ -85,3 +86,26 @@ def test_a_ticket_with_a_foreign_origin_is_refused(tmp_hub):
                   headers={"origin": "https://evil.example"}, timeout=10.0)
     assert r.status_code == 403
     assert r.json()["code"] == "bad-origin"
+
+
+def test_events_ticket_cannot_be_spent_twice_concurrently(tmp_hub):
+    """Two streams started in the same instant: the pop under the lock means
+    exactly one wins. Sequential reuse passes even when the pop is a get."""
+    ticket = _mint(tmp_hub)
+    barrier = threading.Barrier(2)
+    seen: list[int] = []
+
+    def hit() -> None:
+        barrier.wait()
+        # /events never ends on its own: take the status, then drop the read
+        with httpx.stream("GET", f"http://127.0.0.1:{tmp_hub.port}/events?ticket={ticket}",
+                          timeout=15.0) as r:
+            seen.append(r.status_code)
+
+    threads = [threading.Thread(target=hit) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+
+    assert sorted(seen) == [200, 403], seen

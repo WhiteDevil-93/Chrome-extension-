@@ -133,7 +133,10 @@ describe('ux surface rules — sidepanel.html', () => {
 });
 
 describe('ux surface rules — hub console', () => {
-  const html = read(path.join('hub', 'hub', 'ui', 'index.html'));
+  // The console's rules moved to console.css when the markup was split; read
+  // both so an assertion about a rule follows the rule, not the tag.
+  const html = read(path.join('hub', 'hub', 'ui', 'index.html')) +
+    read(path.join('hub', 'hub', 'ui', 'console.css'));
   const js = read(path.join('hub', 'hub', 'ui', 'console.js'));
 
   test('enqueue input is labelled', () => {
@@ -157,6 +160,21 @@ describe('ux surface rules — hub console', () => {
   test('jobs list is capped with a show-more affordance', () => {
     expect(html).toMatch(/\.show-more\s*\{/);
     expect(js).toMatch(/jobLimit/);
-    expect(js).toMatch(/jobs\.slice\(0, jobLimit\)/);
+    expect(js).toMatch(/\.slice\(0, jobLimit\)/);
+  });
+
+  test('retry is visually distinct from the routine controls', () => {
+    // Deceptive rows make Retry look like the safe default; it is the one that
+    // spends bandwidth again, so its class and label must not collide with
+    // pause/resume/cancel.
+    expect(js).toContain('class="retry-btn"');
+    for (const other of ['cancel-btn', 'ctrl-btn']) {
+      expect(js).not.toMatch(new RegExp(`class="${other}[^"]*retry`));
+    }
+    expect(js).toContain('>Retry<');
+  });
+
+  test('keyboard focus stays visible while rows update', () => {
+    expect(read(path.join('hub', 'hub', 'ui', 'console.css'))).toMatch(/:focus-visible/);
   });
 });

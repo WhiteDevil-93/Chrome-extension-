@@ -66,6 +66,26 @@ jobs:
           python3 -m pip install --quiet -e ".[test]"
           python3 -m pytest -q
 
+      # A skip is a capability nobody exercises; every one must be listed with
+      # its reason, and a stale entry fails too.
+      # Byproducts leak where the wire does not: logs, exports, metadata.
+      - name: Packaging audit
+        run: python scripts/zip_audit.py dist/ablierated-media-downloader-tor.zip
+
+      - name: Artifact canary scan
+        run: python scripts/artifact_scan.py
+
+      - name: Content classification
+        run: npx jest tests/content-confusion.test.js
+
+      - name: Skip audit
+        run: python scripts/skip_audit.py
+
+      # Fixed corpus, fixed order, digest per arm. A crash shrinks to the
+      # smallest prefix and lands in fixtures/fuzz/failures/ for the commit.
+      - name: Seed fuzz
+        run: node scripts/seed_fuzz.mjs
+
       - name: Disk mutation gate
         run: python3 scripts/disk_mutation_gate.py --mutate
 
@@ -133,3 +153,10 @@ jobs:
       - name: Tear down fixture
         if: always()
         run: docker compose -f fixtures/docker-compose.yml down
+
+      # The ledger, not the test count, is the contract. Plants run in a
+      # throwaway worktree (node_modules is linked in), so the checkout the
+      # runner uses is never mutated. A broken owner or a plant that fails to
+      # redden its owner fails the job.
+      - name: Expectation gate (ownership + falsification)
+        run: python3 scripts/expectation_gate.py --plants

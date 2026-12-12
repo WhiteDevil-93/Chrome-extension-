@@ -1,0 +1,49 @@
+{
+ "skips": [
+  {
+   "file": "tests/gif-conversion.test.js",
+   "test": "<platform helper>",
+   "reason": "ffmpeg + Pillow are CI-only prerequisites; the suite skips where they are absent locally"
+  },
+  {
+   "file": "tests/native-host-jars.test.js",
+   "test": "<platform helper>",
+   "reason": "ACL checks read icacls output, which only exists on Windows"
+  },
+  {
+   "file": "tests/native-host-winfs.test.js",
+   "test": "<platform helper>",
+   "reason": "reserved names, ADS and junctions are Windows semantics"
+  },
+  {
+   "file": "widepipe/tests/adversarial-access/test_batch.py",
+   "test": "test_run_jff_batch_gates_its_exit_on_the_summary_ok",
+   "reason": "needs a real run-jff batch; marked twice in the file"
+  },
+  {
+   "file": "widepipe/tests/adversarial-access/test_batch.py",
+   "test": "test_run_jff_batch_gates_its_exit_on_the_summary_ok",
+   "reason": "needs a real run-jff batch; marked twice in the file"
+  },
+  {
+   "file": "widepipe/tests/adversarial-access/test_boundary.py",
+   "test": "<module-level skip>",
+   "reason": "pytest.skip when no operator plugin is installed"
+  },
+  {
+   "file": "widepipe/tests/adversarial-access/test_executor.py",
+   "test": "<module-level skip>",
+   "reason": "skips unless mp4decrypt and ffmpeg are on PATH"
+  },
+  {
+   "file": "widepipe/tests/adversarial-access/test_hub_app_auth.py",
+   "test": "<module-level skip>",
+   "reason": "importorskip httpx/uvicorn so the hub dependency set stays optional"
+  },
+  {
+   "file": "widepipe/tests/adversarial-access/test_socks_tls.py",
+   "test": "<module-level skip>",
+   "reason": "importorskip cryptography for certificate fixtures"
+  }
+ ]
+}

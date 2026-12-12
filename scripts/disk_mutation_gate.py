@@ -16,6 +16,8 @@ TESTS = [
     "tests/test_disk_names.py",
     "tests/test_reserved_names.py",
     "tests/test_hardening.py::test_a_negative_chunk_index_is_a_client_error_not_a_500",
+    "tests/test_events_ticket.py::test_events_ticket_is_single_use",
+    "tests/test_lane3_widepipe.py::test_audio_key_a_manifest_kid_no_key_covers_is_a_named_mismatch",
 ]
 MUTATIONS = [
     (
@@ -31,6 +33,20 @@ MUTATIONS = [
         "if not ext and base.upper() in _RESERVED_STEMS:",
         "if False and base.upper() in _RESERVED_STEMS:",
         ["tests/test_reserved_names.py"],
+    ),
+    (
+        "ticket-consumption",
+        "hub/app.py",
+        "exp = _tickets.pop(ticket, None)",
+        "exp = _tickets.get(ticket, None)",
+        ["tests/test_events_ticket.py::test_events_ticket_is_single_use"],
+    ),
+    (
+        "receipt-kid-mismatch",
+        "hub/lanes/lane3_widepipe.py",
+        "    if kid in by_kid:",
+        "    if True:",
+        ["tests/test_lane3_widepipe.py::test_audio_key_a_manifest_kid_no_key_covers_is_a_named_mismatch"],
     ),
     (
         "negative-chunk-index",
@@ -98,7 +114,7 @@ def main() -> int:
                 return 1
             print(f"MUTATION KILLED {name}")
 
-    print("DISK MUTATION GATE PASS: control passed and all three mutants were killed")
+    print(f"DISK MUTATION GATE PASS: control passed and all {len(MUTATIONS)} mutants were killed")
     return 0
 
 

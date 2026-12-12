@@ -72,3 +72,148 @@ carry a named outcome, and the sidecar records what actually landed.
 - Owner kind: assert
 - Plant: neuter the still-image queue guard so a still can ride a video task; the guard test must go red.
 - Plant command: sed -i "s/downloadOptions.kind === 'video' && isImageMedia/downloadOptions.kind === 'videoXX' \&\& isImageMedia/" background.js && npx jest tests/background-functions.test.js -t "refuses stills"
+## E7 — A write outside the granted roots is refused
+`confinePath` is the boundary for every mutating handler; a path outside the
+environment roots fails closed instead of writing wherever it was told.
+
+- Owner: `npx jest tests/native-host-confine.test.js`
+- Owner kind: assert
+- Plant: neuter the boundary — `confinePath` returns success before the root check, so every outside path is accepted.
+- Plant command: sed -i "s|const abs = path.resolve(target);|const abs = path.resolve(target); return { ok: true, resolved: abs };|" native-host/host.js && npx jest tests/native-host-confine.test.js
+
+## E8 — The cookie jar is readable only by its owner
+The jar holds live session cookies; it is written with an owner-only mode, not
+the umask default.
+
+- Owner: `npx jest tests/native-host-jars.test.js`
+- Owner kind: assert
+- Plant: widen the mode to 0o644, so the file becomes group- and world-readable.
+- Plant command: sed -i "s/mode: 0o600/mode: 0o644/" native-host/host.js && npx jest tests/native-host-jars.test.js
+
+## E9 — A receipt that names a KID it does not carry is refused, not guessed
+Multi-KID services encrypt audio and video under different KIDs; muxing with the
+first key regardless writes a file whose audio never decrypts.
+
+- Owner: `python -m pytest hub/tests/test_lane3_widepipe.py -q`
+- Owner kind: assert
+- Plant: drop the KID match, so the first key is always returned.
+- Plant command: sed -i "s/^    if kid in by_kid:/    if True:/" hub/hub/lanes/lane3_widepipe.py && python -m pytest hub/tests/test_lane3_widepipe.py -q
+
+## E10 — An aborted merge leaves no part behind
+An aborted transfer wrote bytes already; abort must collect them, or the next
+attempt writes beside a corpse and the library lies about what landed.
+
+- Owner: `npx jest tests/native-host-merge-abort.test.js`
+- Owner kind: assert
+- Plant: empty the abort loop, so the part survives an abort.
+- Plant command: sed -i "s|for (const target of \[state.partPath, ...(state.finished ? \[state.output\] : \[\])]) {|for (const target of []) {|" native-host/host.js && npx jest tests/native-host-merge-abort.test.js
+
+## E11 — An SSE ticket is single-use
+The stream ticket is a short-lived credential; a replay must be refused, and two
+concurrent streams must not both spend it.
+
+- Owner: `python -m pytest hub/tests/test_events_ticket.py -q`
+- Owner kind: assert
+- Plant: look the ticket up without popping it, so it validates forever.
+- Plant command: sed -i "s/exp = _tickets.pop(ticket, None)/exp = _tickets.get(ticket, None)/" hub/hub/app.py && python -m pytest hub/tests/test_events_ticket.py -q
+
+## E12 — A packed extension ships every file its manifest names
+A manifest reference to a missing file fails the whole load, not just that
+script; the packer's copy list must stay in step with the manifest.
+
+- Owner: `npx jest tests/package-script.test.js`
+- Owner kind: assert
+- Plant: drop a content-script module from the packer's copy list.
+- Plant command: sed -i "/'lib\/host-normalizer.js',/d" scripts/package.mjs && npx jest tests/package-script.test.js
+
+## E13 — The licence fixture refuses a denied session and issues no licence bytes
+With `REQUIRE_SESSION=1` the credential boundary is the gate, not the page in
+front of it: a missing, unknown or expired session gets 401 and an empty-octet
+licence, never a body the client could mistake for a key.
+
+- Owner: `python fixtures/session_gate_check.py`
+- Owner kind: assert
+- Plant: skip the session check in the POST handler.
+- Plant command: sed -i "s/        if problem:/        if False:/" fixtures/licence_fixture.py && python fixtures/session_gate_check.py
+
+## E14 — A merge killed mid-write is swept by the next attempt
+The part name carries the owning pid; once that pid is dead the retry must
+collect the corpse instead of writing beside it forever.
+
+- Owner: `npx jest tests/native-host-merge-crash.test.js`
+- Owner kind: assert
+- Plant: skip the orphan sweep.
+- Plant command: sed -i "s/  sweepOrphanParts(confined.resolved);//" native-host/host.js && npx jest tests/native-host-merge-crash.test.js
+
+## E15 — Two streams cannot spend one ticket at the same instant
+Sequential reuse passes even when the pop is a get; the lock is only proven by
+starting both at a barrier.
+
+- Owner: `python -m pytest hub/tests/test_events_ticket.py -q -k concurrent`
+- Owner kind: assert
+- Plant: swap the atomic pop for a lookup, so both readers succeed.
+- Plant command: sed -i "s/exp = _tickets.pop(ticket, None)/exp = _tickets.get(ticket, None)/" hub/hub/app.py && python -m pytest hub/tests/test_events_ticket.py -q -k concurrent
+
+
+## E16 — No secret value appears in a shipped artifact
+The route tests cover the wire; the byproduct is where it leaks — host and hub
+logs, exported rows, downloaded metadata, a packed zip.
+
+- Owner: `python scripts/artifact_scan.py`
+- Owner kind: assert
+- Plant: appendix scan — plant canaries and require the scanner to find them.
+- Plant command: python scripts/artifact_scan.py --plant
+
+## E17 — A packed archive has no ambiguous entries
+Duplicate names, case collisions, traversal and symlinks install differently
+depending on who unzips it; the pack must be unambiguous.
+
+- Owner: `python scripts/zip_audit.py dist/ablierated-media-downloader-tor.zip`
+- Owner kind: assert
+- Plant: append a traversal entry to the archive, then audit.
+- Plant command: python -c "import zipfile;z=zipfile.ZipFile('dist/ablierated-media-downloader-tor.zip','a');z.writestr('../evil.txt','x');z.close()" && python scripts/zip_audit.py dist/ablierated-media-downloader-tor.zip
+
+## E18 — One diagnostic detail is one log line
+A newline in a detail used to forge extra records; the escape keeps the break
+visible and the boundary intact, and a huge value is clipped with a count.
+
+- Owner: `npx jest tests/native-host-diagnostics.test.js`
+- Owner kind: assert
+- Plant: log the detail unescaped.
+- Plant command: sed -i "s/DIAG_LINE_MAX_CHARS = 4096/DIAG_LINE_MAX_CHARS = 409600/" native-host/host.js && npx jest tests/native-host-diagnostics.test.js
+
+## E19 — Request identity and merge state survive replay
+Duplicate request ids each get their own answer, and a replayed commit is
+refused rather than silently repeated; a hard link or a case-only name must not
+alias the wrong file.
+
+- Owner: `npx jest tests/native-host-identity.test.js`
+- Owner kind: assert
+- Plant: look the merge state up without deleting it, so commit replays succeed.
+- Plant command: sed -i "s/  mergeStates.delete(message.mergeId);//" native-host/host.js && npx jest tests/native-host-identity.test.js
+
+## E20 — Classification walks the container, not the first magic bytes
+A valid prefix followed by an error page, a fragment without media, and an
+init-only file must each land in a different bucket.
+
+- Owner: `npx jest tests/content-confusion.test.js`
+- Owner kind: assert
+- Plant: drop the moov/ftyp conclusion.
+- Plant command: sed -i "s/  if (sawMoov || sawFtyp) {/  if (false) {/" lib/media-naming.js && npx jest tests/content-confusion.test.js
+
+## E21 — The destructive-looking choice stays distinguishable and focus stays visible
+Retry spends bandwidth again and must not read like the routine controls; a
+keyboard user must see where they are while a row updates underneath.
+
+- Owner: `npx jest tests/ux-surface-rules.test.js`
+- Owner kind: assert
+- Plant: rename the focus-visible rule, so the focus ring disappears.
+- Plant command: sed -i "s/:focus-visible/:focus/g" hub/hub/ui/console.css && npx jest tests/ux-surface-rules.test.js
+## E22 — A receipt whose bytes no longer agree with disk is stale, not trusted
+A complete row's checksum is re-checked against the file on disk; a tampered or
+deleted file invalidates and re-queues instead of hiding behind a terminal row.
+
+- Owner: `python -m pytest hub/tests/test_receipts.py -q`
+- Owner kind: assert
+- Plant: trust the receipt unconditionally — the sha256 comparison always passes, so a tampered file stays complete forever.
+- Plant command: sed -i "s/return self.disk.sha256_file(path) == checksum/return True/" hub/hub/jobs.py && python -m pytest hub/tests/test_receipts.py -q

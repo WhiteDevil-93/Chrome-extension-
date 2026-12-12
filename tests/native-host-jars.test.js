@@ -61,3 +61,22 @@ win('the startup sweep drops dead pids and spares a live one', () => {
   expect(fs.existsSync(dead)).toBe(false);
   expect(fs.existsSync(mine)).toBe(true);
 });
+
+// Portable half: the POSIX side can observe the mode, Windows cannot (chmod is
+// a no-op there), so Windows asserts the source keeps asking for 0o600. The
+// plant widens that literal, and either branch must notice.
+test('the jar is written owner-only', () => {
+  const jar = host.writeCookieJar('a=1', 'https://cdn.example.com/v.mp4');
+  try {
+    if (process.platform === 'win32') {
+      const src = fs.readFileSync(path.join(__dirname, '..', 'native-host', 'host.js'), 'utf8');
+      expect(src).toContain('mode: 0o600');
+    } else {
+      const mode = fs.statSync(jar).mode & 0o777;
+      expect(mode & 0o077).toBe(0);
+      expect(mode & 0o400).toBe(0o400);
+    }
+  } finally {
+    host.removeCookieJar(jar);
+  }
+});

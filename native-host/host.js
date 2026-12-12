@@ -794,8 +794,23 @@ async function handleRemux(message) {
 }
 
 function availableOutputPath(requested) {
-  if (!fs.existsSync(requested)) {
+  // Distinct from a case-only hit: on Windows existsSync("CASE.mp4") is true
+  // when only "case.mp4" exists, and that is the same file, not a collision.
+  let exact = false;
+  let variant = false;
+  try {
+    const dir = path.dirname(requested);
+    const base = path.basename(requested);
+    const lower = base.toLowerCase();
+    for (const name of fs.readdirSync(dir)) {
+      if (name === base) exact = true;
+      else if (name.toLowerCase() === lower) variant = true;
+    }
+  } catch (error) {
     return requested;
+  }
+  if (!exact) {
+    if (variant || !fs.existsSync(requested)) return requested;
   }
   const parsed = path.parse(requested);
   for (let index = 1; index < 10000; index++) {
@@ -1073,6 +1088,41 @@ function mergeState(message) {
   return state;
 }
 
+// A killed host leaves its .part-<pid>-<uuid> behind: the in-memory state is
+// gone, so the sweeper has to re-derive liveness from the pid in the name.
+// Bounded to the target's own name so two concurrent merges do not collect
+// each other's in-flight parts.
+function sweepOrphanParts(output) {
+  const dir = path.dirname(output);
+  const prefix = `${path.basename(output)}.part-`;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch (error) {
+    return;
+  }
+  for (const name of entries) {
+    if (!name.startsWith(prefix)) continue;
+    const m = /^\d+-/.exec(name.slice(prefix.length));
+    if (!m) continue;
+    const pid = Number(m[0].slice(0, -1));
+    if (pid === process.pid) continue;
+    let alive = false;
+    try {
+      process.kill(pid, 0);
+      alive = true;
+    } catch (error) {
+      alive = error.code === 'EPERM';
+    }
+    if (alive) continue;
+    try {
+      fs.unlinkSync(path.join(dir, name));
+    } catch (error) {
+      /* best effort */
+    }
+  }
+}
+
 function pruneMergeStates() {
   const now = Date.now();
   for (const [id, state] of mergeStates) {
@@ -1096,6 +1146,7 @@ function handleMergeStart(message) {
     sendMessage({ requestId: message.requestId, success: false, error: confined.error });
     return;
   }
+  sweepOrphanParts(confined.resolved);
   const id = crypto.randomUUID();
   const partPath = `${confined.resolved}.part-${process.pid}-${id}`;
   try {
@@ -1197,6 +1248,15 @@ function handleMergeAbort(message) {
   sendMessage({ requestId: message.requestId, success: true });
 }
 
+// Windows cannot rename onto a stream of a file that does not exist yet
+// (`x.mp4:evil`), so the base has to be created first. Returns null for an
+// ordinary path; the drive colon is skipped.
+function adsBase(target) {
+  const drive = /^[A-Za-z]:/.test(target) ? 2 : 0;
+  const at = target.indexOf(':', drive);
+  return at === -1 ? null : target.slice(0, at);
+}
+
 async function handleMoveFile(message) {
   const sourceConfined = confinePath(message.input, 'moveFile input');
   const destinationConfined = confinePath(message.output, 'moveFile output');
@@ -1230,6 +1290,20 @@ async function handleMoveFile(message) {
   }
 
   const target = availableOutputPath(destination);
+  const streamBase = adsBase(target);
+  if (streamBase && !fs.existsSync(streamBase)) {
+    try {
+      fs.mkdirSync(path.dirname(streamBase), { recursive: true });
+      fs.writeFileSync(streamBase, '');
+    } catch (error) {
+      sendMessage({
+        requestId: message.requestId,
+        success: false,
+        error: `Cannot create the stream base "${streamBase}": ${error.message}`
+      });
+      return;
+    }
+  }
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
   } catch (error) {
@@ -1242,7 +1316,13 @@ async function handleMoveFile(message) {
   }
 
   try {
-    fs.renameSync(source, target);
+    if (streamBase) {
+      // rename(2) cannot name a stream, so a stream target is copy + unlink.
+      fs.copyFileSync(source, target);
+      fs.unlinkSync(source);
+    } else {
+      fs.renameSync(source, target);
+    }
   } catch (error) {
     // A download folder on another drive or mount makes rename illegal; Windows reports
     // EPERM there and POSIX reports EXDEV. Copy-then-delete is the same visible result.

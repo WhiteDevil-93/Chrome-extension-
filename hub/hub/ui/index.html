@@ -3,86 +3,28 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Local download hub console: enqueue, watch, pause, cancel and retry the hub's download queue.">
+    <meta name="description" content="Local download hub console: enqueue, watch, pause, cancel and retry downloads, with lane learning and health details.">
     <title>Ablierated Hub</title>
-    <style>
-        .token-bar { display: flex; gap: .5rem; align-items: center; margin: 0 0 1rem; font-size: .85rem; }
-        .token-bar[hidden] { display: none; }
-        .token-bar input { flex: 1; padding: .4rem .5rem; border-radius: 6px; border: 1px solid #333; background: #15151c; color: inherit; }
-        .token-bar button { padding: .4rem .7rem; border-radius: 6px; border: 0; cursor: pointer; }
-        #tokenState { opacity: .75; }
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #1a1a2e; color: #eee; padding: 20px; }
-        .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;
-          position: sticky; top: 0; z-index: 10; background: #1a1a2e; padding: 12px 0; }
-        .header h1 { font-size: 24px; color: #4CAF50; }
-        .header-right { display: flex; align-items: center; gap: 12px; }
-        .font-scale { display: flex; gap: 4px; }
-        .font-scale button { min-width: 34px; padding: 4px 8px; border-radius: 6px; border: 1px solid #333;
-                             background: #15151c; color: inherit; cursor: pointer; font-weight: 700; }
-        .font-scale button:hover { border-color: #4CAF50; }
-        .status { padding: 8px 16px; border-radius: 20px; font-size: 14px; }
-        /* Contrast, not taste: white on #4CAF50 is 2.77:1 and on #f44336 4.0:1,
-           both under the 4.5:1 a status pill needs. The darker pair passes. */
-        .status.live { background: #2e7d32; color: #fff; }
-        .status.offline { background: #c62828; color: #fff; }
-        .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; margin-bottom: 20px; }
-        .stat-card { background: #16213e; padding: 16px; border-radius: 8px; text-align: center; }
-        .stat-card .value { font-size: 32px; font-weight: bold; color: #4CAF50; }
-        .stat-card .label { font-size: 14px; color: #aaa; margin-top: 4px; }
-        .jobs { background: #16213e; border-radius: 8px; padding: 16px; }
-        .jobs h2 { font-size: 18px; margin-bottom: 12px; color: #4CAF50; }
-        .job { display: flex; justify-content: space-between; align-items: center; padding: 12px; border-bottom: 1px solid #0f3460; border-left: 3px solid transparent; }
-        .job.complete { border-left-color: #4CAF50; }
-        .job.failed, .job.cancelled { border-left-color: #ef5350; }
-        .job.downloading { border-left-color: #2196F3; }
-        .job.queued, .job.paused { border-left-color: #ff9800; }
-        .job:last-child { border-bottom: none; }
-        .job-info { flex: 1; }
-        .job-url { font-size: 14px; color: #eee; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 70ch; }
-        .job-status { font-size: 12px; color: #aaa; margin-top: 4px; }
-        .job-status.complete { color: #4CAF50; }
-        /* #f44336 on the row background is 4.1:1; the lighter red passes. */
-        .job-status.failed { color: #ef5350; }
-        .job-status.downloading { color: #2196F3; }
-        .job-status.queued { color: #ff9800; }
-        .progress-bar { width: 100px; height: 6px; background: #0f3460; border-radius: 3px; overflow: hidden; }
-        .progress-fill { height: 100%; background: #4CAF50; transition: width 0.3s; }
-        .empty { text-align: center; padding: 40px; color: #aaa; }
-        .enqueue-box { display: flex; gap: 8px; margin: 0 0 16px; }
-        .enqueue-box input { flex: 1; background: #0f3460; border: 1px solid #16425b;
-          color: #eee; padding: 8px; border-radius: 4px; }
-        .enqueue-box button { background: #16425b; color: #eee; border: none;
-          padding: 8px 14px; border-radius: 4px; cursor: pointer; }
-        .enqueue-box button:disabled { opacity: 0.5; cursor: default; }
-        .enqueue-state { align-self: center; font-size: 12px; color: #aaa; }
-        .cancel-btn { background: transparent; border: 1px solid #ef5350; color: #ef5350;
-          border-radius: 4px; cursor: pointer; padding: 2px 10px; font-size: 12px;
-          margin-left: auto; }
-        .cancel-btn:disabled { opacity: 0.5; cursor: default; }
-        .retry-btn { background: transparent; border: 1px solid #4caf50; color: #4caf50;
-          border-radius: 4px; cursor: pointer; padding: 2px 10px; font-size: 12px; }
-        .retry-btn:disabled { opacity: 0.5; cursor: default; }
-        .ctrl-btn { background: transparent; border: 1px solid #2196F3; color: #2196F3;
-          border-radius: 4px; cursor: pointer; padding: 2px 10px; font-size: 12px; }
-        .ctrl-btn:disabled { opacity: 0.5; cursor: default; }
-        .job-status.paused { color: #ff9800; }
-        .job { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-        .job-info { flex: 1; min-width: 200px; }
-        .show-more { display: block; width: 100%; margin-top: 10px; padding: 8px; background: transparent; border: 1px solid #16425b; color: #eee; border-radius: 6px; cursor: pointer; }
-    </style>
+    <link rel="stylesheet" href="/console.css">
 </head>
 <body>
-    <div class="header">
-        <h1>Ablierated Hub</h1>
+    <header class="header">
+        <div class="brand">
+            <span class="brand-mark" aria-hidden="true">A</span>
+            <div>
+                <h1>Ablierated Hub</h1>
+                <p class="subtitle">Local download operations</p>
+            </div>
+        </div>
         <div class="header-right">
+            <span id="lastUpdated" class="last-updated">Not refreshed</span>
             <div class="font-scale" role="group" aria-label="Text size">
                 <button id="fontSmaller" type="button" title="Smaller text" aria-label="Smaller text">A-</button>
                 <button id="fontLarger" type="button" title="Larger text" aria-label="Larger text">A+</button>
             </div>
-            <div id="hubStatus" class="status offline">Connecting...</div>
+            <div id="hubStatus" class="status offline" role="status">Connecting...</div>
         </div>
-    </div>
+    </header>
 
     <main>
     <div id="tokenBar" class="token-bar" hidden>
@@ -92,42 +34,60 @@
         <span id="tokenState"></span>
     </div>
 
-    <div class="enqueue-box">
+    <section class="enqueue-box" aria-label="Enqueue a download">
         <input id="enqueueUrl" type="text" placeholder="https:// page or stream URL" spellcheck="false" aria-label="Page or stream URL to enqueue">
         <button id="enqueueGo" type="button">Enqueue</button>
-        <span id="enqueueState" class="enqueue-state"></span>
-    </div>
+        <span id="enqueueState" class="enqueue-state" role="status"></span>
+    </section>
 
-    <div class="stats">
-        <div class="stat-card">
-            <div id="statQueued" class="value">0</div>
-            <div class="label">Queued</div>
-        </div>
-        <div class="stat-card">
-            <div id="statDownloading" class="value">0</div>
-            <div class="label">Downloading</div>
-        </div>
-        <div class="stat-card">
-            <div id="statComplete" class="value">0</div>
-            <div class="label">Complete</div>
-        </div>
-        <div class="stat-card">
-            <div id="statFailed" class="value">0</div>
-            <div class="label">Failed</div>
-        </div>
-        <div class="stat-card" title="cancelled, skipped and paused">
-            <div id="statStopped" class="value">0</div>
-            <div class="label">Stopped</div>
-        </div>
-    </div>
-    
-    <div class="jobs">
-        <h2>Downloads</h2>
-        <div id="jobList">
-            <div class="empty">Loading...</div>
-        </div>
-    </div>
+    <section class="stats" aria-label="Queue summary">
+        <div class="stat-card"><div id="statQueued" class="value">0</div><div class="label">Queued</div></div>
+        <div class="stat-card"><div id="statDownloading" class="value active">0</div><div class="label">Downloading</div></div>
+        <div class="stat-card"><div id="statComplete" class="value complete">0</div><div class="label">Complete</div></div>
+        <div class="stat-card"><div id="statFailed" class="value failed">0</div><div class="label">Failed</div></div>
+        <div class="stat-card" title="cancelled, skipped and paused"><div id="statStopped" class="value">0</div><div class="label">Stopped</div></div>
+        <div class="stat-card" title="Bytes received across the current queue"><div id="statBytes" class="value bytes">0 B</div><div class="label">Received</div></div>
+    </section>
 
+    <div class="dashboard-grid">
+        <section class="jobs" aria-labelledby="downloadsTitle">
+            <div class="section-heading">
+                <div><h2 id="downloadsTitle">Downloads</h2><span id="queueCount" class="muted">0 items</span></div>
+                <button id="refreshNow" class="secondary-btn" type="button" title="Refresh queue, lane learning and health">Refresh</button>
+            </div>
+            <div class="queue-tools">
+                <input id="jobSearch" type="search" placeholder="Search filename, URL, host or error" aria-label="Search downloads">
+                <select id="statusFilter" aria-label="Filter downloads by status">
+                    <option value="all">All statuses</option>
+                    <option value="live">In flight</option>
+                    <option value="complete">Complete</option>
+                    <option value="failed">Failed</option>
+                    <option value="stopped">Stopped</option>
+                </select>
+            </div>
+            <div id="jobList" aria-live="polite">
+                <div class="empty">Loading...</div>
+            </div>
+        </section>
+
+        <aside class="sidebar">
+            <section class="panel" aria-labelledby="laneTitle">
+                <div class="section-heading"><h2 id="laneTitle">Lane learning</h2><span id="laneUpdated" class="muted">Not loaded</span></div>
+                <p class="help">Observed outcomes by host. Recent failures demote a lane; a later success resets its fail count.</p>
+                <div id="laneList"><div class="empty compact">No hosts yet</div></div>
+            </section>
+            <section class="panel" aria-labelledby="healthTitle">
+                <div class="section-heading"><h2 id="healthTitle">Hub health</h2><span class="health-dot" aria-hidden="true"></span></div>
+                <dl class="health-list">
+                    <div><dt>Version</dt><dd id="healthVersion">Unknown</dd></div>
+                    <div><dt>Uptime</dt><dd id="healthUptime">Unknown</dd></div>
+                    <div><dt>Listening port</dt><dd id="healthPort">Unknown</dd></div>
+                    <div title="Successful legacy /events?token= authentications"><dt>Legacy SSE token uses</dt><dd id="healthLegacyTokens">Unknown</dd></div>
+                </dl>
+                <p id="healthUpdated" class="help">Health details have not loaded.</p>
+            </section>
+        </aside>
+    </div>
     </main>
 
     <script src="/console.js"></script>

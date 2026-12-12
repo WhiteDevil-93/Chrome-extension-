@@ -9,12 +9,12 @@ the key material. See `keys/README.md` for the three-clause verdicts.
 
 | Piece | Role |
 |---|---|
-| `licence_fixture.py` | Licence endpoint. `GET /` and `GET /no_auth` → `Pong!`; `POST /no_auth` → synthetic licence built from the challenge (same request_id, same contexts, session key RSA-wrapped to the device whose `client_id` the challenge carries). Pure stdlib + `cryptography`. |
+| `licence_fixture.py` | Licence endpoint. `GET /` and `GET /no_auth` → `Pong!`; `POST /no_auth` → synthetic licence built from the challenge (same request_id, same contexts, session key RSA-wrapped to the device whose `client_id` the challenge carries). With `--require-session`, `POST /no_auth` demands a known `X-Fixture-Session` token and answers 401 with zero licence bytes otherwise — owned by `fixtures/session_gate_check.py` (EXPECTATIONS E13). Pure stdlib + `cryptography`. |
 | `static_server.py` | Manifest + entitlement gate for the CLI `acquire` flow. `GET /entitlement` → 200 (toy gate: it does **not** check credentials); `GET /manifest.mpd` → static DASH MPD whose `<cenc:pssh>` and `laurl` point at the licence fixture. Reads `.tmp-probe/pssh_b64.txt` (run from the repo root). Licence port comes from `WIDEPIPE_FIXTURE_LICENCE_PORT` (default 14431). |
 | `docker-compose.yml` + `Dockerfile` | The spun-up licence fixture. Host port **14435** → container 14431. Build context is the repo root (`..`); keys are mounted RO from `../keys`, never baked into the image. |
 | `ci-test-device.wvd` | **Synthetic CI-only device** (fresh RSA key, never provisioned). Committed because `keys/*.wvd` is git-ignored, so a fresh CI clone would have no device for the smoke cell. Regenerate with `mint_ci_device.py`. Not a credential in any real sense, but treat it like one if you publish the repo. **Not mounted by compose** — CI and local runs copy it into `keys/` before boot (`cp fixtures/ci-test-device.wvd keys/`); a challenge from any other blob names the mounted set in its 500.
 | `ci_cell1.py` | CI smoke cell 1: sign a challenge with the given device, POST to the fixture, verify the licence with the harness's pure-Python `parse_license`. Needs only `cryptography`. | Prints `world=<commit> dirty=<yes|no>` at boot, so any anomalous run self-attributes to the checkout that produced it.
-| `denial_gate.py` | Prototype for the planned `REQUIRE_SESSION=1` fixture-gate ticket (fixture session-enforcement closure): `GET /entitlement` → 401, everything else 404. Standalone stand-in for a credentialed gate while `licence_fixture.py` keeps its toy always-200 behaviour. Listens on 127.0.0.1:14498. |
+| `denial_gate.py` | Standalone 401 gate (`GET /entitlement` → 401, everything else 404) on 127.0.0.1:14498 — the prototype for the fixture-gate ticket, since landed in `licence_fixture.py` itself (`--require-session`). Kept for the entitlement-side cell 4 probe. |
 
 ## Booting (host)
 
@@ -66,9 +66,11 @@ python fixtures/static_server.py --port 14434     # manifest + gate (repo root;
     separate verdicts and both classify without a traceback.) Both branches
     are also pinned by the adversarial mock suite
     (`widepipe/tests/adversarial-access/test_entitlement.py`), green in the
-    same run. Caveat: the fixture's licence route does not check session
-    headers (toy behaviour — a bad session *would* still get a synthetic
-    licence there); the 401 comes from the gate, not the licence route.
+    same run. The 401 here comes from the gate, not the licence route; the
+    licence route's own credential boundary is `licence_fixture.py
+    --require-session` (E13, owned by `fixtures/session_gate_check.py`),
+    which answers 401 with zero licence bytes for missing, wrong or expired
+    tokens and 200 + a parseable licence for a valid one.
 - CI: the smoke step in `.github/workflows/ci.yml` now runs Pong **plus**
   cell 1 (`fixtures/ci_cell1.py` with the committed synthetic device) after
   the image build. Image is layer-cached, so the added cost is seconds.

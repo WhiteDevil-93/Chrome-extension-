@@ -14,6 +14,16 @@ Routes (loopback only):
   GET  /no_auth   -> 200 {"status":"200","message":"Pong!"}
   POST /no_auth   -> 200 with the licence body (raw bytes)
 
+Session enforcement (opt-in, so the toy always-200 default stays):
+  --require-session            POST /no_auth demands X-Fixture-Session
+  --session TOKEN[:EXPIRY]     a token the fixture will accept; EXPIRY is an
+                               epoch second, omitted means --session-ttl from now,
+                               and `0` mints one already expired
+  --session-ttl SECONDS        default 3600
+
+A denied POST is a real 401 with a JSON body and **no licence bytes**; the
+health routes stay 200 so a probe can tell "up" from "authorised".
+
 Usage: python fixtures/licence_fixture.py [--host 127.0.0.1] [--port 14431]
 """
 from __future__ import annotations
@@ -22,8 +32,10 @@ import argparse
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -40,7 +52,10 @@ from cryptography.hazmat.primitives import hashes, padding  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import padding as apadding  # noqa: E402
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes  # noqa: E402
 
-KEYS_DIR = REPO / 'keys'
+KEYS_DIR = Path(os.environ.get('ABLIERATED_KEYS_DIR') or REPO / 'keys')
+REQUIRE_SESSION = False
+# token -> expiry epoch. Populated from --session; empty in toy mode.
+SESSIONS: dict[str, float] = {}
 
 
 def _wrap_content_key(enc_key: bytes, content_key: bytes, iv: bytes) -> bytes:
@@ -162,10 +177,38 @@ class FixtureHandler(BaseHTTPRequestHandler):
         else:
             self.send_error(404, 'Not Found')
 
+    def _deny(self, why: str) -> None:
+        # No licence bytes on denial, and a matching Content-Length: a short
+        # body here reads as IncompleteRead at the client, not as a refusal.
+        body = json.dumps({'status': '401', 'reason': why}).encode()
+        self.send_response(401)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _session_problem(self) -> str | None:
+        """None when the request may have a licence, else the reason."""
+        if not REQUIRE_SESSION:
+            return None
+        token = (self.headers.get('X-Fixture-Session') or '').strip()
+        if not token:
+            return 'missing session'
+        exp = SESSIONS.get(token)
+        if exp is None:
+            return 'unknown session'
+        if exp <= time.time():
+            return 'expired session'
+        return None
+
     def do_POST(self):
         p = self.path.split('?')[0].rstrip('/')
         if p != '/no_auth':
             self.send_error(404, 'Not Found')
+            return
+        problem = self._session_problem()
+        if problem:
+            self._deny(problem)
             return
         length = int(self.headers.get('Content-Length', 0) or 0)
         body = self.rfile.read(length)
@@ -194,7 +237,23 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', default=14431, type=int)
+    parser.add_argument('--require-session', action='store_true')
+    parser.add_argument('--session', action='append', default=[])
+    parser.add_argument('--session-ttl', type=float, default=3600)
     args = parser.parse_args()
+
+    global REQUIRE_SESSION
+    REQUIRE_SESSION = args.require_session
+    now = time.time()
+    for spec in args.session:
+        token, _, expiry = spec.partition(':')
+        if not token:
+            continue
+        SESSIONS[token] = float(expiry) if expiry else now + args.session_ttl
+    if REQUIRE_SESSION:
+        print('session required; tokens: ' + ', '.join(
+            f'{t} ({"expired" if e <= now else "valid"})' for t, e in SESSIONS.items()),
+            flush=True)
     serve(args.host, args.port)
     return 0
 

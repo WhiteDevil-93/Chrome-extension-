@@ -897,6 +897,7 @@ def make_app(
         if ui_path.exists():
             from fastapi.responses import FileResponse
             return FileResponse(ui_path, media_type="text/css")
+        from fastapi.responses import PlainTextResponse
         return PlainTextResponse("", status_code=404)
 
     # Jobs API for UI

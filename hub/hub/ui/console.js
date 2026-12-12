@@ -83,6 +83,8 @@
             if (stopped) {
                 stopped.textContent = data.stopped || 0;
             }
+            const received = document.getElementById('statBytes');
+            if (received) received.textContent = formatBytes(data.received || 0);
         }
 
         // The statuses a settled row can be in: nothing left to cancel.
@@ -92,61 +94,168 @@
         // Held states the Stopped card sums: nothing in flight, nothing settled.
         const STOPPED_STATUSES = ['cancelled', 'skipped', 'paused'];
         let jobLimit = 20;
+        let allJobs = [];
+        let laneCacheKey = '';
+        let laneCacheAt = 0;
+        const LANE_LABELS = {
+            Lane1Page: 'Page', Lane2Direct: 'Direct',
+            Lane3Advanced: 'Advanced', Lane3Widepipe: 'Widepipe'
+        };
+
+        function formatBytes(value) {
+            const number = Number(value);
+            if (!Number.isFinite(number) || number <= 0) return '0 B';
+            if (number >= 1024 ** 3) return `${(number / 1024 ** 3).toFixed(1)} GB`;
+            if (number >= 1024 ** 2) return `${(number / 1024 ** 2).toFixed(1)} MB`;
+            if (number >= 1024) return `${(number / 1024).toFixed(1)} KB`;
+            return `${Math.round(number)} B`;
+        }
+
+        function hostOf(url) {
+            try {
+                return new URL(String(url || '')).hostname.replace(/^www\./i, '').replace(/\.$/, '');
+            } catch (error) {
+                return '';
+            }
+        }
+
+        function statusMatches(job, filter) {
+            if (filter === 'live') return ['queued', 'downloading'].includes(job.status);
+            if (filter === 'stopped') return STOPPED_STATUSES.includes(job.status);
+            return filter === 'all' || job.status === filter;
+        }
+
+        function formatUptime(seconds) {
+            const total = Math.max(0, Math.round(Number(seconds) || 0));
+            const hours = Math.floor(total / 3600);
+            const minutes = Math.floor((total % 3600) / 60);
+            return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m ${total % 60}s`;
+        }
+
+        function laneAge(ts) {
+            const milliseconds = Number(ts) * 1000;
+            if (!milliseconds) return '';
+            return `last ${formatUptime(Math.max(0, (Date.now() - milliseconds) / 1000))} ago`;
+        }
+
+        async function refreshHealth() {
+            try {
+                const response = await fetch(`${HUB_URL}/health`, {
+                    headers: token ? { authorization: `Bearer ${token}` } : {}
+                });
+                if (!response.ok) return;
+                const health = await response.json();
+                document.getElementById('healthVersion').textContent = health.version || 'Unknown';
+                document.getElementById('healthUptime').textContent = formatUptime(health.uptime);
+                document.getElementById('healthPort').textContent = String(health.port || 'Unknown');
+                document.getElementById('healthLegacyTokens').textContent = String(health.deprecatedEventTokenUses || 0);
+                document.getElementById('healthUpdated').textContent = 'Health details refreshed with the queue.';
+            } catch (error) {
+                // SSE owns the live/offline pill; health details keep their last good value.
+            }
+        }
+
+        async function refreshLaneLearning(jobs) {
+            const hosts = [...new Set((jobs || []).map(job => hostOf(job.url)).filter(Boolean))].slice(0, 8);
+            const key = hosts.slice().sort().join('|');
+            if (key === laneCacheKey && Date.now() - laneCacheAt < 30000) return;
+            laneCacheKey = key;
+            laneCacheAt = Date.now();
+            const list = document.getElementById('laneList');
+            if (!hosts.length) {
+                list.innerHTML = '<div class="empty compact">No hosts in the current queue</div>';
+                document.getElementById('laneUpdated').textContent = 'No host history';
+                return;
+            }
+            const sections = [];
+            for (const host of hosts) {
+                try {
+                    const response = await fetch(`${HUB_URL}/lane-stats?host=${encodeURIComponent(host)}`, {
+                        headers: token ? { authorization: `Bearer ${token}` } : {}
+                    });
+                    if (!response.ok) continue;
+                    const data = await response.json();
+                    const lanes = data.lanes || {};
+                    const entries = Object.entries(lanes);
+                    sections.push(`<div class="lane-host"><div class="lane-host-name">${escapeHtml(host)}</div>` +
+                        (entries.length ? entries.map(([lane, record]) => {
+                            const safe = record || {};
+                            const reason = safe.status ? `<div class="lane-reason">${escapeHtml(safe.status)} · ${escapeHtml(laneAge(safe.ts))}</div>` : '';
+                            return `<div class="lane-row"><span>${escapeHtml(LANE_LABELS[lane] || lane)}</span>` +
+                                `<span class="lane-outcome">${Number(safe.ok) || 0} ok / ${Number(safe.fail) || 0} failed</span></div>${reason}`;
+                        }).join('') : '<div class="help">No recorded outcomes yet</div>') + '</div>');
+                } catch (error) {
+                    // One unreadable host does not blank the other hosts.
+                }
+            }
+            list.innerHTML = sections.join('') || '<div class="empty compact">No lane history available</div>';
+            document.getElementById('laneUpdated').textContent = `${hosts.length} host${hosts.length === 1 ? '' : 's'}`;
+        }
 
         function renderJobs(jobs) {
+            allJobs = Array.isArray(jobs) ? jobs : [];
             const list = document.getElementById('jobList');
-            if (!jobs || jobs.length === 0) {
-                list.innerHTML = '<div class="empty">No downloads</div>';
+            const filter = document.getElementById('statusFilter').value || 'all';
+            const query = (document.getElementById('jobSearch').value || '').trim().toLowerCase();
+            const filtered = allJobs.filter(job => statusMatches(job, filter) && (!query ||
+                [job.finalName, job.url, hostOf(job.url), job.errorClass, job.errorCode]
+                    .some(value => String(value || '').toLowerCase().includes(query))));
+            document.getElementById('queueCount').textContent =
+                `${filtered.length} of ${allJobs.length} item${allJobs.length === 1 ? '' : 's'}`;
+            if (!filtered.length) {
+                list.innerHTML = `<div class="empty">${allJobs.length ? 'No downloads match these filters' : 'No downloads'}</div>`;
                 return;
             }
 
             let html = '';
-            for (const job of jobs.slice(0, jobLimit)) {
-                // M-39: status is server-supplied text interpolated into a class
-                // attribute and a text node. escapeHtml covers < & > but not
-                // quotes, so the class gets a token-safe strip and the text node
-                // gets the escaped form.
+            for (const job of filtered.slice(0, jobLimit)) {
                 const statusRaw = job.status || 'unknown';
                 const statusClass = escapeHtml(statusRaw).replace(/[^a-zA-Z0-9_-]/g, '');
                 const statusText = escapeHtml(statusRaw);
-                const progress = job.progress || 0;
-                // The console can drive, not only watch: a live row carries its
-                // cancel, a settled row carries nothing to cancel.
+                const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
+                const title = job.finalName || job.url || 'Unknown download';
+                const url = job.url || '';
+                const urlAttr = escapeHtml(url).replace(/"/g, '&quot;');
+                const itemAttr = escapeHtml(job.itemId || '').replace(/"/g, '&quot;');
                 const cancelBtn = TERMINAL_STATUSES.includes(job.status)
                     ? ''
-                    : `<button class="cancel-btn" type="button" `
-                      + `data-item="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}" aria-label="Cancel ${escapeHtml(job.url || 'download').replace(/"/g, '&quot;')}">Cancel</button>`;
-                // A failed row is not a verdict: retry re-enqueues the same URL
-                // under a fresh job, because the hub dedupes per (job, item).
+                    : `<button class="cancel-btn" type="button" data-item="${itemAttr}" aria-label="Cancel ${urlAttr}">Cancel</button>`;
                 const retryBtn = (job.status === 'failed' || job.status === 'skipped')
-                    ? `<button class="retry-btn" type="button" `
-                      + `data-retry="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}" `
-                      + `data-retry-url="${escapeHtml(job.url || '').replace(/"/g, '&quot;')}" aria-label="Retry ${escapeHtml(job.url || 'download').replace(/"/g, '&quot;')}">Retry</button>`
+                    ? `<button class="retry-btn" type="button" data-retry="${itemAttr}" data-retry-url="${urlAttr}" aria-label="Retry ${urlAttr}">Retry</button>`
                     : '';
-                // The queue breathes from the console too: a running row can be
-                // paused, a held one resumed, through /command's item verbs.
                 const ctrlVerb = PAUSABLE_STATUSES.includes(job.status) ? 'pause'
                     : (job.status === 'paused' ? 'resume' : '');
                 const ctrlBtn = ctrlVerb
-                    ? `<button class="ctrl-btn" type="button" data-cmd="${ctrlVerb}" `
-                      + `data-item="${escapeHtml(job.itemId || '').replace(/"/g, '&quot;')}" aria-label="${ctrlVerb === 'pause' ? 'Pause' : 'Resume'} ${escapeHtml(job.url || 'download').replace(/"/g, '&quot;')}">`
-                      + `${ctrlVerb === 'pause' ? 'Pause' : 'Resume'}</button>`
+                    ? `<button class="ctrl-btn" type="button" data-cmd="${ctrlVerb}" data-item="${itemAttr}" aria-label="${ctrlVerb === 'pause' ? 'Pause' : 'Resume'} ${urlAttr}">${ctrlVerb === 'pause' ? 'Pause' : 'Resume'}</button>`
                     : '';
+                const details = [];
+                if (job.lane) details.push(`Lane ${job.lane}`);
+                if (job.bytesTotal || job.bytesDone) {
+                    details.push(`${formatBytes(job.bytesDone)} / ${formatBytes(job.bytesTotal || 0)}`);
+                }
+                if (job.engine) details.push(String(job.engine));
+                if (job.retryAttempt) details.push(`Retry ${job.retryAttempt}`);
+                if (job.keyCount) details.push(`${job.keyCount} key${job.keyCount === 1 ? '' : 's'}`);
+                if (job.segmentsFetched) details.push(`${job.segmentsFetched} segments${job.segmentsSource ? ` (${job.segmentsSource})` : ''}`);
+                const error = [job.errorClass, job.errorCode].filter(Boolean).join(': ');
+                const output = job.output || '';
                 html += `
-                    <div class="job ${statusClass}">
+                    <article class="job ${statusClass}">
                         <div class="job-info">
-                            <div class="job-url">${escapeHtml(job.url || 'Unknown')}</div>
+                            <div class="job-title" title="${escapeHtml(title).replace(/"/g, '&quot;')}">${escapeHtml(title)}</div>
+                            <div class="job-url" title="${urlAttr}">${escapeHtml(url || hostOf(title))}</div>
                             <div class="job-status ${statusClass}">${statusText} ${progress > 0 ? `(${progress}%)` : ''}</div>
+                            ${details.length ? `<div class="job-meta">${escapeHtml(details.join(' · '))}</div>` : ''}
+                            ${error ? `<div class="job-error">${escapeHtml(error)}</div>` : ''}
+                            ${output ? `<div class="job-path">${escapeHtml(output)}</div>` : ''}
                         </div>
-                        ${progress > 0 && progress < 100 ? `<div class="progress-bar"><div class="progress-fill" style="width: ${progress}%"></div></div>` : ''}
-                        ${retryBtn}
-                        ${ctrlBtn}
-                        ${cancelBtn}
-                    </div>
+                        <div class="job-actions">${retryBtn}${ctrlBtn}${cancelBtn}</div>
+                        ${progress > 0 && progress < 100 ? `<div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-fill" style="width: ${progress}%"></div></div>` : ''}
+                    </article>
                 `;
             }
-            if (jobs.length > jobLimit) {
-                html += `<button class="show-more" type="button">Show ${Math.min(20, jobs.length - jobLimit)} more (${jobs.length - jobLimit} remaining)</button>`;
+            if (filtered.length > jobLimit) {
+                html += `<button class="show-more" type="button">Show ${Math.min(20, filtered.length - jobLimit)} more (${filtered.length - jobLimit} remaining)</button>`;
             }
             list.innerHTML = html;
         }
@@ -223,8 +332,9 @@
                     renderJobs(jobs);
 
                     // Calculate stats
-                    let queued = 0, downloading = 0, complete = 0, failed = 0, stopped = 0;
+                    let queued = 0, downloading = 0, complete = 0, failed = 0, stopped = 0, received = 0;
                     for (const job of jobs) {
+                        received += Math.max(0, Number(job.bytesDone) || 0);
                         switch (job.status) {
                             case 'queued': queued++; break;
                             case 'downloading': downloading++; break;
@@ -237,7 +347,10 @@
                                 break;
                         }
                     }
-                    updateStats({ queued, downloading, complete, failed, stopped });
+                    updateStats({ queued, downloading, complete, failed, stopped, received });
+                    document.getElementById('lastUpdated').textContent =
+                        `Updated ${new Date().toLocaleTimeString()}`;
+                    await Promise.allSettled([refreshHealth(), refreshLaneLearning(jobs)]);
                 }
             } catch (e) {
                 console.error('Failed to refresh jobs:', e);
@@ -378,6 +491,12 @@
             fontLargerButton.addEventListener('click', () => shiftUiScale(UI_SCALE_STEP));
         }
         applyUiScale(storedUiScale());
+
+        const jobSearch = document.getElementById('jobSearch');
+        const statusFilter = document.getElementById('statusFilter');
+        jobSearch.addEventListener('input', () => { jobLimit = 20; renderJobs(allJobs); });
+        statusFilter.addEventListener('change', () => { jobLimit = 20; renderJobs(allJobs); });
+        document.getElementById('refreshNow').addEventListener('click', refreshJobs);
 
         if (!token) showTokenBar('paste the token to see the queue');
 

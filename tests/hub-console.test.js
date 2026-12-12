@@ -77,6 +77,7 @@ function loadConsole(rows, fetchLog, fetchOverride, sandboxExtras) {
     URLSearchParams,
     JSON,
     Date,
+    URL,
     encodeURIComponent
   };
   if (sandboxExtras) {
@@ -91,7 +92,9 @@ function loadConsole(rows, fetchLog, fetchOverride, sandboxExtras) {
 const ROWS = [
   { itemId: 'item-1', jobId: 'job-1', url: 'https://cdn.test/a.mp4', status: 'queued', progress: 0 },
   { itemId: 'item-2', jobId: 'job-1', url: 'https://cdn.test/b.mp4', status: 'complete', progress: 100 },
-  { itemId: 'item-3', jobId: 'job-2', url: 'https://cdn.test/c.mp4', status: 'downloading', progress: 42 },
+  { itemId: 'item-3', jobId: 'job-2', url: 'https://cdn.test/c.mp4', status: 'downloading', progress: 42,
+    finalName: 'clip-c.mp4', bytesDone: 512 * 1024, bytesTotal: 1024 * 1024,
+    lane: 'Lane2Direct', engine: 'engine-test', output: 'D:/Library/clip-c.mp4' },
   { itemId: 'item-4', jobId: 'job-2', url: 'https://cdn.test/e.mp4', status: 'failed', progress: 0 },
   { itemId: 'item-5', jobId: 'job-2', url: 'https://cdn.test/f.mp4', status: 'paused', progress: 12 },
   { itemId: 'item-6', jobId: 'job-2', url: 'https://cdn.test/g.mp4', status: 'cancelled', progress: 0 },
@@ -251,9 +254,77 @@ test('a stream error re-mints a fresh ticket instead of reusing the spent URL (R
   expect(eventSourceUrls[eventSourceUrls.length - 1]).toContain('ticket=');
 });
 
+test('the queue exposes filename, bytes, lane, engine, output and received total', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('clip-c.mp4');
+  expect(html).toContain('512.0 KB / 1.0 MB');
+  expect(html).toContain('Lane Lane2Direct');
+  expect(html).toContain('engine-test');
+  expect(html).toContain('D:/Library/clip-c.mp4');
+  expect(html).toContain('role="progressbar"');
+  expect(elements.get('statBytes').textContent).toBe('512.0 KB');
+});
+
+test('queue search and status filtering rerender the stored rows', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  elements.get('jobSearch').value = 'clip-c';
+  elements.get('jobSearch').listeners.input({});
+  let html = elements.get('jobList').innerHTML;
+  expect(html).toContain('clip-c.mp4');
+  expect(html).not.toContain('https://cdn.test/a.mp4');
+  elements.get('jobSearch').value = '';
+  elements.get('statusFilter').value = 'failed';
+  elements.get('statusFilter').listeners.change({});
+  html = elements.get('jobList').innerHTML;
+  expect(html).toContain('https://cdn.test/e.mp4');
+  expect(html).not.toContain('https://cdn.test/a.mp4');
+});
+
+test('lane learning and health expose authenticated operational details', async () => {
+  const log = [];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (String(url).endsWith('/health')) {
+      return { ok: true, status: 200, json: async () => ({
+        version: '2.5.10', uptime: 3723, port: 18790, deprecatedEventTokenUses: 2
+      }) };
+    }
+    if (String(url).includes('/lane-stats?host=')) {
+      return { ok: true, status: 200, json: async () => ({
+        host: 'cdn.test', lanes: { Lane2Direct: { ok: 3, fail: 1, status: 'blocked', ts: 1000 } }
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(ROWS, log, fetcher);
+  await context.refreshJobs();
+  expect(elements.get('healthVersion').textContent).toBe('2.5.10');
+  expect(elements.get('healthUptime').textContent).toBe('1h 2m');
+  expect(elements.get('healthLegacyTokens').textContent).toBe('2');
+  expect(elements.get('laneList').innerHTML).toContain('Direct');
+  expect(elements.get('laneList').innerHTML).toContain('3 ok / 1 failed');
+  expect(elements.get('laneList').innerHTML).toContain('blocked');
+  const lane = log.find(entry => String(entry.url).includes('/lane-stats?host=cdn.test'));
+  expect(lane.options.headers.authorization).toBe('Bearer tok');
+});
+
 // The text-size controls: the popup's mechanism (body zoom, clamped 0.8-1.5)
 // with the console's persistence. The harness document has no body, so these
 // pin the preference path and the clamp, not the zoom write itself.
+
+test('the console shell exposes the new dashboard controls and stylesheet', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'hub', 'hub', 'ui', 'index.html'), 'utf8');
+  expect(html).toContain('href="/console.css"');
+  for (const id of ['jobSearch', 'statusFilter', 'laneList', 'healthVersion', 'statBytes', 'refreshNow']) {
+    expect(html).toContain(`id="${id}"`);
+  }
+});
 
 function scaleStore(initial) {
   const store = { ...(initial || {}) };

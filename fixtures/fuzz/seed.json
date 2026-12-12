@@ -1,0 +1,5 @@
+{
+ "hosts": ["example.com", "EXAMPLE.com.", ".example.com", "example..com", "xn--bcher-kva.example", "bücher.example", "ex ample.com", "https://user:pw@a.b.c/x", "//@:80", "[::1]", "127.0.0.1", "mailto:x@y", "exa\u200bmple.com", "example.com:443"],
+ "names": ["a.mp4", "..\\..\\x.mp4", "CON", "CON.mp4", "cafe\u0301.mp4", "x.mp4:evil", "a b .mp4", "--exec=calc.mp4", "%2e%2e%2f.mp4", "\u202egnp.exe", "a/b/c", "a\u0000b.mp4"],
+ "base64": ["", "QQ==", "====", "Q Q==", "////", "AAA"]
+}

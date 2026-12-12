@@ -33,7 +33,12 @@ const DROP_CLASSES = Object.freeze({
   // JSON, an empty body) under a media content-type. Different instrument from a
   // bare 403: the link worked, the site chose not to serve it to this request.
   PAYLOAD_NOT_MEDIA: 'payload-not-media',
-  UNRECOVERABLE_403: 'unrecoverable-403'
+  UNRECOVERABLE_403: 'unrecoverable-403',
+  // A CENC/Widevine stream detected with no device blob and no licence URL
+  // configured: the keys cannot be obtained, so the row stops named instead
+  // of saving a junk file or reading as "no media". The remedy lives in the
+  // humanized message; this word is the ledger and console contract.
+  DRM_UNARMED: 'drm-unarmed'
 });
 
 if (typeof module !== 'undefined' && module.exports) {

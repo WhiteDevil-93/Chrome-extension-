@@ -56,6 +56,8 @@ const EXPORT_NAMES = [
   'handleYtDlpEvent',
   'tabIdForPageUrl',
   'downloadViaHub',
+  'friendlyTerminalMessage',
+  'DROP_CLASSES',
   'relayOnionToPageLane',
   'downloadEngine',
   'AdFilterEngine',
@@ -3121,6 +3123,31 @@ describe('ClearKey DRM carried in the manifest', () => {
     try { await engine.runDashDownload(task); } catch (e) { console.error('STACK', e.stack); throw e; }
     expect(task.totalChunks).toBe(2);
     expect(task.isDash).toBe(true);
+  });
+
+  test('a Widevine stream with no device blob or licence URL names drm-unarmed', async () => {
+    const wv = loadBackground();
+    const engine = wv.downloadEngine;
+    const wvManifest = manifest(
+      '<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed">' +
+      '<cenc:pssh>AAAA</cenc:pssh></ContentProtection>');
+    engine.fetchTextWithRetry = async () => wvManifest;
+    engine.fetchArrayBufferWithRetry = async () => Uint8Array.from([1, 2, 3]).buffer;
+    engine.storage.getChunkIndices = async () => [];
+    engine.storage.saveChunk = async () => {};
+    engine.updateDownloadIgnoreMissing = async () => {};
+    wv.chrome.storage.local.get = async () => ({});
+
+    const task = { id: 'wv1', url: 'https://t.test/b.mpd', filename: 'b.mp4',
+                   status: 'downloading' };
+    let caught = null;
+    try {
+      await engine.runDashDownload(task);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).not.toBeNull();
+    expect(caught.dropClass).toBe(wv.DROP_CLASSES.DRM_UNARMED);
   });
 });
 
@@ -7635,4 +7662,15 @@ describe('auto-download picks the player stream, not the DOM fallback', () => {
     await tBg.context.queueBestForTab(8, { pageUrl: 'https://page.test/v' });
     expect(queued).toEqual(['https://cdn.test/v/file.mp4']);
   });
+});
+
+
+test('drm-unarmed renders its word humanized with the remedy', () => {
+  const bg = loadBackground();
+  expect(bg.DROP_CLASSES.DRM_UNARMED).toBe('drm-unarmed');
+  const line = bg.friendlyTerminalMessage(
+    { dropClass: bg.DROP_CLASSES.DRM_UNARMED });
+  expect(line).toMatch(/Widevine unarmed/);
+  expect(line).toMatch(/device blob plus licence URL/);
+  expect(line).toMatch(/Nothing was saved/);
 });

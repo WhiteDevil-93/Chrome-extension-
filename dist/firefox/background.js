@@ -1397,6 +1397,10 @@ async function indexEntryIsStale(entry) {
 
 
 const DATA_URL_MAX_BYTES = 128 * 1024 * 1024;
+
+
+
+const OFFSCREEN_MERGE_MAX_BYTES = 1024 * 1024;
 const NATIVE_MERGE_CHUNK_BYTES = 1024 * 1024;
 
 async function blobToDataUrl(blob) {
@@ -4960,7 +4964,8 @@ class DownloadStorage {
         }
       }
       let offscreenFailure = null;
-      if (!runtimeHasObjectUrl && offscreenMergeLaneAvailable()) {
+      if (!runtimeHasObjectUrl && offscreenMergeLaneAvailable()
+          && blob.size <= OFFSCREEN_MERGE_MAX_BYTES) {
 
 
 
@@ -4989,6 +4994,31 @@ class DownloadStorage {
 
           if (sourceUrl && !isHlsUrl(sourceUrl) && !isDashUrl(sourceUrl)) {
             downloadUrl = sourceUrl;
+          } else if (sourceUrl) {
+
+
+
+
+
+
+            const handed = await downloadViaHub({
+              id: `${downloadId}-merge`,
+              url: sourceUrl,
+              filename,
+              metadata: { ...(metadata || {}), mergeHandoff: true },
+            });
+            if (handed) {
+              return {
+                hubHandoff: true,
+                itemId: (handed && handed.itemId) || null,
+                savedPath: null,
+                duplicate: false,
+              };
+            }
+            throw new Error(
+              'File is too large for data-URL download, no object-URL channel, '
+              + 'and the hub handoff was refused'
+              + '. Check that the local hub is running, or reload the add-on.');
           } else {
             throw new Error(
               'File is too large for data-URL download and no object-URL channel is available'
@@ -5476,6 +5506,12 @@ function friendlyTerminalMessage(error) {
   if (error && error.blocked === true && /server returned/i.test(error.message || '')) {
     const type = (String(error.message).match(/server returned ([^ ]+)/i) || [])[1] || 'an unexpected response';
     return `Blocked by the site (${type} instead of media) � nothing was saved. Try re-harvesting via the page, or use yt-dlp.`;
+  }
+  if (error && error.dropClass === DROP_CLASSES.DRM_UNARMED) {
+    return 'Widevine unarmed — the stream is encrypted and this install has no '
+      + 'device blob plus licence URL configured. Set both in Options (Widevine '
+      + 'section), let the page player arm it, or use Download with yt-dlp. '
+      + 'Nothing was saved.';
   }
   return error && error.message ? error.message : String(error);
 }
@@ -6432,6 +6468,19 @@ class DownloadEngine {
                 downloadTask.url
               );
           videoMerged = true;
+          if (merged.hubHandoff) {
+
+
+
+            await this.storage.deleteChunks(downloadTask.id);
+            downloadTask.status = 'queued';
+            await this.updateDownloadIgnoreMissing(downloadTask.id, {
+              status: 'queued',
+              savedPath: null,
+              hubHandoffItem: merged.itemId || null,
+            });
+            return;
+          }
           if (merged.duplicate) {
             await this.storage.deleteChunks(downloadTask.id);
             downloadTask.status = 'skipped';
@@ -6806,7 +6855,8 @@ class DownloadEngine {
       downloadTask.errorMessage = terminalMessage;
       await this.updateDownloadIgnoreMissing(downloadTask.id, {
         status: 'failed',
-        errorMessage: terminalMessage
+        errorMessage: terminalMessage,
+        errorCode: error.dropClass || null
       });
       recordRunOutcome(downloadTask.pageUrl, downloadTask.canonicalKey, 'failed', terminalReason, downloadTask.url);
       noteRunSettled(downloadTask.pageUrl);
@@ -7897,9 +7947,11 @@ class DownloadEngine {
           downloadTask.tabId
         );
         if (!result.keys.length) {
-          throw new Error(
+          const unarmed = new Error(
             `This stream is Widevine-encrypted and no content keys were obtained (${result.reason}) ` +
             '— set the device blob and licence URL in Options, or use Download with yt-dlp');
+          unarmed.dropClass = DROP_CLASSES.DRM_UNARMED;
+          throw unarmed;
         }
         drmKeys = keysByKidFromLicense(result.keys);
         drmTracks = null;
@@ -10780,8 +10832,8 @@ function redgifsApi() {
 function redgifsJsonUrlRe() {
   const { base, gifPath } = redgifsApi();
   const host = base.replace(/^https?:\/\//, '').replace(/\/+$/, '');
-  const path = gifPath.split('/').filter(Boolean).join('\/');
-  return new RegExp(`${escapeRe(host)}\/${path}`, 'i');
+  const path = gifPath.split('/').filter(Boolean).join('/');
+  return new RegExp(`${escapeRe(host)}/${path}`, 'i');
 }
 
 function redGifsSlug(url) {
@@ -10927,7 +10979,7 @@ async function resolveSiteTitle(url) {
     return siteTitleCache.get(slug);
   }
   const token = await redGifsAuth();
-  const response = await fetchWithTimeout(`${REDGIFS_API}/v2/gifs/${slug}`, {
+  const response = await fetchWithTimeout(`${redgifsApi().base}/v2/gifs/${slug}`, {
     headers: { accept: 'application/json', authorization: `Bearer ${token}` }
   });
   if (!response.ok) {
@@ -12533,7 +12585,12 @@ const DROP_CLASSES = Object.freeze({
 
 
   PAYLOAD_NOT_MEDIA: 'payload-not-media',
-  UNRECOVERABLE_403: 'unrecoverable-403'
+  UNRECOVERABLE_403: 'unrecoverable-403',
+
+
+
+
+  DRM_UNARMED: 'drm-unarmed'
 });
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -17999,7 +18056,7 @@ const ASSET_IDENTITY = Object.freeze({
   ]),
 
 
-  CHROME_RE: /(?:^|[\/._-])(?:logo|banners?|emoji|avatars?|sprites?|favicon|og-image|placeholder|spinner|loading|badge|icons?)(?:[\/._-]|$)/i,
+  CHROME_RE: /(?:^|[/._-])(?:logo|banners?|emoji|avatars?|sprites?|favicon|og-image|placeholder|spinner|loading|badge|icons?)(?:[/._-]|$)/i,
 
 
   resolutionOf(url) {
@@ -18046,7 +18103,7 @@ const ASSET_IDENTITY = Object.freeze({
 
   videoIdFor(pageUrl) {
     const match = String(pageUrl || '').match(
-      /\/(?:video|videos|watch|gifs|v)\/([A-Za-z0-9_-]{4,64})(?:[\/?#]|$)/);
+      /\/(?:video|videos|watch|gifs|v)\/([A-Za-z0-9_-]{4,64})(?:[/?#]|$)/);
     return match ? match[1] : null;
   },
 

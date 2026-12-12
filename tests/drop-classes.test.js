@@ -29,7 +29,8 @@ const CANONICAL = {
   REFERER_DEFEATED: 'referer-defeated',
   LINK_EXPIRED: 'link-expired',
   PAYLOAD_NOT_MEDIA: 'payload-not-media',
-  UNRECOVERABLE_403: 'unrecoverable-403'
+  UNRECOVERABLE_403: 'unrecoverable-403',
+  DRM_UNARMED: 'drm-unarmed'
 };
 
 test('the vocabulary is frozen and matches the canonical strings', () => {
@@ -47,7 +48,7 @@ test('every canonical string appears once in the vocabulary and nowhere as a bar
   for (const key of ['BELOW_FLOOR', 'DUPLICATE', 'VISIBILITY', 'SITE_ART', 'SIGNATURE_EXPIRED']) {
     expect(popup).toContain(`DROP_CLASSES.${key}`);
   }
-  for (const key of ['AWAITING_SESSION', 'REFERER_DEFEATED', 'UNRECOVERABLE_403']) {
+  for (const key of ['AWAITING_SESSION', 'REFERER_DEFEATED', 'UNRECOVERABLE_403', 'DRM_UNARMED']) {
     expect(background).toContain(`DROP_CLASSES.${key}`);
   }
   // A bare literal would drift: assert the exact quoted strings are gone from

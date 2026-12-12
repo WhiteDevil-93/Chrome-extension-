@@ -6,6 +6,7 @@ Design doc: hub-design.md §H3 (idempotency, cancel semantics, ledger).
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any, Optional
 
 from .disk import CHUNK_SIZE, DiskManager
@@ -282,6 +283,43 @@ class JobManager:
         return event
 
     # ------------------------------------------------------------ ledger
+
+    def verify_receipt(self, item: dict) -> bool:
+        """A complete row is trusted only while its bytes agree with disk.
+
+        GP P4: sha256 vs disk before trust. A row whose file vanished or was
+        rewritten under it is a stale receipt: it must invalidate and retry,
+        not suppress a re-fetch forever.
+        """
+        if item.get("status") != "complete":
+            return True
+        checksum = item.get("checksum")
+        output = item.get("output")
+        if not checksum or not output:
+            return False
+        path = Path(output)
+        if not path.is_file():
+            return False
+        try:
+            return self.disk.sha256_file(path) == checksum
+        except OSError:
+            return False
+
+    def invalidate_stale_receipts(self) -> list:
+        """Re-check every complete row's receipt; stale ones go back to the
+        queue named, so a deleted or tampered file retries instead of hiding
+        behind a terminal row. Returns the invalidated itemIds."""
+        stale = []
+        for item in self.db.list_items(None):
+            if item.get("status") != "complete":
+                continue
+            if self.verify_receipt(item):
+                continue
+            stale.append(item.get("itemId"))
+            self.set_state(item["itemId"], ItemState.QUEUED,
+                           checksum=None,
+                           retryAttempt=(item.get("retryAttempt") or 0) + 1)
+        return stale
 
     def add_ledger_event(self, ev: LedgerEvent) -> dict:
         """Idempotent on (ledgerId, stage); dedupe by (jobId, itemId, stage, ts)."""

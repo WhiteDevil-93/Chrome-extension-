@@ -190,6 +190,17 @@ def make_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        # GP P4: a terminal row is trusted only while its bytes agree with
+        # disk. Re-check every complete receipt at startup; stale ones go back
+        # to the queue named, so a deleted or tampered file retries instead of
+        # hiding behind a terminal row.
+        try:
+            invalidated = jobs.invalidate_stale_receipts()
+            if invalidated:
+                print(f"hub: invalidated {len(invalidated)} stale receipt(s): "
+                      f"{', '.join(str(i) for i in invalidated[:5])}")
+        except Exception as error:  # a sweep must never block boot
+            print(f"hub: receipt sweep failed: {error}")
         yield
         worker_stop.set()
         thread = worker_handle.get("thread")
@@ -880,6 +891,14 @@ def make_app(
         from fastapi.responses import PlainTextResponse
         return PlainTextResponse("", status_code=404)
 
+    @app.get("/console.css")
+    async def console_css():
+        ui_path = Path(__file__).parent / "ui" / "console.css"
+        if ui_path.exists():
+            from fastapi.responses import FileResponse
+            return FileResponse(ui_path, media_type="text/css")
+        return PlainTextResponse("", status_code=404)
+
     # Jobs API for UI
     @app.get("/api/jobs")
     async def api_jobs(request: Request):
@@ -901,6 +920,12 @@ def make_app(
                 "url": item.get("url"),
                 "status": item.get("status"),
                 "progress": round(item.get("bytesDone", 0) / item["bytesTotal"] * 100, 1) if item.get("bytesTotal") else 0,
+                "bytesDone": int(item.get("bytesDone") or 0),
+                "bytesTotal": int(item["bytesTotal"]) if item.get("bytesTotal") is not None else None,
+                "createdAt": item.get("created_at"),
+                "updatedAt": item.get("updated_at"),
+                "retryAttempt": int(item.get("retryAttempt") or 0),
+                "priority": int(item.get("priority") or 50),
                 "finalName": item.get("finalName"),
                 "lane": item.get("lane"),
                 "errorClass": item.get("errorClass"),

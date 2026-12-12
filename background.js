@@ -5507,6 +5507,12 @@ function friendlyTerminalMessage(error) {
     const type = (String(error.message).match(/server returned ([^ ]+)/i) || [])[1] || 'an unexpected response';
     return `Blocked by the site (${type} instead of media) � nothing was saved. Try re-harvesting via the page, or use yt-dlp.`;
   }
+  if (error && error.dropClass === DROP_CLASSES.DRM_UNARMED) {
+    return 'Widevine unarmed — the stream is encrypted and this install has no '
+      + 'device blob plus licence URL configured. Set both in Options (Widevine '
+      + 'section), let the page player arm it, or use Download with yt-dlp. '
+      + 'Nothing was saved.';
+  }
   return error && error.message ? error.message : String(error);
 }
 
@@ -6849,7 +6855,8 @@ class DownloadEngine {
       downloadTask.errorMessage = terminalMessage;
       await this.updateDownloadIgnoreMissing(downloadTask.id, {
         status: 'failed',
-        errorMessage: terminalMessage
+        errorMessage: terminalMessage,
+        errorCode: error.dropClass || null
       });
       recordRunOutcome(downloadTask.pageUrl, downloadTask.canonicalKey, 'failed', terminalReason, downloadTask.url);
       noteRunSettled(downloadTask.pageUrl);
@@ -7940,9 +7947,11 @@ class DownloadEngine {
           downloadTask.tabId
         );
         if (!result.keys.length) {
-          throw new Error(
+          const unarmed = new Error(
             `This stream is Widevine-encrypted and no content keys were obtained (${result.reason}) ` +
             '— set the device blob and licence URL in Options, or use Download with yt-dlp');
+          unarmed.dropClass = DROP_CLASSES.DRM_UNARMED;
+          throw unarmed;
         }
         drmKeys = keysByKidFromLicense(result.keys);
         drmTracks = null; // parsed from the init segment once it is downloaded
@@ -10823,8 +10832,8 @@ function redgifsApi() {
 function redgifsJsonUrlRe() {
   const { base, gifPath } = redgifsApi();
   const host = base.replace(/^https?:\/\//, '').replace(/\/+$/, '');
-  const path = gifPath.split('/').filter(Boolean).join('\/');
-  return new RegExp(`${escapeRe(host)}\/${path}`, 'i');
+  const path = gifPath.split('/').filter(Boolean).join('/');
+  return new RegExp(`${escapeRe(host)}/${path}`, 'i');
 }
 
 function redGifsSlug(url) {
@@ -10970,7 +10979,7 @@ async function resolveSiteTitle(url) {
     return siteTitleCache.get(slug);
   }
   const token = await redGifsAuth();
-  const response = await fetchWithTimeout(`${REDGIFS_API}/v2/gifs/${slug}`, {
+  const response = await fetchWithTimeout(`${redgifsApi().base}/v2/gifs/${slug}`, {
     headers: { accept: 'application/json', authorization: `Bearer ${token}` }
   });
   if (!response.ok) {
@@ -12576,7 +12585,12 @@ const DROP_CLASSES = Object.freeze({
   // JSON, an empty body) under a media content-type. Different instrument from a
   // bare 403: the link worked, the site chose not to serve it to this request.
   PAYLOAD_NOT_MEDIA: 'payload-not-media',
-  UNRECOVERABLE_403: 'unrecoverable-403'
+  UNRECOVERABLE_403: 'unrecoverable-403',
+  // A CENC/Widevine stream detected with no device blob and no licence URL
+  // configured: the keys cannot be obtained, so the row stops named instead
+  // of saving a junk file or reading as "no media". The remedy lives in the
+  // humanized message; this word is the ledger and console contract.
+  DRM_UNARMED: 'drm-unarmed'
 });
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -18046,7 +18060,7 @@ const ASSET_IDENTITY = Object.freeze({
   ]),
 
   // Site chrome, not content: the "not logos, banners, emoji" gate at capture.
-  CHROME_RE: /(?:^|[\/._-])(?:logo|banners?|emoji|avatars?|sprites?|favicon|og-image|placeholder|spinner|loading|badge|icons?)(?:[\/._-]|$)/i,
+  CHROME_RE: /(?:^|[/._-])(?:logo|banners?|emoji|avatars?|sprites?|favicon|og-image|placeholder|spinner|loading|badge|icons?)(?:[/._-]|$)/i,
 
   // Rendition height in a url: 1080p, 1920x1080, _720. Null when absent.
   resolutionOf(url) {
@@ -18093,7 +18107,7 @@ const ASSET_IDENTITY = Object.freeze({
   // /gifs/<slug>, /videos/<id>, /v/<id>.
   videoIdFor(pageUrl) {
     const match = String(pageUrl || '').match(
-      /\/(?:video|videos|watch|gifs|v)\/([A-Za-z0-9_-]{4,64})(?:[\/?#]|$)/);
+      /\/(?:video|videos|watch|gifs|v)\/([A-Za-z0-9_-]{4,64})(?:[/?#]|$)/);
     return match ? match[1] : null;
   },
 

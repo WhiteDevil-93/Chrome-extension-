@@ -426,7 +426,9 @@
         // of the host's learned bypass lanes.
         // 13100 → 13300 for outcome receipts and the shared host normalizer.
         // 13300 → 13500 for bounded native merge and receipt verification lanes.
-        "max-lines": ["error", { "max": 13500, "skipBlankLines": true, "skipComments": true }]
+        // 13500 → 13700 for the drm-unarmed miss-word, hub receipt verification
+        // sweep and the plaintext segment lane's disk-direct remux path.
+        "max-lines": ["error", { "max": 13700, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

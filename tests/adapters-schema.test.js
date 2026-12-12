@@ -17,7 +17,7 @@ describe('adapters.json schema', () => {
   });
 
   test('every entry carries hosts, page patterns and media patterns', () => {
-    for (const [name, entry] of Object.entries(ADAPTERS)) {
+    for (const entry of Object.values(ADAPTERS)) {
       expect(Array.isArray(entry.hosts)).toBe(true);
       expect(entry.hosts.length).toBeGreaterThan(0);
       expect(Array.isArray(entry.page_patterns)).toBe(true);

@@ -1,0 +1,28 @@
+name: gecko-matrix
+
+# Phase 7 of the parity plan: CI runs both matrices. The Chrome matrix is the
+# main workflow; this job proves the Gecko target builds from the one manifest
+# source and that the staged artifacts still match the sources — the half of
+# the platform gate CI can prove without a browser. The real-Gecko run log for
+# the parity set lives in docs/parity/gecko-run.md and is recorded, never
+# assumed (P8 anti-req).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  gecko-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        run: npm ci
+      - name: Gecko build from the one manifest source
+        run: npm run build:firefox
+      - name: Staged artifacts match the sources
+        run: npx jest tests/build-consistency.test.js

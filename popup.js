@@ -2849,6 +2849,18 @@ function sessionHostOf(url) {
   }
 }
 
+function downloadStatusReason(download) {
+  if (download.receiptUnverified) return ' — existing receipt is unverified; Retry saves a fresh copy';
+  if (download.warning) return ` — ${download.warning}`;
+  if (['failed', 'awaiting-browser', 'complete-no-path'].includes(download.status) && download.errorMessage) {
+    return ` — ${download.errorMessage}`;
+  }
+  if (download.status === 'awaiting-session') {
+    return ` — session not live; sign in to ${sessionHostOf(download.url) || 'the site'} in this browser and the download starts on its own`;
+  }
+  return '';
+}
+
 function renderDownloadRow(download) {
   const item = document.createElement('div');
   item.dataset.id = download.id;
@@ -2876,6 +2888,8 @@ function rowSignature(download) {
     download.speed,
     download.savedPath,
     download.errorMessage,
+    download.warning,
+    download.receiptUnverified,
     download.filename
   ].join('|');
 }
@@ -2941,11 +2955,7 @@ function updateDownloadRow(item, download) {
       }[download.status] || download.status;
       // A bare "Error" in the header says something broke but not what, so the
       // reason travels with the row that failed.
-      const reason = ['failed', 'awaiting-browser', 'complete-no-path'].includes(download.status) && download.errorMessage
-        ? ` — ${download.errorMessage}`
-        : download.status === 'awaiting-session'
-          ? ` — session not live; sign in to ${sessionHostOf(download.url) || 'the site'} in this browser and the download starts on its own`
-          : '';
+      const reason = downloadStatusReason(download);
 
       const info = el('div', 'download-item-info');
       const nameLine = el('div', 'download-filename', displayFilename(download));
@@ -2978,7 +2988,7 @@ function updateDownloadRow(item, download) {
         resume.dataset.id = download.id;
         actions.appendChild(resume);
       }
-      if (download.status === 'failed' || download.status === 'cancelled') {
+      if (download.status === 'failed' || download.status === 'cancelled' || download.receiptUnverified) {
         const retry = el('button', 'action-btn retry-btn', 'Retry');
         retry.dataset.action = 'retry';
         retry.dataset.id = download.id;
@@ -3267,7 +3277,9 @@ chrome.runtime.onMessage.addListener((request) => {
       tickStates.delete(request.downloadId);
       dirtyTicks.delete(request.downloadId);
       byteSamples.delete(request.downloadId);
-      updateStatusIndicator('completed', request.reason === 'duplicate-content'
+      updateStatusIndicator('completed', request.unverified
+        ? 'Duplicate skipped — receipt unverified'
+        : request.reason === 'duplicate-content'
         ? 'Duplicate skipped'
         : request.reason === 'image-under-byte-floor'
         ? 'Small image skipped'

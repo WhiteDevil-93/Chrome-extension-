@@ -64,6 +64,61 @@ host = "retroprn6ypndxb5nt4fogmrlmxbv6ba72zee45mp3pror72fkhbpuyd.onion"
 auth_required = false
 note = "operator-added onion origin; guardrail, not entitlement; reached only over the SOCKS5 route"
 
+# ---- gooner gif / media lanes (2026-12-12) ----------------------------------
+# Public-origin sites the mass gif/image pull works against. All three serve
+# anonymous reads on the page and media hosts used here, so auth_required is
+# false; the allowlist entry is a guardrail, not entitlement, as everywhere
+# else in this file.
+
+# RedGifs: the page host, the API (temporary auth token, no account), and the
+# media CDN the API's urls.hd/sd point at.
+[[dev]]
+host = "www.redgifs.com"
+auth_required = false
+note = "public gif site; guardrail, not entitlement"
+
+[[dev]]
+host = "api.redgifs.com"
+auth_required = false
+note = "public API with temporary auth; guardrail, not entitlement"
+
+[[dev]]
+host = "media.redgifs.com"
+auth_required = false
+note = "public media CDN behind the API's urls.hd; guardrail, not entitlement"
+
+# PMVHaven: page host, its video subdomain, and the open S3-compatible bucket
+# the /stream page's __NUXT_DATA__ payload names (videos/<name>.mp4 and its
+# HLS master live there; measured 2026-12-12, anonymous GET 200).
+[[dev]]
+host = "pmvhaven.com"
+auth_required = false
+note = "public video site; guardrail, not entitlement"
+
+[[dev]]
+host = "video.pmvhaven.com"
+auth_required = false
+note = "site video subdomain; guardrail, not entitlement"
+
+[[dev]]
+host = "pmvhavencloud.s3.eu-west-par.io.cloud.ovh.net"
+auth_required = false
+note = "site media bucket named by the stream page's SSR payload; anonymous read measured; guardrail, not entitlement"
+
+# Sex.com's image CDNs: the animated items on the GIF listings are WebP, and
+# the page's own config names these two hosts (staticImageDomain /
+# staticPinImageDomain). Both were measured 404/refused on 2026-12-12; the
+# entries stay so the day either serves again, the lane needs no new grant.
+[[dev]]
+host = "images.sxccdn.com"
+auth_required = false
+note = "sex.com image CDN (staticImageDomain); guardrail, not entitlement"
+
+[[dev]]
+host = "imagex1.sx.cdn.live"
+auth_required = false
+note = "sex.com pin image CDN (staticPinImageDomain); guardrail, not entitlement"
+
 [deny]
 hosts = []
 

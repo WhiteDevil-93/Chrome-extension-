@@ -19,8 +19,8 @@ const MAX_AUTO_DOWNLOADS_PER_TAB = 25;
 
 const DEFAULT_SETTINGS = {
   autoDownloadEnabled: true,
-  
-  
+
+
   notificationsEnabled: true,
   autoScrollFeeds: true,
   autoMergeChunks: true,
@@ -36,41 +36,41 @@ const DEFAULT_SETTINGS = {
   maxRelatedPages: 10,
   storageLocation: 'browser',
   customLocationPath: '',
-  
-  
+
+
   namingTemplate: '',
   useYtDlp: true,
-  
-  
+
+
   ytDlpOutputDir: '',
-  
-  
-  
+
+
+
   embedMetadata: true,
-  
-  
+
+
   sendReferer: true,
-  
-  
+
+
   filenameTemplate: '%(title)s [%(id)s].%(ext)s',
-  
-  
-  
+
+
+
   torSocks: 'socks5h://127.0.0.1:9050',
-  
-  
-  
+
+
+
   torProxy: null,
-  
-  
-  
-  
-  
+
+
+
+
+
   useHub: true,
   hubUrl: 'http://127.0.0.1:18821',
-  
-  
-  
+
+
+
   widevineDevice: '',
   widevineLicenseUrl: ''
 };
@@ -151,10 +151,10 @@ function torBuildReady() {
 
 
 
-const FETCH_TIMEOUT_MS = 30000; 
-const FETCH_PAGE_TIMEOUT_MS = 60000; 
-const FETCH_CHUNK_TIMEOUT_MS = 120000; 
-const FETCH_UPLOAD_TIMEOUT_MS = 300000; 
+const FETCH_TIMEOUT_MS = 30000;
+const FETCH_PAGE_TIMEOUT_MS = 60000;
+const FETCH_CHUNK_TIMEOUT_MS = 120000;
+const FETCH_UPLOAD_TIMEOUT_MS = 300000;
 
 
 
@@ -170,8 +170,8 @@ async function readBodyWithProgress(response, onBytes) {
     ? response.body.getReader()
     : null;
   if (!reader) {
-    
-    
+
+
     return response.arrayBuffer();
   }
   const total = Number(response.headers.get('Content-Length')) || 0;
@@ -227,9 +227,9 @@ function tickProgress(downloadTask, progress, bytesDone, totalBytes) {
 
 
 function fetchWindowScale() {
-  
-  
-  
+
+
+
   return geckoEngine() ? 2 : 1;
 }
 
@@ -255,7 +255,7 @@ async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
       try {
         controller.abort(new Error('fetch timed out after ' + timeoutMs + 'ms: ' + String(url).slice(0, 120)));
       } catch (error) {
-        
+
       }
     }, timeoutMs);
   };
@@ -263,26 +263,26 @@ async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
   arm();
   options.signal = controller.signal;
   return fetch(url, options).then((response) => {
-    
-    
-    
-    
+
+
+
+
     arm();
-    
-    
-    
+
+
+
     try {
       response.keepAlive = arm;
     } catch (error) {
-      
+
     }
     return response;
   }, (error) => {
-    
-    
-    
-    
-    
+
+
+
+
+
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
@@ -310,13 +310,13 @@ function connectHubEvents() {
     onStatus: handleHubStatusUpdate,
     onProgress: handleHubProgressUpdate,
     onGap: handleHubEventGap,
-    
-    
-    
+
+
+
     onReconnected: () => reconcileHubRows().catch(() => ({ checked: 0, settled: 0 }))
   });
-  
-  
+
+
   return Promise.resolve(opened)
     .then(() => reconcileHubRows())
     .catch(() => ({ checked: 0, settled: 0 }));
@@ -376,7 +376,7 @@ async function settleHubDownload(downloadId, { patch, status, reason, receipt })
   try {
     record = await downloadEngine.storage.getDownload(downloadId);
   } catch (error) {
-    
+
   }
   try {
     await downloadEngine.updateDownloadIgnoreMissing(downloadId, patch);
@@ -439,9 +439,9 @@ async function relayOnionToPageLane(downloadId, record) {
 }
 
 async function handleHubStatusUpdate(data) {
-  
-  
-  
+
+
+
   noteHubJobSettled(data && data.state);
   const downloadId = hubDownloadId(data);
   if (!downloadId) return;
@@ -451,8 +451,8 @@ async function handleHubStatusUpdate(data) {
         status: 'complete',
         completedAt: Date.now(),
         size: data.bytesDone || null,
-        
-        
+
+
         savedPath: data.finalPath || null
       },
       status: 'complete',
@@ -492,9 +492,9 @@ async function handleHubStatusUpdate(data) {
 
 
 async function reconcileHubRows() {
-  
-  
-  
+
+
+
   const rows = await downloadEngine.storage.getAllDownloads().catch(() => []);
   const parked = (rows || []).filter(row => row && row.status === 'hub-queued' && row.hubJobId);
   if (!parked.length) {
@@ -536,13 +536,13 @@ function handleHubProgressUpdate(data) {
   if (!downloadId) return;
   const bytesDone = Number(data.bytesDone) || 0;
   const bytesTotal = Number.isFinite(data.bytesTotal) ? data.bytesTotal : null;
-  
+
   const progress = bytesTotal ? Math.max(0, Math.min(99.9, (bytesDone / bytesTotal) * 100)) : undefined;
   safeSendMessage({
     action: 'downloadProgress',
     downloadId,
-    
-    
+
+
     progress: Number.isFinite(progress) ? progress : 0,
     bytesDone,
     totalBytes: bytesTotal === null ? undefined : bytesTotal,
@@ -577,9 +577,9 @@ function updateActionBadge() {
   if (!chrome.action || !chrome.action.setBadgeText) return;
   let text = '';
   let color = SENTINEL_BADGE_COLOR;
-  
-  
-  
+
+
+
   if (badgeFlashing) {
     text = '\u2713';
     color = SENTINEL_BADGE_DONE_COLOR;
@@ -593,7 +593,7 @@ function updateActionBadge() {
     chrome.action.setBadgeText({ text });
     chrome.action.setBadgeBackgroundColor({ color });
   } catch (error) {
-    
+
   }
 }
 
@@ -637,8 +637,8 @@ torMarkerPromise = fetchWithTimeout(chrome.runtime.getURL('tor-build.json'))
 let torSocksCache = null;
 
 const TOR_SOCKS_CANDIDATES = [
-  'socks5h://127.0.0.1:9150',   
-  'socks5h://127.0.0.1:9050'    
+  'socks5h://127.0.0.1:9150',
+  'socks5h://127.0.0.1:9050'
 ];
 
 let torSocksInFlight = null;
@@ -647,8 +647,8 @@ async function currentTorSocks() {
   if (torSocksCache) {
     return torSocksCache;
   }
-  
-  
+
+
   if (!torSocksInFlight) {
     torSocksInFlight = resolveTorSocks().finally(() => { torSocksInFlight = null; });
   }
@@ -658,7 +658,7 @@ async function currentTorSocks() {
 async function resolveTorSocks() {
   const configured = await configuredTorSocks();
 
-  
+
   if (await hostAcceptsTorSocks(configured)) {
     torSocksCache = configured;
     return configured;
@@ -675,8 +675,8 @@ async function resolveTorSocks() {
     }
   }
 
-  
-  
+
+
   return configured;
 }
 
@@ -703,10 +703,10 @@ function hostAcceptsTorSocks(socksUrl) {
       return;
     }
 
-    
-    
-    
-    
+
+
+
+
     const late = lateNativeAnswers.get(socksUrl);
     if (late) {
       lateNativeAnswers.delete(socksUrl);
@@ -777,7 +777,7 @@ const FAILURE_LOG_LIMIT = 100;
 async function logFailure(where, error, extra) {
   const message = error && error.message ? String(error.message) : String(error);  const entry = {
     at: new Date().toISOString(), where, message,
-    
+
     stack: error && error.stack ? String(error.stack).split('\n').slice(0, 8).join('\n') : null,
     extra: extra || null
   };
@@ -788,8 +788,8 @@ async function logFailure(where, error, extra) {
     log.push(entry);
     await chrome.storage.local.set({ failureLog: log.slice(-FAILURE_LOG_LIMIT) });
   } catch (storeError) {
-    
-    
+
+
   }
   logNativeEvent('failure', { where, message, extra: extra || null });
   return entry;
@@ -874,9 +874,9 @@ function reportRunStart(pageUrl, detected) {
 
 function recordRunOutcome(pageUrl, assetKey, status, reason, url) {
   const entry = runEntryFor(pageUrl); entry.outcomes.set(String(assetKey || '(unknown)'), { status, reason: reason || null }); entry.lastActivity = Date.now(); scheduleRunFlush(entry);
-  
+
   if (status === 'complete' && assetKey) { clearFailureMemory(assetKey); }
-  
+
   const ledgerUrl = String(url || assetKey || ''); if (ledgerUrl) { const ledgerKey = normalizeMediaUrl(ledgerUrl) || ledgerUrl; funnelItem(pageUrl, { url: ledgerUrl, key: ledgerKey }, status, reason); funnelStage(pageUrl, status, 1); }
 }
 
@@ -900,9 +900,9 @@ function noteRunSettled(pageUrl) {
 
 function flushRunSummary(entry) {  if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
   pageRuns.delete(entry.page);
-  
-  
-  
+
+
+
   if (entry.detected === 0 && entry.queued === 0 && entry.outcomes.size === 0) {
     return;
   }
@@ -914,9 +914,9 @@ function flushRunSummary(entry) {  if (entry.timer) { clearTimeout(entry.timer);
     else if (status === 'failed') { failed += 1; failedMessages.set(reason || 'unknown', (failedMessages.get(reason || 'unknown') || 0) + 1); }
     else if (status === 'cancelled') cancelled += 1;
   }
-  
-  
-  
+
+
+
   const attempted = entry.queued + entry.junk + entry.dedup;
   const summary = {
     page: entry.page, detected: entry.detected,
@@ -949,8 +949,8 @@ function funnelItem(pageUrl, item, stage, reason) {
   if (!url) return;
   const key = String((item && item.key) || url);
   const rec = f.items.get(key) || { key, url: redactUrl(url), kind: null, stage: null, reason: null, at: null, history: [] };
-  
-  
+
+
   rec.url = redactUrl(url);
   if (item && item.kind) rec.kind = item.kind;
   rec.stage = stage; rec.reason = reason || null; rec.at = Date.now();
@@ -973,18 +973,18 @@ function funnelSummary(entry) {
   const items = Array.from(f.items.values());
   const stageCounts = {};
   for (const item of items) { const s = item.stage || 'unknown'; stageCounts[s] = (stageCounts[s] || 0) + 1; }
-  
-  
-  
-  
-  
+
+
+
+
+
   const unfinished = items.filter(i => funnelStageClass(i.stage) === 'in-flight');
   const notPursued = items.filter(i => funnelStageClass(i.stage) === 'render');
   const sample = (list) => list.slice(0, 8).map(i => ({ url: i.url && i.url.length > 160 ? i.url.slice(0, 160) + '...' : i.url, kind: i.kind, stage: i.stage, reason: i.reason }));
   const unfinishedSample = sample(unfinished);
   const notPursuedSample = sample(notPursued);
-  
-  
+
+
   const filteredReasons = {};
   for (const item of items) {
     if (item.stage !== 'filtered') continue;
@@ -1011,8 +1011,8 @@ async function pickDownloadFolder() {
   if (settings.storageLocation === 'custom' && custom) {
     const absolute = absoluteDownloadTarget(custom);
     if (absolute) {
-      
-      
+
+
       return { mode: 'move', sub: null, absolute };
     }
     const sub = toSubdirectory(custom);
@@ -1022,12 +1022,12 @@ async function pickDownloadFolder() {
     return { mode: 'subdir', sub };
   }
 
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
   if (settings.autoLibraryTarget !== false) {
     const target = await hostLibraryTarget();
     if (target) {
@@ -1100,9 +1100,9 @@ async function relocateDownload(savedPath, targetDir, metadata) {
       action: 'moveFile',
       input: savedPath,
       output: destination,
-      
-      
-      
+
+
+
       metadata: metadata || null
     }, 120000);
     if (!response || !response.success) {
@@ -1153,7 +1153,7 @@ function sidecarExtFromUrl(url, fallback) {
       return match[1].toLowerCase();
     }
   } catch {
-    
+
   }
   return fallback;
 }
@@ -1194,7 +1194,7 @@ function isTorTarget(url, torProxy) {
 
 function torAwareConcurrency(base, url, torProxy) {
   if (!isTorTarget(url, torProxy)) return base;
-  
+
   return Math.max(1, Math.floor(base / 2));
 }
 
@@ -1256,9 +1256,9 @@ async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
     const recent = await getRecentDownloadKeys();
     const previous = recent[canonicalKey] || {};
     const entry = { status, at: Date.now() };
-    
-    
-    
+
+
+
     if (meta && meta.size) {
       entry.size = meta.size;
     } else if (previous.size) {
@@ -1280,10 +1280,10 @@ async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
       await chrome.storage.local.set({ recentDownloads: Object.fromEntries(ordered) });
       return;
     } catch (error) {
-      
-      
-      
-      
+
+
+
+
       const halved = Math.max(1, Math.floor(RECENT_DOWNLOAD_LIMIT / 2));
       const survivors = ordered.slice(0, halved);
       try {
@@ -1294,7 +1294,7 @@ async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
       }
     }
   } catch (error) {
-    
+
   }
 }
 
@@ -1313,7 +1313,7 @@ async function forgetDownloadKeyWrite(canonicalKey) {
       await chrome.storage.local.set({ recentDownloads: recent });
     }
   } catch (error) {
-    
+
   }
 }
 
@@ -1353,9 +1353,9 @@ async function indexEntryIsStale(entry) {
   }
 
   if (entry.status === 'pending' || entry.status === 'downloading') {
-    
-    
-    
+
+
+
     return (Date.now() - (entry.at || 0)) > STALE_INDEX_ENTRY_MS;
   }
 
@@ -1364,23 +1364,23 @@ async function indexEntryIsStale(entry) {
   }
 
   if (!entry.path) {
-    
-    
+
+
     return false;
   }
 
   try {
     const stat = await nativeRequest({ action: 'statFile', path: entry.path }, 15000);
     if (!stat || !stat.success) {
-      
-      
+
+
       return false;
     }
     if (stat.exists && (stat.size === null || stat.size > 0)) {
       return false;
     }
-    
-    
+
+
     logNativeEvent('dedupe-stale', {
       status: entry.status,
       path: entry.path,
@@ -1389,7 +1389,7 @@ async function indexEntryIsStale(entry) {
     });
     return true;
   } catch (error) {
-    
+
     return false;
   }
 }
@@ -1397,12 +1397,13 @@ async function indexEntryIsStale(entry) {
 
 
 const DATA_URL_MAX_BYTES = 128 * 1024 * 1024;
+const NATIVE_MERGE_CHUNK_BYTES = 1024 * 1024;
 
 async function blobToDataUrl(blob) {
   const buffer = await blob.arrayBuffer();
   const bytes = new Uint8Array(buffer);
   let binary = '';
-  const step = 0x2000; 
+  const step = 0x2000;
   for (let i = 0; i < bytes.length; i += step) {
     binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
   }
@@ -1418,6 +1419,8 @@ function browserDownloadOutcomeError(outcome, url) {
       + 'The download may still be active; inspect chrome://downloads before retrying.',
     'pending-user': `The browser is still waiting for a Save As choice for ${target}. `
       + 'Finish or cancel that prompt; the extension queue slot has been released.',
+    'active-transfer': `The browser is still receiving bytes for ${target}. `
+      + 'The extension queue slot has been released; monitor the browser download rather than retrying.',
     timeout: `The browser has not reported a terminal state for ${target}. `
       + 'The download may still be active; inspect chrome://downloads before retrying.',
     interrupted: `The browser interrupted the download of ${target}; inspect chrome://downloads.`
@@ -1430,7 +1433,7 @@ function browserDownloadOutcomeError(outcome, url) {
 
 async function settleBrowserDownloadOutcome(engine, downloadTask, error) {
   const outcome = error && error.downloadOutcome;
-  if (!['complete-no-path', 'search-failed', 'pending-user', 'timeout'].includes(outcome)) {
+  if (!['complete-no-path', 'search-failed', 'pending-user', 'active-transfer', 'timeout'].includes(outcome)) {
     return false;
   }
   const complete = outcome === 'complete-no-path';
@@ -1494,6 +1497,7 @@ const CONTENT_HASH_LIMIT = 20000;
 
 
 const CONTENT_HASH_TRIM_BATCH = 500;
+const RECEIPT_VERIFICATION_CACHE_LIMIT = 1000;
 
 
 
@@ -1515,7 +1519,7 @@ function safeSendMessage(message) {
   try {
     chrome.runtime.sendMessage(message).catch(() => {});
   } catch (error) {
-    
+
   }
   if (message && (message.action === 'downloadComplete' || message.action === 'downloadFailed')) {
     notifyOutcome(message).catch(() => {});
@@ -1567,8 +1571,8 @@ async function onContextMenuClicked(info, tab) {
 }
 
 function installContextMenus(api) {
-  
-  
+
+
   api.onClicked.addListener(onContextMenuClicked);
   api.removeAll(() => {
     for (const item of CONTEXT_MENUS) api.create(item);
@@ -1933,8 +1937,8 @@ function tidyTitle(raw) {
 
 
 function truncateTitle(cleaned, limit) {
-  
-  
+
+
   const chars = Array.from(cleaned);
   if (chars.length <= limit) {
     return cleaned;
@@ -1949,18 +1953,18 @@ function sanitizeFilename(name) {
     return '';
   }
   let cleaned = String(name)
-    
-    
-    
-    
-    
-    
+
+
+
+
+
+
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   cleaned = truncateTitle(cleaned, 100);
-  
-  
+
+
   cleaned = cleaned.replace(/\s*\([^()]*$/, '');
   cleaned = cleaned.replace(WINDOWS_ILLEGAL_FINAL_CHARS, '');
   if (WINDOWS_RESERVED_NAME.test(cleaned)) {
@@ -1982,12 +1986,12 @@ function deriveVideoId(url, pageUrl) {
       for (const key of ['viewkey', 'videoid', 'video_id', 'gif', 'id']) {
         const found = params.get(key);
         if (found && /^[A-Za-z0-9_-]{3,}$/.test(found)) {
-          
+
           return { id: found, fromPage: candidate === pageUrl, fromLeaf: true };
         }
       }
     } catch (error) {
-      
+
     }
   }
   for (const candidate of candidates) {
@@ -1995,20 +1999,20 @@ function deriveVideoId(url, pageUrl) {
       const segments = new URL(candidate).pathname.split('/').filter(Boolean);
       for (let i = segments.length - 1; i >= 0; i--) {
         const segment = segments[i].replace(/\.[a-z0-9]{1,5}$/i, '');
-        
-        
+
+
         if (/^\d{3,}$/.test(segment) || /^[0-9a-f]{8,}$/i.test(segment) || /^[a-z]{8,}$/.test(segment)) {
-          
-          
-          
-          
-          
-          
+
+
+
+
+
+
           return { id: segment, fromPage: candidate === pageUrl, fromLeaf: i === segments.length - 1 };
         }
       }
     } catch (error) {
-      
+
     }
   }
   return null;
@@ -2030,8 +2034,8 @@ function composeTitleWithId(title, videoId) {
 function deriveSiteName(url) {
   try {
     const host = mediaHosts().hostFromUrl(url);
-    
-    
+
+
     if (/^[\d.]+$/.test(host) || host.startsWith('[')) {
       return host;
     }
@@ -2041,16 +2045,16 @@ function deriveSiteName(url) {
     }
     let label = parts[0];
     if (parts.length >= 2) {
-      
+
       const twoPart = /^(co|com|org|net|gov|ac|edu)\.[a-z]{2}$/i.test(parts.slice(-2).join('.'));
       const index = twoPart && parts.length >= 3 ? parts.length - 3 : parts.length - 2;
       label = parts[index] || parts[0];
     }
-    
-    
-    
-    
-    
+
+
+
+
+
     return String(label).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '').trim().slice(0, 40);
   } catch (error) {
     return '';
@@ -2084,19 +2088,19 @@ function deriveExtension(urlOrName) {
   if (!text) {
     return '';
   }
-  
-  
+
+
   let path = text;
   try {
     path = new URL(text).pathname;
   } catch (error) {
-    
+
     path = text.split('#')[0].split('?')[0];
   }
   const match = path.match(/\.([a-z0-9]{2,5})$/i);
   const ext = match ? match[1].toLowerCase() : '';
-  
-  
+
+
   return mediaKinds().mediaNameExtensions.test(ext) ? ext : '';
 }
 
@@ -2157,12 +2161,12 @@ function expandFilenameTemplate(template, fields) {
     if (!(key in values)) {
       return whole;
     }
-    
-    
+
+
     const value = String(values[key]).trim();
     return value ? sanitizeFilename(value) : '';
   })
-    
+
     .replace(/\[\s*\]|\(\s*\)/g, '')
     .replace(/\s*-\s*(?=-|$)/g, '')
     .replace(/[\\/]+/g, '-')
@@ -2176,7 +2180,7 @@ function expandFilenameTemplate(template, fields) {
 
 function pathParts(url) {
   try {
-    
+
     const segments = new URL(String(url || ''), 'https://local.invalid').pathname.split('/').filter(Boolean);
     return {
       file: segments.length > 0 ? decodeURIComponent(segments[segments.length - 1]) : '',
@@ -2188,10 +2192,10 @@ function pathParts(url) {
 }
 
 function buildDownloadFilename(fields) {
-  
-  
-  
-  
+
+
+
+
   const resolvedTitle = fields.sources
     ? resolveItemTitle(fields.sources, fields.index)
     : fields.title;
@@ -2202,20 +2206,20 @@ function buildDownloadFilename(fields) {
       return expanded;
     }
   }
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   const parts = pathParts(fields.url);
   const idString = String(fields.id || '');
   let sharedDirectory = false;
@@ -2228,7 +2232,7 @@ function buildDownloadFilename(fields) {
         .map(segment => decodeURIComponent(segment));
       sharedDirectory = directories.includes(idString);
     } catch (error) {
-      
+
     }
   }
   const coarseId = sharedDirectory || !fields.id || /^\d{1,6}$/.test(idString);
@@ -2238,15 +2242,15 @@ function buildDownloadFilename(fields) {
       .replace(/\.[a-z0-9]{1,5}$/i, '')
       .replace(/[^A-Za-z0-9_-]+/g, '-')
       .replace(/^-+|-+$/g, '');
-    
+
     identity = sharedDirectory && stem.length >= 3
       ? `${stem.slice(0, 6)}-${shortUrlHash(fields.url)}`
       : shortUrlHash(fields.url);
   }
   const base = composeTitleWithId(resolvedTitle, fields.id);
   if (base) {
-    
-    
+
+
     const genericBase = base === 'downloaded_media';
     const wantsSuffix = fields.uniqueSuffix || genericBase || isImageMedia({ url: fields.url || '' });
     if (wantsSuffix && identity && (genericBase || base !== String(identity))) {
@@ -2258,13 +2262,13 @@ function buildDownloadFilename(fields) {
     return base;
   }
   let fallback = sanitizeFilename(fields.fallback || 'downloaded_media');
-  
-  
+
+
   if (!fallback) {
     fallback = fields.url ? `downloaded_media [${shortUrlHash(fields.url)}]` : 'downloaded_media';
   }
-  
-  
+
+
   if (fallback === 'downloaded_media' && fields.url) {
     return `${fallback} [${shortUrlHash(fields.url)}]`;
   }
@@ -2281,11 +2285,11 @@ function stripSiteSuffix(title, pageUrl) {
   try {
     label = mediaHosts().hostFromUrl(pageUrl).split('.')[0];
   } catch (error) {
-    
+
   }
-  
-  
-  
+
+
+
   const match = raw.match(/^(.*?)\s+[-|—–·]\s+([^-|—–·]+)$/);
   if (match && label) {
     const tail = match[2].trim().toLowerCase().replace(/\s+/g, '');
@@ -2303,17 +2307,17 @@ function filenameFromUrl(url) {
   try {
     const pathname = new URL(url).pathname;
     const raw = decodeURIComponent(pathname.split('/').pop() || '');
-    
-    
-    
-    
-    
+
+
+
+
+
     const cleaned = raw.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 120);
     if (cleaned && /\.[a-z0-9]{2,5}$/i.test(cleaned)) {
       return cleaned;
     }
   } catch (error) {
-    
+
   }
   return 'downloaded_media';
 }
@@ -2332,16 +2336,16 @@ const SLUG_ACRONYM = /^(vr|ar|hd|fhd|uhd|4k|8k|pmv|xxx|ts|pov|bbw)$/i;
 function slugTitleFromUrl(url) {
   let raw = '';
   try {
-    
+
     const segments = new URL(String(url || ''), 'https://local.invalid').pathname.split('/').filter(Boolean);
     raw = decodeURIComponent(segments[segments.length - 1] || '');
   } catch (error) {
     return '';
   }
-  
+
   raw = raw.replace(/\.[a-z0-9]{2,5}$/i, '');
-  
-  
+
+
   raw = raw.replace(/[-_]+\d{3,}$/, '');
   raw = raw
     .replace(/[-_+]+/g, ' ')
@@ -2429,10 +2433,10 @@ function pickBaseFilename(candidateFilename, title, pageUrl) {
   } else if (base && !GENERIC_FILENAME_PATTERN.test(base)) {
     chosen = base;
   } else {
-    
-    
-    
-    
+
+
+
+
     chosen = slugTitleFromUrl(pageUrl || '') || 'downloaded_media';
   }
   return chosen.replace(/[. ]+$/, '') || 'downloaded_media';
@@ -2461,8 +2465,8 @@ function galleryAssetNeedsSuffix(downloadOptions, canonicalKey, assetKey) {
   if (downloadOptions.kind === 'gif' || isImageMedia({ url: canonicalKey })) {
     return true;
   }
-  
-  
+
+
   return !downloadOptions.title;
 }
 
@@ -2477,7 +2481,7 @@ function looksLikePageUrl(url) {
   if (mediaKinds().knownMediaExtensions.test(path)) {
     return false;
   }
-  
+
   if (/^\/stream\//i.test(path)) {
     return false;
   }
@@ -2497,10 +2501,10 @@ const EXTENSION_BY_CONTENT_TYPE = {
   'audio/ogg': '.ogg',
   'audio/opus': '.opus',
   'audio/wav': '.wav',
-  
-  
-  
-  
+
+
+
+
   'image/webp': '.webp',
   'image/jpeg': '.jpg',
   'image/png': '.png',
@@ -2519,12 +2523,12 @@ const EXTENSION_BY_CONTENT_TYPE = {
 function isMediaContentType(contentType) {
   const type = (contentType || '').split(';')[0].trim().toLowerCase();
   if (!type) {
-    
+
     return true;
   }
-  
-  
-  
+
+
+
   if (/^(application|text)\/xml$/i.test(type)) {
     return true;
   }
@@ -2534,18 +2538,18 @@ function isMediaContentType(contentType) {
 
 
 const MEDIA_SIGNATURES = [
-  { name: 'mp4', offset: 4, bytes: [0x66, 0x74, 0x79, 0x70] }, 
+  { name: 'mp4', offset: 4, bytes: [0x66, 0x74, 0x79, 0x70] },
   { name: 'matroska', offset: 0, bytes: [0x1a, 0x45, 0xdf, 0xa3] },
   { name: 'ogg', offset: 0, bytes: [0x4f, 0x67, 0x67, 0x53] },
   { name: 'flv', offset: 0, bytes: [0x46, 0x4c, 0x56] },
   { name: 'asf', offset: 0, bytes: [0x30, 0x26, 0xb2, 0x75] },
   { name: 'mpeg-ps', offset: 0, bytes: [0x00, 0x00, 0x01, 0xba] },
   { name: 'mpeg-ts', offset: 0, bytes: [0x47] },
-  
-  
+
+
   { name: 'jpeg', offset: 0, bytes: [0xff, 0xd8, 0xff] },
   { name: 'png', offset: 0, bytes: [0x89, 0x50, 0x4e, 0x47] },
-  
+
   { name: 'mp3', offset: 0, bytes: [0xff, 0xfb] },
   { name: 'mp3', offset: 0, bytes: [0xff, 0xfa] },
   { name: 'mp3', offset: 0, bytes: [0xff, 0xf3] },
@@ -2560,20 +2564,20 @@ function looksLikeMediaPayload(bytes, { allowGif = false } = {}) {
     return false;
   }
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  
+
   const head = new TextDecoder().decode(view.subarray(0, 512));
   if (head.startsWith('#EXTM3U')) {
     return true;
   }
-  
-  
-  
-  
-  
+
+
+
+
+
   if (/^[^<]*<(?:\?xml[\s\S]{0,200}?<)?MPD[\s>]/i.test(head)) {
     return true;
   }
-  
+
   let i = 0;
   while (i < view.length && (view[i] === 9 || view[i] === 10 || view[i] === 13 || view[i] === 32)) {
     i++;
@@ -2582,20 +2586,20 @@ function looksLikeMediaPayload(bytes, { allowGif = false } = {}) {
   if (first === 0x7b || first === 0x3c || first === 0x5b) {
     return false;
   }
-  
-  
+
+
   if (view.length >= 4 && view[0] === 0x47 && view[1] === 0x49 && view[2] === 0x46) {
     return allowGif;
   }
-  
+
   if (view[0] === 0x47) {
     return view.length >= 189 && view[188] === 0x47;
   }
-  
+
   if (view.length >= 12 && view[0] === 0x52 && view[1] === 0x49 && view[2] === 0x46 && view[3] === 0x46) {
     return true;
   }
-  
+
   if (view.length >= 3 && view[0] === 0x49 && view[1] === 0x44 && view[2] === 0x33) {
     return true;
   }
@@ -2618,8 +2622,8 @@ function sniffContainer(bytes) {
     return null;
   }
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  
-  
+
+
   if (view.length >= 189 && view[0] === 0x47 && view[188] === 0x47) {
     return 'mpegts';
   }
@@ -2641,8 +2645,8 @@ function sniffContainer(bytes) {
     else if (type === 'moov') sawMoov = true;
     else if (type === 'moof') sawMoof = true;
     else if (type === 'styp') sawStyp = true;
-    
-    
+
+
     if (size < 8) break;
     offset += size;
   }
@@ -2682,7 +2686,7 @@ function isInitOnlyMp4(bytes) {
     if (size < 8 || offset + size > view.length) return false;
     offset += size;
   }
-  
+
   return offset === view.length && sawFtyp && sawMoov && !sawData;
 }
 
@@ -2733,28 +2737,28 @@ function decodeEntities(text) {
 function planScraping({ pageUrl, tabId, exclude = [], order = null } = {}) {
   const plan = [];
   const skip = new Set(exclude);
-  
-  
+
+
   if (tabId !== undefined && tabId !== null && !skip.has('sniff')) {
     plan.push({ method: 'sniff', tabId });
   }
-  
-  
+
+
   if (tabId !== undefined && tabId !== null && !skip.has('harvest')) {
     plan.push({ method: 'harvest', tabId });
   }
-  
-  
-  
+
+
+
   if (pageUrl && !skip.has('scrape')) {
     plan.push({ method: 'scrape', pageUrl, ...(tabId !== undefined && tabId !== null ? { tabId } : {}) });
   }
-  
+
   if (pageUrl && !skip.has('native')) {
     plan.push({ method: 'native', pageUrl });
   }
-  
-  
+
+
   if (order) {
     const rank = new Map(order.map((method, index) => [method, index]));
     plan.sort((a, b) => (rank.get(a.method) ?? 99) - (rank.get(b.method) ?? 99));
@@ -2804,16 +2808,16 @@ function isVideoPageUrl(url) {
   if (/^\/watch\b/i.test(path)) {
     return true;
   }
-  
-  
+
+
   if (/^\/gifs\/[^/]+\/?$/i.test(path)) {
     return true;
   }
   if (url.searchParams.has('v') || url.searchParams.has('viewkey')) {
     return true;
   }
-  
-  
+
+
   if (epornerDirectUrl(url.toString())) {
     return true;
   }
@@ -2886,9 +2890,9 @@ const VOLATILE_QUERY_PARAMS = /^(rnd|rand|random|token|ts|time|timestamp|_|licen
 function normalizeMediaUrl(url) {
   try {
     const parsed = new URL(url);
-    
-    
-    
+
+
+
     const keys = new Set([...parsed.searchParams.keys()].map(key => key.toLowerCase()));
     const cloudFrontSigned = keys.has('policy') && keys.has('signature') && keys.has('key-pair-id');
     const signed = cloudFrontSigned || keys.has('x-amz-signature') || keys.has('x-goog-signature');
@@ -2914,19 +2918,19 @@ const STREAM_STEM_EXTENSIONS = /\.(m4s|ism|mss|m2ts|mpd|m3u8)$/i;
 function ensureMediaExtension(filename, contentType) {
   const baseType = (contentType || '').split(';')[0].trim().toLowerCase();
   const extension = EXTENSION_BY_CONTENT_TYPE[baseType];
-  
-  
-  
+
+
+
   if (extension && mediaKinds().imageMediaExtensions.test(filename)) {
     return filename.replace(/\.[a-z0-9]{1,5}$/i, '') + extension;
   }
-  
-  
-  
+
+
+
   if (mediaKinds().knownMediaExtensions.test(filename) && !STREAM_STEM_EXTENSIONS.test(filename)) {
-    
-    
-    
+
+
+
     const current = (filename.match(/\.[a-z0-9]{1,5}$/i) || [''])[0].toLowerCase();
     if (extension && current && current !== extension) {
       return filename.slice(0, filename.length - current.length) + extension;
@@ -2936,24 +2940,24 @@ function ensureMediaExtension(filename, contentType) {
   if (extension) {
     return filename.replace(/\.[a-z0-9]{1,5}$/i, '') + extension;
   }
-  
-  
-  
-  
+
+
+
+
   if (mediaKinds().imageMediaExtensions.test(filename) && !/^image\//i.test(baseType)) {
     return filename.replace(/\.[a-z0-9]{1,5}$/i, '');
   }
-  
-  
-  
+
+
+
   if (STREAM_STEM_EXTENSIONS.test(filename)) {
     return filename.replace(/\.[a-z0-9]{1,5}$/i, '');
   }
   return filename;
 }
 function isImageMedia(media) {
-  
-  
+
+
   return /^image\//i.test(media.mimeType || '') ||
     mediaKinds().imageMediaExtensions.test(String(media.url || '').split('#')[0].split('?')[0]);
 }
@@ -3053,8 +3057,8 @@ function pickSubtitleRendition(renditions) {
 async function discoverQualityVariants(url) {
   const qualities = ['80p', '144p', '240p', '360p', '480p', '720p', '1080p', '1440p', '2160p'];
   const variants = [];
-  
-  
+
+
   let base = url;
   let foundQuality = null;
   for (const q of qualities) {
@@ -3064,12 +3068,12 @@ async function discoverQualityVariants(url) {
       break;
     }
   }
-  
+
   if (!foundQuality) {
     return { variants: [url], best: url };
   }
-  
-  
+
+
   for (const q of qualities) {
     if (qualities.indexOf(q) <= qualities.indexOf(foundQuality)) {
       continue;
@@ -3084,14 +3088,14 @@ async function discoverQualityVariants(url) {
         variants.push({ url: candidate, quality: q });
       }
     } catch (e) {
-      
+
     }
   }
-  
+
   if (variants.length === 0) {
     return { variants: [url], best: url };
   }
-  
+
   variants.sort((a, b) => qualities.indexOf(b.quality) - qualities.indexOf(a.quality));
   return { variants, best: variants[0].url };
 }
@@ -3261,8 +3265,8 @@ function expandSegmentTemplate(template, representationId, number) {
 }
 
 function parseIsoDuration(iso) {
-  
-  
+
+
   const match = String(iso || '').trim().match(
     /^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?)?$/
   );
@@ -3326,7 +3330,7 @@ async function parseHlsVariants(playlistUrl) {
           : (bandwidthMatch ? `${Math.round(parseInt(bandwidthMatch[1], 10) / 1000)} kbps` : 'Variant')
       });
     } catch {
-      
+
     }
   }
 
@@ -3377,7 +3381,7 @@ function parseHlsAudioRenditions(playlistText, playlistUrl) {
     try {
       groups.set(groupId, { uri: new URL(uri, playlistUrl).href, isDefault });
     } catch {
-      
+
     }
   }
   return groups;
@@ -3419,7 +3423,7 @@ function parseHlsSegments(playlistText, playlistUrl) {
       }
       segments.push({ url, key: currentKey, sequence: sequenceIndex, range: pendingRange });
     } catch {
-      
+
     }
     pendingRange = null;
     sequenceIndex++;
@@ -3459,7 +3463,7 @@ function parseHlsSubtitleRenditions(playlistText, playlistUrl) {
         isDefault
       });
     } catch {
-      
+
     }
   }
   return renditions;
@@ -3510,9 +3514,9 @@ async function clearKeysFromManifest(text, pageUrl) {
     return map;
   }
 
-  
-  
-  
+
+
+
   const laurl = String(text || '').match(/<clearkey:Laurl[^>]*>\s*([^<]+?)\s*<\/clearkey:Laurl>/i);
   if (!laurl) {
     return map;
@@ -3527,8 +3531,8 @@ async function clearKeysFromManifest(text, pageUrl) {
       return map;
     }
     const bytes = new Uint8Array(await response.arrayBuffer());
-    
-    
+
+
     if (bytes.length === 16) {
       const fromQuery = (url.match(/[?&]kid=([0-9a-f]{32})/i) || [])[1];
       const fromManifest = (String(text).match(/default_KID=["']([0-9a-f]{32})["']/i) || [])[1];
@@ -3634,20 +3638,20 @@ function recentLicenseRequest(pageUrl) {
 function widevinePsshFromManifest(text) {
   const source = String(text || '');
 
-  
+
   const hls = source.match(/URI="data:[^;]*;base64,([A-Za-z0-9+/=]+)"/);
   if (hls) {
     return hls[1];
   }
 
-  
+
   const dash = source.match(/<cenc:pssh[^>]*>([A-Za-z0-9+/=\s]+)<\/cenc:pssh>/i);
   if (dash) {
     return dash[1].replace(/\s+/g, '');
   }
 
-  
-  
+
+
   if (source.toLowerCase().includes(WIDEVINE_SYSTEM_ID)) {
     return null;
   }
@@ -3718,8 +3722,8 @@ async function takeWidevineDeviceBlob() {
   if (!b64) {
     return '';
   }
-  
-  
+
+
   widevineDeviceMemory = b64;
   await chrome.storage.local.remove('widevineDeviceB64').catch(() => {});
   return b64;
@@ -3727,20 +3731,20 @@ async function takeWidevineDeviceBlob() {
 
 async function requestWidevineKeys(psshBase64, licenseUrl, manifestUrl, headers, pageUrl, tabId) {
   const settings = await chrome.storage.local.get(['widevineDevice', 'widevineLicenseUrl']);
-  
-  
+
+
   const device = (settings.widevineDevice || '').trim();
   const deviceB64 = await takeWidevineDeviceBlob();
-  
-  
+
+
   const license = (licenseUrl || recentLicenseRequest(pageUrl) ||
     settings.widevineLicenseUrl || '').trim();
   if ((!device && !deviceB64) || !license) {
     return { keys: [], reason: 'no device blob or licence URL configured' };
   }
-  
-  
-  
+
+
+
   if (license !== (settings.widevineLicenseUrl || '').trim() && pageUrl) {
     let licenseOrigin = null;
     let pageOrigin = null;
@@ -3755,13 +3759,13 @@ async function requestWidevineKeys(psshBase64, licenseUrl, manifestUrl, headers,
   }
   const webOnly = (await torBuildReady()) || (geckoEngine() && !device);
   try {
-    
-    
-    
+
+
+
     let requestHeaders = headers || [];
     if (requestHeaders.length === 0 && pageUrl) {
       const merged = await mediaHeadersFor(license, pageUrl);
-      
+
       if (sendRefererHeaders && merged.Referer && !merged.Origin) {
         merged.Origin = new URL(pageUrl).origin;
       }
@@ -3883,9 +3887,9 @@ function sequenceIvU8(sequence) {
 
 
 async function decryptAesCbc(data, keyBytes, ivBytes) {
-  
-  
-  
+
+
+
   const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-CBC' }, false, ['encrypt', 'decrypt']);
   try {
     return await crypto.subtle.decrypt({ name: 'AES-CBC', iv: ivBytes }, key, data);
@@ -3901,7 +3905,7 @@ async function decryptAesCbc(data, keyBytes, ivBytes) {
     for (let i = 0; i < 16; i++) {
       xored[i] = lastBlock[i] ^ padBlock[i];
     }
-    
+
     const wrapped = new Uint8Array(await crypto.subtle.encrypt(
       { name: 'AES-CBC', iv: zeroIv }, key, xored
     ));
@@ -3933,9 +3937,9 @@ class AdFilterEngine {
 
   async applyRules(settings) {
     try {
-      
-      
-      
+
+
+
       const dnr = chrome.declarativeNetRequest;
       if (!dnr || typeof dnr.updateDynamicRules !== 'function') {
         if (!dnr || typeof dnr.updateEnabledRulesets !== 'function') {
@@ -3977,9 +3981,9 @@ class AdFilterEngine {
 
       const rules = domains.map(buildRule);
 
-      
-      
-      
+
+
+
       const existingRules = await dnr.getDynamicRules();
       const removeRuleIds = existingRules.map(rule => rule.id);
 
@@ -4051,14 +4055,14 @@ class DownloadStorage {
     this.db = null;
     this.usingMemory = false;
     this.memory = null;
-    
+
     this.recordWrites = new Map();
   }
 
-  
-  
-  
-  
+
+
+
+
   useMemoryStorage(reason) {
     if (this.usingMemory) {
       return;
@@ -4070,8 +4074,8 @@ class DownloadStorage {
     this.memory = DownloadStorage.createMemoryStore();
     this.usingMemory = true;
     console.warn('IndexedDB unavailable, using in-memory storage:', reason);
-    
-    
+
+
     Promise.resolve()
       .then(() => chrome.storage.local.set({ storageMemory: true }))
       .catch(() => {});
@@ -4089,7 +4093,7 @@ class DownloadStorage {
     try {
       await chrome.storage.local.set({ [key]: value });
     } catch (error) {
-      
+
     }
   }
 
@@ -4106,7 +4110,7 @@ class DownloadStorage {
     try {
       await chrome.storage.local.remove(key);
     } catch (error) {
-      
+
     }
   }
 
@@ -4139,11 +4143,11 @@ class DownloadStorage {
   }
 
   async initialize() {
-    
-    
-    
-    
-    
+
+
+
+
+
     if (!this.readyPromise) {
       this.readyPromise = this._initializeImpl();
     }
@@ -4162,10 +4166,10 @@ class DownloadStorage {
         const request = indexedDB.open(this.dbName, this.dbVersion);
 
         request.onerror = () => reject(request.error);
-        
-        
-        
-        
+
+
+
+
         request.onblocked = () => reject(new Error('IndexedDB open blocked by another connection'));
         request.onsuccess = () => {
           this.db = request.result;
@@ -4186,7 +4190,7 @@ class DownloadStorage {
             chunksStore.createIndex('byDownloadId', 'downloadId', { unique: false });
           }
 
-          
+
           if (!db.objectStoreNames.contains('hashes')) {
             const hashStore = db.createObjectStore('hashes', { keyPath: 'hash' });
             hashStore.createIndex('byAt', 'at', { unique: false });
@@ -4198,13 +4202,13 @@ class DownloadStorage {
       return;
     }
 
-    
+
     Promise.resolve()
       .then(() => chrome.storage.local.remove('storageMemory'))
       .catch(() => {});
 
-    
-    
+
+
     try {
       await new Promise((resolve, reject) => {
         const transaction = this.db.transaction(['downloads'], 'readwrite');
@@ -4256,18 +4260,18 @@ class DownloadStorage {
   }
 
   async updateDownload(downloadId, patch) {
-    
-    
-    
-    
-    
+
+
+
+
+
     const previous = this.recordWrites.get(downloadId) || Promise.resolve();
     const run = previous.then(() => this.updateDownloadImmediate(downloadId, patch));
     const tail = run.catch(() => {});
     this.recordWrites.set(downloadId, tail);
     tail.then(() => {
-      
-      
+
+
       if (this.recordWrites.get(downloadId) === tail) {
         this.recordWrites.delete(downloadId);
       }
@@ -4275,8 +4279,8 @@ class DownloadStorage {
     return run;
   }
 
-  
-  
+
+
   async updateDownloadImmediate(downloadId, patch) {
     await this.whenReady();
     if (this.usingMemory) {
@@ -4313,12 +4317,12 @@ class DownloadStorage {
         data: bytes,
         timestamp: Date.now()
       });
-      
-      
-      
-      
-      
-      
+
+
+
+
+
+
       if (Math.ceil(bytes.length / 3) * 4 > MAX_MIRROR_CHUNK_CHARS) {
         logNativeEvent('mirror-skipped', {
           downloadId, chunkIndex, bytes: bytes.length, reason: 'mirror-cap'
@@ -4360,9 +4364,9 @@ class DownloadStorage {
     return chunks.sort((a, b) => a.chunkIndex - b.chunkIndex);
   }
 
-  
-  
-  
+
+
+
   async getChunk(downloadId, chunkIndex) {
     await this.whenReady();
     if (this.usingMemory) {
@@ -4381,8 +4385,8 @@ class DownloadStorage {
     return chunk ? chunk.data : null;
   }
 
-  
-  
+
+
   async getChunkIndices(downloadId) {
     await this.whenReady();
     if (this.usingMemory) {
@@ -4402,9 +4406,9 @@ class DownloadStorage {
     return keys.map(key => key[1]);
   }
 
-  
-  
-  
+
+
+
   async deleteChunk(downloadId, chunkIndex) {
     await this.whenReady();
     if (this.usingMemory) {
@@ -4419,54 +4423,55 @@ class DownloadStorage {
     );
   }
 
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
   lastPathOutcome = null;
 
   async resolveSavedPath(chromeDownloadId, timeoutMs = 120000) {
+    const result = await this.resolveSavedPathResult(chromeDownloadId, timeoutMs);
+    this.lastPathOutcome = result.pathOutcome;
+    return result.savedPath;
+  }
+
+  async resolveSavedPathResult(chromeDownloadId, timeoutMs = 120000) {
     const deadline = Date.now() + timeoutMs;
     let searchErrors = 0;
-    this.lastPathOutcome = null;
-    
-    
+    let pendingOutcome = null;
+    let sawTransferBytes = false;
+
+
     while (Date.now() < deadline) {
       try {
         const results = await chrome.downloads.search({ id: chromeDownloadId });
         const item = results && results[0];
         searchErrors = 0;
         if (item) {
+          if (Number(item.bytesReceived) > 0) sawTransferBytes = true;
           if (item.state === 'complete') {
-            const path = item.absolutePath || item.filename || null;
-            this.lastPathOutcome = path ? 'path' : 'complete-no-path';
-            return path;
+            const savedPath = item.absolutePath || item.filename || null;
+            return { savedPath, pathOutcome: savedPath ? 'path' : 'complete-no-path' };
           }
           if (item.state === 'interrupted') {
-            this.lastPathOutcome = 'interrupted';
-            return null;
+            return { savedPath: null, pathOutcome: 'interrupted' };
           }
         }
       } catch (error) {
-        
-        
+
+
         searchErrors += 1;
         if (searchErrors >= 6) {
-          this.lastPathOutcome = 'search-failed';
+          pendingOutcome = 'search-failed';
           break;
         }
       }
       await new Promise(resolve => setTimeout(resolve, 500));
     }
     if (!chrome.downloads.onChanged || typeof chrome.downloads.onChanged.addListener !== 'function') {
-      this.lastPathOutcome = this.lastPathOutcome || 'timeout';
-      return null;
+      return { savedPath: null, pathOutcome: pendingOutcome || 'timeout' };
     }
     return new Promise(resolve => {
       let settled = false;
@@ -4482,15 +4487,16 @@ class DownloadStorage {
         try {
           chrome.downloads.onChanged.removeListener(onChange);
         } catch (error) {
-          
+
         }
-        this.lastPathOutcome = outcome;
-        resolve(value);
+        resolve({ savedPath: value, pathOutcome: outcome });
       };
       const onChange = (delta) => {
-        if (delta.id !== chromeDownloadId || !delta.state) {
-          return;
+        if (delta.id !== chromeDownloadId) return;
+        if (Number(delta.bytesReceived && delta.bytesReceived.current) > 0) {
+          sawTransferBytes = true;
         }
+        if (!delta.state) return;
         const state = delta.state.current;
         if (state !== 'complete' && state !== 'interrupted') {
           return;
@@ -4505,15 +4511,25 @@ class DownloadStorage {
           finish(path, path ? 'path' : 'complete-no-path');
         }).catch(() => finish(null, 'search-failed'));
       };
-      
-      
-      
+
+
+
       timer = setTimeout(() => {
-        logNativeEvent('download-pending-user', {
-          chromeDownloadId,
-          waitedMs: PENDING_USER_GRACE_MS
-        });
-        finish(null, 'pending-user');
+        chrome.downloads.search({ id: chromeDownloadId }).then(results => {
+          const item = results && results[0];
+          if (item && (item.state === 'complete' || item.state === 'interrupted')) {
+            onChange({ id: chromeDownloadId, state: { current: item.state } });
+            return;
+          }
+          const active = sawTransferBytes || Number(item && item.bytesReceived) > 0;
+          const outcome = active ? 'active-transfer' : 'pending-user';
+          logNativeEvent(active ? 'download-active-transfer' : 'download-pending-user', {
+            chromeDownloadId,
+            waitedMs: PENDING_USER_GRACE_MS,
+            bytesReceived: Number(item && item.bytesReceived) || 0
+          });
+          finish(null, outcome);
+        }).catch(() => finish(null, 'search-failed'));
       }, PENDING_USER_GRACE_MS);
       chrome.downloads.onChanged.addListener(onChange);
       logNativeEvent('download-pending', { chromeDownloadId });
@@ -4548,11 +4564,37 @@ class DownloadStorage {
       await this.quarantineHash(hash, row, verification.reason);
       return null;
     }
-    if (verification.state === 'verified' && row.verified !== true) {
-      await this.markHashVerified(hash, row);
-      return { ...row, verified: true };
+    if (verification.state === 'verified') {
+      if (row.verified !== true) {
+        await this.markHashVerified(hash, row);
+      }
+      return { ...row, verified: true, receiptVerified: true };
     }
-    return row;
+    return {
+      ...row,
+      receiptVerified: false,
+      receiptVerification: verification.reason
+    };
+  }
+
+  receiptVerificationCache = new Map();
+
+  clearReceiptVerification(hash) {
+    const prefix = `${hash}\0`;
+    for (const key of this.receiptVerificationCache.keys()) {
+      if (key.startsWith(prefix)) this.receiptVerificationCache.delete(key);
+    }
+  }
+
+  cacheVerifiedReceipt(hash, savedPath, size, modifiedAt) {
+    if (!Number.isFinite(size) || !Number.isFinite(modifiedAt)) return;
+    const key = `${hash}\0${savedPath}`;
+    this.receiptVerificationCache.delete(key);
+    this.receiptVerificationCache.set(key, { size, modifiedAt });
+    while (this.receiptVerificationCache.size > RECEIPT_VERIFICATION_CACHE_LIMIT) {
+      const oldest = this.receiptVerificationCache.keys().next().value;
+      this.receiptVerificationCache.delete(oldest);
+    }
   }
 
   async readHashRow(hash) {
@@ -4576,8 +4618,8 @@ class DownloadStorage {
       const transaction = this.db.transaction(['hashes'], 'readwrite');
       await promisifyIdb(transaction.objectStore('hashes').delete(hash));
     } catch (error) {
-      
-      
+
+
     }
   }
 
@@ -4585,10 +4627,11 @@ class DownloadStorage {
     if (!row) {
       return;
     }
-    await this.rememberHash(hash, row.filename, row.savedPath, true);
+    await this.rememberHash(hash, row.filename, row.savedPath, true, true);
   }
 
   async quarantineHash(hash, row, reason) {
+    this.clearReceiptVerification(hash);
     const quarantined = {
       ...row,
       hash,
@@ -4619,8 +4662,8 @@ class DownloadStorage {
     });
   }
 
-  
-  
+
+
   async verifyReceipt(row, hash) {
     const savedPath = row && row.savedPath;
     if (!savedPath || typeof savedPath !== 'string') {
@@ -4632,6 +4675,18 @@ class DownloadStorage {
       return { state: 'unknown', reason: 'no-absolute-path' };
     }
     try {
+      const stat = await nativeRequest({ action: 'statFile', path: savedPath }, 15000);
+      if (!stat || stat.success === false) {
+        return { state: 'unknown', reason: 'host-unavailable' };
+      }
+      if (stat.exists === false) {
+        return { state: 'mismatch', reason: 'missing-file' };
+      }
+      const key = `${hash}\0${savedPath}`;
+      const cached = this.receiptVerificationCache.get(key);
+      if (cached && cached.size === stat.size && cached.modifiedAt === stat.modifiedAt) {
+        return { state: 'verified', reason: null, cached: true };
+      }
       const verified = await nativeRequest({
         action: 'verifyFile',
         path: savedPath,
@@ -4646,13 +4701,17 @@ class DownloadStorage {
       if (verified.matches !== true) {
         return { state: 'mismatch', reason: 'sha256-mismatch' };
       }
-      return { state: 'verified', reason: null };
+      this.cacheVerifiedReceipt(hash, savedPath,
+        Number.isFinite(verified.size) ? verified.size : stat.size,
+        Number.isFinite(verified.modifiedAt) ? verified.modifiedAt : stat.modifiedAt);
+      return { state: 'verified', reason: null, cached: false };
     } catch (error) {
       return { state: 'unknown', reason: 'host-unavailable' };
     }
   }
 
-  async rememberHash(hash, filename, savedPath, verified = false) {
+  async rememberHash(hash, filename, savedPath, verified = false, preserveVerificationCache = false) {
+    if (!preserveVerificationCache) this.clearReceiptVerification(hash);
     const row = {
       hash,
       filename,
@@ -4666,7 +4725,7 @@ class DownloadStorage {
     if (this.usingMemory) {
       this.memory.hashes.set(hash, row);
       if (this.memory.hashes.size > CONTENT_HASH_LIMIT) {
-        
+
         for (const oldest of this.memory.hashes.keys()) {
           this.memory.hashes.delete(oldest);
           if (this.memory.hashes.size <= CONTENT_HASH_LIMIT) {
@@ -4686,7 +4745,7 @@ class DownloadStorage {
       });
       await this.trimHashes();
     } catch (error) {
-      
+
     }
   }
 
@@ -4697,8 +4756,8 @@ class DownloadStorage {
     if (count <= CONTENT_HASH_LIMIT) {
       return;
     }
-    
-    
+
+
     const excess = Math.min(count - CONTENT_HASH_LIMIT, CONTENT_HASH_TRIM_BATCH);
     await new Promise((resolve) => {
       const transaction = this.db.transaction(['hashes'], 'readwrite');
@@ -4735,6 +4794,102 @@ class DownloadStorage {
     }
   }
 
+  async mergeChunksViaNative(chunks, filename, metadata = null) {
+    if (await torBuildReady()) return null;
+    const folder = await pickDownloadFolder();
+    if (folder.mode !== 'move' || !folder.absolute) return null;
+
+    const output = joinNativePath(folder.absolute, String(filename).replace(/^[\\/]+/, ''));
+    let mergeId = null;
+    let mergeHash = null;
+    let hashInFlight = false;
+    let completeInflight = null;
+    let settled = false;
+    const discard = async () => {
+      const id = mergeId;
+      mergeId = null;
+      if (!id) return;
+      await nativeRequest({ action: 'mergeAbort', mergeId: id }, 15000).catch(() => null);
+    };
+    const duplicate = async (existing) => {
+      const result = {
+        duplicate: true,
+        savedPath: existing.savedPath,
+        filename: existing.filename,
+        unverified: existing.receiptVerified === false
+      };
+      await discard();
+      return result;
+    };
+
+    try {
+      const started = await nativeRequest({ action: 'mergeStart', output }, 15000);
+      if (!started || !started.success) {
+        throw new Error((started && started.error) || 'native merge start failed');
+      }
+      mergeId = started.mergeId;
+      for (const chunk of chunks) {
+        const bytes = chunk.data instanceof Uint8Array ? chunk.data : new Uint8Array(chunk.data);
+        for (let offset = 0; offset < bytes.length; offset += NATIVE_MERGE_CHUNK_BYTES) {
+          const piece = bytes.subarray(offset, Math.min(offset + NATIVE_MERGE_CHUNK_BYTES, bytes.length));
+          const appended = await nativeRequest({
+            action: 'mergeAppend',
+            mergeId,
+            base64: bytesToBase64(piece)
+          }, 30000);
+          if (!appended || !appended.success) {
+            throw new Error((appended && appended.error) || 'native merge append failed');
+          }
+        }
+      }
+      const finished = await nativeRequest({ action: 'mergeFinish', mergeId }, 120000);
+      if (!finished || !finished.success || !/^[a-f0-9]{64}$/.test(finished.sha256 || '')) {
+        throw new Error((finished && finished.error) || 'native merge finish failed');
+      }
+
+      mergeHash = finished.sha256;
+      const existing = await this.findHash(mergeHash);
+      if (existing) return duplicate(existing);
+      while (contentHashesInFlight.has(finished.sha256)) {
+        const completion = contentHashCompletions.get(finished.sha256);
+        if (!completion) return duplicate({ savedPath: null, filename: null });
+        await completion;
+        const landed = await this.findHash(finished.sha256);
+        if (landed) return duplicate(landed);
+      }
+
+      contentHashesInFlight.add(finished.sha256);
+      contentHashCompletions.set(finished.sha256, new Promise(resolve => { completeInflight = resolve; }));
+      hashInFlight = true;
+      const committed = await nativeRequest({ action: 'mergeCommit', mergeId }, 15000);
+      if (!committed || !committed.success) {
+        throw new Error((committed && committed.error) || 'native merge commit failed');
+      }
+      const finalName = finished.output.split(/[\\/]/).pop();
+      await this.rememberHash(finished.sha256, finalName, finished.output, true);
+      settled = true;
+      return {
+        chromeDownloadId: null,
+        savedPath: finished.output,
+        absoluteTarget: null,
+        metadata
+      };
+    } catch (error) {
+      logNativeEvent('native-merge-fallback', {
+        filename,
+        error: String((error && error.message) || error)
+      });
+      return null;
+    } finally {
+      if (hashInFlight) {
+        contentHashesInFlight.delete(mergeHash);
+        contentHashCompletions.delete(mergeHash);
+        if (completeInflight) completeInflight();
+      }
+      if (!settled) await discard();
+    }
+  }
+
   async mergeChunks(downloadId, filename, indexFilter = null, metadata = null, sourceUrl = null) {
     const allChunks = await this.getChunks(downloadId);
     const chunks = indexFilter
@@ -4744,13 +4899,21 @@ class DownloadStorage {
       throw new Error('No chunks to merge');
     }
 
+    const nativeResult = await this.mergeChunksViaNative(chunks, filename, metadata);
+    if (nativeResult) return nativeResult;
+
     const blob = new Blob(chunks.map(chunk => chunk.data), {
       type: 'application/octet-stream'
     });
     const hash = await hashBlob(blob);
     const existing = await this.findHash(hash);
     if (existing) {
-      return { duplicate: true, savedPath: existing.savedPath, filename: existing.filename };
+      return {
+        duplicate: true,
+        savedPath: existing.savedPath,
+        filename: existing.filename,
+        unverified: existing.receiptVerified === false
+      };
     }
     while (contentHashesInFlight.has(hash)) {
       const completion = contentHashCompletions.get(hash);
@@ -4760,7 +4923,12 @@ class DownloadStorage {
       await completion;
       const landed = await this.findHash(hash);
       if (landed) {
-        return { duplicate: true, savedPath: landed.savedPath, filename: landed.filename };
+        return {
+          duplicate: true,
+          savedPath: landed.savedPath,
+          filename: landed.filename,
+          unverified: landed.receiptVerified === false
+        };
       }
     }
     contentHashesInFlight.add(hash);
@@ -4769,18 +4937,18 @@ class DownloadStorage {
 
     let downloadUrl;
     let objectUrl = null;
-    
-    
+
+
     let result;
     try {
-      
-      
-      
-      
-      
-      
-      
-      
+
+
+
+
+
+
+
+
       let runtimeHasObjectUrl = hasObjectUrl;
       if (runtimeHasObjectUrl) {
         try {
@@ -4793,9 +4961,9 @@ class DownloadStorage {
       }
       let offscreenFailure = null;
       if (!runtimeHasObjectUrl && offscreenMergeLaneAvailable()) {
-        
-        
-        
+
+
+
         try {
           result = await this.saveViaOffscreenLane(
             chunks.map(chunk => chunk.data), filename, blob.size, metadata);
@@ -4807,18 +4975,18 @@ class DownloadStorage {
         }
       }
       if (!result) {
-        
-        
-        
+
+
+
         if (!downloadUrl && blob.size < DATA_URL_MAX_BYTES) {
           downloadUrl = await blobToDataUrl(blob);
         } else if (!downloadUrl) {
-          
-          
-          
-          
-          
-          
+
+
+
+
+
+
           if (sourceUrl && !isHlsUrl(sourceUrl) && !isDashUrl(sourceUrl)) {
             downloadUrl = sourceUrl;
           } else {
@@ -4831,8 +4999,8 @@ class DownloadStorage {
           }
         }
 
-        
-        
+
+
         const folder = await pickDownloadFolder();
         const leaf = String(filename).replace(/^[\\/]+/, '');
 
@@ -4844,29 +5012,29 @@ class DownloadStorage {
             result = null;
           }
 
-          
-          
+
+
           if (!result) {
             result = await this.startDownload(downloadUrl, leaf, null, null, null, blob.size);
             result.fellBackFrom = folder.sub;
           }
         } else {
-          
-          
+
+
           result = await this.startDownload(downloadUrl, leaf, null, folder.absolute || null, metadata, blob.size);
         }
       }
 
       if (result.savedPath) {
-        
-        
+
+
         await this.rememberHash(hash, filename, result.savedPath, true);
       }
       return result;
     } catch (error) {
-      
-      
-      
+
+
+
       if (error && typeof error === 'object' && error.stack) {
         console.error('mergeChunks failed:', error.message, error.stack);
       }
@@ -4876,32 +5044,32 @@ class DownloadStorage {
       contentHashCompletions.delete(hash);
       contentHashesInFlight.delete(hash);
       if (objectUrl) {
-        
-        
+
+
         scheduleObjectUrlRevocation(
           (result && result.chromeDownloadId) || null, objectUrl);
       }
     }
   }
 
-  
-  
-  
-  
-  
+
+
+
+
+
   async saveViaOffscreenLane(chunks, filename, expectedBytes, metadata) {
     const leaf = String(filename).replace(/^[\\/]+/, '');
     const folder = await pickDownloadFolder();
     const save = (name) => downloadViaOffscreenDocument(chunks, 'application/octet-stream', { filename: name })
-      .then((chromeDownloadId) => this.resolveSavedPath(chromeDownloadId, saveDeadlineForBytes(expectedBytes))
-        .then((savedPath) => {
+      .then((chromeDownloadId) => this.resolveSavedPathResult(chromeDownloadId, saveDeadlineForBytes(expectedBytes))
+        .then(({ savedPath, pathOutcome }) => {
           logNativeEvent('download-complete', {
             chromeDownloadId,
             savedPath,
-            pathOutcome: this.lastPathOutcome,
+            pathOutcome,
             via: 'offscreen'
           });
-          return { chromeDownloadId, savedPath, pathOutcome: this.lastPathOutcome };
+          return { chromeDownloadId, savedPath, pathOutcome };
         }));
 
     let result;
@@ -4912,28 +5080,28 @@ class DownloadStorage {
         console.warn(`Offscreen download into "${folder.sub}" was rejected (${error.message}); retrying in the download folder root`);
         result = null;
       }
-      
-      
+
+
       if (!result) {
         result = await save(leaf);
         result.fellBackFrom = folder.sub;
       }
       return Object.assign(result, { absoluteTarget: null, metadata });
     }
-    
-    
+
+
     result = await save(leaf);
     return Object.assign(result, { absoluteTarget: folder.absolute || null, metadata });
   }
 
   async startDownload(url, filename, pageUrl = null, absoluteTarget = null, metadata = null, expectedBytes = null) {
-    
-    
-    
+
+
+
     logNativeEvent('download-start', { url: redactUrl(url), filename, absoluteTarget: redactUrl(absoluteTarget) });
-    
-    
-    
+
+
+
     const pairs = await downloadHeaderPairs(url, pageUrl);
     const ruleId = await applyDownloadHeaders(url, pairs);
     const options = {
@@ -4949,15 +5117,15 @@ class DownloadStorage {
     try {
       chromeDownloadId = await chrome.downloads.download(options);
     } catch (error) {
-      
-      
-      
+
+
+
       logNativeEvent('download-retry', {
         reason: error.message,
         filename: String(filename).slice(0, 200)
       });
-      
-      
+
+
       try {
         chromeDownloadId = await chrome.downloads.download({
           url,
@@ -4973,12 +5141,12 @@ class DownloadStorage {
       }
     }
     try {
-      
-      
-      
-      
-      const savedPath = await this.resolveSavedPath(chromeDownloadId, saveDeadlineForBytes(expectedBytes));
-      const pathOutcome = this.lastPathOutcome;
+
+
+
+
+      const { savedPath, pathOutcome } = await this.resolveSavedPathResult(
+        chromeDownloadId, saveDeadlineForBytes(expectedBytes));
       logNativeEvent('download-complete', {
         chromeDownloadId,
         savedPath,
@@ -4990,8 +5158,8 @@ class DownloadStorage {
     }
   }
 
-  
-  
+
+
   async deleteChunks(downloadId) {
     await this.whenReady();
     if (this.usingMemory) {
@@ -5015,8 +5183,8 @@ class DownloadStorage {
 
   async deleteDownload(downloadId) {
     await this.whenReady();
-    
-    
+
+
     this.recordWrites.delete(downloadId);
     if (this.usingMemory) {
       this.memory.downloads.delete(downloadId);
@@ -5074,15 +5242,15 @@ class DownloadStorage {
   }
 
   async clearAll() {
-    
-    
-    
+
+
+
     if (this.usingMemory) {
       this.memory.downloads.clear();
       this.memory.chunks.clear();
-      
-      
-      
+
+
+
       try {
         const all = await chrome.storage.local.get(null);
         const doomed = Object.keys(all).filter((key) =>
@@ -5108,10 +5276,10 @@ class DownloadStorage {
   }
 
   async getStats() {
-    
-    
-    
-    
+
+
+
+
     let statsResetAt = 0;
     try {
       const stored = await chrome.storage.local.get('statsResetAt');
@@ -5140,7 +5308,7 @@ class DownloadStorage {
 
   async checkStorageQuota() {
     try {
-      
+
       if (this.usingMemory) {
         const downloads = await this.getAllDownloads();
         return {
@@ -5196,9 +5364,9 @@ class DownloadStorage {
       let spaceNeeded = currentUsageBytes - (maxQuotaBytes * 0.8);
       let reclaimedCount = 0;
 
-      
-      
-      
+
+
+
       for (const download of cleanable) {
         if (spaceNeeded <= 0) {
           break;
@@ -5228,10 +5396,10 @@ class PriorityQueue {
     this.items = [];
   }
 
-  
-  
-  
-  
+
+
+
+
   enqueue(element) {
     if (element && element.id !== undefined) {
       this.items = this.items.filter(item => item.id !== element.id);
@@ -5272,18 +5440,18 @@ function isRateLimited(error) {
 
 function isExpiredOrBlocked(error) {
   const message = String((error && error.message) || error);
-  
-  
+
+
   if (error && error.blocked === true) {
     return true;
   }
-  
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
+
   return /\b(?:status:|HTTP)\s*(401|403|404|410)\b/i.test(message) ||
     /\b(unauthorized|forbidden|gone)\b/i.test(message);
 }
@@ -5344,8 +5512,8 @@ function parseDashManifest(mpdText, downloadTask) {
     return best ? { best, container } : null;
   };
 
-  
-  
+
+
   const videoResult = collectBestRepresentation(true);
   const result = videoResult || collectBestRepresentation(false);
   if (!result) { throw new Error('No representations found in MPD'); }
@@ -5401,8 +5569,8 @@ function parseDashManifest(mpdText, downloadTask) {
         const timescale = parseInt((templateAttrs.match(/timescale="(\d+)"/) || [])[1] || '1', 10);
         const durationAttr = (mpdText.match(/mediaPresentationDuration="([^"]+)"/) || [])[1];
         const totalSeconds = parseIsoDuration(durationAttr);
-        
-        
+
+
         const windowAttr = (mpdText.match(/timeShiftBufferDepth="([^"]+)"/) || [])[1];
         const windowSeconds = totalSeconds > 0 ? totalSeconds : windowAttr ? parseIsoDuration(windowAttr) : ((downloadTask && downloadTask.liveBudgetMs) ? downloadTask.liveBudgetMs / 1000 : LIVE_RECORD_BUDGET_MS / 1000);
         const count = duration > 0 ? Math.ceil((windowSeconds * timescale) / duration) : 0;
@@ -5413,7 +5581,7 @@ function parseDashManifest(mpdText, downloadTask) {
       }
     }
   } else if (repBase) {
-    
+
     const url = resolveUrl(repBase, null);
     if (url) { segmentUrls.push(url); }
   }
@@ -5430,9 +5598,9 @@ function parseDashManifest(mpdText, downloadTask) {
 
 async function downloadViaHub(downloadTask) {
   try {
-    
-    
-    
+
+
+
     if (downloadTask && downloadTask.hubSkipped === true) {
       return null;
     }
@@ -5451,7 +5619,7 @@ class DownloadEngine {
     this.maxRetryAttempts = DEFAULT_SETTINGS.retryAttempts;
     this.activeDownloads = new Map();
     this.hostActive = new Map();
-    this.rateLimitedUntil = {};  
+    this.rateLimitedUntil = {};
     this.queueDrainScheduled = false;
     this.idleDrains = 0;
     this.storage = new DownloadStorage();
@@ -5466,12 +5634,12 @@ class DownloadEngine {
     await this.recoverPendingDownloads();
   }
 
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
   async migrateFilenameTemplate() {
     try {
       const stored = await chrome.storage.local.get('filenameTemplate');
@@ -5481,15 +5649,15 @@ class DownloadEngine {
         });
       }
     } catch (error) {
-      
+
     }
   }
 
-  
-  
-  
-  
-  
+
+
+
+
+
   async migrateHubDefault() {
     try {
       const stored = await chrome.storage.local.get(['useHub', 'hubDefaultOn']);
@@ -5500,7 +5668,7 @@ class DownloadEngine {
       }
       await chrome.storage.local.set(values);
     } catch (error) {
-      
+
     }
   }
 
@@ -5521,14 +5689,14 @@ class DownloadEngine {
     try {
       await chrome.storage.local.remove('contentHashIndex');
     } catch (error) {
-      
+
     }
     console.log(`Migrated ${rows.length} content hashes into the download database`);
   }
 
-  
-  
-  
+
+
+
   async recoverPendingDownloads() {
     try {
       const known = new Set([
@@ -5538,19 +5706,19 @@ class DownloadEngine {
 
       const downloads = await this.storage.getAllDownloads();
 
-      
-      
-      
-      
-      
-      
-      
+
+
+
+
+
+
+
       const recoverable = []; const strandedYtDlp = [];
       for (const record of downloads) {
-        
-        
-        
-        
+
+
+
+
         if (!['pending', 'downloading', 'awaiting-session'].includes(record.status)) continue;
         if (record.viaYtDlp || record.jobId) {
           if (!nativeJobs.has(record.jobId) && Date.now() - (record.startTime || 0) > 15000) strandedYtDlp.push(record);
@@ -5558,14 +5726,14 @@ class DownloadEngine {
         }
         if (!known.has(record.id)) recoverable.push(record);
       }      for (const task of recoverable) {
-        
-        
-        
-        
-        
+
+
+
+
+
         task.status = 'pending';
-        
-        
+
+
         if (isOnionUrl(task.url) && (!Number.isFinite(task.tabId) || task.pageUrl)) {
           const resolvedTabId = await tabIdForPageUrl(task.pageUrl || task.url).catch(() => null);
           if (resolvedTabId !== null) {
@@ -5577,8 +5745,8 @@ class DownloadEngine {
       }
 
       for (const stale of strandedYtDlp) {
-        
-        
+
+
         for (const pageUrl of (stale.urls && stale.urls.length ? stale.urls : [stale.url])) {
           const key = normalizeMediaUrl(pageUrl);
           if (key) await forgetDownloadKey(key);
@@ -5589,11 +5757,11 @@ class DownloadEngine {
       }      if (strandedYtDlp.length > 0) console.log(`Marked ${strandedYtDlp.length} stranded yt-dlp download(s) failed`);      if (recoverable.length > 0) {
         console.log(`Recovered ${recoverable.length} pending download(s)`);
       }
-      
-      
-      
-      
-      
+
+
+
+
+
       Promise.resolve(this.processQueue()).catch(() => {});
     } catch (error) {
       console.error('Failed to recover pending downloads:', error);
@@ -5604,7 +5772,7 @@ class DownloadEngine {
     try {      const settings = await chrome.storage.local.get([
         'concurrentDownloads', 'chunkSize', 'retryAttempts', 'sendReferer', 'torProxy'
       ]);      this.concurrentDownloads = coerceNumericSetting(settings.concurrentDownloads, 'concurrentDownloads');
-      
+
       if (settings.torProxy) {
         this.concurrentDownloads = torAwareConcurrency(this.concurrentDownloads, null, settings.torProxy);
       }
@@ -5616,12 +5784,12 @@ class DownloadEngine {
     }
   }
 
-  
-  
-  
+
+
+
   async addToQueue(downloadOptions, report) {
-    
-    
+
+
     if (Array.isArray(downloadOptions.urls) &&
         downloadOptions.urls.some(link => looksLikePageUrl(link))) {
       logNativeEvent('queue-anomaly-urls', {
@@ -5630,11 +5798,11 @@ class DownloadEngine {
         origin: (new Error().stack || '').split('\n').slice(1, 5).join(' | ')
       });
     }
-    
-    
-    
-    
-    
+
+
+
+
+
     if (REDGIFS_JSON_URL.test(downloadOptions.url || '') ||
         (Array.isArray(downloadOptions.urls) && downloadOptions.urls.some(link => REDGIFS_JSON_URL.test(link)))) {
       const unwrapped = { ...downloadOptions };
@@ -5644,9 +5812,9 @@ class DownloadEngine {
       }
       downloadOptions = unwrapped;
     }
-    
-    
-    
+
+
+
     if (SEXCOM_MASTER_URL.test(downloadOptions.url || '')) {
       downloadOptions = {
         ...downloadOptions,
@@ -5656,9 +5824,9 @@ class DownloadEngine {
     const primaryUrl = downloadOptions.url ||
       (downloadOptions.urls && downloadOptions.urls.length > 0 ? downloadOptions.urls[0] : '');
 
-    
-    
-    
+
+
+
     const canonicalKey = normalizeMediaUrl(primaryUrl) || primaryUrl;
     const derived = downloadOptions.videoId ? null
       : deriveVideoId(primaryUrl, downloadOptions.pageUrl);
@@ -5667,23 +5835,23 @@ class DownloadEngine {
       shortUrlHash(primaryUrl);
     const assetIdentity = isImageMedia({ url: primaryUrl })
       ? shortUrlHash(canonicalKey)
-      
-      
-      
-      
+
+
+
+
       : (derived && derived.fromLeaf === false
         ? `${videoId}-${shortUrlHash(primaryUrl)}`
         : videoId);
     const assetKey = assetRegistryKey(deriveSiteName(downloadOptions.pageUrl || primaryUrl), assetIdentity);
 
-    
-    
-    
-    
-    
-    
-    
-    
+
+
+
+
+
+
+
+
     if (downloadOptions.kind === 'video' && isImageMedia({ url: primaryUrl })) {
       const claim = String(downloadOptions.mimeType || '');
       if (!/^(?:video|audio)\//i.test(claim)) {
@@ -5700,11 +5868,11 @@ class DownloadEngine {
       }
     }
 
-    
-    
-    
-    
-    
+
+
+
+
+
     const isPreviewUrl = PREVIEW_URL_PATTERN.test(primaryUrl);
     const ownerMediaId = (deriveVideoId(primaryUrl, downloadOptions.pageUrl) || {}).id || null;
     if (isPreviewUrl && !downloadOptions.force) {
@@ -5727,10 +5895,10 @@ class DownloadEngine {
       }
     }
 
-    
-    
-    
-    
+
+
+
+
     if (downloadOptions.scan === true && !downloadOptions.force &&
         isImageMedia({ url: primaryUrl })) {
       const keyword = siteArtKeyword(primaryUrl);
@@ -5748,10 +5916,10 @@ class DownloadEngine {
       }
     }
 
-    
-    
-    
-    
+
+
+
+
     if (!downloadOptions.force) {
       const recentFailure = failureMemoryEntry(canonicalKey);
       if (recentFailure) {
@@ -5768,18 +5936,18 @@ class DownloadEngine {
       }
     }
 
-    
-    
-    
-    
+
+
+
+
     const recent = await getRecentDownloadKeys();
     const indexHit = recent[canonicalKey] || (assetKey ? recent[assetKey] : null) || null;
-    
-    
-    
+
+
+
     if (downloadOptions.force && indexHit) {
-      
-      
+
+
       logNativeEvent('queue-force', {
         key: shortKey(canonicalKey),
         status: indexHit.status || null
@@ -5787,8 +5955,8 @@ class DownloadEngine {
     }
     if (!downloadOptions.force && indexHit) {
       if (await indexEntryIsStale(indexHit)) {
-        
-        
+
+
         console.log('Queue dedup: index claim is stale, re-queueing', shortKey(canonicalKey), indexHit.status);
         await forgetDownloadKey(canonicalKey);
         if (assetKey) {
@@ -5799,8 +5967,8 @@ class DownloadEngine {
         }
       } else {
         console.log('Queue dedup: already downloaded', shortKey(canonicalKey));
-        
-        
+
+
         logNativeEvent('queue-dedup', {
           reason: 'index',
           key: shortKey(canonicalKey),
@@ -5817,11 +5985,11 @@ class DownloadEngine {
 
     try {
       const existing = await this.storage.getAllDownloads();
-      
-      
-      
-      
-      
+
+
+
+
+
       for (const stale of existing) {
         if (!stale || !['pending', 'downloading'].includes(stale.status)) continue;
         if (this.activeDownloads.has(stale.id)) continue;
@@ -5846,8 +6014,8 @@ class DownloadEngine {
           id: duplicate.id
         });
         noteRunDedup(downloadOptions.pageUrl || null);
-        
-        
+
+
         if (report) { report.deduped = 'record'; }
         return duplicate.id;
       }
@@ -5856,22 +6024,22 @@ class DownloadEngine {
     }
 
     const downloadId = await this.storage.createDownload();
-    
-    
+
+
     const naming = await chrome.storage.local.get(['namingTemplate']);
-    
-    
-    
-    
-    
+
+
+
+
+
     const needsAssetSuffix = downloadOptions.uniqueSuffix === true ||
       galleryAssetNeedsSuffix(downloadOptions, canonicalKey, assetKey);
 
-    
-    
-    
-    
-    
+
+
+
+
+
     const metadata = downloadOptions.metadata || {};
     const enriched = {
       figcaption: metadata.figcaption || null, figure: metadata.figure || null,
@@ -5883,17 +6051,17 @@ class DownloadEngine {
       title: downloadOptions.title || null,
       contentType: downloadOptions.mimeType || metadata.contentType || null
     };
-    
-    
+
+
     const observedExt = extensionFromContentType(enriched.contentType);
     const urlExt = deriveExtension(downloadOptions.filename || primaryUrl) || 'mp4';
     const composed = buildDownloadFilename({
       template: naming.namingTemplate,
       title: downloadOptions.title,
       id: videoId,
-      
-      
-      
+
+
+
       url: primaryUrl,
       uniqueSuffix: needsAssetSuffix,
       site: deriveSiteName(downloadOptions.pageUrl || primaryUrl),
@@ -5904,9 +6072,9 @@ class DownloadEngine {
       sources: enriched,
       index: Number.isFinite(downloadOptions.index) ? downloadOptions.index : 0
     });
-    
-    
-    
+
+
+
     await armHostRuleForTask(downloadOptions);
     const downloadTask = {
       id: downloadId,
@@ -5919,35 +6087,35 @@ class DownloadEngine {
       videoId,
       canonicalKey,
       assetKey,
-      
-      
+
+
       site: downloadOptions.site || deriveSiteName(downloadOptions.pageUrl || primaryUrl),
       tags: Array.isArray(downloadOptions.tags) && downloadOptions.tags.length > 0
         ? downloadOptions.tags.slice(0, 20)
         : null,
-      
-      
-      
+
+
+
       metadata: metadata && Object.keys(metadata).length > 0 ? metadata : null,
       contentDispositionName: enriched.contentDispositionName || null,
       index: Number.isFinite(downloadOptions.index) ? downloadOptions.index : null,
       pageUrl: downloadOptions.pageUrl || null,
       tabId: Number.isFinite(downloadOptions.tabId) ? downloadOptions.tabId : null,
-      
+
       hubSkipped: downloadOptions.hubSkipped === true,
-      
-      
+
+
       bypass: downloadOptions.bypass === true,
-      
-      
-      
+
+
+
       targetFormat: downloadOptions.targetFormat || null,
       extractAudio: downloadOptions.extractAudio === true,
       thumbnail: downloadOptions.thumbnail || null,
       priority: downloadOptions.priority || 0,
       scan: downloadOptions.scan === true,
-      
-      
+
+
       source: downloadOptions.fromSurface || null,
       widepipeTarget: downloadOptions.widepipeTarget || null,
       drmKeys: downloadOptions.drmKeys instanceof Map ? downloadOptions.drmKeys : null,
@@ -5963,13 +6131,13 @@ class DownloadEngine {
     }
     this.downloadQueue.enqueue(downloadTask);
     noteRunQueued(downloadTask.pageUrl);
-    
-    
-    
+
+
+
     funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: canonicalKey || downloadTask.url, kind: downloadTask.kind }, 'queued', null);
-    
-    
-    
+
+
+
     if (!isPreviewUrl && ownerMediaId) {
       const waiting = await this.storage.getAllDownloads().catch(() => []);
       for (const row of waiting) {
@@ -6001,8 +6169,8 @@ class DownloadEngine {
 
   releaseDispatchSlots(downloadTask) {
     this.activeDownloads.delete(downloadTask.id);
-    
-    
+
+
     if (!downloadTask.slotHeld) {
       return;
     }
@@ -6016,10 +6184,10 @@ class DownloadEngine {
     }
   }
 
-  
-  
-  
-  
+
+
+
+
   backOffHost(host, retryAfterMs) {
     this.rateLimitedUntil[host] = Date.now() + retryAfterMs;
     console.log(`Rate-limited by ${host}, backing off ${retryAfterMs}ms`);
@@ -6029,17 +6197,17 @@ class DownloadEngine {
   }
 
   async processQueue() {
-    
-    
-    
-    
+
+
+
+
     let dispatched = 0;
-    
-    
-    
-    
-    
-    
+
+
+
+
+
+
     const queueAtPassStart = this.downloadQueue.size();
     let idle = 0;
     let considered = 0;
@@ -6051,8 +6219,8 @@ class DownloadEngine {
         break;
       }
       considered++;
-      
-      
+
+
       if (this.activeDownloads.has(downloadTask.id)) {
         continue;
       }
@@ -6063,32 +6231,32 @@ class DownloadEngine {
       }
       const host = this.hostKeyFor(downloadTask);
       if ((this.hostActive.get(host) || 0) >= MAX_PER_HOST_CONCURRENCY) {
-        
-        
+
+
         this.downloadQueue.enqueue(downloadTask);
         idle++;
         continue;
       }
-      
-      
+
+
       if (this.rateLimitedUntil && this.rateLimitedUntil[host] &&
           Date.now() < this.rateLimitedUntil[host]) {
         this.downloadQueue.enqueue(downloadTask);
         idle++;
         continue;
       }
-      
-      
-      
-      
-      
-      
-      
-      
-      
-      
-      
-      
+
+
+
+
+
+
+
+
+
+
+
+
       const linkAlreadyExpired = downloadTask.linkExpired && urlSignatureExpired(downloadTask.url);
       const authBlock = linkAlreadyExpired
         ? 'awaiting-session'
@@ -6100,7 +6268,7 @@ class DownloadEngine {
             reason: DROP_CLASSES.LINK_EXPIRED,
             key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
           });
-          
+
         } else {
           const parkClass = downloadTask.linkExpired ? DROP_CLASSES.LINK_EXPIRED : DROP_CLASSES.AWAITING_SESSION;
           downloadTask.status = 'awaiting-session';
@@ -6111,7 +6279,7 @@ class DownloadEngine {
             key: shortKey(downloadTask.canonicalKey || downloadTask.url || '')
           });
           this.downloadQueue.enqueue(downloadTask);
-          
+
           await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'awaiting-session', reason: parkClass }).catch(() => {});
           idle++;
           continue;
@@ -6130,9 +6298,9 @@ class DownloadEngine {
       dispatched++;
     }
 
-    
-    
-    
+
+
+
     if (this.downloadQueue.size() > 0) {
       if (dispatched === 0) {
         this.idleDrains++;
@@ -6145,9 +6313,9 @@ class DownloadEngine {
         }
         if (!this.queueDrainScheduled) {
           this.queueDrainScheduled = true;
-          
-          
-          
+
+
+
           const drainDelay = this.idleDrains < QUEUE_STALL_DRAINS * 20
             ? QUEUE_DRAIN_MS
             : QUEUE_DRAIN_MS * 20;
@@ -6167,9 +6335,9 @@ class DownloadEngine {
   async startDownload(downloadTask) {
     this.activeDownloads.set(downloadTask.id, downloadTask);
 
-    
-    
-    
+
+
+
     if (isOnionUrl(downloadTask.url) && !Number.isFinite(downloadTask.tabId)) {
       const onionTabId = await tabIdForPageUrl(downloadTask.pageUrl || downloadTask.url).catch(() => null);
       if (onionTabId !== null) {
@@ -6178,18 +6346,18 @@ class DownloadEngine {
       }
     }
 
-    
+
     const hubResult = await downloadViaHub(downloadTask);
     if (hubResult) {
-      
-      
+
+
       funnelStage(downloadTask.pageUrl, 'dispatched', 1);
       funnelItem(downloadTask.pageUrl, { url: downloadTask.url, key: downloadTask.canonicalKey || downloadTask.url, kind: downloadTask.kind }, 'dispatched', null);
-      
-      
+
+
       downloadTask.status = 'hub-queued';
       downloadTask.hubJobId = hubResult.jobId;
-      
+
       noteHubJobAccepted();
       await this.updateDownloadIgnoreMissing(downloadTask.id, {
         status: 'hub-queued',
@@ -6200,17 +6368,17 @@ class DownloadEngine {
         downloadId: downloadTask.id,
         hubJobId: hubResult.jobId
       });
-      
-      
-      
-      
-      
-      
+
+
+
+
+
+
       this.releaseDispatchSlots(downloadTask);
       Promise.resolve(this.processQueue()).catch(() => {});
       return true;
     }
-    
+
     const dispatchUrl = downloadTask.url || downloadTask.canonicalKey;
     funnelStage(downloadTask.pageUrl, 'dispatched', 1); funnelItem(downloadTask.pageUrl, { url: dispatchUrl, key: normalizeMediaUrl(dispatchUrl) || dispatchUrl, kind: downloadTask.kind }, 'dispatched', null);
 
@@ -6218,13 +6386,13 @@ class DownloadEngine {
       downloadTask.status = 'downloading';
       await this.updateDownloadIgnoreMissing(downloadTask.id, { status: 'downloading' });
 
-      
-      
+
+
       const plan = planDownload({ url: downloadTask.url, urls: downloadTask.urls });
       const planEntry = plan[0];
       if (!planEntry) {
-        
-        
+
+
         throw new Error('no download method available for this task');
       }
       let finished;
@@ -6236,10 +6404,10 @@ class DownloadEngine {
       }
 
       downloadTask.downloadTime = Date.now() - downloadTask.startTime;
-      
-      
-      
-      
+
+
+
+
       this.activeDownloads.delete(downloadTask.id);
 
       const mergeSetting = await chrome.storage.local.get('autoMergeChunks');
@@ -6248,9 +6416,9 @@ class DownloadEngine {
       if (mergeSetting.autoMergeChunks !== false) {
         try {
           const hasAudioTrack = (downloadTask.audioSegmentCount || 0) > 0;
-          
-          
-          
+
+
+
           const staged = await this.storage.getChunkIndices(downloadTask.id);
           const merged = staged.length === 0 && downloadTask.savedPath
             ? { chromeDownloadId: downloadTask.chromeDownloadId, savedPath: downloadTask.savedPath, absoluteTarget: downloadTask.absoluteTarget, metadata: downloadTask.metadata }
@@ -6269,7 +6437,8 @@ class DownloadEngine {
             await this.updateDownloadIgnoreMissing(downloadTask.id, {
               status: 'skipped',
               skipReason: 'duplicate-content',
-              savedPath: downloadTask.savedPath
+              savedPath: downloadTask.savedPath,
+              receiptUnverified: merged.unverified === true
             });
             recordRunOutcome(downloadTask.pageUrl, downloadTask.canonicalKey, 'skipped', 'duplicate-content', downloadTask.url);
             noteRunSettled(downloadTask.pageUrl);
@@ -6281,7 +6450,8 @@ class DownloadEngine {
               action: 'downloadSkipped',
               downloadId: downloadTask.id,
               reason: 'duplicate-content',
-              savedPath: downloadTask.savedPath
+              savedPath: downloadTask.savedPath,
+              unverified: merged.unverified === true
             });
             return;
           }
@@ -6297,7 +6467,7 @@ class DownloadEngine {
               index => index >= AUDIO_SEGMENT_BASE
             )).savedPath;
           }
-          
+
           await this.storage.deleteChunks(downloadTask.id);
           if (savedPath) {
             downloadTask.savedPath = savedPath;
@@ -6316,12 +6486,12 @@ class DownloadEngine {
             } catch (error) {
               console.warn('GIF conversion failed; original image kept:', error.message);
             }
-          
-          
-          
+
+
+
           } else if (savedPath && audioSavedPath) {
-            
-            
+
+
             try {
               const muxed = await this.muxAudioTrack(chromeDownloadId, savedPath, audioSavedPath);
               if (muxed && muxed !== savedPath) {
@@ -6333,11 +6503,11 @@ class DownloadEngine {
               console.warn('Audio mux skipped; video-only file kept:', error.message);
             }
           } else if (savedPath && /\.ts$/i.test(savedPath)) {
-            
-            
-            
-            
-            
+
+
+
+
+
             const plan = remuxPlan({ path: savedPath, container: downloadTask.container });
             if (plan.mode === 'skip') {
               if (plan.note) {
@@ -6354,8 +6524,8 @@ class DownloadEngine {
                   safeSendMessage({ action: 'downloadComplete', downloadId: downloadTask.id, savedPath: remuxed });
                 }
               } catch (error) {
-                
-                
+
+
                 const note = error && error.unplayable
                   ? error.message
                   : `remux failed: ${error && error.message ? error.message : error}`;
@@ -6367,7 +6537,7 @@ class DownloadEngine {
           }
           if (!savedPath) {
             mergeFailure = browserDownloadOutcomeError(
-              merged.pathOutcome || this.storage.lastPathOutcome,
+              merged.pathOutcome,
               downloadTask.url
             );
           }
@@ -6381,22 +6551,22 @@ class DownloadEngine {
         if (await settleBrowserDownloadOutcome(this, downloadTask, mergeFailure)) {
           return;
         }
-        
-        
-        
-        
-        
-        
-        
-        
-        
+
+
+
+
+
+
+
+
+
         const isLargeFileFailure = /^File is too large for data-URL download/i.test(String(mergeFailure && mergeFailure.message || ''));
         if (!videoMerged && isLargeFileFailure && await escalateToYtDlp(downloadTask, mergeFailure.message)) {
           return;
         }
-        
-        
-        
+
+
+
         await logFailure('mergeChunks', mergeFailure, {
           downloadId: downloadTask.id,
           url: await this.taskUrlForLog(downloadTask)
@@ -6418,8 +6588,8 @@ class DownloadEngine {
       }
 
       downloadTask.status = 'complete';
-      
-      
+
+
       writeDownloadSidecar(downloadTask);
       await this.updateDownloadIgnoreMissing(downloadTask.id, {
         status: 'complete',
@@ -6429,9 +6599,9 @@ class DownloadEngine {
       if (downloadTask.assetKey) {
         await rememberDownloadKey(downloadTask.assetKey, 'complete');
       }
-      
-      
-      
+
+
+
       const pageWall = downloadTask.pageUrl ? pagePaywall.get(String(downloadTask.pageUrl)) : null;
       if (pageWall && looksLikePreview({
         paywalled: pageWall.paywalled,
@@ -6466,9 +6636,9 @@ class DownloadEngine {
         console.error('Remote save failed:', error);
       }
 
-      
-      
-      
+
+
+
       if (downloadTask.savedPath && (downloadTask.extractAudio || downloadTask.targetFormat)) {
         const converted = await this.applyOutputConversion(downloadTask, downloadTask.savedPath);
         if (converted && converted !== downloadTask.savedPath) {
@@ -6480,10 +6650,10 @@ class DownloadEngine {
 
       await this.downloadSidecarAssets(downloadTask);
 
-      
-      
-      
-      
+
+
+
+
       if (downloadTask.absoluteTarget && downloadTask.savedPath) {
         try {
           const movedTo = await relocateDownload(downloadTask.savedPath, downloadTask.absoluteTarget, downloadTask.metadata);
@@ -6503,10 +6673,10 @@ class DownloadEngine {
         }
       }
 
-      
-      
-      
-      
+
+
+
+
       const artifactMeta = {
         size: downloadTask.totalSize || null,
         path: downloadTask.savedPath || null
@@ -6529,31 +6699,31 @@ class DownloadEngine {
         return;
       }
       const url = await this.taskUrlForLog(downloadTask);
-      
-      
-      
-      
-      
+
+
+
+
+
       let terminalReason = error.message;
-      
+
       if (isRateLimited(error)) {
         const host = hostFor(downloadTask.url);
         if (host) {
           this.backOffHost(host, error.retryAfterMs || 5000);
         }
-        
+
         downloadTask.status = 'queued';
         this.downloadQueue.enqueue(downloadTask);
         return;
       }
       if (isExpiredOrBlocked(error) && downloadTask.pageUrl) {
-        
-        
-        
-        
-        
-        
-        
+
+
+
+
+
+
+
         const sessionDeath = /\bHTTP\s*(401|403|410)\b/.test(error.message || '');
         if (sessionDeath &&
             (await probeSessionGatedHost(downloadTask).catch(() => null)) === 'awaiting-session') {
@@ -6571,18 +6741,18 @@ class DownloadEngine {
           }).catch(() => {});
           return;
         }
-        
-        
-        
-        
+
+
+
+
         const canonicalKey = downloadTask.canonicalKey || normalizeMediaUrl(downloadTask.url) || downloadTask.url;
-        
-        
+
+
         const host = hostFor(downloadTask.url);
         const engineArmed = Boolean(host && hostRefererRules.has(host));
         noteFailureMemory(canonicalKey, error.dropClass
           || (engineArmed ? DROP_CLASSES.REFERER_DEFEATED : blockedReasonFor(error)), downloadTask.pageUrl);
-        
+
         if (!pageReScrapeExhausted(downloadTask.pageUrl) && !downloadTask.resolvedFromPage) {
           if (await this.retryViaPageResolution(downloadTask, downloadTask.pageUrl)) {
             notePageReScrape(downloadTask.pageUrl);
@@ -6590,17 +6760,17 @@ class DownloadEngine {
             return;
           }
         }
-        
-        
-        
-        
+
+
+
+
         const tabId = Number.isFinite(downloadTask.tabId) ? downloadTask.tabId : null;
         if (tabId !== null && engineArmed && !pageReScrapeExhausted(downloadTask.pageUrl)) {
           const witness = await this.domWitnessReload(tabId, downloadTask.url).catch(() => null);
           if (witness && witness.ok) {
-            
-            
-            
+
+
+
             await this.addToQueue({
               url: downloadTask.url,
               filename: downloadTask.filename,
@@ -6613,15 +6783,15 @@ class DownloadEngine {
             return;
           }
         }
-        
-        
-        
-        
-        
+
+
+
+
+
         if (await escalateToYtDlp(downloadTask, error.message)) {
           return;
         }
-        
+
         terminalReason = error.dropClass
           || (pageReScrapeExhausted(downloadTask.pageUrl) ? DROP_CLASSES.UNRECOVERABLE_403 : 'expired');
       }
@@ -6638,8 +6808,8 @@ class DownloadEngine {
       });
       recordRunOutcome(downloadTask.pageUrl, downloadTask.canonicalKey, 'failed', terminalReason, downloadTask.url);
       noteRunSettled(downloadTask.pageUrl);
-      
-      
+
+
       await forgetDownloadKey(downloadTask.canonicalKey);
       if (downloadTask.assetKey) {
         await forgetDownloadKey(downloadTask.assetKey);
@@ -6653,9 +6823,9 @@ class DownloadEngine {
       });
     } finally {
       downloadTask.writerDone = true;
-      
-      
-      
+
+
+
       this.releaseDispatchSlots(downloadTask);
       Promise.resolve(this.processQueue()).catch(() => {});
     }
@@ -6666,14 +6836,14 @@ class DownloadEngine {
     if (settings.remuxToMp4 === false) {
       return;
     }
-    
-    
+
+
     if (container === 'mp4' || container === 'mp4-fragment' || container === 'matroska') {
       return;
     }
 
-    
-    
+
+
     let inputPath = knownPath || null;
 
     if (!inputPath) {
@@ -6713,8 +6883,8 @@ class DownloadEngine {
     if (!response || !response.success) {
       const error = new Error(
         response && response.unplayable
-          
-          
+
+
           ? 'ffmpeg could not read this capture at all: it is a truncated or init-less '
             + 'fragment, not a complete transport stream - the file was kept as .ts'
           : (response ? response.error : 'No response from native host')
@@ -6749,9 +6919,9 @@ class DownloadEngine {
     return response.output;
   }
 
-  
-  
-  
+
+
+
   async muxAudioTrack(chromeDownloadId, videoPath, audioPath) {
     if (!videoPath || !audioPath) {
       return videoPath;
@@ -6762,18 +6932,18 @@ class DownloadEngine {
       return videoPath;
     }
 
-    
-    
-    
-    
-    
+
+
+
+
+
     const replaced = videoPath.replace(/\.(ts|m2ts)$/i, '.mp4');
     let outputPath = (replaced === videoPath || replaced === audioPath)
       ? `${videoPath.replace(/\.[^./\\]*$/, '')}.muxed.mp4`
       : replaced;
-    
-    
-    
+
+
+
     if (outputPath !== audioPath && outputPath !== videoPath && chromeDownloadId != null) {
       const stat = await nativeRequest({ action: 'statFile', path: outputPath }, 15000).catch(() => null);
       const occupied = stat && stat.success && stat.exists && (stat.size === null || stat.size > 0);
@@ -6797,16 +6967,16 @@ class DownloadEngine {
     return response.output;
   }
 
-  
-  
-  
-  
-  
+
+
+
+
+
   async applyOutputConversion(downloadTask, savedPath, _noteField) {
     if (!savedPath) {
       return savedPath;
     }
-    
+
     if (downloadTask.extractAudio) {
       const outputPath = savedPath.replace(/\.[^./\\]*$/, '') + '.mp3';
       try {
@@ -6835,7 +7005,7 @@ class DownloadEngine {
     if (!format || format === 'source') {
       return savedPath;
     }
-    
+
     if (`.${format}$`.test(savedPath) || new RegExp(`\\.${format}$`, 'i').test(savedPath)) {
       return savedPath;
     }
@@ -6859,9 +7029,9 @@ class DownloadEngine {
     }
   }
 
-  
-  
-  
+
+
+
   async downloadSidecarAssets(downloadTask) {
     try {
       const leaf = String(downloadTask.filename || '').replace(/^[\\/]+/, '');
@@ -6951,9 +7121,9 @@ class DownloadEngine {
         return await readBodyWithProgress(response, onBytes || null);
       } catch (error) {
         lastError = error;
-        
-        
-        
+
+
+
         if (error && error.blocked === true) {
           throw error;
         }
@@ -6965,10 +7135,10 @@ class DownloadEngine {
     throw lastError;
   }
 
-  
-  
-  
-  
+
+
+
+
   async classifyPayloadByMagic(url, pageUrl, downloadTask) {
     let b = null;
     if (isOnionUrl(url) && downloadTask && Number.isFinite(downloadTask.tabId)) {
@@ -6996,16 +7166,16 @@ class DownloadEngine {
     if (this.isRealImageHead(b) || this.isSvgHead(b)) {
       return 'image';
     }
-    
-    
+
+
     if (this.isMarkupHead(b) || this.isJsonHead(b)) {
       return 'markup';
     }
     return 'media';
   }
 
-  
-  
+
+
   isRealImageHead(b) { return looksLikeImageHead(b); }
 
   isSvgHead(b) { return looksLikeSvgHead(b); }
@@ -7019,10 +7189,10 @@ class DownloadEngine {
   isMarkupHead(b) { return looksLikeMarkupHead(b); }
 
   async runHttpDownload(downloadTask) {
-    
-    
-    
-    
+
+
+
+
     if (downloadTask.bypass && !downloadTask.bypassTried) {
       downloadTask.bypassTried = true;
       if (downloadTask.pageUrl) {
@@ -7032,9 +7202,9 @@ class DownloadEngine {
         }
       }
     }
-    
-    
-    
+
+
+
     if (!downloadTask.manifestRouted && isHlsUrl(downloadTask.url)) {
       downloadTask.manifestRouted = true;
       return this.runHlsDownload(downloadTask);
@@ -7043,17 +7213,17 @@ class DownloadEngine {
       downloadTask.manifestRouted = true;
       return this.runDashDownload(downloadTask);
     }
-    
-    
-    
+
+
+
     if (PREVIEW_URL_PATTERN.test(downloadTask.url) && !downloadTask.ownerPageTried) {
       downloadTask.ownerPageTried = true;
       const owner = previewOwnerUrl(downloadTask.url, downloadTask.pageUrl);
       if (owner && owner !== downloadTask.pageUrl) {
-        
-        
-        
-        
+
+
+
+
         const wasResolved = downloadTask.resolvedFromPage;
         try {
           if (await this.retryViaPageResolution(downloadTask, owner)) {
@@ -7065,20 +7235,20 @@ class DownloadEngine {
       }
     }
     let fileInfo = await this.getFileMetadata(downloadTask.url, downloadTask);
-    
-    
-    
+
+
+
     if (fileInfo.status === 401 || fileInfo.status === 403 || fileInfo.status === 410) {
       try {
         await captureSiteAuth(downloadTask.url, downloadTask.pageUrl);
       } catch (error) {
-        
-        
+
+
       }
       fileInfo = await this.getFileMetadata(downloadTask.url, downloadTask);
     }
-    
-    
+
+
     if (fileInfo.status >= 400) {
       throw new Error(
         `HTTP ${fileInfo.status} for ${downloadTask.url.slice(0, 80)} — ` +
@@ -7086,15 +7256,15 @@ class DownloadEngine {
       );
     }
     if (!isMediaContentType(fileInfo.contentType)) {
-      
-      
-      
-      
-      
-      
-      
-      
-      
+
+
+
+
+
+
+
+
+
       if (downloadTask.pageUrl && String(downloadTask.pageUrl) !== String(downloadTask.url) &&
           await this.retryViaPageResolution(downloadTask, downloadTask.pageUrl)) {
         return false;
@@ -7113,18 +7283,18 @@ class DownloadEngine {
       if (await this.retryViaPageResolution(downloadTask)) {
         return false;
       }
-      
-      
-      
+
+
+
       const verdict = await this.classifyPayloadByMagic(
         downloadTask.url, downloadTask.pageUrl, downloadTask);
       if (verdict === 'media' || verdict === 'image' || verdict === 'unknown') {
-        
+
         console.log('Non-media content type but payload looks like media; downloading anyway:', redactUrl(downloadTask.url).slice(0, 80));
       } else {
-        
-        
-        
+
+
+
         if (await escalateToYtDlp(downloadTask, 'page-as-media')) {
           return false;
         }
@@ -7134,9 +7304,9 @@ class DownloadEngine {
         );
       }
     }
-    
-    
-    
+
+
+
     if (/application\/dash\+xml/i.test(fileInfo.contentType || '')) {
       try {
         return await this.runDashDownload(downloadTask);
@@ -7148,8 +7318,8 @@ class DownloadEngine {
     downloadTask.totalSize = fileInfo.size;
     downloadTask.supportsRange = fileInfo.supportsRange;
 
-    
-    
+
+
     const urlExtension = (String(downloadTask.filename).match(/\.[a-z0-9]{1,5}$/i) || [''])[0];
     let finalName = ensureMediaExtension(
       pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) + urlExtension,
@@ -7160,12 +7330,12 @@ class DownloadEngine {
     }
     downloadTask.filename = finalName;
 
-    
-    
-    
-    
-    
-    
+
+
+
+
+
+
     if (!IMAGE_MEDIA_EXTENSIONS.test(finalName)) {
       const verdict = await this.classifyPayloadByMagic(
         downloadTask.url, downloadTask.pageUrl, downloadTask);
@@ -7178,10 +7348,10 @@ class DownloadEngine {
         await this.updateDownloadIgnoreMissing(downloadTask.id, {
           status: 'skipped', skipReason: 'image-under-video-name'
         });
-        
-        
-        
-        
+
+
+
+
         await forgetDownloadKey(downloadTask.canonicalKey);
         if (downloadTask.assetKey) {
           await forgetDownloadKey(downloadTask.assetKey);
@@ -7194,9 +7364,9 @@ class DownloadEngine {
       }
     }
 
-    
-    
-    
+
+
+
     if (downloadTask.scan === true && IMAGE_MEDIA_EXTENSIONS.test(finalName) &&
         fileInfo.size > 0 && fileInfo.size < MIN_SCANNED_IMAGE_BYTES &&
         !PINIMG_MAX_PATH.test(downloadTask.url)) {
@@ -7247,12 +7417,12 @@ class DownloadEngine {
           sidecarRecord(downloadTask), downloadTask.totalSize);
       }
       if (!result || !result.savedPath) {
-        const outcome = (result && result.pathOutcome) || this.storage.lastPathOutcome;
+        const outcome = result && result.pathOutcome;
         throw browserDownloadOutcomeError(outcome, downloadTask.url);
       }
       downloadTask.savedPath = result.savedPath;
-      
-      
+
+
       downloadTask.chromeDownloadId = result.chromeDownloadId;
       downloadTask.absoluteTarget = result.absoluteTarget;
       downloadTask.metadata = result.metadata;
@@ -7267,10 +7437,10 @@ class DownloadEngine {
     }
     downloadTask.totalChunks = totalChunks;
 
-    
-    
-    
-    
+
+
+
+
     const allIndices = await this.storage.getChunkIndices(downloadTask.id);
     for (const i of allIndices) {
       if (i >= totalChunks) {
@@ -7319,32 +7489,32 @@ class DownloadEngine {
     return mediaLinksInPage(pageUrl);
   }
 
-  
-  
+
+
   async retryViaPageResolution(downloadTask, pageOverride) {
     return retryViaPageResolution(this, downloadTask, pageOverride);
   }
 
   async runHlsDownload(downloadTask) {
-    
-    
-    
-    
-    
-    
+
+
+
+
+
+
     if (await escalateToYtDlp(downloadTask, 'hls-manifest')) {
       return false;
     }
     let playlistUrl = downloadTask.url;
     let playlistText = await this.fetchTextWithRetry(playlistUrl, this.maxRetryAttempts, downloadTask.pageUrl, downloadTask.tabId);
 
-    
-    
-    
+
+
+
     const audioOnly = downloadTask.kind === 'audio';
 
-    
-    
+
+
     let subtitleUri = null;
     let subtitleLanguage = null;
     if (playlistText.includes('#EXT-X-MEDIA:')) {
@@ -7358,8 +7528,8 @@ class DownloadEngine {
     downloadTask.subtitleUri = subtitleUri;
     downloadTask.subtitleLanguage = subtitleLanguage;
 
-    
-    
+
+
     let audioPlaylistUrl = null;
     if (playlistText.includes('#EXT-X-STREAM-INF')) {
       const audioRenditions = parseHlsAudioRenditions(playlistText, playlistUrl);
@@ -7381,8 +7551,8 @@ class DownloadEngine {
             } catch {
               continue;
             }
-            
-            
+
+
             if (!best
               || variantHeight > best.height
               || (variantHeight === best.height && bandwidth > best.bandwidth)) {
@@ -7399,8 +7569,8 @@ class DownloadEngine {
         const rendition = bestAudioGroup ? audioRenditions.get(bestAudioGroup) : null;
         audioPlaylistUrl = rendition ? rendition.uri : null;
         if (audioOnly && audioPlaylistUrl) {
-          
-          
+
+
           playlistUrl = audioPlaylistUrl;
         } else {
           playlistUrl = best.url;
@@ -7409,12 +7579,12 @@ class DownloadEngine {
       }
     }
 
-    
-    
+
+
     const segments = parseHlsSegments(playlistText, playlistUrl);
 
-    
-    
+
+
     if (isLivePlaylist(playlistText)) {
       const seen = new Set(segments.map(s => s.sequence));
       const deadline = Date.now() + (downloadTask.liveBudgetMs ?? LIVE_RECORD_BUDGET_MS);
@@ -7435,11 +7605,11 @@ class DownloadEngine {
       }
     }
 
-    
-    
-    
-    
-    
+
+
+
+
+
     const mapLine = playlistText.split(/\r?\n/).map(line => line.trim()).find(line => /^#EXT-X-MAP:/i.test(line));
     const mapAttr = name => {
       if (!mapLine) { return null; }
@@ -7458,7 +7628,7 @@ class DownloadEngine {
           range: mapRange ? parseByteRange(mapRange, 0) : null
         });
       } catch {
-        
+
       }
     }
 
@@ -7466,9 +7636,9 @@ class DownloadEngine {
       throw new Error('No segments found in HLS playlist');
     }
 
-    
-    
-    
+
+
+
     const audioSegments = [];
     if (audioPlaylistUrl && !audioOnly) {
       let audioText;
@@ -7505,7 +7675,7 @@ class DownloadEngine {
           }
           audioSegments.push({ url, key: audioKey, sequence: audioSequence, range: audioRange });
         } catch {
-          
+
         }
         audioRange = null;
         audioSequence++;
@@ -7517,8 +7687,8 @@ class DownloadEngine {
 
     downloadTask.isHls = true;
     downloadTask.isFmp4 = isFmp4;
-    
-    
+
+
     downloadTask.container = isFmp4 ? 'mp4-fragment' : 'mpegts';
     downloadTask.hasAudioTrack = audioSegments.length > 0;
     downloadTask.audioSegmentCount = audioSegments.length;
@@ -7530,9 +7700,9 @@ class DownloadEngine {
       downloadTask.audioFilename = pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) + '.audio.ts';
     }
 
-    
-    
-    
+
+
+
     const allIndices = await this.storage.getChunkIndices(downloadTask.id);
     const stale = allIndices.filter(i =>
       (i < AUDIO_SEGMENT_BASE && i >= segments.length) ||
@@ -7555,8 +7725,8 @@ class DownloadEngine {
       audioFilename: downloadTask.audioFilename || null
     });
 
-    
-    
+
+
     const keyCache = new Map();
     const decryptSegment = async (data, key, sequence) => {
       let keyBytes = keyCache.get(key.keyUrl);
@@ -7584,9 +7754,9 @@ class DownloadEngine {
       [...savedChunks].filter(i => i >= lo && i < hi).length;
     let completedWork = countSaved(0, segments.length) +
       countSaved(AUDIO_SEGMENT_BASE, AUDIO_SEGMENT_BASE + audioSegments.length);
-    
-    
-    
+
+
+
     const sendProgress = (partial = 0) => {
       downloadTask.downloadedChunks = completedWork;
       const worked = completedWork + (partial > 0 ? Math.min(0.999, partial) : 0);
@@ -7640,12 +7810,12 @@ class DownloadEngine {
 
 
   async runDashDownload(downloadTask) {
-    
-    
-    
+
+
+
     const hlsTwin = downloadTask.url.replace(/\.mpd([?#]|$)/i, '.m3u8$1');
     if (hlsTwin !== downloadTask.url && MPD_TO_M3U8_HOSTS.has(hostFromUrl(downloadTask.url))) {
-      
+
       downloadTask.url = hlsTwin;
       return this.runHlsDownload(downloadTask);
     }
@@ -7658,7 +7828,7 @@ class DownloadEngine {
           return this.runHlsDownload(downloadTask);
         }
       } catch (error) {
-        
+
       }
     }
 
@@ -7668,8 +7838,8 @@ class DownloadEngine {
     let initUrl = parsed.initUrl;
     let segmentUrls = parsed.segmentUrls;
 
-    
-    
+
+
     if (isDashLive(mpdText)) {
       const seen = new Set(segmentUrls);
       const deadline = Date.now() + (downloadTask.liveBudgetMs ?? LIVE_RECORD_BUDGET_MS);
@@ -7695,10 +7865,10 @@ class DownloadEngine {
       segmentUrls.unshift(initUrl);
     }
 
-    
-    
-    
-    
+
+
+
+
     let drmKeys = downloadTask.drmKeys instanceof Map && downloadTask.drmKeys.size > 0
       ? downloadTask.drmKeys
       : null;
@@ -7730,7 +7900,7 @@ class DownloadEngine {
             '— set the device blob and licence URL in Options, or use Download with yt-dlp');
         }
         drmKeys = keysByKidFromLicense(result.keys);
-        drmTracks = null; 
+        drmTracks = null;
         console.log('DASH: obtained', result.keys.length, 'content key(s)');
       }
     }
@@ -7738,9 +7908,9 @@ class DownloadEngine {
     downloadTask.isDash = true;
     downloadTask.totalChunks = segmentUrls.length;
 
-    
-    
-    
+
+
+
     const allIndices = await this.storage.getChunkIndices(downloadTask.id);
     for (const i of allIndices) {
       if (i >= segmentUrls.length) {
@@ -7748,9 +7918,9 @@ class DownloadEngine {
       }
     }
     const savedChunks = new Set(allIndices.filter(i => i < segmentUrls.length));
-    
-    
-    
+
+
+
     downloadTask.totalSize = savedChunks.size > 0 ? (Number(downloadTask.totalSize) || 0) : 0;
     downloadTask.downloadedChunks = savedChunks.size;
     downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) + '.mp4';
@@ -7760,11 +7930,11 @@ class DownloadEngine {
       isDash: true
     });
 
-    
-    
-    
-    
-    
+
+
+
+
+
     if (drmKeys && savedChunks.has(0)) {
       const initBytes = await this.storage.getChunk(downloadTask.id, 0);
       if (!initBytes) {
@@ -7784,9 +7954,9 @@ class DownloadEngine {
         continue;
       }
 
-      
-      
-      
+
+
+
       const dashTick = (bytes, streamTotal) => {
         const whole = downloadTask.totalChunks > 0 ? downloadTask.totalChunks : 1;
         const partial = streamTotal > 0 ? Math.min(0.999, bytes / streamTotal) : 0;
@@ -7797,13 +7967,13 @@ class DownloadEngine {
       let data = await this.fetchArrayBufferWithRetry(segmentUrls[i], this.maxRetryAttempts, null,
         downloadTask.pageUrl, dashTick);
 
-      
-      
+
+
       if (drmKeys) {
         if (i === 0) {
-          
-          
-          
+
+
+
           drmTracks = parseInitSegment(new Uint8Array(data)) || [];
           console.log('DASH: init segment declares', drmTracks.length, 'encrypted track(s)');
         } else if (drmTracks && drmTracks.length) {
@@ -7835,17 +8005,17 @@ class DownloadEngine {
     return downloadTask.status === 'downloading';
   }
 
-  
-  
+
+
   async runSegmentsDownload(downloadTask) {
     const urls = downloadTask.urls;
 
     downloadTask.isSegments = true;
     downloadTask.totalChunks = urls.length;
 
-    
-    
-    
+
+
+
     const allIndices = await this.storage.getChunkIndices(downloadTask.id);
     for (const i of allIndices) {
       if (i >= urls.length) {
@@ -7853,7 +8023,7 @@ class DownloadEngine {
       }
     }
     const savedChunks = new Set(allIndices.filter(i => i < urls.length));
-    
+
     downloadTask.totalSize = savedChunks.size > 0 ? (Number(downloadTask.totalSize) || 0) : 0;
     downloadTask.downloadedChunks = savedChunks.size;
     downloadTask.filename = pickBaseFilename(downloadTask.filename, downloadTask.title, downloadTask.pageUrl) + '.ts';
@@ -7871,8 +8041,8 @@ class DownloadEngine {
         continue;
       }
 
-      
-      
+
+
       const segmentTick = (bytes, streamTotal) => {
         const whole = downloadTask.totalChunks > 0 ? downloadTask.totalChunks : 1;
         const partial = streamTotal > 0 ? Math.min(0.999, bytes / streamTotal) : 0;
@@ -7906,8 +8076,8 @@ class DownloadEngine {
     let lastError = null;
     for (let attempt = 0; attempt <= attempts; attempt++) {
       try {
-        
-        
+
+
         const response = await fetchWithTimeout(url, {
           headers: await mediaHeadersFor(url, pageUrl),
           credentials: 'include'
@@ -7918,9 +8088,9 @@ class DownloadEngine {
         return await response.text();
       } catch (error) {
         lastError = error;
-        
-        
-        
+
+
+
         const pageText = await this.fetchTextInPageContext(tabId, url);
         if (pageText !== null) {
           return pageText;
@@ -7946,14 +8116,14 @@ class DownloadEngine {
           throw error;
         }
         if (attempt < this.maxRetryAttempts) {
-          
-          
-          
+
+
+
           if (isExpiredOrBlocked(error) && Number.isFinite(downloadTask.tabId)) {
             downloadTask.pageLaneEscalated = true;
           }
-          
-          
+
+
           await new Promise(resolve => setTimeout(resolve, retryBackoffMs(attempt, lastError && lastError.retryAfterMs)));
         }
       }
@@ -7963,9 +8133,9 @@ class DownloadEngine {
   }
 
   async downloadChunk(downloadTask, chunkIndex) {
-    
-    
-    
+
+
+
     if (isOnionUrl(downloadTask.url) && !Number.isFinite(downloadTask.tabId)) {
       throw new Error('onion site needs the page session — reopen the page in a tab, then Retry');
     }
@@ -7973,23 +8143,23 @@ class DownloadEngine {
     const startByte = chunkIndex * this.chunkSize;
     const endByte = Math.min(startByte + this.chunkSize - 1, downloadTask.totalSize - 1);
 
-    
-    
+
+
     const tabId = Number.isFinite(downloadTask.tabId) ? downloadTask.tabId : null;
     if (tabId !== null && !downloadTask.pageLaneBlocked) {
       const page = await this.fetchBytesInPageContext(tabId, downloadTask.url, startByte, endByte).catch(() => null);
-      
-      
+
+
       if (page && !(page.ok === false && page.status === 0)) {
         return this.savePageChunk(downloadTask, chunkIndex, page, isRanged, startByte);
       }
-      
-      
+
+
       if (page && page.ok === false && page.status === 0) {
         downloadTask.pageLaneBlocked = true;
       }
-      
-      
+
+
       if (downloadTask.pageLaneEscalated && !downloadTask.pageLaneBlocked) {
         const error = new Error('HTTP error! status: 403 — page-lane fetch unavailable after escalation');
         throw error;
@@ -8009,8 +8179,8 @@ class DownloadEngine {
 
     if (!response.ok) {
       const error = new Error(`HTTP error! status: ${response.status}`);
-      
-      
+
+
       const retryAfter = response.headers.get('Retry-After');
       let retryAfterMs = 0;
       if (retryAfter) {
@@ -8027,8 +8197,8 @@ class DownloadEngine {
       throw error;
     }
 
-    
-    
+
+
     if (isRanged && response.status !== 206) {
       throw payloadMismatch(
         `Server ignored the byte range (answered ${response.status} instead of 206) — use yt-dlp for this URL`);
@@ -8045,17 +8215,17 @@ class DownloadEngine {
       );
     }
 
-    
-    
-    
+
+
+
     const onBytes = (bytes, streamTotal) => {
       const overall = downloadTask.totalSize > 0 ? downloadTask.totalSize : streamTotal;
       if (overall > 0) {
         const done = Math.min(startByte + bytes, overall);
         tickProgress(downloadTask, (done / overall) * 100, done, overall);
       } else {
-        
-        
+
+
         tickProgress(downloadTask,
           (chunkIndex / Math.max(1, downloadTask.totalChunks)) * 100, startByte + bytes, 0);
       }
@@ -8063,16 +8233,16 @@ class DownloadEngine {
 
     const chunkData = await readBodyWithProgress(response, onBytes);
 
-    
-    
-    
+
+
+
     if (chunkData.byteLength === 0) {
       throw payloadMismatch('Server returned an empty body (0 bytes) for this chunk');
     }
 
-    
-    
-    
+
+
+
     if (chunkIndex === 0 && !looksLikeMediaPayload(chunkData, {
       allowGif: IMAGE_MEDIA_EXTENSIONS.test(downloadTask.filename)
     })) {
@@ -8081,13 +8251,13 @@ class DownloadEngine {
         'so nothing was saved — use Download with yt-dlp for this page'
       );
     }
-    
-    
+
+
     if (chunkIndex === 0) {
       downloadTask.container = sniffContainer(chunkData);
-      
-      
-      
+
+
+
       if (!isRanged && isInitOnlyMp4(chunkData)) {
         throw payloadMismatch(
           'Server returned only a DASH init segment (no media data) — this is not a playable video');
@@ -8110,9 +8280,9 @@ class DownloadEngine {
     });
   }
 
-  
-  
-  
+
+
+
   async savePageChunk(downloadTask, chunkIndex, page, isRanged, startByte) {
     if (!page.ok) {
       const error = new Error(`HTTP error! status: ${page.status}`);
@@ -8182,17 +8352,17 @@ class DownloadEngine {
   }
 
   async getFileMetadata(url, downloadTask) {
-    
-    
-    
+
+
+
     if (isOnionUrl(url) && downloadTask && Number.isFinite(downloadTask.tabId)) {
       const pageProbe = await probeMediaInPage(downloadTask.tabId, url).catch(() => null);
       if (pageProbe && pageProbe.status !== 0) {
         return pageProbe;
       }
     }
-    
-    
+
+
     try {
       const response = await fetchWithTimeout(url, { method: 'HEAD', credentials: 'include' });
       const contentLength = response.headers.get('Content-Length');
@@ -8208,13 +8378,13 @@ class DownloadEngine {
         };
       }
     } catch {
-      
+
     }
     return this.getFileMetadataByRange(url);
   }
 
-  
-  
+
+
   async getFileMetadataByRange(url) {
     try {
       const response = await fetchWithTimeout(url, {
@@ -8228,14 +8398,14 @@ class DownloadEngine {
         return { status: response.status, size: 0, supportsRange: false, contentType };
       }
       if (response.status === 206) {
-        
+
         const total = (response.headers.get('Content-Range') || '').match(/\/(\d+)\s*$/);
         if (total) {
           return { size: parseInt(total[1], 10), supportsRange: true, contentType };
         }
       }
 
-      
+
       return { size: 0, supportsRange: false, contentType };
     } catch {
       return { size: 0, supportsRange: false, contentType: '' };
@@ -8248,16 +8418,16 @@ class DownloadEngine {
       downloadTask.status = 'paused';
       await this.storage.updateDownload(downloadId, {
         status: 'paused',
-        
-        
+
+
         downloadedChunks: downloadTask.downloadedChunks || 0
       });
       this.activeDownloads.delete(downloadId);
     } else {
-      
-      
-      
-      
+
+
+
+
       const queued = this.downloadQueue.find(downloadId);
       if (queued) {
         queued.status = 'paused';
@@ -8278,10 +8448,10 @@ class DownloadEngine {
     }
   }
 
-  
-  
-  
-  
+
+
+
+
   async taskUrlForLog(downloadTask) {
     const inMemory = downloadTask.url ||
       (Array.isArray(downloadTask.urls) && downloadTask.urls[0]) || null;
@@ -8297,9 +8467,9 @@ class DownloadEngine {
     }
   }
 
-  
-  
-  
+
+
+
   async updateDownloadIgnoreMissing(downloadId, patch) {
     try {
       await this.storage.updateDownload(downloadId, patch);
@@ -8310,10 +8480,10 @@ class DownloadEngine {
     }
   }
 
-  
-  
-  
-  
+
+
+
+
   deleteDownload(downloadId) {
     return this.storage.deleteDownload(downloadId);
   }
@@ -8322,10 +8492,10 @@ class DownloadEngine {
     const activeTask = this.activeDownloads.get(downloadId);
     this.downloadQueue.remove(downloadId);
     if (activeTask) {
-      
-      
-      
-      
+
+
+
+
       activeTask.status = 'cancelled';
       await this.updateDownloadIgnoreMissing(downloadId, { status: 'cancelled' });
       recordRunOutcome(activeTask.pageUrl, activeTask.canonicalKey, 'cancelled', null, activeTask.url);
@@ -8336,10 +8506,10 @@ class DownloadEngine {
       this.notifyHubCancel(activeTask, downloadId);
       return;
     }
-    
-    
-    
-    
+
+
+
+
     try {
       const record = await this.storage.getDownload(downloadId);
       if (record) {
@@ -8348,17 +8518,17 @@ class DownloadEngine {
         this.notifyHubCancel(record, downloadId);
       }
     } catch (error) {
-      
+
     }
     await this.storage.deleteChunks(downloadId);
     await this.storage.deleteDownload(downloadId);
   }
 
-  
-  
-  
-  
-  
+
+
+
+
+
   async cancelAll() {
     const records = await this.storage.getAllDownloads().catch(() => []);
     const live = records.filter(record => record &&
@@ -8381,11 +8551,11 @@ class DownloadEngine {
     return result;
   }
 
-  
-  
-  
-  
-  
+
+
+
+
+
   async retryAllFailed() {
     const records = await this.storage.getAllDownloads().catch(() => []);
     const failed = records.filter(record => record && record.status === 'failed');
@@ -8420,11 +8590,11 @@ class DownloadEngine {
     return result;
   }
 
-  
-  
-  
-  
-  
+
+
+
+
+
   async cancelQueuedToTombstone(downloadId) {
     this.downloadQueue.remove(downloadId);
     let record = null;
@@ -8444,10 +8614,10 @@ class DownloadEngine {
     await this.updateDownloadIgnoreMissing(downloadId, { status: 'cancelled' });
   }
 
-  
-  
-  
-  
+
+
+
+
   notifyHubCancel(source, downloadId) {
     if (!source || !source.hubJobId) return;
     if (typeof hubCancelItem !== 'function') return;
@@ -8456,8 +8626,8 @@ class DownloadEngine {
     });
   }
 
-  
-  
+
+
   async sweepCancelledDownload(downloadTask) {
     const deadline = Date.now() + 120000;
     while (!downloadTask.writerDone && Date.now() < deadline) {
@@ -8480,7 +8650,7 @@ class DownloadEngine {
 
   cleanupFinishedTasks() {
     for (const [id, task] of this.activeDownloads.entries()) {
-      
+
       if (task.status === 'complete' || task.status === 'failed' ||
           task.status === 'cancelled' || task.status === 'hub-queued') {
         this.activeDownloads.delete(id);
@@ -8519,16 +8689,16 @@ class VideoScraper {
   async scrapeVideoPage(pageUrl, tabId = null) {
     try {
       console.log(`Scraper: Retrieving ${pageUrl}`);
-      
-      
-      
+
+
+
       let rawHtml = null;
       if (tabId !== null && tabId !== undefined || isOnionUrl(pageUrl)) {
         if (tabId !== null && tabId !== undefined) {
           rawHtml = await fetchHtmlInPageContext(tabId).catch(() => null);
         }
-        
-        
+
+
         if (!rawHtml && isOnionUrl(pageUrl)) {
           throw new Error(`Cannot scrape onion URL without tab context: ${pageUrl}`);
         }
@@ -8571,8 +8741,8 @@ class VideoScraper {
         }
       });
 
-      
-      
+
+
       const docPageTitle = stripSiteSuffix(
         doc.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
         doc.title || '', pageUrl);
@@ -8582,8 +8752,8 @@ class VideoScraper {
           url: src,
           kind: 'media',
           scan: true,
-          
-          
+
+
           title: videoElements.size === 1 ? this.extractTitle(doc, src) : null,
           pageTitle: docPageTitle,
           thumbnail: this.extractThumbnail(doc, src),
@@ -8597,9 +8767,9 @@ class VideoScraper {
 
       const scripted = this.scrapeHtmlWithRegex(rawHtml, pageUrl);
       const allVideos = this.deduplicateAndSortVideos([...videos, ...scripted]);
-      
-      
-      
+
+
+
       for (const video of allVideos) {
         if (video && video.url) {
           this.seenUrls.add(video.url);
@@ -8619,15 +8789,22 @@ class VideoScraper {
   scrapeHtmlWithRegex(rawHtml, pageUrl) {
     const videos = [];
     const seen = new Set(this.seenUrls);
-    
-    
-    
+
+
+
     const html = decodeMediaText(rawHtml);
 
     const srcPattern = /(?:src|data-src)\s*=\s*["']([^"']+)["']/gi;
     const hrefPattern = /href\s*=\s*["']([^"']*(?:\/video\/|\/watch\?v=|\/embed\/|\/shorts\/|\.(?:mp4|webm|m4v|mkv|mov|m3u8|mpd))[^"']*)["']/gi;
-    
+
     const jsonSrcPattern = /"src"\s*:\s*"([^"]+)"/gi;
+
+
+
+
+
+
+    const bareJsonMediaPattern = /"(https?:\/\/[^"\s<>]+?\.(?:mp4|webm|m4v|mkv|mov|m3u8|mpd)(?:[?#][^"]*)?)"/gi;
     const ogTitleMatch = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
     const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
     const keywordsMatch = html.match(/<meta[^>]+name=["']keywords["'][^>]+content=["']([^"']+)["']/i) ||
@@ -8638,14 +8815,14 @@ class VideoScraper {
       ? keywordsMatch[1].split(',').map(tag => tag.trim()).filter(tag => tag && tag.length <= 60).slice(0, 20)
       : [];
 
-    
-    
-    
-    
+
+
+
+
     const pageTitle = stripSiteSuffix(
       (ogTitleMatch && ogTitleMatch[1]) || (titleMatch && titleMatch[1]) || '', pageUrl);
 
-    for (const pattern of [srcPattern, jsonSrcPattern, hrefPattern]) {
+    for (const pattern of [srcPattern, jsonSrcPattern, hrefPattern, bareJsonMediaPattern]) {
       let match;
       while ((match = pattern.exec(html)) !== null) {
         const raw = match[1];
@@ -8675,15 +8852,15 @@ class VideoScraper {
       }
     }
 
-    
-    
-    
+
+
+
     const fullMedia = videos.filter((video) => !PREVIEW_URL_PATTERN.test(video.url));
     const result = fullMedia.length > 0 ? fullMedia : videos;
 
-    
-    
-    
+
+
+
     if (result.length === 1 && pageTitle) {
       result[0].title = pageTitle;
     }
@@ -8738,7 +8915,7 @@ class VideoScraper {
           }
         }
       } catch {
-        
+
       }
     }
 
@@ -8946,8 +9123,8 @@ class VideoScraper {
         throw new Error('Google Drive access token not found');
       }
 
-      
-      
+
+
       const headers = await mediaHeadersFor(fileUrl, pageUrl);
       const response = await fetchWithTimeout(fileUrl, {
         timeoutMs: FETCH_CHUNK_TIMEOUT_MS,
@@ -8991,8 +9168,8 @@ class VideoScraper {
     }
   }
 
-  
-  
+
+
   findListingLinks(doc, pageUrl, kinds = ['video', 'gallery', 'page']) {
     const selectorGroups = {
       video: [
@@ -9035,9 +9212,9 @@ class VideoScraper {
             continue;
           }
           seen.add(normalized);
-          
-          
-          
+
+
+
           const title = (element.getAttribute('title')
             || element.getAttribute('aria-label')
             || (element.textContent || '').trim()
@@ -9084,7 +9261,7 @@ function scheduleDetectedMediaPersist() {
       serialised[tabId] = Array.from(tabMedia.values());
     }
     sessionArea().set({ detectedMediaByTab: serialised }).catch(() => {
-      
+
     });
   }, 500);
 }
@@ -9103,7 +9280,7 @@ async function restoreDetectedMedia() {
       detectedMediaByTab.set(Number(tabId), new Map(entries.map(entry => [entry.url, entry])));
     }
   } catch (error) {
-    
+
   }
 }
 
@@ -9121,8 +9298,8 @@ function isMediaResponse(details) {
   if (contentType.includes('mpegurl') || contentType.includes('dash+xml')) {
     return true;
   }
-  
-  
+
+
   if (/^image\//i.test(contentType) && /\.(jpe?g|png|webp|avif)([?#]|$)/i.test(url)) {
     return true;
   }
@@ -9154,8 +9331,8 @@ function recordMediaResponse(details) {
     contentType: (contentTypeHeader && contentTypeHeader.value) || null,
     size: contentLengthHeader ? parseInt(contentLengthHeader.value, 10) : (existing.size || null),
     contentDispositionName: contentDispositionName || existing.contentDispositionName || null,
-    
-    
+
+
     thumbnail: existing.thumbnail || null,
     itemTitle: existing.itemTitle || null,
     pageUrl: existing.pageUrl || null,
@@ -9259,9 +9436,9 @@ const lastHarvestScanned = new Map();
 
 async function harvestTabHistory(tabId) {
   let injection = null;
-  
-  
-  
+
+
+
   for (const allFrames of [true, false]) {
     try {
       injection = await chrome.scripting.executeScript({
@@ -9287,8 +9464,8 @@ async function harvestTabHistory(tabId) {
   if (collected.length === 0) {
     return 0;
   }
-  
-  
+
+
   lastHarvestScanned.set(tabId, collected.length);
 
   let tabMedia = detectedMediaByTab.get(tabId);
@@ -9300,8 +9477,8 @@ async function harvestTabHistory(tabId) {
   let added = 0;
   for (const item of collected) {
     const url = String(item.url || '');
-    
-    
+
+
     if (!/^https?:/i.test(url)) continue;
     if (tabMedia.has(url)) continue;
     if (tabMedia.size >= MAX_MEDIA_PER_TAB) break;
@@ -9321,23 +9498,23 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
 
   const all = Array.from(tabMedia.values())
     .sort((a, b) => b.timestamp - a.timestamp)
-    
-    
-    
-    
+
+
+
+
     .filter(media => !isImageMedia(media) ||
       media.size === null || media.size === 0 || media.size >= 1024);
   const images = all.filter(isImageMedia);
   const streams = all.filter(media => !isImageMedia(media));
   const segmentEntries = streams.filter(isSegmentMedia);
 
-  
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
+
   const postKeyFor = (url) => {
     try {
       const parsed = new URL(url);
@@ -9387,12 +9564,12 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
 
   const consolidatedManifests = consolidated.filter(isManifestMedia);
   if (consolidatedManifests.length > 0) {
-    
-    
-    
-    
-    
-    
+
+
+
+
+
+
     const otherStreams = consolidated.filter(media =>
       !isSegmentMedia(media) && !isManifestMedia(media));
     return consolidatedManifests
@@ -9402,9 +9579,9 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
   }
 
   if (segmentEntries.length >= 3) {
-    
-    
-    
+
+
+
     const sorted = segmentEntries.slice().sort((a, b) => segmentNumber(a.url) - segmentNumber(b.url) || a.url.localeCompare(b.url));
     const totalBytes = sorted.reduce((sum, s) => sum + (s.size || 0), 0);
     const synthetic = {
@@ -9415,18 +9592,18 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
     return streams.filter(media => !isSegmentMedia(media)).concat([synthetic], images);
   }
 
-  
-  
+
+
   const rankingPool = consolidated;
   const bySize = rankingPool.slice().sort((a, b) => (b.size || 0) - (a.size || 0));
   const hasRealCandidate = bySize.some(media => (media.size || 0) >= 5 * 1024 * 1024);
   const ranked = hasRealCandidate ? bySize.filter(media => !PREVIEW_URL_PATTERN.test(media.url)) : bySize;
 
-  
-  
-  
-  
-  
+
+
+
+
+
   const complete = ranked.filter(media => !isSegmentMedia(media));
   if (complete.length > 0) {
     return complete.concat(images);
@@ -9583,32 +9760,32 @@ async function escalateToYtDlp(downloadTask, reason) {
       return false;
     }
     if (await torBuildReady()) {
-      
+
       return false;
     }
-    
-    
+
+
     const page = downloadTask.pageUrl;
     if (!page || !/^https?:/i.test(page) || page === downloadTask.url) {
       return false;
     }
-    
+
     if (isImageMedia({ url: downloadTask.url })) {
       return false;
     }
     if (!ytDlpEscalated(page)) {
       const result = await startYtDlpDownload(page, false, true);
       if (!result || result.success === false || result.skippedAll) {
-        
-        
+
+
         return false;
       }
       noteYtDlpEscalation(page);
     }
-    
-    
-    
-    
+
+
+
+
     await downloadEngine.updateDownloadIgnoreMissing(downloadTask.id, {
       status: 'skipped',
       skipReason: 'escalated-to-yt-dlp',
@@ -9624,7 +9801,7 @@ async function escalateToYtDlp(downloadTask, reason) {
     console.log('Direct lanes exhausted — handed the page to yt-dlp:', page);
     return true;
   } catch (error) {
-    
+
     return false;
   }
 }
@@ -9656,17 +9833,17 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
     return { success: true, count: queuedProfiles, viaInternal: true };
   }
 
-  
-  
-  
-  
-  
+
+
+
+
+
   const recent = force ? {} : await getRecentDownloadKeys();
   const urls = [];
   let skipped = 0;
   for (const raw of requested) {
-    
-    
+
+
     const url = epornerDirectUrl(raw) || (await redGifsFileFor(raw));
     const key = normalizeMediaUrl(url);
     if (key && recent[key]) {
@@ -9682,8 +9859,8 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
   const settings = await chrome.storage.local.get(['ytDlpOutputDir', 'filenameTemplate', 'ytDlpCookiesBrowser', 'embedMetadata']);
   const outputDir = settings.ytDlpOutputDir || DEFAULT_SETTINGS.ytDlpOutputDir;
   const template = settings.filenameTemplate || DEFAULT_SETTINGS.filenameTemplate;
-  
-  
+
+
   const siteEntry = (await getSiteAuthMap())[new URL(urls[0]).origin];
 
   const downloadId = await downloadEngine.storage.createDownload();
@@ -9704,8 +9881,8 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
     }
   }
 
-  
-  
+
+
   let jobId;
   try {
     jobId = await sendNativeJob({
@@ -9724,9 +9901,9 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
       });
     });
   } catch (error) {
-    
-    
-    
+
+
+
     const reason = `yt-dlp could not be started: ${error.message}`;
     await downloadEngine.storage.updateDownload(downloadId, {
       status: 'failed',
@@ -9742,9 +9919,9 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
     return { success: false, error: reason, downloadId };
   }
 
-  
-  
-  
+
+
+
   await downloadEngine.storage.updateDownload(downloadId, { jobId });
 
   return { success: true, downloadId, jobId, outputDir, count: urls.length, skipped };
@@ -9752,8 +9929,8 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
 
 async function handleYtDlpEvent(downloadId, event) {
   if (event.state === 'item') {
-    
-    
+
+
     const label = event.total > 1
       ? `${event.index || '?'}/${event.total} - ${event.title || 'video'}`
       : (event.title || null);
@@ -9778,24 +9955,25 @@ async function handleYtDlpEvent(downloadId, event) {
 
   if (event.state === 'done') {
     const files = event.files || [];
-    
-    
+
+
     const name = files.length === 1
       ? files[0].split(/[\\/]/).pop()
       : `yt-dlp (${files.length} videos)`;
     await downloadEngine.storage.updateDownload(downloadId, {
       status: 'complete',
       filename: name,
-      progress: 100
+      progress: 100,
+      warning: event.warning || null
     });
-    
-    
-    
-    
-    
-    
-    
-    
+
+
+
+
+
+
+
+
     try {
       const record = await downloadEngine.storage.getDownload(downloadId);
       const requested = (record && record.urls && record.urls.length) || (record && record.url ? 1 : 0);
@@ -9814,39 +9992,40 @@ async function handleYtDlpEvent(downloadId, event) {
         });
       }
     } catch (error) {
-      
+
     }
     safeSendMessage({
       action: 'downloadComplete',
       downloadId,
-      files
+      files,
+      warning: event.warning || null
     });
     return;
   }
 
   if (event.state === 'failed') {
     const message = event.error || 'yt-dlp failed';
-    
-    
-    
+
+
+
     if (await fallbackToDetectedPageMedia(downloadId)) {
       return;
     }
-    
-    
+
+
     if (/Unsupported URL/i.test(message) && await fallbackToInternalEngine(downloadId)) {
       return;
     }
-    
-    
-    
+
+
+
     try {
       const record = await downloadEngine.storage.getDownload(downloadId);
       for (const key of dedupKeysForRecord(record)) {
         await forgetDownloadKey(key);
       }
     } catch (error) {
-      
+
     }
     await downloadEngine.storage.updateDownload(downloadId, {
       status: 'failed',
@@ -10049,7 +10228,7 @@ function getNativePort() {
       nativeJobs.delete(jobId);
     }
   });
-  
+
   return nativePort;
 }
 
@@ -10072,8 +10251,8 @@ function handleNativeMessage(message) {
 
   const pending = message.requestId ? nativePending.get(message.requestId) : null;
   if (!pending) {
-    
-    
+
+
     const lateFor = lateNativeRequests.get(message.requestId);
     if (lateFor) {
       lateNativeRequests.delete(message.requestId);
@@ -10099,8 +10278,8 @@ async function stopYtDlpJob(jobId, downloadId) {
     host = { success: false, error: killError.message };
   }
   if (downloadId) {
-    
-    
+
+
     const record = (await downloadEngine.storage.getAllDownloads())
       .find(entry => entry && entry.id === downloadId);
     await downloadEngine.cancelDownload(downloadId);
@@ -10141,11 +10320,11 @@ function writeDownloadSidecar(downloadTask) {
 }
 
 async function nativeRequest(message, timeoutMs = 30000) {
-  
-  
-  
-  
-  
+
+
+
+
+
   if (await torBuildReady()) {
     return Promise.reject(new Error(
       'native tools are disabled in the Tor build (yt-dlp and ffmpeg would leave the Tor circuit)'));
@@ -10161,14 +10340,14 @@ async function nativeRequest(message, timeoutMs = 30000) {
 
     const requestId = crypto.randomUUID();
 
-    
-    
+
+
     currentTorSocks()
       .then((torSocks) => {
-        
-        
-        
-        
+
+
+
+
         const pending = { resolve, reject, timer: null };
         nativePending.set(requestId, pending);
         try {
@@ -10266,8 +10445,8 @@ function extractEmbeddedJsonText(html, pageUrl) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   for (const tag of doc.querySelectorAll('script')) {
     const src = tag.getAttribute('src') || '';
-    
-    
+
+
     if (src && !/article|story|content|embed/i.test(src)) {
       continue;
     }
@@ -10283,7 +10462,7 @@ function extractEmbeddedJsonText(html, pageUrl) {
         }
       }
     } catch (error) {
-      
+
     }
   }
   return null;
@@ -10291,16 +10470,16 @@ function extractEmbeddedJsonText(html, pageUrl) {
 
 async function fetchArticleText(pageUrl) {
   if (typeof DOMParser === 'undefined') {
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
+
+
+
+
+
+
+
+
+
+
     return {
       success: false,
       error: 'in-page HTML extraction is unavailable in this build (service workers '
@@ -10308,9 +10487,9 @@ async function fetchArticleText(pageUrl) {
     };
   }
 
-  
-  
-  
+
+
+
   const lastSignal = { status: null, text: '' };
   const remember = (response, text) => {
     lastSignal.status = response && response.status;
@@ -10323,8 +10502,8 @@ async function fetchArticleText(pageUrl) {
       credentials: options.credentials,
       timeoutMs: FETCH_PAGE_TIMEOUT_MS
     });
-    
-    
+
+
     const html = await response.text().catch(() => '');
     remember(response, html);
     if (!response.ok) {
@@ -10344,8 +10523,8 @@ async function fetchArticleText(pageUrl) {
     };
   };
 
-  
-  
+
+
   const lanes = {
     'amp': async () => {
       for (const target of ampVariants(pageUrl)) {
@@ -10374,8 +10553,8 @@ async function fetchArticleText(pageUrl) {
       return snapshot ? articleFrom(snapshot.url) : null;
     },
     'session': async () => {
-      
-      
+
+
       const response = await fetchWithTimeout(pageUrl, {
         timeoutMs: FETCH_PAGE_TIMEOUT_MS,
         headers: { ...ARTICLE_HEADERS, ...(await authHeadersFor(pageUrl)) },
@@ -10397,7 +10576,7 @@ async function fetchArticleText(pageUrl) {
       return null;
     },
     'meter-reset': async () => {
-      
+
       await resetMeterCookies(pageUrl);
       const response = await fetchWithTimeout(pageUrl, {
         headers: ARTICLE_HEADERS,
@@ -10419,7 +10598,7 @@ async function fetchArticleText(pageUrl) {
       return null;
     },
     'bot-ua': async () => {
-      
+
       const response = await fetchWithTimeout(pageUrl, {
         timeoutMs: FETCH_PAGE_TIMEOUT_MS,
         headers: { ...ARTICLE_HEADERS, 'User-Agent': BOT_USER_AGENT }
@@ -10441,10 +10620,10 @@ async function fetchArticleText(pageUrl) {
     }
   };
 
-  
-  
-  
-  
+
+
+
+
   const advisor = new LaneAdvisor();
   const host = hostFromBypassUrl(pageUrl);
   const order = await advisor.order(host, BYPASS_LANE_ORDER);
@@ -10466,8 +10645,8 @@ async function fetchArticleText(pageUrl) {
     }
   }
 
-  
-  
+
+
   const status = classifyArticleMiss(lastSignal);
   return {
     success: false,
@@ -10481,9 +10660,9 @@ async function sendNativeJob(message, onEvent) {
   const port = getNativePort();
   nativeJobs.set(jobId, { onEvent });
   const torSocks = await currentTorSocks();
-  
-  
-  
+
+
+
   try {
     port.postMessage({ ...message, jobId, torSocks });
   } catch (error) {
@@ -10524,15 +10703,15 @@ function pickBestCandidate(candidates) {
 
 
 async function resolvePageToMedia(pageUrl, tabId) {
-  
-  
+
+
   const plan = planScraping({ pageUrl, tabId, exclude: ["sniff", "harvest", "native"] });
   const found = await scrapeByMethod(plan[0]);
   let media = found.filter(v => v.kind === 'media' && v.url);
   if (media.length === 0 && tabId != null) {
-    
-    
-    
+
+
+
     const detected = getDetectedMediaForTab(tabId).filter(m => m.url);
     if (detected.length > 0) {
       media = detected;
@@ -10541,7 +10720,7 @@ async function resolvePageToMedia(pageUrl, tabId) {
   if (media.length === 0) {
     return null;
   }
-  
+
   const best = pickBestCandidate(media);
   return best && best.url ? best : null;
 }
@@ -10586,7 +10765,7 @@ async function redGifsAuth() {
     throw new Error('temporary auth returned no token');
   }
   redGifsToken = body.token;
-  
+
   redGifsTokenExpiry = Date.now() + 20 * 60 * 60 * 1000;
   return redGifsToken;
 }
@@ -10702,8 +10881,8 @@ async function resolveSiteTitle(url) {
   }
   const body = await response.json();
   const gif = (body && body.gif) || {};
-  
-  
+
+
   const described = gif.title
     ? String(gif.title).trim()
     : (Array.isArray(gif.tags) ? gif.tags.filter(Boolean).join(' ') : '');
@@ -10718,13 +10897,13 @@ async function queueBestForTab(tabId, mediaInfo) {
     return null;
   }
 
-  
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
+
   const plan = planScraping({ tabId, exclude: ['scrape', 'native'] });
   const candidates = [];
   const candidateKeys = new Set();
@@ -10747,16 +10926,16 @@ async function queueBestForTab(tabId, mediaInfo) {
   }
   const domUrl = mediaInfo && mediaInfo.detectedUrl;
   if (domUrl && !candidates.some(media => media.url === domUrl)) {
-    
+
     candidates.push({ url: domUrl, size: null, mimeType: '' });
   }
 
-  
-  
-  
+
+
+
   reportRunStart(mediaInfo && mediaInfo.pageUrl, candidates.length);
-  
-  
+
+
   funnelStage(mediaInfo && mediaInfo.pageUrl, 'scanned', lastHarvestScanned.get(tabId) || candidates.length); funnelStage(mediaInfo && mediaInfo.pageUrl, 'candidates', candidates.length);
 
   if (!seenAutoDownloadUrls.has(tabId)) {
@@ -10764,9 +10943,9 @@ async function queueBestForTab(tabId, mediaInfo) {
   }
   const seen = seenAutoDownloadUrls.get(tabId);
 
-  
-  
-  
+
+
+
   const unseen = candidates.filter((media) => {
     const candidateKey = normalizeMediaUrl(media.url);
     return candidateKey && !seen.has(candidateKey);
@@ -10787,8 +10966,8 @@ async function queueBestForTab(tabId, mediaInfo) {
   const key = normalizeMediaUrl(winner.url);
   seen.add(key);
 
-  
-  
+
+
   const title = mediaInfo && mediaInfo.itemTitle || null;
   let uniqueSuffix = false;
   if (title) {
@@ -10802,7 +10981,7 @@ async function queueBestForTab(tabId, mediaInfo) {
   }
   console.log('Auto-download: chose', key.slice(0, 80), 'size', winner.size || 'unknown');
 
-  
+
   let downloadUrl = winner.url;
   try {
     const variants = await discoverQualityVariants(winner.url, tabId);
@@ -10935,8 +11114,8 @@ async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
       } catch (error) {
         continue;
       }
-      
-      
+
+
       if (!page || link.origin !== page.origin || SHARE_HOST_PATTERN.test(link.hostname) || !isVideoPageUrl(link)) {
         continue;
       }
@@ -10974,10 +11153,10 @@ async function waitForCardTabComplete(job, tabState) {
 
 async function detectCardMedia(job, tabState) {
   const started = Date.now();
-  
-  
-  
-  
+
+
+
+
   let previews = [];
   while (Date.now() - started < CARD_MEDIA_POLL_TIMEOUT_MS) {
     ensureCardCrawlActive(job, tabState);
@@ -11004,17 +11183,17 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
     : videos;
   let queued = 0;
   const ids = [];
-  
-  
-  
-  
+
+
+
+
   const pageSlug = slugTitleFromUrl(pageUrl);
   for (const item of selected) {
     ensureCardCrawlActive(job, tabState);
-    
-    
-    
-    
+
+
+
+
     let mediaUrl = item.url;
     let segmentUrls = item.urls || null;
     if (segmentUrls && segmentUrls.length === 1 && looksLikePageUrl(segmentUrls[0])) {
@@ -11029,8 +11208,8 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
       urls: segmentUrls,
       filename: item.filename || filenameFromUrl(mediaUrl),
       title: ownTitle || pageSlug || item.pageTitle || null,
-      
-      
+
+
       uniqueSuffix: !ownTitle,
       site: item.site || deriveSiteName(pageUrl),
       tags: item.tags || null,
@@ -11073,19 +11252,19 @@ async function suppressPageDialogs(tabId) {
           return true;
         }
         globalThis.__ablieratedAlertSuppressed = true;
-        
-        
-        
+
+
+
         globalThis.alert = () => {};
         return true;
       }
     });
     return true;
   } catch (error) {
-    
-    
-    
-    
+
+
+
+
     return false;
   }
 }
@@ -11103,14 +11282,14 @@ async function crawlCardInTab(job, url) {
     ensureCardCrawlActive(job, tabState);
     const pageUrl = (loaded && loaded.url) || url;
     logNativeEvent('card-page', { pageUrl: redactUrl(pageUrl), requested: redactUrl(url), tab: tab.id });
-    
-    
-    
+
+
+
     const dialogs = await suppressPageDialogs(tab.id);
     ensureCardCrawlActive(job, tabState);
-    
-    
-    
+
+
+
     const wake = await chrome.tabs.sendMessage(tab.id, { action: 'wakeForSniff' }).catch(() => null);
     logNativeEvent('card-wake', {
       pageUrl,
@@ -11121,10 +11300,10 @@ async function crawlCardInTab(job, url) {
     });
     ensureCardCrawlActive(job, tabState);
 
-    
-    
-    
-    
+
+
+
+
     const plan = planScraping({ tabId: tab.id, pageUrl, exclude: ['native'] });
     let media = [];
     let downloadable = [];
@@ -11132,7 +11311,7 @@ async function crawlCardInTab(job, url) {
     let sniffed = 0;
     for (const method of plan) {
       if (method.method === 'sniff') {
-        
+
         media = await detectCardMedia(job, tabState);
         ensureCardCrawlActive(job, tabState);
         sniffed = media.length;
@@ -11140,20 +11319,20 @@ async function crawlCardInTab(job, url) {
       }
       const result = await scrapeByMethod(method);
       if (method.method === 'harvest') {
-        
-        
-        
+
+
+
         media = await sniffMedia(method.tabId);
         downloadable = media.filter(item => item && item.url && !isImageMedia(item));
         scrapedFrom = downloadable.length === 0;
         continue;
       }
       if (method.method === 'scrape') {
-        
-        
-        
-        
-        
+
+
+
+
+
         if (!scrapedFrom) {
           continue;
         }
@@ -11172,9 +11351,9 @@ async function crawlCardInTab(job, url) {
     });
     ensureCardCrawlActive(job, tabState);
     if (downloadable.length === 0) {
-      
-      
-      
+
+
+
       logNativeEvent('card-empty', { pageUrl: redactUrl(pageUrl), tab: tab.id, sniffed });
     }
     return queueCardMedia(job, tabState, downloadable, pageUrl);
@@ -11269,13 +11448,13 @@ if (chrome.omnibox) {
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === 'storageQuotaCheck') {
-    
-    
+
+
     try {
       await downloadEngine.storage.checkStorageQuota();
       await memoryManager.checkMemoryUsage();
-      
-      
+
+
       await gcHostRefererRules().catch(() => {});
     } catch (error) {
       console.warn('Storage quota pass failed:', error.message);
@@ -11303,7 +11482,7 @@ async function maybeSelfReload(details) {
   const version = chrome.runtime.getManifest().version;
   const stored = await chrome.storage.local.get(['selfReloadVersion']);
   if (stored && stored.selfReloadVersion === version) {
-    
+
     return false;
   }
   await chrome.storage.local.set({ selfReloadVersion: version });
@@ -11315,24 +11494,24 @@ async function maybeSelfReload(details) {
 
 if (chrome.runtime.onInstalled && chrome.runtime.reload) {
   chrome.runtime.onInstalled.addListener((details) => {
-    
-    
+
+
     Promise.resolve(maybeSelfReload(details)).catch(() => null);
   });
 }
 
 async function initialize() {
   try {
-    
-    
-    
+
+
+
     await clearHostRules().catch(() => {});
     await downloadEngine.initialize();
     await restoreDetectedMedia();
 
-    
-    
-    
+
+
+
     const parkedRows = await downloadEngine.storage.getAllDownloads().catch(() => []);
     hubActiveJobs = (parkedRows || []).filter(row => row && row.status === 'hub-queued').length;
     updateActionBadge();
@@ -11344,16 +11523,16 @@ async function initialize() {
 
     chrome.alarms.create('storageQuotaCheck', { periodInMinutes: 5 });
 
-    
-    
-    
-    
+
+
+
+
     connectHubEvents().catch(() => {});
 
     console.log('Ablierated Media Downloader initialized');
-    
-    
-    
+
+
+
     if (!(await torBuildReady())) {
       logNativeEvent('worker-start',
         `version ${chrome.runtime.getManifest().version} host reachable`);
@@ -11457,13 +11636,13 @@ function handleMessage(request, sender, sendResponse) {
     try {
       sendResponse(payload);
     } catch (error) {
-      
+
     }
   };
 
-  
-  
-  
+
+
+
   if (sender && sender.id && sender.id !== chrome.runtime.id) {
     respond({ success: false, error: 'unauthorized sender' });
     return;
@@ -11477,17 +11656,17 @@ function handleMessage(request, sender, sendResponse) {
       respond({ success: false, error: `Unknown action: ${request.action}` });
     }
   })().catch(error => {
-    
-    
+
+
     logFailure(`message:${(request && request.action) || 'unknown'}`, error);
     respond({ success: false, error: error.message });
   });
 
-  
-  
-  
-  
-  
+
+
+
+
+
   return true;
 }
 
@@ -11577,23 +11756,23 @@ function parseTenc(bytes, box) {
     return null;
   }
   const version = body[0];
-  
-  
-  
-  
-  
+
+
+
+
+
   let cursor = 4;
   let pattern = 0;
   if (version === 1) {
     pattern = body[cursor + 1];
     cursor += 2;
   } else {
-    
-    
-    
-    
-    
-    
+
+
+
+
+
+
     if (body.length === 23) {
       cursor += 1;
     } else if (body.length === 24) {
@@ -11616,7 +11795,7 @@ function parseTenc(bytes, box) {
   if (isProtected === 1 && ivSize === 0 && cursor < body.length) {
     const length = body[cursor];
     constantIv = body.subarray(cursor + 1, cursor + 1 + length);
-    
+
   }
 
   return {
@@ -11646,9 +11825,9 @@ function parseInitSegment(bytes) {
     if (!stsd) continue;
     for (const sample of walkBoxes(bytes, stsd.bodyStart + 8, stsd.end)) {
       if (sample.type !== 'encv' && sample.type !== 'enca') continue;
-      
-      
-      
+
+
+
       const childStart = sample.type === 'encv'
         ? sample.bodyStart + 78
         : sample.bodyStart + 28;
@@ -11657,7 +11836,7 @@ function parseInitSegment(bytes) {
       const schm = findBox(bytes, sinf.bodyStart, sinf.end, 'schm');
       const schi = findBox(bytes, sinf.bodyStart, sinf.end, 'schi');
       if (!schm || !schi) continue;
-      
+
       const scheme = String.fromCharCode(
         bytes[schm.bodyStart + 4], bytes[schm.bodyStart + 5],
         bytes[schm.bodyStart + 6], bytes[schm.bodyStart + 7]);
@@ -11690,7 +11869,7 @@ function parseSenc(bytes, box, ivSize) {
     cursor += ivSize;
     const subsamples = [];
     if (flags & 0x2) {
-      
+
       if (cursor + 2 > box.end) break;
       const count = (bytes[cursor] << 8) + bytes[cursor + 1];
       cursor += 2;
@@ -11711,8 +11890,8 @@ function parseSenc(bytes, box, ivSize) {
 
 function hexToBytes(hex) {
   const clean = String(hex || '').replace(/[^0-9a-f]/gi, '');
-  
-  
+
+
   const out = new Uint8Array(Math.floor(clean.length / 2));
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(clean.substr(i * 2, 2), 16);
@@ -11793,7 +11972,7 @@ function aes128ExpandKey(key) {
 }
 
 function aes128DecryptBlock(roundKey, input) {
-  
+
   const state = [];
   for (let c = 0; c < 4; c++) {
     state[c] = [];
@@ -11801,17 +11980,17 @@ function aes128DecryptBlock(roundKey, input) {
   }
 
   for (let round = 9; round >= 1; round--) {
-    
+
     const shifted = [];
     for (let c = 0; c < 4; c++) shifted[c] = state[c].slice();
     for (let r = 1; r < 4; r++) {
       for (let c = 0; c < 4; c++) shifted[(c + r) % 4][r] = state[c][r];
     }
     for (let c = 0; c < 4; c++) {
-      
+
       for (let r = 0; r < 4; r++) state[c][r] = AES_INV_SBOX[shifted[c][r]] ^ roundKey[round * 16 + r + 4 * c];
     }
-    
+
     for (let c = 0; c < 4; c++) {
       const a = state[c].slice();
       state[c][0] = gmul(a[0], 14) ^ gmul(a[1], 11) ^ gmul(a[2], 13) ^ gmul(a[3], 9);
@@ -11894,8 +12073,8 @@ async function decryptSample(sample, entry, keyBytes, scheme, _ivSize, track) {
     if (!entry.subsamples || entry.subsamples.length === 0) {
       return wholePlain;
     }
-    
-    
+
+
     const out = new Uint8Array(sample.length);
     let at = 0;
     for (const sub of entry.subsamples) {
@@ -11912,8 +12091,8 @@ async function decryptSample(sample, entry, keyBytes, scheme, _ivSize, track) {
     return out;
   }
 
-  
-  
+
+
   const constantIv = track && track.constantIv ? track.constantIv : null;
   const pattern = (track && track.pattern) || 0;
   const crypt = pattern >> 4;
@@ -11939,10 +12118,10 @@ async function decryptSample(sample, entry, keyBytes, scheme, _ivSize, track) {
       const plain = await cbcPatternDecrypt(keyBytes, iv, slice, crypt, skip);
       out.set(plain, d2);
       d2 += plain.length;
-      
-      
-      
-      
+
+
+
+
       if (slice.length >= 16) {
         iv = sample.subarray(protectedEnd - 16, protectedEnd);
       }
@@ -11975,9 +12154,9 @@ async function decryptSegment(segment, initTracks, keysByKid) {
       const key = keysByKid.get(track.kid);
       if (!key) continue;
 
-      
-      
-      
+
+
+
       let baseDataOffset = (tfFlags & 0x1) ? readU64(bytes, tfhd.bodyStart + 8) : moof.start;
       const senc = findBox(bytes, traf.bodyStart, traf.end, 'senc');
       if (!senc) continue;
@@ -11989,39 +12168,39 @@ async function decryptSegment(segment, initTracks, keysByKid) {
       const sampleCount = readU32(bytes, trun.bodyStart + 4);
       let pos = trun.bodyStart + 8;
       if (trFlags & 0x1) {
-        
+
         const raw = readU32(bytes, pos);
         const signed = raw & 0x80000000 ? raw - 0x100000000 : raw;
         baseDataOffset += signed;
         pos += 4;
       }
-      if (trFlags & 0x4) pos += 4;  
+      if (trFlags & 0x4) pos += 4;
 
-      
-      
+
+
       let defaultSize;
       if (tfFlags & 0x10) {
-        let tfPos = tfhd.bodyStart + 4 + 4;            
-        if (tfFlags & 0x1) tfPos += 8;                 
-        if (tfFlags & 0x2) tfPos += 4;                 
-        if (tfFlags & 0x8) tfPos += 4;                 
+        let tfPos = tfhd.bodyStart + 4 + 4;
+        if (tfFlags & 0x1) tfPos += 8;
+        if (tfFlags & 0x2) tfPos += 4;
+        if (tfFlags & 0x8) tfPos += 4;
         if (tfFlags & 0x10) { defaultSize = readU32(bytes, tfPos); }
       }
 
       let dataPos = baseDataOffset;
       for (let i = 0; i < sampleCount && i < entries.length; i++) {
         let size = defaultSize;
-        if (trFlags & 0x100) { pos += 4; }             
+        if (trFlags & 0x100) { pos += 4; }
         if (trFlags & 0x200) { size = readU32(bytes, pos); pos += 4; }
-        if (trFlags & 0x400) { pos += 4; }             
-        if (trFlags & 0x800) { pos += 4; }             
+        if (trFlags & 0x400) { pos += 4; }
+        if (trFlags & 0x800) { pos += 4; }
         if (size === undefined) break;
         const end = Math.min(dataPos + size, bytes.length);
         if (end <= dataPos) break;
         const plain = await decryptSample(
           bytes.subarray(dataPos, end), entries[i], key, track.scheme, track.ivSize, track);
-        
-        
+
+
         if (dataPos + plain.length > output.length) {
           throw new RangeError(
             `sample at ${dataPos} decrypts to ${plain.length} bytes but only ` +
@@ -12114,7 +12293,7 @@ async function paceForHost(url) {
     bucket.tokens -= 1;
     return;
   }
-  
+
   const waitMs = Math.ceil((1 - bucket.tokens) * TOKEN_BUCKET_REFILL_MS);
   await new Promise(resolve => setTimeout(resolve, waitMs));
   bucket.tokens = 0;
@@ -12171,7 +12350,7 @@ const reScrapeCycles = new Map();
 
 
 function blockedReasonFor(error) {
-  
+
   if (error && error.dropClass) {
     return error.dropClass;
   }
@@ -12248,29 +12427,29 @@ if (typeof module !== 'undefined' && module.exports) {
 
 
 const DROP_CLASSES = Object.freeze({
-  
+
   BELOW_FLOOR: 'below-size-floor',
   DUPLICATE: 'dup',
   VISIBILITY: 'visibility',
-  
+
   SITE_ART: 'decor/siteArt',
   SIGNATURE_EXPIRED: 'signature-expired-on-select',
-  
-  
-  
-  
+
+
+
+
   STILL_IMAGE: 'still-image',
-  
+
   AWAITING_SESSION: 'awaiting-session',
   REFERER_DEFEATED: 'referer-defeated',
-  
-  
-  
-  
+
+
+
+
   LINK_EXPIRED: 'link-expired',
-  
-  
-  
+
+
+
   PAYLOAD_NOT_MEDIA: 'payload-not-media',
   UNRECOVERABLE_403: 'unrecoverable-403'
 });
@@ -12321,9 +12500,9 @@ function funnelStageClass(stage) {
   const value = String(stage || '');
   if (FUNNEL_TERMINAL_STAGES.has(value)) return 'terminal';
   if (FUNNEL_RENDER_STAGES.has(value)) return 'render';
-  
-  
-  
+
+
+
   return 'in-flight';
 }
 
@@ -12389,7 +12568,7 @@ async function gcHostRefererRules() {
       try {
         await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.ruleId] });
       } catch (error) {
-        
+
       }
       hostRefererRules.delete(host);
     }
@@ -12415,7 +12594,7 @@ async function ensureHostRule(host, refererPageUrl, tabId) {
     try {
       await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [existing.ruleId] });
     } catch (error) {
-      
+
     }
     hostRefererRules.delete(key);
   }
@@ -12452,7 +12631,7 @@ async function clearHostRules() {
     try {
       await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.ruleId] });
     } catch (error) {
-      
+
     }
     hostRefererRules.delete(host);
   }
@@ -12479,14 +12658,14 @@ async function armHostRuleForTask(downloadOptions) {
 
 async function downloadHeaderPairs(url, pageUrl) {
   if (!/^https?:/i.test(String(url))) {
-    
+
     return [];
   }
   const merged = await mediaHeadersFor(url, pageUrl);
   const pairs = [];
   for (const [name, value] of Object.entries(merged)) {
     if (FORBIDDEN_DOWNLOAD_HEADERS.test(name)) {
-      
+
       continue;
     }
     if (typeof value === 'string' && value.length > 0) {
@@ -12506,8 +12685,8 @@ async function applyDownloadHeaders(url, pairs) {
   if (!dnr || typeof dnr.updateSessionRules !== 'function') {
     return null;
   }
-  
-  
+
+
   const id = 9000 + (++downloadRuleSeq % 900);
   try {
     await dnr.updateSessionRules({
@@ -12516,18 +12695,18 @@ async function applyDownloadHeaders(url, pairs) {
         id,
         priority: 1,
         action: { type: 'modifyHeaders', requestHeaders: pairs },
-        
-        
-        
-        
-        
-        
-        
-        
-        
-        
-        
-        
+
+
+
+
+
+
+
+
+
+
+
+
         condition: { urlFilter: String(url).replace(/[\x00-\x1f]/g, '').slice(0, 1000).replace(/([*|^()+#!=,\\])/g, '\\$1') }
       }]
     });
@@ -12544,7 +12723,7 @@ async function clearDownloadHeaders(ruleId) {
   try {
     await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] });
   } catch (error) {
-    
+
   }
 }
 
@@ -12567,13 +12746,13 @@ function hotlinkHeadersFor(pageUrl, mediaUrl) {
     if (page.origin !== media.origin) {
       headers.Origin = page.origin;
     }
-    
-    
+
+
     if (page.pathname && page.pathname !== '/') {
       headers.Referer = page.origin + page.pathname;
     }
   } catch (error) {
-    
+
   }
   return headers;
 }
@@ -12650,14 +12829,14 @@ function collectPageMediaHistory() {
       const mediaElement = /^(?:video|audio|media)$/i.test(String(entry.initiatorType || ''));
       const mediaQuery = /[?&](?:format|type|container)=(?:m3u8|mpd|mp4|webm|mp3|m4a)(?:&|$)/i.test(name || '');
       if (name && (pattern.test(name) || mediaResponse || mediaElement || mediaQuery)) {
-        
-        
-        
+
+
+
         found.push({ url: name, size: entry.transferSize > 0 ? entry.transferSize : null });
       }
     }
   } catch (error) {
-    
+
   }
 
   try {
@@ -12665,14 +12844,14 @@ function collectPageMediaHistory() {
       'video, audio, source, meta[property="og:video"], meta[property="og:video:url"], link[rel="preload"][as="video"]'
     );
     for (const node of nodes) {
-      
-      
-      
+
+
+
       const value = node.currentSrc || node.src || node.content || node.href;
       if (value) found.push({ url: String(value), size: null });
     }
   } catch (error) {
-    
+
   }
 
   return found;
@@ -12711,10 +12890,10 @@ function fetchMediaBytesInPage(url, startByte, endByte) {
           retryAfter: response.headers.get('Retry-After') || null
         };
       }
-      
-      
-      
-      
+
+
+
+
       const declared = Number(response.headers.get('Content-Length'));
       if (Number.isFinite(declared) && declared > PAGE_FETCH_MAX_BYTES) {
         return {
@@ -12746,10 +12925,10 @@ function fetchMediaBytesInPage(url, startByte, endByte) {
       } else {
         blob = await response.blob();
       }
-      
-      
-      
-      
+
+
+
+
       if (blob.size > PAGE_FETCH_MAX_BYTES) {
         return {
           ok: false,
@@ -12825,8 +13004,8 @@ async function fetchTextInPageContext(tabId, url, budgetMs) {
   } finally {
     clearTimeout(timer);
   }
-  
-  
+
+
   for (let turn = 0; turn < 8 && !settled; turn++) {
     await Promise.resolve();
   }
@@ -12842,8 +13021,8 @@ async function fetchTextInPageContext(tabId, url, budgetMs) {
 
 function witnessMediaLoad(url) {
   return (async () => {
-    
-    
+
+
     let witnessProtocol = '';
     try {
       witnessProtocol = new URL(String(url || ''), document.baseURI).protocol;
@@ -12897,10 +13076,10 @@ async function fetchHtmlInPageContext(tabId) {
 
 async function fetchBytesInPageContext(tabId, url, startByte, endByte, budgetMs) {
   if (!Number.isFinite(tabId)) return null;
-  
-  
-  
-  
+
+
+
+
   const budget = Number.isFinite(budgetMs) && budgetMs > 0
     ? budgetMs
     : FETCH_CHUNK_TIMEOUT_MS * fetchWindowScale();
@@ -12924,9 +13103,9 @@ async function fetchBytesInPageContext(tabId, url, startByte, endByte, budgetMs)
   } finally {
     clearTimeout(timer);
   }
-  
-  
-  
+
+
+
   for (let turn = 0; turn < 8 && !settled; turn++) {
     await Promise.resolve();
   }
@@ -12990,7 +13169,7 @@ function probeMediaHeaders(url) {
   })();
 }
 
- 
+
 
 
 async function probeMediaInPage(tabId, url) {
@@ -13056,20 +13235,20 @@ async function reHarvestFromOwningTab(tabId, downloadTask) {
   for (const item of collected) {
     const url = String(item && item.url || '');
     if (!/^https?:/i.test(url)) continue;
-    
-    
+
+
     if (url === dead || seen.has(url)) continue;
     seen.add(url);
     fresh.push({ url, size: item.size === undefined ? null : item.size, mimeType: '' });
   }
-  
-  
-  
+
+
+
   const progressive = fresh.filter(entry => !isManifestMedia(entry));
   return progressive.length > 0 ? progressive : fresh;
 }
 
- 
+
 
 
 
@@ -13095,14 +13274,14 @@ async function mediaUrlInHtml(url) {
     const hit = html.match(pattern);
     if (!hit || !hit[1]) continue;
     try {
-      
-      
+
+
       const resolved = new URL(hit[1].replace(/&amp;/g, '&').replace(/\\\//g, '/'), base).href;
       if (/^https?:/i.test(resolved) && resolved !== url) {
         return resolved;
       }
     } catch (error) {
-      
+
     }
   }
   return null;
@@ -13117,8 +13296,8 @@ async function mediaLinksInPage(pageUrl) {
     credentials: 'include'
   });
   if (!response.ok) {
-    
-    
+
+
     console.warn('media link scan got HTTP', response.status, 'for', pageUrl);
     return [];
   }
@@ -13152,30 +13331,30 @@ async function retryViaPageResolution(engine, downloadTask, pageOverride) {
   }
   downloadTask.resolvedFromPage = true;
 
-  
-  
-  
+
+
+
   const page = pageOverride || downloadTask.url;
 
-  
-  
-  
-  
+
+
+
+
   const tabId = Number.isFinite(downloadTask.tabId) ? downloadTask.tabId : null;
   let found = [];
   if (tabId != null) {
     found = await engine.reHarvestFromOwningTab(tabId, downloadTask).catch(() => []);
   }
   if (found.length === 0) {
-    
-    
-    
-    
+
+
+
+
     found = await engine.mediaLinksInPage(page).catch(() => []);
   }
   if (found.length === 0) {
-    
-    
+
+
     let viaScraper = null;
     if (isOnionUrl(page) && tabId != null) {
       viaScraper = await engine.videoScraper.scrapeVideoPage(page, tabId).catch(() => null);
@@ -13187,9 +13366,9 @@ async function retryViaPageResolution(engine, downloadTask, pageOverride) {
     }
     found.push({ url: viaScraper.url, size: 0 });
   }
-  
-  
-  
+
+
+
   const progressive = found.filter(entry => !isManifestMedia(entry));
   const target = (progressive.length > 0 ? progressive[0] : pickBestCandidate(found) || {}).url;
   if (!target) {
@@ -13206,8 +13385,8 @@ async function retryViaPageResolution(engine, downloadTask, pageOverride) {
   await engine.addToQueue({
     url: target,
     filename: filenameFromUrl(target),
-    
-    
+
+
     title: fromOwnerPage
       ? (slugTitleFromUrl(page) || downloadTask.title || null)
       : (downloadTask.title || null),
@@ -13316,23 +13495,23 @@ async function getAllCookies(query, firstPartyDomain) {
 async function captureSiteAuth(url, pageUrl) {
   try {
     const target = new URL(url);
-    
+
     let topLevelHost = target.hostname;
     try {
       const page = pageUrl ? new URL(pageUrl) : null;
       if (page && page.hostname) topLevelHost = page.hostname;
     } catch (error) {
-      
+
     }
     const cookies = [];
     const seen = new Set();
     const addCookies = (list) => {
       for (const cookie of list || []) {
         if (!cookie || !cookie.name) continue;
-        
-        
-        
-        
+
+
+
+
         const key = `${cookie.name}|${cookie.value}|${cookie.partitionKey ? JSON.stringify(cookie.partitionKey) : ''}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -13340,9 +13519,9 @@ async function captureSiteAuth(url, pageUrl) {
       }
     };
     addCookies(await getAllCookies({ url }, topLevelHost));
-    
-    
-    
+
+
+
     try {
       const stores = await chrome.cookies.getAllCookieStores();
       for (const store of stores || []) {
@@ -13350,8 +13529,8 @@ async function captureSiteAuth(url, pageUrl) {
         addCookies(await getAllCookies({ url, storeId: store.id }, topLevelHost));
       }
     } catch (error) {
-      
-      
+
+
     }
     if (!cookies || cookies.length === 0) {
       return;
@@ -13359,8 +13538,8 @@ async function captureSiteAuth(url, pageUrl) {
     await saveSiteAuth(target.origin, {
       cookieHeader: cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
     });
-    
-    
+
+
     await resumeAwaitingSessionTasks(target.origin);
   } catch (error) {
     console.warn('Site auth capture failed:', error.message);
@@ -13381,14 +13560,14 @@ function urlSignatureExpired(url) {
   } catch {
     return false;
   }
-  
+
   const validTo = parsed.searchParams.get('validto');
   if (validTo && /^\d+$/.test(validTo)) {
     return signatureIsPast(Number(validTo));
   }
-  
-  
-  
+
+
+
   const match = parsed.pathname.match(/(?:^|[/,])end=(\d+)(?=[/?#]|$)/);
   if (match) {
     return signatureIsPast(Number(match[1]));
@@ -13426,7 +13605,7 @@ async function probeSessionGatedHost(downloadTask) {
   const siteAuth = await getSiteAuthMap();
   const entry = origin && siteAuth[origin];
   if (!entry) {
-    return null; 
+    return null;
   }
   if (Date.now() - (entry.capturedAt || 0) >= SITE_AUTH_COOKIE_TTL_MS) {
     await captureSiteAuth(downloadTask.url).catch(() => {});
@@ -13435,12 +13614,12 @@ async function probeSessionGatedHost(downloadTask) {
     const response = await fetchWithTimeout(downloadTask.url, {
       method: 'HEAD',
       credentials: 'include',
-      
-      
-      
-      
-      
-      
+
+
+
+
+
+
       headers: await mediaHeadersFor(downloadTask.url, downloadTask.pageUrl),
       timeoutMs: 15000
     });
@@ -13448,7 +13627,7 @@ async function probeSessionGatedHost(downloadTask) {
       return 'awaiting-session';
     }
   } catch (error) {
-    
+
     return null;
   }
   return null;
@@ -13481,9 +13660,9 @@ async function resumeAwaitingSessionTasks(origin) {
       if (taskOrigin !== origin) continue;
       task.status = 'pending';
       task.reason = null;
-      
-      
-      
+
+
+
       task.linkExpired = false;
       resumed.push(task);
     }
@@ -13492,16 +13671,16 @@ async function resumeAwaitingSessionTasks(origin) {
     }
     Promise.resolve(downloadEngine.processQueue()).catch(() => {});
   } catch (error) {
-    
-    
+
+
   } finally {
     sessionResumeDraining = false;
     if (sessionResumeDeferred.size > 0) {
       const deferred = sessionResumeDeferred;
       sessionResumeDeferred = new Set();
-      
-      
-      
+
+
+
       setTimeout(() => {
         for (const deferredOrigin of deferred) {
           Promise.resolve(resumeAwaitingSessionTasks(deferredOrigin)).catch(() => {});
@@ -13524,8 +13703,8 @@ async function authHeadersFor(url) {
     }
     if (entry.authHeader &&
         Date.now() - (entry.capturedAt || 0) < SITE_AUTH_HEADER_TTL_MS) {
-      
-      
+
+
       const at = entry.authHeader.indexOf(':');
       if (at > 0) {
         const name = entry.authHeader.slice(0, at).trim();
@@ -13631,8 +13810,8 @@ function scriptSignalText(raw) {
     parts.push(match[1]);
   }
   PLAYER_CONFIG_GLOBALS.lastIndex = 0;
-  
-  
+
+
   while ((match = PLAYER_CONFIG_GLOBALS.exec(raw)) !== null && parts.join('').length < 200000) {
     parts.push(match[1].slice(0, 20000));
   }
@@ -13641,22 +13820,22 @@ function scriptSignalText(raw) {
 
 function paywallSignals(html) {
   const raw = String(html || '');
-  
-  
-  
-  
-  
+
+
+
+
+
   const markup = raw
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ');
-  
-  
-  
-  
+
+
+
+
   const scriptText = scriptSignalText(raw) + '\n' + raw;
-  
-  
-  
+
+
+
   const reasons = [];
   if (PAYWALL_SCHEMA_PATTERNS.some((re) => re.test(scriptText))) reasons.push('schema');
   if (markup.length >= 10) {
@@ -14006,7 +14185,7 @@ async function buildChallenge(device, psshData, keys, requestId) {
 
   const clientIdBlock = encBytes(1, device.clientId);
 
-  
+
   const request = concat(
     contentId,
     encInt(2, 1),
@@ -14129,8 +14308,8 @@ async function parseLicense(licenseBytes, keys, encContext, macContext, requestI
     sessionKey = new Uint8Array(await crypto.subtle.decrypt(
       { name: 'RSA-OAEP', hash: 'SHA-1' }, keys.unwrap, wrappedSession));
   } catch (e) {
-    
-    
+
+
     console.log('DBG wrapped', wrappedSession.length,
       'payload', payload.length, 'sig', signature.length);
     throw e;
@@ -14278,7 +14457,7 @@ function hubLoopbackCandidates(configured) {
     return [];
   }
   if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') {
-    
+
     return [];
   }
   return HUB_CANDIDATE_PORTS.map((port) => `http://127.0.0.1:${port}`);
@@ -14294,20 +14473,20 @@ function hubCandidates(settings) {
 }
 
 async function hubTokenFromPair(hubUrl) {
-  
-  
-  
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
+
+
+
   const { hubNonce } = await chrome.storage.local.get(['hubNonce']);
   const nonce = String(hubNonce || '').trim();
-  
-  
-  
+
+
+
   const pairUrl = nonce
     ? `${hubUrl}/pair?nonce=${encodeURIComponent(nonce)}`
     : `${hubUrl}/pair`;
@@ -14322,9 +14501,9 @@ async function hubTokenFromPair(hubUrl) {
     }
     return probeBody.token;
   }
-  
-  
-  
+
+
+
   throw new Error(probe.status === 403 && probeBody && probeBody.code === 'bad-nonce'
     ? 'pairing nonce rejected — read the current nonce from the hub tray tooltip and re-enter it in options'
     : `pairing refused (HTTP ${probe.status}${probeBody && probeBody.code ? ` ${probeBody.code}` : ''})`);
@@ -14350,13 +14529,13 @@ async function hubAuthenticate(hubUrl, settings) {
     if (health) {
       return { hubUrl, token, version: health.version || null };
     }
-    
-    
+
+
   }
-  
-  
-  
-  
+
+
+
+
   if (Date.now() < hubPairCooldownUntil) {
     throw new Error('pairing rate-limited; cooling down before another handshake');
   }
@@ -14409,7 +14588,7 @@ async function hubSession(settings, options) {
     } catch (error) {
       const reason = String((error && error.message) || error);
       failures.push({ hubUrl, reason });
-      
+
       if (/pairing refused \(HTTP 429|rate-limited/i.test(reason)) {
         hubPairCooldownUntil = Date.now() + HUB_PAIR_COOLDOWN_MS;
       }
@@ -14417,8 +14596,8 @@ async function hubSession(settings, options) {
     }
     if (!session) continue;
     if (hubUrl !== configured) {
-      
-      
+
+
       await chrome.storage.local.set({ hubUrl });
       console.warn(`Hub found at ${hubUrl}; saved it as the hub URL`);
     }
@@ -14478,9 +14657,9 @@ async function hubConnectEvents(handlers) {
   const session = await hubSession(settings);
   if (!session) {
     const summary = hubFailureSummary();
-    
-    
-    
+
+
+
     const now = Date.now();
     if (now - hubEventWarnedAt >= HUB_WARN_MIN_INTERVAL_MS) {
       hubEventWarnedAt = now;
@@ -14503,12 +14682,12 @@ async function hubConnectEvents(handlers) {
   }
 
   hubEventSource.onopen = () => {
-    
+
     hubEventRetryDelay = HUB_EVENT_MIN_RETRY_MS;
-    
-    
-    
-    
+
+
+
+
     if (typeof hubEventHandlers.onReconnected === 'function') {
       try {
         hubEventHandlers.onReconnected();
@@ -14518,8 +14697,8 @@ async function hubConnectEvents(handlers) {
     }
   };
   hubEventSource.onerror = () => {
-    
-    
+
+
     hubCloseEvents();
     forgetHubSession();
     hubScheduleEventRetry();
@@ -14538,9 +14717,9 @@ async function hubConnectEvents(handlers) {
     } else if (data.type === 'progress' && hubEventHandlers.onProgress) {
       hubEventHandlers.onProgress(data);
     } else if (data.type === 'telemetry-gap') {
-      
-      
-      
+
+
+
       console.warn(`Hub dropped events for this subscriber (seq ${data.seq}); resyncing hub rows`);
       if (typeof hubEventHandlers.onGap === 'function') {
         try {
@@ -14589,8 +14768,8 @@ function warnHubUnreachable(downloadTask, hubUrl) {
 }
 
 function hubPostEnqueue(session, jobId, item, downloadRoot) {
-  
-  
+
+
   const send = typeof fetchWithTimeout === 'function' ? fetchWithTimeout : fetch;
   return send(`${session.hubUrl}/enqueue`, {
     method: 'POST',
@@ -14687,9 +14866,9 @@ async function hubDownloadRoot(absoluteTarget) {
   if (!rootDir || targetDir.length <= rootDir.length) return null;
   if (targetDir.slice(0, rootDir.length).toLowerCase() !== rootDir.toLowerCase() ||
       targetDir[rootDir.length] !== '/') return null;
-  
-  
-  
+
+
+
   const rel = targetDir.slice(rootDir.length + 1)
     .split('/')
     .filter((seg) => seg && seg !== '.' && seg !== '..')
@@ -14759,21 +14938,21 @@ async function hubEnqueue(downloadTask) {
     itemId: `item-${downloadTask.id}`,
     url: downloadTask.url,
     urls: downloadTask.urls,
-    
-    
+
+
     namingHint: downloadTask.title || downloadTask.filename,
     referer: downloadTask.pageUrl,
     pageUrl: downloadTask.pageUrl,
     laneTag
   };
-  
+
   if (settings.torProxy) {
     item.proxy = settings.torProxy;
   } else if (typeof isOnionUrl === 'function' && typeof currentTorSocks === 'function'
       && [downloadTask.url, ...(downloadTask.urls || [])].some(isOnionUrl)) {
-    
-    
-    
+
+
+
     const socks = await currentTorSocks().catch((routeError) => {
       console.warn('Tor route lookup failed for onion enqueue:', routeError && routeError.message);
       return null;
@@ -14786,9 +14965,9 @@ async function hubEnqueue(downloadTask) {
   if (cookies) {
     item.cookies = cookies;
   }
-  
-  
-  
+
+
+
   const metadata = Object.assign({}, downloadTask.metadata || {});
   if (laneTag === 'widepipe') metadata.drmCandidate = true;
   if (downloadTask.title) metadata.title = downloadTask.title;
@@ -14798,12 +14977,12 @@ async function hubEnqueue(downloadTask) {
     item.metadata = metadata;
   }
 
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
   const folder = typeof globalThis.pickDownloadFolder === 'function'
     ? await globalThis.pickDownloadFolder()
     : null;
@@ -14814,8 +14993,8 @@ async function hubEnqueue(downloadTask) {
   try {
     let response = await hubPostEnqueue(session, jobId, item, downloadRoot);
     if (response.status === 401 || response.status === 403) {
-      
-      
+
+
       await chrome.storage.local.remove('hubToken');
       session = await hubSession(Object.assign({}, settings, { hubToken: null }), { refresh: true });
       if (!session) {
@@ -14837,7 +15016,7 @@ async function hubEnqueue(downloadTask) {
   }
 }
 
- 
+
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -14857,7 +15036,7 @@ if (typeof module !== 'undefined' && module.exports) {
 
 
 
- 
+
 
 
 const xProfileHosts = (typeof module !== 'undefined' && module.exports)
@@ -14919,14 +15098,14 @@ async function scrollXVideoPosts(username, opts) {
       window.scrollBy(0, Math.max(400, Math.round(window.innerHeight * 0.9)));
       await new Promise((resolve) => setTimeout(resolve, options.waitMs));
       collect();
-      
-      
+
+
       idle = seen.size === before ? idle + 1 : 0;
     }
   } finally {
-    
-    
-    
+
+
+
     window.scrollTo(0, startY);
   }
   return [...seen];
@@ -14947,8 +15126,8 @@ async function resolveXProfile(value) {
     });
     posts = [...new Set(frames.flatMap(frame => Array.isArray(frame.result) ? frame.result : []))];
   } catch (error) {   }
-  
-  
+
+
   await harvestTabHistory(tab.id);
   const media = getDetectedMediaForTab(tab.id).filter(item => {
     return xProfileHosts.hostFromUrl(item.url) === 'video.twimg.com' && !isSegmentMedia(item);
@@ -15008,14 +15187,14 @@ function isDrmCandidate(url, context) {
   if (DRM_ENCRYPTION_PARAM.test(value)) return true;
   if (DRM_KEY_ENDPOINT.test(value)) return true;
 
-  
-  
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
+
+
   if (!DRM_MEDIA_SHAPE.test(value)) return false;
   const ctx = context || {};
   if (ctx.drm === true || ctx.contentProtection === true) return true;
@@ -15025,7 +15204,7 @@ function isDrmCandidate(url, context) {
   return false;
 }
 
- 
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { isDrmCandidate };
 }
@@ -15210,8 +15389,8 @@ function sentinelNotify(tabId, entry) {
   try {
     sentinelOnChange(tabId, entry);
   } catch (error) {
-    
-    
+
+
   }
 }
 
@@ -15231,9 +15410,9 @@ function attachStreamSentinel() {
     []
   );
   if (chrome.tabs && chrome.tabs.onUpdated) {
-    
-    
-    
+
+
+
     chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
       if (changeInfo && changeInfo.status === 'loading') {
         sentinelWipe(tabId);
@@ -15250,7 +15429,7 @@ function attachStreamSentinel() {
   return true;
 }
 
- 
+
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -15280,8 +15459,8 @@ if (typeof module !== 'undefined' && module.exports) {
 attachStreamSentinel();
 sentinelSetChangeListener((tabId) => {
   safeSendMessage({ action: 'sentinelUpdated', tabId: Number.isInteger(tabId) ? tabId : null });
-  
-  
+
+
   updateActionBadge();
 });
 
@@ -15378,19 +15557,19 @@ async function handleMsgInitiateGoogleAuth(request, respond, _sender) {
 async function handleMsgMediaDetected(request, respond, sender) {
 {
   const settings = await chrome.storage.local.get('autoDownloadEnabled');
-  
-  
-  
+
+
+
   const tabId = sender && sender.tab && sender.tab.id;
   const detectedTabUrl = sender && sender.tab && sender.tab.url;
   if (detectedTabUrl) {
     captureSiteAuth(detectedTabUrl, detectedTabUrl);
   }
 
-  
-  
-  
-  
+
+
+
+
   const domInfo = request.mediaInfo || {};
   if (tabId != null && /^https?:/i.test(domInfo.detectedUrl || '')) {
     let domTabMedia = detectedMediaByTab.get(tabId);
@@ -15417,10 +15596,10 @@ async function handleMsgMediaDetected(request, respond, sender) {
     return;
   }
 
-  
-  
-  
-  
+
+
+
+
   const timerKey = tabId != null ? tabId : -1;
   if (autoDownloadTimers.has(timerKey)) {
     clearTimeout(autoDownloadTimers.get(timerKey));
@@ -15513,15 +15692,15 @@ async function handleMsgCancelCrawlCardsInTabs(request, respond, _sender) {
 async function handleMsgScanLinks(request, respond, sender) {
 {
   const startedAt = Date.now();
-  
-  
+
+
   if (!request.url) {
     respond({ success: false, error: 'scanLinks requires url' });
     return;
   }
   try {
-    
-    
+
+
     const tabId = request.tabId != null
       ? request.tabId
       : (sender && sender.tab && sender.tab.id);
@@ -15544,9 +15723,9 @@ async function handleMsgScanLinks(request, respond, sender) {
           links = extractVideoPageLinks(html, request.url).map(link => link.url);
         } else {
           const doc = new DOMParser().parseFromString(html, 'text/html');
-          
-          
-          
+
+
+
           const found = videoScraper.findListingLinks(doc, request.url, kinds);
           for (const link of found) {
             if (link && link.url && !listingMeta.has(link.url)) {
@@ -15558,10 +15737,10 @@ async function handleMsgScanLinks(request, respond, sender) {
           }
           links = found.map(link => link.url);
         }
-        
+
       } else {
-        
-        
+
+
         const failure = new Error(`listing fetch returned HTTP ${response.status}`);
         console.warn('Link listing fetch failed:', failure.message);
         noteScrapeFailure('listing', request.url, failure);
@@ -15586,17 +15765,17 @@ async function handleMsgScanLinks(request, respond, sender) {
       ? [request.url, ...[...new Set(links)].slice(0, maxLinks)]
       : [...new Set([request.url, ...links])].slice(0, maxLinks);
 
-    
-    
-    
-    
-    
+
+
+
+
+
     let useNative = true;
 
     const media = [];
     for (const url of pages) {
-      
-      
+
+
       const pageMedia = {
         pageUrl: url,
         site: deriveSiteName(url) || null,
@@ -15631,10 +15810,10 @@ async function handleMsgScanLinks(request, respond, sender) {
           scan: true
         });
       };
-      
-      
-      
-      
+
+
+
+
       const plan = planScraping({
         pageUrl: url,
         tabId: tabId != null && url === request.url ? tabId : null,
@@ -15710,16 +15889,16 @@ async function handleMsgScanLinks(request, respond, sender) {
 
 async function handleMsgScrapeAllTabs(request, respond, _sender) {
 {
-  
-  
-  
-  
+
+
+
+
   const tabs = (await chrome.tabs.query({}))
     .filter(tab => /^https?:/i.test(tab.url || ''));
-  
-  
-  
-  
+
+
+
+
   const maxTabs = Math.min(request.maxTabs || tabs.length, tabs.length);
   const budgetMs = Math.min(request.budgetMs || SCRAPE_ALL_TABS_BUDGET_MS, 60000);
   const concurrency = Math.max(1,
@@ -15730,26 +15909,26 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
   let nextIndex = 0;
   let scanned = 0;
   let partial = false;
-  
-  
-  
-  
+
+
+
+
   let injectedTabs = 0;
   let emptyTabs = 0;
   let junkDropped = 0;
-  
-  
-  
-  
+
+
+
+
   let harvestedTabs = 0;
   let harvestedItems = 0;
 
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
   const reviveTab = async (tab) => {
     let lastError = null;
     for (const allFrames of [true, false]) {
@@ -15763,9 +15942,9 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
         lastError = error;
       }
     }
-    
-    
-    
+
+
+
     noteScrapeFailure('revive', tab.url,
       lastError || new Error('content script injection rejected on both passes'));
     return false;
@@ -15773,16 +15952,16 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
 
   const scrapeOneTab = async (tab) => {
     captureSiteAuth(tab.url, tab.url);
-    
-    
-    
+
+
+
     if (isListingPageUrl(tab.url)) {
       await chrome.tabs.sendMessage(tab.id, { action: 'driveScroll' }, { frameId: 0 }).catch(() => null);
     }
-    
-    
-    
-    
+
+
+
+
     let injected = false;
     let harvested = 0;
     let scraped = [];
@@ -15804,9 +15983,9 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
           harvestedTabs++;
           harvestedItems += harvested;
         }
-        
-        
-        
+
+
+
         if (getDetectedMediaForTab(tab.id).length === 0 &&
           Date.now() - startedAt < budgetMs) {
           injected = await reviveTab(tab);
@@ -15835,15 +16014,15 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
     return { items: scraped.concat(sniffed), injected };
   };
 
-  
-  
-  
-  
+
+
+
+
   const worker = async () => {
     while (nextIndex < queue.length) {
-      
-      
-      
+
+
+
       if (Date.now() - startedAt > budgetMs) {
         partial = true;
         return;
@@ -15868,9 +16047,9 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
     Array.from({ length: Math.min(concurrency, queue.length) }, () => worker())
   );
 
-  
-  
-  
+
+
+
   const seen = new Set();
   const videos = [];
   for (const entry of results) {
@@ -15888,14 +16067,14 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
       if (seen.has(key)) {
         continue;
       }
-      
-      
+
+
       if (tabMediaCount > 1 &&
         (PREVIEW_URL_PATTERN.test(item.url) || GIF_ENDPOINT_PATTERN.test(item.url))) {
         continue;
       }
-      
-      
+
+
       if (isImageMedia({ url: item.url }) && siteArtKeyword(item.url)) {
         junkDropped++;
         continue;
@@ -15939,8 +16118,8 @@ async function handleMsgFetchArticle(request, respond, _sender) {
     return;
   }
   try {
-    
-    
+
+
     let article = null;
     const siteEntry = (await getSiteAuthMap())[new URL(request.url).origin];
     try {
@@ -15957,7 +16136,7 @@ async function handleMsgFetchArticle(request, respond, _sender) {
       article = await fetchArticleText(request.url);
     }
     if (article.success && request.mode !== 'media') {
-      
+
       const filename = `${deriveSiteName(request.url)}-article.txt`;
       await chrome.downloads.download({
         url: `data:text/plain;charset=utf-8,${encodeURIComponent(article.text)}`,
@@ -16036,16 +16215,16 @@ async function handleMsgGetAllDetectedMedia(request, respond, _sender) {
 
 
 async function handleMsgSelfBroadcast(request, respond, _sender) {
-  
+
   respond({ success: true });
   return;
 }
 
 async function handleMsgRunStart(request, respond, _sender) {
 {
-  
-  
-  
+
+
+
   reportRunStart(request.pageUrl, request.detected);
   respond({ success: true });
   return;
@@ -16072,12 +16251,12 @@ async function handleMsgNativeStatus(request, respond, _sender) {
   }
   try {
     const response = await nativeRequest({ action: 'ping' }, 15000);
-    
-    
-    
-    
-    
-    
+
+
+
+
+
+
     const library = await hostLibraryTarget();
     respond({ ...response, success: response.success !== false, response, library });
   } catch (error) {
@@ -16089,9 +16268,9 @@ async function handleMsgNativeStatus(request, respond, _sender) {
 
 async function handleMsgLogDiagnostic(request, respond, _sender) {
 {
-  
-  
-  
+
+
+
   logNativeEvent(request.event || 'diagnostic', request.detail || null);
   respond({ success: true });
   return;
@@ -16149,13 +16328,14 @@ async function handleMsgDownloadInlineData(request, respond, _sender) {
       success: true,
       skipped: true,
       reason: 'duplicate-content',
-      savedPath: existing.savedPath
+      savedPath: existing.savedPath,
+      unverified: existing.receiptVerified === false
     });
     return;
   }
-  
-  
-  
+
+
+
   while (contentHashesInFlight.has(hash)) {
     const completion = contentHashCompletions.get(hash);
     if (!completion) {
@@ -16174,7 +16354,8 @@ async function handleMsgDownloadInlineData(request, respond, _sender) {
         success: true,
         skipped: true,
         reason: 'duplicate-content',
-        savedPath: landed.savedPath
+        savedPath: landed.savedPath,
+        unverified: landed.receiptVerified === false
       });
       return;
     }
@@ -16190,8 +16371,8 @@ async function handleMsgDownloadInlineData(request, respond, _sender) {
       const extension = filename.split('.').pop();
       outputFilename = `${folder}/${title} [${shortUrlHash(url).slice(0, 8)}].${extension}`;
     }
-    
-    
+
+
     let downloadUrl = url;
     try {
       downloadUrl = URL.createObjectURL(blob);
@@ -16212,23 +16393,23 @@ async function handleMsgDownloadInlineData(request, respond, _sender) {
         await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
       }
     } catch (error) {
-      
-      
+
+
       await chrome.downloads.download({ url: downloadUrl, filename: outputFilename, saveAs: false });
     }
-    
-    
-    
+
+
+
     setTimeout(() => clearDownloadHeaders(headerRuleId), 15000);
-    
-    
+
+
     if (downloadUrl !== url) {
       setTimeout(() => {
         try { URL.revokeObjectURL(downloadUrl); } catch (error) {   }
       }, 30000);
     }
-    
-    
+
+
     await rememberContentHash(hash, outputFilename, outputFilename, false);
     respond({ success: true });
   } finally {
@@ -16259,10 +16440,10 @@ async function handleMsgDownloadWithYtDlp(request, respond, _sender) {
 
 async function handleMsgDownloadRelatedWithYtDlp(request, respond, _sender) {
 {
-  
-  
-  
-  
+
+
+
+
   if (!request.url) {
     respond({ success: false, error: 'downloadRelatedWithYtDlp requires url' });
     return;
@@ -16289,9 +16470,9 @@ async function handleMsgDownloadRelatedWithYtDlp(request, respond, _sender) {
       return;
     }
 
-    
-    
-    
+
+
+
     const direct = [];
     const pageLinks = [];
     for (const link of links) {
@@ -16401,8 +16582,8 @@ async function handleMsgCancelDownload(request, respond, _sender) {
 
 async function handleMsgGetLibraryDownloads(request, respond, _sender) {
 {
-  
-  
+
+
   const all = await downloadEngine.storage.getAllDownloads();
   all.sort((a, b) => (b.startTime || 0) - (a.startTime || 0));
   respond({ success: true, downloads: all });
@@ -16412,8 +16593,8 @@ async function handleMsgGetLibraryDownloads(request, respond, _sender) {
 
 async function handleMsgOpenDownload(request, respond, _sender) {
 {
-  
-  
+
+
   const all = await downloadEngine.storage.getAllDownloads();
   const download = all.find(entry => entry.id === request.downloadId);
   if (!download) {
@@ -16428,10 +16609,10 @@ async function handleMsgOpenDownload(request, respond, _sender) {
       if (typeof chrome.downloads.open === 'function') {
         chrome.downloads.open(results[0].id);
       } else {
-        
-        
-        
-        
+
+
+
+
         const fileUrl = toFileUrl(results[0].filename);
         if (!fileUrl) {
           respond({ success: false, error: 'saved path is not an absolute file path' });
@@ -16452,10 +16633,10 @@ async function handleMsgOpenDownload(request, respond, _sender) {
 
 async function handleMsgRetryDownload(request, respond, _sender) {
 {
-  
-  
-  
-  
+
+
+
+
   const all = await downloadEngine.storage.getAllDownloads();
   const record = all.find(entry => entry.id === request.downloadId);
   if (!record) {
@@ -16473,9 +16654,9 @@ async function handleMsgRetryDownload(request, respond, _sender) {
     title: record.title || null,
     site: record.site || null,
     tags: record.tags || null,
-    
-    
-    
+
+
+
     pageUrl: record.pageUrl || (await activeTabUrl()),
     thumbnail: record.thumbnail || null,
     force: true
@@ -16484,7 +16665,7 @@ async function handleMsgRetryDownload(request, respond, _sender) {
     respond({ success: false, error: 'Could not queue the retry' });
     return;
   }
-  
+
   await downloadEngine.deleteDownload(record.id).catch(() => {});
   respond({ success: true, downloadId: retried });
   return;
@@ -16493,10 +16674,10 @@ async function handleMsgRetryDownload(request, respond, _sender) {
 
 async function handleMsgBypassDownload(request, respond, _sender) {
 {
-  
-  
-  
-  
+
+
+
+
   const all = await downloadEngine.storage.getAllDownloads();
   const record = all.find(entry => entry.id === request.downloadId);
   if (!record) {
@@ -16531,10 +16712,10 @@ async function handleMsgBypassDownload(request, respond, _sender) {
 
 async function handleMsgRemoveDownload(request, respond, _sender) {
 {
-  
-  
-  
-  
+
+
+
+
   const all = await downloadEngine.storage.getAllDownloads();
   const download = all.find(entry => entry.id === request.downloadId);
   await downloadEngine.deleteDownload(request.downloadId);
@@ -16550,32 +16731,32 @@ async function handleMsgRemoveDownload(request, respond, _sender) {
 
 async function handleMsgGetActiveDownloads(request, respond, _sender) {
 {
-  
+
   await downloadEngine.recoverPendingDownloads();
-  
-  
-  
-  
-  
+
+
+
+
+
   const hubReconcile = await reconcileHubRows().catch(() => null);
   const active = await downloadEngine.getActiveDownloads();
-  
-  
-  
-  
+
+
+
+
   const all = await downloadEngine.storage.getAllDownloads();
   const finished = all
     .filter(download => download.status !== 'pending' && download.status !== 'downloading')
     .sort((a, b) => (b.startTime || 0) - (a.startTime || 0))
     .slice(0, 8);
-  
-  
+
+
   const finishedCount = all.filter(download =>
     ['complete', 'complete-no-path', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
-  
-  
-  
-  
+
+
+
+
   const statusCounts = {};
   for (const download of all) {
     statusCounts[download.status] = (statusCounts[download.status] || 0) + 1;
@@ -16595,9 +16776,9 @@ async function handleMsgGetStats(request, respond, _sender) {
 
 async function handleMsgClearStatistics(request, respond, _sender) {
 {
-  
-  
-  
+
+
+
   await chrome.storage.local.set({ statsResetAt: Date.now() });
   respond({ success: true });
   return;
@@ -16606,10 +16787,10 @@ async function handleMsgClearStatistics(request, respond, _sender) {
 
 async function handleMsgClearFailedDownloads(request, respond, _sender) {
 {
-  
-  
-  
-  
+
+
+
+
   const all = await downloadEngine.storage.getAllDownloads();
   const failed = all.filter(record =>
     record && (record.status === 'failed' || record.status === 'cancelled'));
@@ -16626,16 +16807,16 @@ async function handleMsgClearFailedDownloads(request, respond, _sender) {
 
 async function handleMsgClearFinishedDownloads(request, respond, _sender) {
 {
-  
-  
+
+
   const all = await downloadEngine.storage.getAllDownloads();
   const finished = all.filter(record => record && [
     'complete', 'complete-no-path', 'failed', 'cancelled', 'skipped'
   ].includes(record.status));
   let cleared = 0;
   for (const record of finished) {
-    
-    
+
+
     try {
       if (record.status === 'failed' || record.status === 'cancelled') {
         for (const key of dedupKeysForRecord(record)) {
@@ -16653,8 +16834,8 @@ async function handleMsgClearFinishedDownloads(request, respond, _sender) {
     item.byExtensionId === chrome.runtime.id && item.state !== 'in_progress');
   let browserCleared = 0;
   for (const item of extensionHistory) {
-    
-    
+
+
     try {
       await chrome.downloads.erase({ id: item.id });
       browserCleared += 1;
@@ -16710,12 +16891,12 @@ async function handleMsgToggleAutoScrollFeeds(request, respond, _sender) {
 
 async function handleMsgUpdateSettings(request, respond, _sender) {
 {
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
   const stored = {};
   const rejected = [];
   for (const [key, value] of Object.entries(request.settings || {})) {
@@ -16723,9 +16904,9 @@ async function handleMsgUpdateSettings(request, respond, _sender) {
       rejected.push(key);
       continue;
     }
-    
-    
-    
+
+
+
     if (key === 'hubUrl' && typeof value === 'string' && value) {
       let parsed = null;
       try { parsed = new URL(value); } catch { parsed = null; }
@@ -16735,8 +16916,8 @@ async function handleMsgUpdateSettings(request, respond, _sender) {
       }
     }
     if (key === 'torProxy' && typeof value === 'string' && value &&
-        
-        
+
+
         !/^socks(?:4a?|5h?):\/\/[^\s/]+:\d+$/.test(value)) {
       rejected.push(key);
       continue;
@@ -16747,8 +16928,8 @@ async function handleMsgUpdateSettings(request, respond, _sender) {
     await chrome.storage.local.set(stored);
   }
   await downloadEngine.loadSettings();
-  
-  
+
+
   if (request.settings.torSocks !== undefined) {
     torSocksCache = null;
   }
@@ -16771,10 +16952,10 @@ async function handleMsgStorageLocation(request, respond, _sender) {
 
 async function handleMsgSuppressDialogs(request, respond, _sender) {
 {
-  
-  
-  
-  
+
+
+
+
   if (request.tabId == null) {
     respond({ success: false, error: 'suppressDialogs requires tabId' });
     return;
@@ -16796,8 +16977,8 @@ async function handleMsgSuppressDialogs(request, respond, _sender) {
 
 async function handleMsgDriveScroll(request, respond, sender) {
 {
-  
-  
+
+
   const target = request.tabId || (sender && sender.tab && sender.tab.id);
   if (!target) {
     respond({ success: false, error: 'driveScroll needs a tab' });
@@ -16814,14 +16995,14 @@ async function handleMsgDriveScroll(request, respond, sender) {
 
 async function handleMsgEnsureSniffer(request, respond, _sender) {
 {
-  
-  
-  
-  
-  
-  
-  
-  
+
+
+
+
+
+
+
+
   await restoreDetectedMedia();
   respond({ success: true });
   return;
@@ -16830,23 +17011,23 @@ async function handleMsgEnsureSniffer(request, respond, _sender) {
 
 async function handleMsgDownload(request, respond, sender) {
 {
-  
-  
+
+
   let tabId = sender && sender.tab && sender.tab.id;
   const dlOpts = request.downloadOptions || {};
-  
-  
-  
-  
+
+
+
+
   if (tabId == null && dlOpts.pageUrl) {
     tabId = await tabIdForPageUrl(dlOpts.pageUrl).catch(() => null);
   }
-  
-  
+
+
   dlOpts.tabId = tabId != null ? tabId : null;
   request.downloadOptions = dlOpts;
-  
-  
+
+
   if (tabId != null) {
     const preferred = preferFullStream(tabId, dlOpts.url);
     if (preferred && preferred !== dlOpts.url) {
@@ -16855,8 +17036,8 @@ async function handleMsgDownload(request, respond, sender) {
       request.downloadOptions = dlOpts;
     }
   }
-  
-  
+
+
   if (dlOpts.url && !dlOpts.urls && /^https?:/i.test(dlOpts.url) && looksLikePageUrl(dlOpts.url)) {
     const resolved = await resolvePageToMedia(dlOpts.url, dlOpts.tabId);
     if (resolved && resolved.url) {
@@ -16868,7 +17049,7 @@ async function handleMsgDownload(request, respond, sender) {
       request.downloadOptions = dlOpts;
     }
   }
-  
+
   if (dlOpts.url && !dlOpts.urls) {
     const direct = epornerDirectUrl(dlOpts.url);
     if (direct) {
@@ -16906,8 +17087,8 @@ async function handleMsgOpenSidePanel(request, respond, _sender) {
 
 async function handleMsgOpenSidePanelPopup(request, respond, _sender) {
 {
-  
-  
+
+
   try {
     await chrome.action.openPopup();
     respond({ success: true });
@@ -16944,7 +17125,7 @@ async function handleMsgContextDownload(request, respond, sender) {
 
 async function handleMsgContextRelated(request, respond, sender) {
 {
-  
+
   const pageUrl = String(request.url || request.pageUrl || '');
   if (!pageUrl) {
     respond({ success: false, error: 'contextRelated requires url' });
@@ -16958,7 +17139,7 @@ async function handleMsgContextRelated(request, respond, sender) {
 
 async function handleMsgContextWidepipe(request, respond, _sender) {
 {
-  
+
   const url = String(request.url || '');
   if (!url) {
     respond({ success: false, error: 'contextWidepipe requires url' });
@@ -16976,19 +17157,19 @@ async function handleMsgContextWidepipe(request, respond, _sender) {
 
 async function handleMsgEnsureContentScript(request, respond, _sender) {
 {
-  
-  
-  
-  
+
+
+
+
   if (request.tabId == null) {
     respond({ success: false, error: 'ensureContentScript requires tabId' });
     return;
   }
   try {
-    
-    
-    
-    
+
+
+
+
     await chrome.scripting.executeScript({
       target: { tabId: request.tabId, allFrames: true },
       files: ['lib/host-normalizer.js', 'content.js']
@@ -17011,9 +17192,9 @@ async function handleMsgEnsureContentScript(request, respond, _sender) {
 
 async function handleMsgRedGifsResolve(request, respond, _sender) {
 {
-  
-  
-  
+
+
+
   try {
     const slug = redGifsSlug(request.slug ? `https://www.redgifs.com/watch/${request.slug}` : request.url);
     if (!slug) {
@@ -17094,9 +17275,9 @@ async function handleMsgWidevineDeviceClear(request, respond, _sender) {
 
 async function handleMsgWidevineDeviceFingerprint(request, respond, _sender) {
 {
-  
-  
-  
+
+
+
   if (!widevineDeviceMemory) {
     await takeWidevineDeviceBlob();
   }
@@ -17163,9 +17344,9 @@ async function ensureOffscreenMergeDocument() {
     return offscreenMergeDocument;
   }
   offscreenMergeDocument = (async () => {
-    
-    
-    
+
+
+
     if (typeof chrome.offscreen.hasDocument === 'function'
         && await chrome.offscreen.hasDocument()) {
       return;
@@ -17182,7 +17363,7 @@ async function ensureOffscreenMergeDocument() {
       }
     }
   })().catch((error) => {
-    
+
     offscreenMergeDocument = null;
     throw error;
   });
@@ -17230,13 +17411,13 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
       };
       const revokeRemote = (url) => {
         try { port.postMessage({ type: 'revoke', url }); } catch (error) {
-          
+
         }
       };
       const startBackgroundDownload = (message) => {
-        
-        
-        
+
+
+
         if (!chrome.downloads || typeof chrome.downloads.download !== 'function') {
           revokeRemote(message.url);
           finish(reject, new Error('chrome.downloads unavailable in the worker'));
@@ -17333,7 +17514,7 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
       try {
         port.disconnect();
       } catch (error) {
-        
+
       }
     }
   }
@@ -17374,7 +17555,7 @@ if (typeof chrome !== 'undefined' && chrome.downloads && chrome.downloads.onChan
       try {
         URL.revokeObjectURL(url);
       } catch (error) {
-        
+
       }
     }
   });
@@ -17406,11 +17587,11 @@ if (typeof module !== 'undefined' && module.exports) {
 
 
 function looksLikeImageHead(b) {
-  if (b[0] === 0xff && b[1] === 0xd8) return true;                 
-  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return true; 
-  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return true; 
+  if (b[0] === 0xff && b[1] === 0xd8) return true;
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return true;
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return true;
   return b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
-    b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50;  
+    b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50;
 }
 
 function looksLikeSvgHead(b) {
@@ -17566,7 +17747,7 @@ class LaneAdvisor {
     try {
       await this.store.set({ [BYPASS_MEMORY_KEY]: memory });
     } catch (error) {
-      
+
     }
   }
 
@@ -17670,7 +17851,7 @@ function normalizeHost(raw) {
       host = parsed.hostname;
     }
   } catch (error) {
-    
+
   }
   return host;
 }

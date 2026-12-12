@@ -1,6 +1,6 @@
 {
   "name": "ablierated-media-downloader",
-  "version": "2.5.9",
+  "version": "2.5.10",
   "description": "Advanced media download extension with ad blocking and intelligent stream detection",
   "author": "Ablierated",
   "license": "MIT",
@@ -13,7 +13,8 @@
     "watch": "node scripts/watch-tests.mjs",
     "inline": "node scripts/build-background.mjs",
     "inline-cenc": "node scripts/build-background.mjs",
-    "clean-tmp": "python scripts/clean_tmp.py"
+    "clean-tmp": "python scripts/clean_tmp.py",
+    "docs:html": "python scripts/render_docs.py"
   },
   "keywords": [
     "downloader",

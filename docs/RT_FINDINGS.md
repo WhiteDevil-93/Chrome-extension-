@@ -23,9 +23,9 @@ live-site engagement.
 | RT-013 | Low | Diagnostic log CRLF injection | Fixed; CR/LF escaped, one event per line | `native-host/host.js` |
 | RT-014 | Info | Hub Host-header validation | Fixed; loopback/test allowlist with token gate intact | `hub/hub/app.py` |
 | RT-015 | Info | Unbounded chunk index | Fixed; sparse parts, index ceiling, disk-full mapping | `hub/hub/app.py`, `hub/hub/disk.py` |
-| RT-016 | Low | Artifact vs postprocess exit | Host outcome fixed; popup warning text remains open | `native-host/host.js`, findings V16 |
+| RT-016 | Low | Artifact vs postprocess exit | Fixed; warning persists in the record and renders on the completed row | `background.js`, `popup.js`, findings V16 |
 | RT-017 | Medium | Oversize chunk reset | Fixed; bounded drain, readable 413 and close | `hub/hub/app.py`, `hub/tests/test_hardening.py` |
-| RT-018 | Low | Overlong output stem/path leak | Open; no length cap or named `name-too-long` outcome yet | `hub/hub/disk.py`, findings RT-018 |
+| RT-018 | Low | Overlong output stem/path leak | Fixed; UTF-16-safe stem cap and path-free name/disk error codes | `hub/hub/disk.py`, `hub/hub/app.py`, findings RT-018 |
 | RT-019 | Low | Cookie semicolon splitting | Fixed at jar source with quote-aware parsing and consumer tests | `native-host/host.js`, `tests/native-host-functions.test.js` |
 | RT-020 | Low | Trailing-dot host mismatch | Fixed; shared JS/Python corpus and hub host keys | `fixtures/host-normalizer-corpus.json`, `hub/hub/hostnames.py` |
 | RT-021 | Unassigned | Jest open-handle/crash class | Fixed test harness teardown; VM timers are unreferenced, isolated suite exits cleanly, and full build has no worker warning | `tests/crawl-cards-tabs.test.js` |

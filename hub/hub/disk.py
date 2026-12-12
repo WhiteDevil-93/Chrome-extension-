@@ -18,6 +18,18 @@ from typing import Optional
 CHUNK_SIZE = 1024 * 1024  # 1 MiB aligned chunks — H3 §3c
 
 _SANITIZE_RE = re.compile(r"[^A-Za-z0-9._\- \w()]", re.UNICODE)
+FILENAME_STEM_MAX_UTF16_UNITS = 200
+
+
+def _truncate_utf16(value: str, max_units: int = FILENAME_STEM_MAX_UTF16_UNITS) -> str:
+    encoded = value.encode("utf-16-le")
+    if len(encoded) <= max_units * 2:
+        return value
+    truncated = encoded[: max_units * 2]
+    text = truncated.decode("utf-16-le", "surrogatepass")
+    if text and 0xD800 <= ord(text[-1]) <= 0xDBFF:
+        text = text[:-1]
+    return text
 
 
 def sanitize_filename(name: str, fallback: str = "untitled") -> str:
@@ -28,6 +40,7 @@ def sanitize_filename(name: str, fallback: str = "untitled") -> str:
     cleaned = _SANITIZE_RE.sub("", name).strip()
     cleaned = cleaned.replace("..", "_")
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .-")
+    cleaned = _truncate_utf16(cleaned).strip(" .-")
     if not cleaned:
         return fallback
     return cleaned

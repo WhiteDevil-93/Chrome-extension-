@@ -700,6 +700,34 @@ class HubDB:
             )
 
             self.conn.commit()
+        if current < 12:
+            # v12: canonicalize lane-memory host keys. Older writers could store
+            # www./case/trailing-dot variants under separate primary keys.
+            rows = cur.execute(
+                "SELECT host, lane, ok, fail, status, ts FROM lane_outcomes").fetchall()
+            merged = {}
+            for host, lane, ok, fail, status, ts in rows:
+                key = (normalize_host(host), lane)
+                entry = merged.setdefault(key, {
+                    "ok": 0, "fail": 0, "status": None, "ts": 0.0
+                })
+                entry["ok"] += int(ok or 0)
+                entry["fail"] += int(fail or 0)
+                timestamp = float(ts or 0)
+                if timestamp >= entry["ts"]:
+                    entry["ts"] = timestamp
+                    entry["status"] = status
+            cur.execute("DELETE FROM lane_outcomes")
+            for (host, lane), entry in merged.items():
+                cur.execute(
+                    "INSERT INTO lane_outcomes(host, lane, ok, fail, status, ts) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (host, lane, entry["ok"], entry["fail"], entry["status"], entry["ts"]))
+            cur.execute(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (12, ?)",
+                (_utcnow_iso(),),
+            )
+            self.conn.commit()
 
     # ------------------------------------------------------------- lane memory
 

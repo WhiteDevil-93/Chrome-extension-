@@ -18,6 +18,9 @@ const widepipeHub = document.getElementById('widepipeHub');
 let pendingWidepipe = null;
 let acquireJobId = null;
 let renderQueued = false;
+let renderSeq = 0;
+let lastDownloads = [];
+let latestDone = null;
 
 function showToast(text) {
   if (!toast) return;
@@ -36,62 +39,392 @@ async function send(action, payload) {
   return chrome.runtime.sendMessage({ action, ...(payload || {}) }).catch(() => null);
 }
 
-function rowFor(download) {
-  const row = document.createElement('div');
-  row.className = 'download-row';
+const pauseAllButton = document.getElementById('pauseAllButton');
+const retryAllButton = document.getElementById('retryAllButton');
+const IN_PROGRESS = ['downloading', 'pending', 'hub-queued', 'paused', 'awaiting-session', 'awaiting-browser'];
+const FAILED = ['failed', 'cancelled'];
 
-  const title = document.createElement('div');
-  title.className = 'download-title';
-  title.textContent = (download.source === 'widepipe' ? '⛓ ' : '') +
-    (download.filename || download.url || download.id);
-  row.appendChild(title);
+// The hub settles a failed row with its error class in `error` (hub/protocol.py
+// ErrorClass). The built-in engine writes prose to `errorMessage` instead, and
+// prose is shown as prose: a class guessed from it would offer the wrong button.
+const FAILURE_CLASSES = {
+  'auth-wall': { icon: 'lock', reason: 'Site requires a signed-in session.', actions: ['bypass', 'ytdlp'] },
+  'expired-url': { icon: 'clock', reason: 'Signed URL expired.', actions: ['bypass', 'copy'] },
+  'signing-expired': { icon: 'clock', reason: 'Signed URL expired.', actions: ['bypass', 'copy'] },
+  'blocked-cors': { icon: 'shield-halved', reason: 'Cross-origin fetch refused by host.', actions: ['ytdlp', 'copy'] },
+  'rate-limited': { icon: 'gauge-high', reason: 'Too many requests. Wait a little, then retry.', actions: ['retry'] },
+  'hub-offline': { icon: 'plug-circle-xmark', reason: 'Hub could not reach the file.', actions: ['retry'] },
+  'disk-full': { icon: 'hard-drive', reason: 'No space left on target drive.', actions: ['retry'], retryLabel: 'Retry after freeing space' },
+  'tab-closed': { icon: 'rectangle-xmark', reason: 'Source tab was closed.', actions: ['retry'] }
+};
 
-  const status = document.createElement('div');
-  status.className = 'download-status';
-  const total = download.total || 0;
-  const received = download.received || download.downloaded || 0;
-  const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : null;
-  status.textContent = download.status === 'downloading' && percent !== null
-    ? `${percent}% · ${download.status}`
-    : (download.status || 'unknown');
-  row.appendChild(status);
+const ticks = new Map();
+const rowsById = new Map();
 
-  const actions = document.createElement('div');
-  actions.className = 'download-actions';
-  const add = (label, action) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = label;
-    button.addEventListener('click', async () => {
-      await send(action, { downloadId: download.id });
-      await render();
-    });
-    actions.appendChild(button);
-  };
-  if (download.status === 'downloading' || download.status === 'pending') add('Pause', 'pauseDownload');
-  if (download.status === 'paused') add('Resume', 'resumeDownload');
-  if (download.status !== 'completed' && download.status !== 'failed') add('Cancel', 'cancelDownload');
-  row.appendChild(actions);
-  return row;
+function formatBytes(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
+  if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
 }
 
-async function render() {
-  const response = await send('getActiveDownloads');
-  const downloads = (response && Array.isArray(response.downloads)) ? response.downloads : [];
-  downloadList.textContent = '';
-  if (downloads.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'empty';
-    empty.textContent = 'Nothing queued.';
-    downloadList.appendChild(empty);
-  } else {
-    for (const download of downloads.slice(0, 40)) {
-      downloadList.appendChild(rowFor(download));
-    }
+function formatDuration(ms) {
+  const total = Math.round(Number(ms) / 1000);
+  if (!Number.isFinite(total) || total <= 0) return '';
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function displayName(download) {
+  const saved = String(download.savedPath || '').split(/[\\/]/).pop();
+  return (download.source === 'widepipe' ? '⛓ ' : '') +
+    (saved || download.filename || download.title || download.url || download.id);
+}
+
+function folderOf(download) {
+  return String(download.savedPath || '').replace(/[\\/][^\\/]*$/, '');
+}
+
+function kindIcon(download) {
+  const name = String(download.filename || download.url || '').split(/[?#]/)[0];
+  if (download.kind === 'audio' || /\.(mp3|m4a|aac|ogg|opus|flac|wav)$/i.test(name)) return 'music';
+  if (['image', 'images', 'gif'].includes(download.kind) ||
+      /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(name)) return 'image';
+  return 'film';
+}
+
+// Every string below reaches the page as textContent: names and errors are
+// written by the sites being downloaded from.
+function fromTemplate(id) {
+  const node = document.getElementById(id).content.firstElementChild.cloneNode(true);
+  const parts = {};
+  for (const part of node.querySelectorAll('[data-part]')) parts[part.dataset.part] = part;
+  return { node, parts };
+}
+
+function setIcon(use, name) {
+  use.setAttribute('href', `#i-${name}`);
+}
+
+function setName(parts, download) {
+  parts.name.textContent = displayName(download);
+  parts.name.title = download.savedPath || download.url || '';
+}
+
+// A click reports what the worker said; a refusal used to vanish without a word.
+async function act(button, action, payload, done) {
+  button.disabled = true;
+  const response = await send(action, payload);
+  button.disabled = false;
+  const ok = Boolean(response && response.success);
+  if (!ok) showToast((response && response.error) || 'No answer from the extension');
+  else if (done) showToast(done);
+  await render();
+}
+
+async function openFolder(download) {
+  const response = await send('openFolderNative', { path: folderOf(download) });
+  if (!response || !response.success) {
+    showToast((response && response.error) || 'Could not open the folder');
   }
 }
 
-// Progress events arrive far faster than a panel needs to repaint; coalesce.
+const isYtDlp = (download) => download.viaYtDlp === true || Boolean(download.jobId);
+
+function percentOf(download, tick) {
+  let percent = null;
+  if (tick && Number.isFinite(Number(tick.progress))) percent = Number(tick.progress);
+  else if (download.totalChunks > 0) percent = (download.downloadedChunks || 0) / download.totalChunks * 100;
+  else if (Number.isFinite(Number(download.progress))) percent = Number(download.progress);
+  return Math.max(0, Math.min(100, percent || 0));
+}
+
+const WAITING_TEXT = {
+  pending: 'Queued',
+  'hub-queued': 'Queued on hub',
+  paused: 'Paused',
+  'awaiting-session': 'Waiting for you to sign in to the site',
+  'awaiting-browser': 'Waiting for the browser'
+};
+
+function paintProgress(row) {
+  const { download, parts } = row;
+  const tick = ticks.get(download.id);
+  const percent = percentOf(download, tick);
+  const rounded = Math.round(percent);
+  parts.percent.textContent = `${rounded}%`;
+  parts.bar.style.width = `${percent.toFixed(1)}%`;
+  parts.track.setAttribute('aria-valuenow', String(rounded));
+  const done = formatBytes(tick && tick.bytesDone);
+  const total = formatBytes((tick && tick.totalBytes) || download.totalSize);
+  parts.bytes.textContent = done && total ? `${done} / ${total}` : (done || total);
+  if (download.status !== 'downloading' && !(download.status === 'hub-queued' && tick)) {
+    parts.rate.textContent = WAITING_TEXT[download.status] || '';
+    return;
+  }
+  const speed = tick && tick.speed;
+  const rate = typeof speed === 'number' ? (formatBytes(speed) && `${formatBytes(speed)}/s`) : (speed || '');
+  parts.rate.textContent = [rate, tick && tick.eta ? `${tick.eta} left` : ''].filter(Boolean).join(' · ');
+}
+
+function activeRow(download) {
+  const { node, parts } = fromTemplate('activeTemplate');
+  const name = displayName(download);
+  setIcon(parts.icon, kindIcon(download));
+  setName(parts, download);
+  parts.track.setAttribute('aria-label', `Progress of ${name}`);
+
+  const resumable = download.status === 'paused' || download.status === 'awaiting-session';
+  const pausable = !isYtDlp(download) && (download.status === 'downloading' || download.status === 'pending');
+  parts.pause.hidden = !resumable && !pausable;
+  if (resumable) setIcon(parts.pause.querySelector('use'), 'play');
+  parts.pause.setAttribute('aria-label', `${resumable ? 'Resume' : 'Pause'} ${name}`);
+  parts.pause.addEventListener('click', () =>
+    act(parts.pause, resumable ? 'resumeDownload' : 'pauseDownload', { downloadId: download.id }));
+
+  parts.cancel.setAttribute('aria-label', `Cancel ${name}`);
+  parts.cancel.addEventListener('click', () => (download.jobId
+    ? act(parts.cancel, 'cancelYtDlp', { jobId: download.jobId, downloadId: download.id })
+    : act(parts.cancel, 'cancelDownload', { downloadId: download.id })));
+
+  const row = { download, node, parts };
+  paintProgress(row);
+  rowsById.set(download.id, row);
+  return node;
+}
+
+function failureAction(kind, download, known) {
+  const hasUrl = Boolean(download.url || (download.urls && download.urls.length));
+  const pageUrl = download.pageUrl || download.url || '';
+  if (kind === 'retry' && hasUrl) {
+    return {
+      label: (known && known.retryLabel) || 'Retry',
+      title: 'Queue this URL again',
+      run: (button) => act(button, 'retryDownload', { downloadId: download.id }, 'Retrying that download')
+    };
+  }
+  if (kind === 'bypass' && hasUrl) {
+    return {
+      label: 'Bypass',
+      title: 'Fetch again through the page’s own session (cookies, Referer, history)',
+      run: (button) => act(button, 'bypassDownload', { downloadId: download.id },
+        'Fetching through the page’s own session')
+    };
+  }
+  if (kind === 'ytdlp' && /^https?:/i.test(pageUrl)) {
+    return {
+      label: 'Push to yt-dlp',
+      title: pageUrl,
+      run: (button) => act(button, 'downloadWithYtDlp', { url: pageUrl, playlist: false, force: true },
+        'Handed to yt-dlp')
+    };
+  }
+  if (kind === 'copy' && download.url) {
+    return {
+      label: 'Copy URL',
+      title: download.url,
+      run: () => navigator.clipboard.writeText(download.url)
+        .then(() => showToast('URL copied'), () => showToast('Could not copy the URL'))
+    };
+  }
+  return null;
+}
+
+function failedRow(download) {
+  const { node, parts } = fromTemplate('failedTemplate');
+  const known = download.status === 'failed' ? FAILURE_CLASSES[download.error] : null;
+  setIcon(parts.icon, kindIcon(download));
+  setName(parts, download);
+  setIcon(parts.badgeIcon, known ? known.icon : 'triangle-exclamation');
+  parts.badge.textContent = known ? download.error : download.status;
+  parts.reason.textContent = known
+    ? known.reason
+    : (download.errorMessage || download.error || (download.status === 'cancelled' ? 'Cancelled.' : 'No reason given.'));
+
+  const kinds = known ? known.actions : ['retry', 'bypass'];
+  kinds.map((kind) => failureAction(kind, download, known)).filter(Boolean).forEach((action, index) => {
+    const button = fromTemplate(index === 0 ? 'primaryTemplate' : 'secondaryTemplate').node;
+    button.textContent = action.label;
+    button.title = action.title;
+    button.setAttribute('aria-label', `${action.label}: ${displayName(download)}`);
+    button.addEventListener('click', () => action.run(button));
+    parts.actions.appendChild(button);
+  });
+  return node;
+}
+
+function doneRow(download) {
+  const { node, parts } = fromTemplate('doneTemplate');
+  setName(parts, download);
+  parts.note.textContent = {
+    skipped: 'already in library',
+    'complete-no-path': 'path unavailable'
+  }[download.status] || formatBytes(download.size || download.totalSize);
+  parts.folder.hidden = !download.savedPath;
+  parts.folder.setAttribute('aria-label', `Show ${displayName(download)} in folder`);
+  parts.folder.addEventListener('click', () => openFolder(download));
+  return node;
+}
+
+function rowFor(download) {
+  if (IN_PROGRESS.includes(download.status)) return activeRow(download);
+  if (FAILED.includes(download.status)) return failedRow(download);
+  return doneRow(download);
+}
+
+function renderSuccess() {
+  document.getElementById('success').hidden = !latestDone;
+  if (!latestDone) return;
+  const size = formatBytes(latestDone.size || latestDone.totalSize);
+  document.getElementById('successTime').textContent = formatDuration(latestDone.downloadTime);
+  document.getElementById('successFile').textContent = displayName(latestDone);
+  document.getElementById('successPath').textContent = folderOf(latestDone);
+  document.getElementById('successSize').textContent = size;
+  document.getElementById('successSizeRow').hidden = !size;
+}
+
+function renderSummary(counts) {
+  const sum = (...keys) => keys.reduce((total, key) => total + (counts[key] || 0), 0);
+  document.getElementById('countActive').textContent = sum('downloading');
+  document.getElementById('countQueued').textContent =
+    sum('pending', 'hub-queued', 'paused', 'awaiting-session', 'awaiting-browser');
+  document.getElementById('countDone').textContent = sum('complete', 'complete-no-path');
+  document.getElementById('countFailed').textContent = sum('failed');
+  retryAllButton.disabled = sum('failed') === 0;
+}
+
+// The worker only talks to the hub about rows parked on it, so "online" is
+// claimed only when it just answered; otherwise the pill states the setting.
+function renderHub(useHub, reconcile) {
+  const reason = reconcile && reconcile.reason;
+  let text = useHub ? 'Hub on' : 'Hub off';
+  let tone = useHub ? 'bg-ac' : 'bg-mu';
+  if (useHub && reason === 'hub-unreachable') {
+    text = 'Hub unreachable';
+    tone = 'bg-er';
+  } else if (useHub && reconcile && reconcile.checked > 0 && !reason) {
+    text = 'Hub online';
+  }
+  document.getElementById('hubText').textContent = text;
+  document.getElementById('hubDot').className = `w-1.5 h-1.5 rounded-full ${tone}`;
+}
+
+const pausableRows = () => lastDownloads.filter((d) =>
+  !isYtDlp(d) && (d.status === 'downloading' || d.status === 'pending'));
+const resumableRows = () => lastDownloads.filter((d) =>
+  d.status === 'paused' || d.status === 'awaiting-session');
+
+function renderPauseAll() {
+  const resume = pausableRows().length === 0 && resumableRows().length > 0;
+  const label = resume ? 'Resume all' : 'Pause all';
+  setIcon(pauseAllButton.querySelector('use'), resume ? 'play' : 'pause');
+  pauseAllButton.setAttribute('aria-label', label);
+  pauseAllButton.title = label;
+  pauseAllButton.disabled = pausableRows().length === 0 && resumableRows().length === 0;
+}
+
+async function toggleAll() {
+  const pausing = pausableRows();
+  pauseAllButton.disabled = true;
+  for (const download of pausing.length ? pausing : resumableRows()) {
+    await send(pausing.length ? 'pauseDownload' : 'resumeDownload', { downloadId: download.id });
+  }
+  await render();
+}
+
+async function retryAll() {
+  retryAllButton.disabled = true;
+  const result = await send('retryAllFailed');
+  if (!result || !result.success) {
+    showToast((result && result.error) || 'Could not retry the failed downloads');
+  } else {
+    const skipped = result.skipped ? `, ${result.skipped} skipped` : '';
+    const errors = result.errors && result.errors.length ? `, ${result.errors.length} refused` : '';
+    showToast(`Retrying ${result.retried}${skipped}${errors}`);
+  }
+  await render();
+}
+
+async function render() {
+  const seq = ++renderSeq;
+  const [response, settings] = await Promise.all([
+    send('getActiveDownloads'),
+    chrome.storage.local.get(['useHub', 'concurrentDownloads']).catch(() => ({}))
+  ]);
+  // A slow answer must not repaint over a newer one.
+  if (seq !== renderSeq) return;
+  if (!response || !Array.isArray(response.downloads)) {
+    showToast('Could not read the queue');
+    return;
+  }
+  // A task that just settled is in the engine's live map and in the finished
+  // list at once; the stored record, listed last, is the one that knows its path.
+  lastDownloads = [...new Map(response.downloads.map((d) => [d.id, d])).values()];
+  const counts = response.statusCounts || lastDownloads.reduce((tally, d) => {
+    tally[d.status] = (tally[d.status] || 0) + 1;
+    return tally;
+  }, {});
+  latestDone = lastDownloads
+    .filter((d) => d.status === 'complete' && d.savedPath)
+    .sort((a, b) => (b.completedAt || b.startTime || 0) - (a.completedAt || a.startTime || 0))[0] || null;
+
+  // Repainting replaces the buttons; keep a keyboard user where they were.
+  const focused = document.activeElement && downloadList.contains(document.activeElement)
+    ? document.activeElement.getAttribute('aria-label') : null;
+  rowsById.clear();
+  downloadList.textContent = '';
+  const rank = (d) => (IN_PROGRESS.includes(d.status) ? 0 : FAILED.includes(d.status) ? 1 : 2);
+  const rows = lastDownloads.filter((d) => d !== latestDone).sort((a, b) => rank(a) - rank(b));
+  if (rows.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'text-mu';
+    empty.textContent = 'Nothing queued.';
+    downloadList.appendChild(empty);
+  }
+  for (const download of rows.slice(0, 40)) {
+    downloadList.appendChild(rowFor(download));
+  }
+  if (focused) {
+    const again = [...downloadList.querySelectorAll('button')]
+      .find((button) => button.getAttribute('aria-label') === focused);
+    if (again) again.focus();
+  }
+
+  renderSummary(counts);
+  renderSuccess();
+  renderHub(settings.useHub === true, response.hubReconcile);
+  renderPauseAll();
+  document.getElementById('concurrency').textContent = `Concurrency ${settings.concurrentDownloads || 3}`;
+}
+
+// A tick repaints its own row. Asking the worker for the whole queue on every
+// tick made it re-scan its store while it was busy downloading.
+function onTick(message) {
+  const previous = ticks.get(message.downloadId) || {};
+  const tick = { ...previous };
+  for (const key of ['progress', 'bytesDone', 'totalBytes', 'speed', 'eta']) {
+    if (message[key] !== undefined && message[key] !== null) tick[key] = message[key];
+  }
+  // The built-in engine sends bytes but no speed; two samples give one.
+  const now = Date.now();
+  if (message.speed === undefined && Number.isFinite(message.bytesDone)) {
+    if (!previous.sampleAt || message.bytesDone < previous.sampleBytes) {
+      tick.sampleAt = now;
+      tick.sampleBytes = message.bytesDone;
+      tick.speed = undefined;
+    } else if (now - previous.sampleAt >= 1000) {
+      tick.speed = (message.bytesDone - previous.sampleBytes) / ((now - previous.sampleAt) / 1000);
+      tick.sampleAt = now;
+      tick.sampleBytes = message.bytesDone;
+    }
+  }
+  ticks.set(message.downloadId, tick);
+  const row = rowsById.get(message.downloadId);
+  if (row) paintProgress(row);
+  if (!row || row.download.status === 'pending') scheduleRender();
+}
+
+// Events arrive far faster than a panel needs to repaint; coalesce.
 function scheduleRender() {
   if (renderQueued) return;
   renderQueued = true;
@@ -213,6 +546,11 @@ function onWidepipeProgress(message) {
 }
 
 document.getElementById('refreshButton').addEventListener('click', render);
+pauseAllButton.addEventListener('click', toggleAll);
+retryAllButton.addEventListener('click', retryAll);
+document.getElementById('successFolder').addEventListener('click', () => {
+  if (latestDone) openFolder(latestDone);
+});
 document.getElementById('openPageButton').addEventListener('click', async () => {
   await send('openSidePanelPopup');
 });
@@ -237,8 +575,13 @@ chrome.runtime.onMessage.addListener((message) => {
     onWidepipeProgress(message);
     return;
   }
-  if (message.action === 'downloadProgress' || message.action === 'downloadComplete' ||
-      message.action === 'downloadFailed' || message.action === 'downloadSkipped') {
+  if (message.action === 'downloadProgress') {
+    onTick(message);
+    return;
+  }
+  if (message.action === 'downloadComplete' || message.action === 'downloadFailed' ||
+      message.action === 'downloadSkipped' || message.action === 'downloadPending') {
+    ticks.delete(message.downloadId);
     scheduleRender();
   }
 });
@@ -246,6 +589,9 @@ chrome.runtime.onMessage.addListener((message) => {
 chrome.storage.onChanged.addListener((changes) => {
   if (changes.pendingWidepipeUrl || changes.pendingWidepipePage) {
     refreshWidepipeCard();
+  }
+  if (changes.useHub || changes.concurrentDownloads) {
+    scheduleRender();
   }
 });
 

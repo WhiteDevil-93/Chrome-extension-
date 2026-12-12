@@ -1397,6 +1397,7 @@ async function indexEntryIsStale(entry) {
 // M-130: the data-URL fallback gate. One V8 string plus a ~1.33x btoa inflate;
 // 128 MB stays under the practical string ceiling.
 const DATA_URL_MAX_BYTES = 128 * 1024 * 1024;
+const NATIVE_MERGE_CHUNK_BYTES = 1024 * 1024;
 
 async function blobToDataUrl(blob) {
   const buffer = await blob.arrayBuffer();
@@ -1418,6 +1419,8 @@ function browserDownloadOutcomeError(outcome, url) {
       + 'The download may still be active; inspect chrome://downloads before retrying.',
     'pending-user': `The browser is still waiting for a Save As choice for ${target}. `
       + 'Finish or cancel that prompt; the extension queue slot has been released.',
+    'active-transfer': `The browser is still receiving bytes for ${target}. `
+      + 'The extension queue slot has been released; monitor the browser download rather than retrying.',
     timeout: `The browser has not reported a terminal state for ${target}. `
       + 'The download may still be active; inspect chrome://downloads before retrying.',
     interrupted: `The browser interrupted the download of ${target}; inspect chrome://downloads.`
@@ -1430,7 +1433,7 @@ function browserDownloadOutcomeError(outcome, url) {
 
 async function settleBrowserDownloadOutcome(engine, downloadTask, error) {
   const outcome = error && error.downloadOutcome;
-  if (!['complete-no-path', 'search-failed', 'pending-user', 'timeout'].includes(outcome)) {
+  if (!['complete-no-path', 'search-failed', 'pending-user', 'active-transfer', 'timeout'].includes(outcome)) {
     return false;
   }
   const complete = outcome === 'complete-no-path';
@@ -1494,6 +1497,7 @@ const CONTENT_HASH_LIMIT = 20000;
 // How many rows one insert may evict, so a large backlog trims gradually
 // instead of stalling a download on a full-table sweep.
 const CONTENT_HASH_TRIM_BATCH = 500;
+const RECEIPT_VERIFICATION_CACHE_LIMIT = 1000;
 
 // Still serialised: two inserts in the same tick would both see a count below
 // the cap and both skip the trim, so the table could overshoot by the number of
@@ -4422,19 +4426,22 @@ class DownloadStorage {
   // Resolves where a chrome.downloads item actually landed on disk. The extension
   // previously discarded this, which is why there was no way to tell where a finished
   // download went.
-  // The outcome, not just a path: "complete but no path" is a different fact
-  // from "no file", and a search that threw is an API failure, not proof the
-  // download failed. resolveSavedPath keeps its string|null contract by taking
-  // .path from here.
-  // The outcome of the last resolveSavedPath call, so a caller that needs to
-  // tell "complete but no path" from "nothing landed" can. Kept as a property
-  // rather than a changed return type: two call sites read .savedPath.
+  // Compatibility for callers that only need the path. Production callers use
+  // the per-call result so concurrent downloads cannot overwrite each other's
+  // outcome classification.
   lastPathOutcome = null;
 
   async resolveSavedPath(chromeDownloadId, timeoutMs = 120000) {
+    const result = await this.resolveSavedPathResult(chromeDownloadId, timeoutMs);
+    this.lastPathOutcome = result.pathOutcome;
+    return result.savedPath;
+  }
+
+  async resolveSavedPathResult(chromeDownloadId, timeoutMs = 120000) {
     const deadline = Date.now() + timeoutMs;
     let searchErrors = 0;
-    this.lastPathOutcome = null;
+    let pendingOutcome = null;
+    let sawTransferBytes = false;
     // A pending Save As prompt or a stalled transfer has no usable path yet.
     // Neither is evidence of failure: wait for Chrome's terminal event instead.
     while (Date.now() < deadline) {
@@ -4443,14 +4450,13 @@ class DownloadStorage {
         const item = results && results[0];
         searchErrors = 0;
         if (item) {
+          if (Number(item.bytesReceived) > 0) sawTransferBytes = true;
           if (item.state === 'complete') {
-            const path = item.absolutePath || item.filename || null;
-            this.lastPathOutcome = path ? 'path' : 'complete-no-path';
-            return path;
+            const savedPath = item.absolutePath || item.filename || null;
+            return { savedPath, pathOutcome: savedPath ? 'path' : 'complete-no-path' };
           }
           if (item.state === 'interrupted') {
-            this.lastPathOutcome = 'interrupted';
-            return null;
+            return { savedPath: null, pathOutcome: 'interrupted' };
           }
         }
       } catch (error) {
@@ -4458,15 +4464,14 @@ class DownloadStorage {
         // chrome.downloads.search into a failed download.
         searchErrors += 1;
         if (searchErrors >= 6) {
-          this.lastPathOutcome = 'search-failed';
+          pendingOutcome = 'search-failed';
           break;
         }
       }
       await new Promise(resolve => setTimeout(resolve, 500));
     }
     if (!chrome.downloads.onChanged || typeof chrome.downloads.onChanged.addListener !== 'function') {
-      this.lastPathOutcome = this.lastPathOutcome || 'timeout';
-      return null;
+      return { savedPath: null, pathOutcome: pendingOutcome || 'timeout' };
     }
     return new Promise(resolve => {
       let settled = false;
@@ -4484,13 +4489,14 @@ class DownloadStorage {
         } catch (error) {
           // already gone
         }
-        this.lastPathOutcome = outcome;
-        resolve(value);
+        resolve({ savedPath: value, pathOutcome: outcome });
       };
       const onChange = (delta) => {
-        if (delta.id !== chromeDownloadId || !delta.state) {
-          return;
+        if (delta.id !== chromeDownloadId) return;
+        if (Number(delta.bytesReceived && delta.bytesReceived.current) > 0) {
+          sawTransferBytes = true;
         }
+        if (!delta.state) return;
         const state = delta.state.current;
         if (state !== 'complete' && state !== 'interrupted') {
           return;
@@ -4509,11 +4515,21 @@ class DownloadStorage {
       // independent of the polling budget: timeoutMs=0 skips polling, but the
       // prompt still needs a bounded wait and an explicit receipt.
       timer = setTimeout(() => {
-        logNativeEvent('download-pending-user', {
-          chromeDownloadId,
-          waitedMs: PENDING_USER_GRACE_MS
-        });
-        finish(null, 'pending-user');
+        chrome.downloads.search({ id: chromeDownloadId }).then(results => {
+          const item = results && results[0];
+          if (item && (item.state === 'complete' || item.state === 'interrupted')) {
+            onChange({ id: chromeDownloadId, state: { current: item.state } });
+            return;
+          }
+          const active = sawTransferBytes || Number(item && item.bytesReceived) > 0;
+          const outcome = active ? 'active-transfer' : 'pending-user';
+          logNativeEvent(active ? 'download-active-transfer' : 'download-pending-user', {
+            chromeDownloadId,
+            waitedMs: PENDING_USER_GRACE_MS,
+            bytesReceived: Number(item && item.bytesReceived) || 0
+          });
+          finish(null, outcome);
+        }).catch(() => finish(null, 'search-failed'));
       }, PENDING_USER_GRACE_MS);
       chrome.downloads.onChanged.addListener(onChange);
       logNativeEvent('download-pending', { chromeDownloadId });
@@ -4548,11 +4564,37 @@ class DownloadStorage {
       await this.quarantineHash(hash, row, verification.reason);
       return null;
     }
-    if (verification.state === 'verified' && row.verified !== true) {
-      await this.markHashVerified(hash, row);
-      return { ...row, verified: true };
+    if (verification.state === 'verified') {
+      if (row.verified !== true) {
+        await this.markHashVerified(hash, row);
+      }
+      return { ...row, verified: true, receiptVerified: true };
     }
-    return row;
+    return {
+      ...row,
+      receiptVerified: false,
+      receiptVerification: verification.reason
+    };
+  }
+
+  receiptVerificationCache = new Map();
+
+  clearReceiptVerification(hash) {
+    const prefix = `${hash}\0`;
+    for (const key of this.receiptVerificationCache.keys()) {
+      if (key.startsWith(prefix)) this.receiptVerificationCache.delete(key);
+    }
+  }
+
+  cacheVerifiedReceipt(hash, savedPath, size, modifiedAt) {
+    if (!Number.isFinite(size) || !Number.isFinite(modifiedAt)) return;
+    const key = `${hash}\0${savedPath}`;
+    this.receiptVerificationCache.delete(key);
+    this.receiptVerificationCache.set(key, { size, modifiedAt });
+    while (this.receiptVerificationCache.size > RECEIPT_VERIFICATION_CACHE_LIMIT) {
+      const oldest = this.receiptVerificationCache.keys().next().value;
+      this.receiptVerificationCache.delete(oldest);
+    }
   }
 
   async readHashRow(hash) {
@@ -4585,10 +4627,11 @@ class DownloadStorage {
     if (!row) {
       return;
     }
-    await this.rememberHash(hash, row.filename, row.savedPath, true);
+    await this.rememberHash(hash, row.filename, row.savedPath, true, true);
   }
 
   async quarantineHash(hash, row, reason) {
+    this.clearReceiptVerification(hash);
     const quarantined = {
       ...row,
       hash,
@@ -4632,6 +4675,18 @@ class DownloadStorage {
       return { state: 'unknown', reason: 'no-absolute-path' };
     }
     try {
+      const stat = await nativeRequest({ action: 'statFile', path: savedPath }, 15000);
+      if (!stat || stat.success === false) {
+        return { state: 'unknown', reason: 'host-unavailable' };
+      }
+      if (stat.exists === false) {
+        return { state: 'mismatch', reason: 'missing-file' };
+      }
+      const key = `${hash}\0${savedPath}`;
+      const cached = this.receiptVerificationCache.get(key);
+      if (cached && cached.size === stat.size && cached.modifiedAt === stat.modifiedAt) {
+        return { state: 'verified', reason: null, cached: true };
+      }
       const verified = await nativeRequest({
         action: 'verifyFile',
         path: savedPath,
@@ -4646,13 +4701,17 @@ class DownloadStorage {
       if (verified.matches !== true) {
         return { state: 'mismatch', reason: 'sha256-mismatch' };
       }
-      return { state: 'verified', reason: null };
+      this.cacheVerifiedReceipt(hash, savedPath,
+        Number.isFinite(verified.size) ? verified.size : stat.size,
+        Number.isFinite(verified.modifiedAt) ? verified.modifiedAt : stat.modifiedAt);
+      return { state: 'verified', reason: null, cached: false };
     } catch (error) {
       return { state: 'unknown', reason: 'host-unavailable' };
     }
   }
 
-  async rememberHash(hash, filename, savedPath, verified = false) {
+  async rememberHash(hash, filename, savedPath, verified = false, preserveVerificationCache = false) {
+    if (!preserveVerificationCache) this.clearReceiptVerification(hash);
     const row = {
       hash,
       filename,
@@ -4735,6 +4794,102 @@ class DownloadStorage {
     }
   }
 
+  async mergeChunksViaNative(chunks, filename, metadata = null) {
+    if (await torBuildReady()) return null;
+    const folder = await pickDownloadFolder();
+    if (folder.mode !== 'move' || !folder.absolute) return null;
+
+    const output = joinNativePath(folder.absolute, String(filename).replace(/^[\\/]+/, ''));
+    let mergeId = null;
+    let mergeHash = null;
+    let hashInFlight = false;
+    let completeInflight = null;
+    let settled = false;
+    const discard = async () => {
+      const id = mergeId;
+      mergeId = null;
+      if (!id) return;
+      await nativeRequest({ action: 'mergeAbort', mergeId: id }, 15000).catch(() => null);
+    };
+    const duplicate = async (existing) => {
+      const result = {
+        duplicate: true,
+        savedPath: existing.savedPath,
+        filename: existing.filename,
+        unverified: existing.receiptVerified === false
+      };
+      await discard();
+      return result;
+    };
+
+    try {
+      const started = await nativeRequest({ action: 'mergeStart', output }, 15000);
+      if (!started || !started.success) {
+        throw new Error((started && started.error) || 'native merge start failed');
+      }
+      mergeId = started.mergeId;
+      for (const chunk of chunks) {
+        const bytes = chunk.data instanceof Uint8Array ? chunk.data : new Uint8Array(chunk.data);
+        for (let offset = 0; offset < bytes.length; offset += NATIVE_MERGE_CHUNK_BYTES) {
+          const piece = bytes.subarray(offset, Math.min(offset + NATIVE_MERGE_CHUNK_BYTES, bytes.length));
+          const appended = await nativeRequest({
+            action: 'mergeAppend',
+            mergeId,
+            base64: bytesToBase64(piece)
+          }, 30000);
+          if (!appended || !appended.success) {
+            throw new Error((appended && appended.error) || 'native merge append failed');
+          }
+        }
+      }
+      const finished = await nativeRequest({ action: 'mergeFinish', mergeId }, 120000);
+      if (!finished || !finished.success || !/^[a-f0-9]{64}$/.test(finished.sha256 || '')) {
+        throw new Error((finished && finished.error) || 'native merge finish failed');
+      }
+
+      mergeHash = finished.sha256;
+      const existing = await this.findHash(mergeHash);
+      if (existing) return duplicate(existing);
+      while (contentHashesInFlight.has(finished.sha256)) {
+        const completion = contentHashCompletions.get(finished.sha256);
+        if (!completion) return duplicate({ savedPath: null, filename: null });
+        await completion;
+        const landed = await this.findHash(finished.sha256);
+        if (landed) return duplicate(landed);
+      }
+
+      contentHashesInFlight.add(finished.sha256);
+      contentHashCompletions.set(finished.sha256, new Promise(resolve => { completeInflight = resolve; }));
+      hashInFlight = true;
+      const committed = await nativeRequest({ action: 'mergeCommit', mergeId }, 15000);
+      if (!committed || !committed.success) {
+        throw new Error((committed && committed.error) || 'native merge commit failed');
+      }
+      const finalName = finished.output.split(/[\\/]/).pop();
+      await this.rememberHash(finished.sha256, finalName, finished.output, true);
+      settled = true;
+      return {
+        chromeDownloadId: null,
+        savedPath: finished.output,
+        absoluteTarget: null,
+        metadata
+      };
+    } catch (error) {
+      logNativeEvent('native-merge-fallback', {
+        filename,
+        error: String((error && error.message) || error)
+      });
+      return null;
+    } finally {
+      if (hashInFlight) {
+        contentHashesInFlight.delete(mergeHash);
+        contentHashCompletions.delete(mergeHash);
+        if (completeInflight) completeInflight();
+      }
+      if (!settled) await discard();
+    }
+  }
+
   async mergeChunks(downloadId, filename, indexFilter = null, metadata = null, sourceUrl = null) {
     const allChunks = await this.getChunks(downloadId);
     const chunks = indexFilter
@@ -4744,13 +4899,21 @@ class DownloadStorage {
       throw new Error('No chunks to merge');
     }
 
+    const nativeResult = await this.mergeChunksViaNative(chunks, filename, metadata);
+    if (nativeResult) return nativeResult;
+
     const blob = new Blob(chunks.map(chunk => chunk.data), {
       type: 'application/octet-stream'
     });
     const hash = await hashBlob(blob);
     const existing = await this.findHash(hash);
     if (existing) {
-      return { duplicate: true, savedPath: existing.savedPath, filename: existing.filename };
+      return {
+        duplicate: true,
+        savedPath: existing.savedPath,
+        filename: existing.filename,
+        unverified: existing.receiptVerified === false
+      };
     }
     while (contentHashesInFlight.has(hash)) {
       const completion = contentHashCompletions.get(hash);
@@ -4760,7 +4923,12 @@ class DownloadStorage {
       await completion;
       const landed = await this.findHash(hash);
       if (landed) {
-        return { duplicate: true, savedPath: landed.savedPath, filename: landed.filename };
+        return {
+          duplicate: true,
+          savedPath: landed.savedPath,
+          filename: landed.filename,
+          unverified: landed.receiptVerified === false
+        };
       }
     }
     contentHashesInFlight.add(hash);
@@ -4893,15 +5061,15 @@ class DownloadStorage {
     const leaf = String(filename).replace(/^[\\/]+/, '');
     const folder = await pickDownloadFolder();
     const save = (name) => downloadViaOffscreenDocument(chunks, 'application/octet-stream', { filename: name })
-      .then((chromeDownloadId) => this.resolveSavedPath(chromeDownloadId, saveDeadlineForBytes(expectedBytes))
-        .then((savedPath) => {
+      .then((chromeDownloadId) => this.resolveSavedPathResult(chromeDownloadId, saveDeadlineForBytes(expectedBytes))
+        .then(({ savedPath, pathOutcome }) => {
           logNativeEvent('download-complete', {
             chromeDownloadId,
             savedPath,
-            pathOutcome: this.lastPathOutcome,
+            pathOutcome,
             via: 'offscreen'
           });
-          return { chromeDownloadId, savedPath, pathOutcome: this.lastPathOutcome };
+          return { chromeDownloadId, savedPath, pathOutcome };
         }));
 
     let result;
@@ -4977,8 +5145,8 @@ class DownloadStorage {
       // costs the path, not the file. The relocate is deferred to the completion block:
       // the file is remuxed/muxed locally first, so the library receives the finished
       // bytes, never a pre-remux copy (staging policy: write, remux, relocate).
-      const savedPath = await this.resolveSavedPath(chromeDownloadId, saveDeadlineForBytes(expectedBytes));
-      const pathOutcome = this.lastPathOutcome;
+      const { savedPath, pathOutcome } = await this.resolveSavedPathResult(
+        chromeDownloadId, saveDeadlineForBytes(expectedBytes));
       logNativeEvent('download-complete', {
         chromeDownloadId,
         savedPath,
@@ -6269,7 +6437,8 @@ class DownloadEngine {
             await this.updateDownloadIgnoreMissing(downloadTask.id, {
               status: 'skipped',
               skipReason: 'duplicate-content',
-              savedPath: downloadTask.savedPath
+              savedPath: downloadTask.savedPath,
+              receiptUnverified: merged.unverified === true
             });
             recordRunOutcome(downloadTask.pageUrl, downloadTask.canonicalKey, 'skipped', 'duplicate-content', downloadTask.url);
             noteRunSettled(downloadTask.pageUrl);
@@ -6281,7 +6450,8 @@ class DownloadEngine {
               action: 'downloadSkipped',
               downloadId: downloadTask.id,
               reason: 'duplicate-content',
-              savedPath: downloadTask.savedPath
+              savedPath: downloadTask.savedPath,
+              unverified: merged.unverified === true
             });
             return;
           }
@@ -6367,7 +6537,7 @@ class DownloadEngine {
           }
           if (!savedPath) {
             mergeFailure = browserDownloadOutcomeError(
-              merged.pathOutcome || this.storage.lastPathOutcome,
+              merged.pathOutcome,
               downloadTask.url
             );
           }
@@ -7247,7 +7417,7 @@ class DownloadEngine {
           sidecarRecord(downloadTask), downloadTask.totalSize);
       }
       if (!result || !result.savedPath) {
-        const outcome = (result && result.pathOutcome) || this.storage.lastPathOutcome;
+        const outcome = result && result.pathOutcome;
         throw browserDownloadOutcomeError(outcome, downloadTask.url);
       }
       downloadTask.savedPath = result.savedPath;
@@ -8628,6 +8798,13 @@ class VideoScraper {
     const hrefPattern = /href\s*=\s*["']([^"']*(?:\/video\/|\/watch\?v=|\/embed\/|\/shorts\/|\.(?:mp4|webm|m4v|mkv|mov|m3u8|mpd))[^"']*)["']/gi;
     // The same media, but as a JSON prop after unescaping: {"src":"https://…"}
     const jsonSrcPattern = /"src"\s*:\s*"([^"]+)"/gi;
+    // Nuxt/SSR devalue payloads carry media as bare quoted strings — no
+    // attribute, no "src" key: the key points at an array index and the URL
+    // itself sits in the flat string table ("videoUrl": 75, …, "https://…").
+    // decodeMediaText has already turned \u002F into /, so the URL is whole
+    // by the time this runs; a rendition spelled "<file>.mp4/1080p.m3u8"
+    // backtracks to its .m3u8 arm, and the standalone videoUrl yields the mp4.
+    const bareJsonMediaPattern = /"(https?:\/\/[^"\s<>]+?\.(?:mp4|webm|m4v|mkv|mov|m3u8|mpd)(?:[?#][^"]*)?)"/gi;
     const ogTitleMatch = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
     const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
     const keywordsMatch = html.match(/<meta[^>]+name=["']keywords["'][^>]+content=["']([^"']+)["']/i) ||
@@ -8645,7 +8822,7 @@ class VideoScraper {
     const pageTitle = stripSiteSuffix(
       (ogTitleMatch && ogTitleMatch[1]) || (titleMatch && titleMatch[1]) || '', pageUrl);
 
-    for (const pattern of [srcPattern, jsonSrcPattern, hrefPattern]) {
+    for (const pattern of [srcPattern, jsonSrcPattern, hrefPattern, bareJsonMediaPattern]) {
       let match;
       while ((match = pattern.exec(html)) !== null) {
         const raw = match[1];
@@ -9786,7 +9963,8 @@ async function handleYtDlpEvent(downloadId, event) {
     await downloadEngine.storage.updateDownload(downloadId, {
       status: 'complete',
       filename: name,
-      progress: 100
+      progress: 100,
+      warning: event.warning || null
     });
     // Receipt: the batch's index entries were written as 'downloading'
     // promises when the job started. But 'done' is not 'all delivered': a batch
@@ -9819,7 +9997,8 @@ async function handleYtDlpEvent(downloadId, event) {
     safeSendMessage({
       action: 'downloadComplete',
       downloadId,
-      files
+      files,
+      warning: event.warning || null
     });
     return;
   }
@@ -16153,7 +16332,8 @@ async function handleMsgDownloadInlineData(request, respond, _sender) {
       success: true,
       skipped: true,
       reason: 'duplicate-content',
-      savedPath: existing.savedPath
+      savedPath: existing.savedPath,
+      unverified: existing.receiptVerified === false
     });
     return;
   }
@@ -16178,7 +16358,8 @@ async function handleMsgDownloadInlineData(request, respond, _sender) {
         success: true,
         skipped: true,
         reason: 'duplicate-content',
-        savedPath: landed.savedPath
+        savedPath: landed.savedPath,
+        unverified: landed.receiptVerified === false
       });
       return;
     }

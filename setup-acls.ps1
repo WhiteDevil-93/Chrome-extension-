@@ -15,7 +15,8 @@
       icacls <file> /inheritance:r /grant:r "<owner>:F" "SYSTEM:F" "Administrators:F"
 
     It covers the RT-003 native-host files, their shared normalizer, the applier
-    and keys/ (RT-005). The download root (RT-004) is managed separately.
+    keys/, and tools/wvdump/out (RT-005 device credentials). The download root
+    (RT-004) is managed separately.
 
 .PARAMETER Verify
     Re-read each file's DACL and report PASS/FAIL instead of applying. Exits
@@ -49,7 +50,12 @@ $Files = @(
     'setup-acls.ps1',
     # RT-005: keys/ holds the device blobs and the signing key. The live
     # copy was tightened by hand; without this a fresh clone leaves it broad.
-    'keys'
+    'keys',
+    # wvdump's out/ holds a full device-credential set (private_key.pem,
+    # client_id.bin, device_rsa_key.bin, license_request.bin) for whatever
+    # emulator/device it last dumped. Gitignored, so a fresh clone lacks it
+    # (skipped as MISSING); here it stays tight, and new dumps inherit it.
+    'tools\wvdump\out'
 )
 
 $failures = 0
@@ -88,9 +94,9 @@ if ($Verify) {
         Write-Host ("`n{0} file(s) FAILED verification -- RT-003 is not held." -f $failures) -ForegroundColor Red
         exit 1
     }
-    Write-Host "`nAll eight files PASS verification." -ForegroundColor Green
+    Write-Host "`nAll files PASS verification." -ForegroundColor Green
     exit 0
 }
 
-Write-Host "`nACLs applied to the native-host files, the applier and keys/. Run with -Verify to confirm."
+Write-Host "`nACLs applied to the native-host files, the applier, keys/ and tools/wvdump/out. Run with -Verify to confirm."
 exit 0

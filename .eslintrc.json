@@ -336,7 +336,7 @@
         "jest": true
       },
       "rules": {
-        "max-lines": ["error", { "max": 6300, "skipBlankLines": true, "skipComments": true }]
+        "max-lines": ["error", { "max": 6500, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -425,7 +425,8 @@
         // 12840 → 13100 for lib/bypass-advisor.js: the extension-side mirror
         // of the host's learned bypass lanes.
         // 13100 → 13300 for outcome receipts and the shared host normalizer.
-        "max-lines": ["error", { "max": 13300, "skipBlankLines": true, "skipComments": true }]
+        // 13300 → 13500 for bounded native merge and receipt verification lanes.
+        "max-lines": ["error", { "max": 13500, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

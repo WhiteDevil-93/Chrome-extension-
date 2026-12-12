@@ -1,9 +1,10 @@
 """The hub's half of the learned bypass: the per-host lane ledger.
 
 bypass.py keeps lane outcomes per host on disk; the extension mirrors them on
-chrome.storage; the hub keeps them in hub.db (schema v11). These tests pin the
-semantics shared by all three — proven lanes rotate to the front, three
-failures demote, seven days of memory — and the dispatch hint that reads them.
+chrome.storage; the hub keeps them in hub.db (schema v11, canonical keys in v12).
+These tests pin the semantics shared by all three — proven lanes rotate to the
+front, three failures demote, seven days of memory — and the dispatch hint that
+reads them.
 """
 
 import json
@@ -138,7 +139,38 @@ def test_migration_creates_the_ledger(tmp_path):
     assert rows
     version = db.conn.execute(
         "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").fetchone()
-    assert version[0] >= 11
+    assert version[0] >= 12
+
+
+def test_v12_migrates_and_merges_legacy_host_spellings(tmp_path):
+    path = tmp_path / "hub.db"
+    db = HubDB(path)
+    db.conn.execute("DELETE FROM schema_version WHERE version = 12")
+    rows = [
+        ("WWW.Example.COM.", "Lane2Direct", 1, 2, "blocked", 100.0),
+        ("example.com", "Lane2Direct", 3, 1, "internal", 200.0),
+        ("EXAMPLE.COM.:443", "Lane3Advanced", 2, 0, None, 150.0),
+        ("example.com.", "Lane3Advanced", 1, 1, "blocked", 120.0),
+    ]
+    for row in rows:
+        db.conn.execute(
+            "INSERT INTO lane_outcomes(host, lane, ok, fail, status, ts) "
+            "VALUES (?, ?, ?, ?, ?, ?)", row)
+    db.conn.commit()
+    db.close()
+
+    migrated = HubDB(path)
+    direct = migrated.lane_outcomes("example.com")["Lane2Direct"]
+    assert direct == {"ok": 4, "fail": 3, "status": "internal", "ts": 200.0}
+    advanced = migrated.lane_outcomes("WWW.EXAMPLE.COM.:443")["Lane3Advanced"]
+    assert advanced == {"ok": 3, "fail": 1, "status": None, "ts": 150.0}
+    hosts = migrated.conn.execute("SELECT host FROM lane_outcomes").fetchall()
+    assert all(host == normalize_host(host) for (host,) in hosts)
+    migrated.close()
+
+    # Reopening is idempotent: the merge must not add the counters again.
+    reopened = HubDB(path)
+    assert reopened.lane_outcomes("example.com")["Lane2Direct"] == direct
 
 
 def test_note_and_read_back(tmp_path):

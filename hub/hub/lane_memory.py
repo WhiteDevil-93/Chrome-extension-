@@ -2,9 +2,10 @@
 
 bypass.py keeps lane outcomes per host on disk (lane-memory.json); the
 extension mirrors them on chrome.storage (lib/bypass-advisor.js). This is the
-hub's copy: the ledger lives in hub.db (schema v11, table lane_outcomes), and
-the rules are the same everywhere — proven lanes rotate to the front, a lane
-that fails three times is demoted, memory expires after seven days.
+hub's copy: the ledger lives in hub.db (table lane_outcomes, introduced in schema
+v11 with canonical host keys in v12), and the rules are the same everywhere —
+proven lanes rotate to the front, a lane that fails three times is demoted, memory
+expires after seven days.
 
 The rules are pure functions over a {lane: record} dict so the db layer stays
 dumb and the tests can pin the semantics without a database.

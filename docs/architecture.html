@@ -1,65 +1,61 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <title>Ablierated Media Downloader — Architecture</title>
-  <style>
-    body { font-family: sans-serif; max-width: 900px; margin: 20px auto; padding: 20px; }
-    h1 { border-bottom: 2px solid #ccc; padding-bottom: 10px; }
-    table { border-collapse: collapse; width: 100%; margin: 20px 0; }
-    th, td { border: 1px solid #ccc; padding: 8px; text-align: left; }
-    th { background: #f0f0f0; }
-    code { background: #f5f5f5; padding: 2px 4px; border-radius: 3px; }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="generator" content="scripts/render_docs.py">
+<title>Ablierated Media Downloader — Architecture</title>
+<style>body { font-family: sans-serif; max-width: 1000px; margin: 20px auto; padding: 20px; line-height: 1.5; }
+h1 { border-bottom: 2px solid #ccc; padding-bottom: 10px; }
+table { border-collapse: collapse; width: 100%; margin: 20px 0; }
+th, td { border: 1px solid #ccc; padding: 8px; text-align: left; vertical-align: top; }
+th { background: #f0f0f0; }
+code { background: #f5f5f5; padding: 2px 4px; border-radius: 3px; }
+pre { background: #f5f5f5; padding: 12px; overflow-x: auto; }
+pre code { padding: 0; }</style>
 </head>
 <body>
-  <h1>Ablierated Media Downloader — Architecture</h1>
+<h1>Ablierated Media Downloader — Architecture</h1>
+<h2>Flow Diagram</h2>
+<pre class="mermaid"><code>flowchart TD
+    A[User visits page] --&gt; B[content.js injects]
+    B --&gt; C[Sniffs media: video/audio tags, HLS/DASH]
+    C --&gt; D[Reports to background.js]
 
-  <h2>Flow Diagram</h2>
-  <pre>
-User visits page
-    ↓
-content.js injects into page
-    ↓
-Sniffs media elements (video, audio, source tags)
-    ↓
-Reports detected media to background.js (service worker)
-    ↓
-User opens popup/sidepanel
-    ↓
-popup.js/sidepanel.js asks background.js for detected media
-    ↓
-User clicks download
-    ↓
-background.js DownloadEngine routes by media type:
-    ├── Direct URL → Lane 1: Browser download (chrome.downloads API)
-    ├── HLS/DASH → Lane 2: Chunked download (segments)
-    ├── Complex site → Lane 3: yt-dlp via native host
-    └── Widevine DRM → Lane 4: widepipe acquire pipeline
-    ↓
-Output file saved to disk
-  </pre>
+    E[User opens popup/sidepanel] --&gt; F[popup.js/sidepanel.js]
+    F --&gt; G[Asks background.js for detected media]
+    G --&gt; D
 
-  <h2>Key Files</h2>
-  <table>
-    <tr><th>Component</th><th>File</th><th>Purpose</th></tr>
-    <tr><td>Extension entry</td><td><code>manifest.json</code></td><td>MV3 manifest, permissions, service worker</td></tr>
-    <tr><td>Service worker</td><td><code>background.js</code></td><td>Main download engine, media detection, queue</td></tr>
-    <tr><td>Content script</td><td><code>content.js</code></td><td>Injects into pages, sniffs media elements</td></tr>
-    <tr><td>Popup UI</td><td><code>popup.js, popup.html</code></td><td>Quick download actions</td></tr>
-    <tr><td>Side panel</td><td><code>sidepanel.js, sidepanel.html</code></td><td>Persistent download queue view</td></tr>
-    <tr><td>Options</td><td><code>options.js, options.html</code></td><td>Settings</td></tr>
-    <tr><td>Native host</td><td><code>native-host/host.js</code></td><td>Bridges extension to yt-dlp/ffmpeg</td></tr>
-    <tr><td>Hub</td><td><code>hub/hub/app.py</code></td><td>Local FastAPI server for coordination</td></tr>
-    <tr><td>Widepipe</td><td><code>widepipe/widepipe/acquire.py</code></td><td>DRM acquisition pipeline</td></tr>
-  </table>
+    H[User clicks download] --&gt; I[background.js DownloadEngine]
+    I --&gt; J{Media type?}
 
-  <h2>Download Lanes</h2>
-  <ol>
-    <li><strong>Lane 1 (Browser)</strong>: Simple URLs → <code>chrome.downloads</code> API</li>
-    <li><strong>Lane 2 (Chunked)</strong>: HLS/DASH → download segments, concatenate</li>
-    <li><strong>Lane 3 (yt-dlp)</strong>: Complex sites → <code>yt-dlp</code> via native messaging</li>
-    <li><strong>Lane 4 (Widepipe)</strong>: DRM content → widepipe pipeline with license exchange</li>
-  </ol>
+    J --&gt;|Direct URL| K[Lane 1: Browser download]
+    J --&gt;|HLS/DASH| L[Lane 2: Chunked download]
+    J --&gt;|DRM/Complex| M[Lane 3: yt-dlp via native host]
+    J --&gt;|Widevine| N[Lane 4: widepipe acquire]
+
+    K --&gt; O[downloads API]
+    L --&gt; O
+    M --&gt; P[native-host/host.js]
+    N --&gt; P
+
+    P --&gt; Q[ffmpeg/yt-dlp]
+    Q --&gt; R[Output file]
+
+    I --&gt; S[Hub client]
+    S --&gt; T[hub/hub/app.py FastAPI]
+    T --&gt; U[DB + disk management]
+
+    N --&gt; V[widepipe/widepipe/acquire.py]
+    V --&gt; W[CdmProvider + LicenceClient plugins]
+    W --&gt; X[License exchange]
+    X --&gt; Y[Decryption]
+    Y --&gt; R</code></pre>
+<h2>Large-file native merge</h2>
+<p>The native host accepts bounded 1 MiB chunk frames, writes them with backpressure, and computes SHA-256 as bytes arrive. The worker verifies content-dedup receipts before committing the output and discards duplicate or failed merges. Browser and offscreen merging remain available when no native library target is configured. The real host-process suite verifies multi-chunk byte integrity and digest parity.</p>
+<h2>Key Files</h2>
+<table><thead><tr><th>Component</th><th>File</th><th>Purpose</th></tr></thead><tbody><tr><td>Extension entry</td><td>manifest.json</td><td>MV3 manifest, permissions, service worker</td></tr><tr><td>Service worker</td><td>background.js</td><td>Main download engine, media detection, queue</td></tr><tr><td>Content script</td><td>content.js</td><td>Injects into pages, sniffs media elements</td></tr><tr><td>Host normalization</td><td>lib/host-normalizer.js</td><td>Shared JS host matcher; Python parity uses the same fixture corpus</td></tr><tr><td>Popup UI</td><td>popup.js, popup.html</td><td>Quick download actions</td></tr><tr><td>Side panel</td><td>sidepanel.js, sidepanel.html</td><td>Persistent download queue view</td></tr><tr><td>Options</td><td>options.js, options.html</td><td>Settings</td></tr><tr><td>Native host</td><td>native-host/host.js</td><td>Bridges extension to yt-dlp/ffmpeg</td></tr><tr><td>Hub</td><td>hub/hub/app.py</td><td>Local FastAPI server for coordination</td></tr><tr><td>Widepipe</td><td>widepipe/widepipe/acquire.py</td><td>DRM acquisition pipeline</td></tr></tbody></table>
+<h2>Download Lanes</h2>
+<ol><li><strong>Lane 1 (Browser)</strong>: Simple URLs → <code>chrome.downloads</code> API</li><li><strong>Lane 2 (Chunked)</strong>: HLS/DASH → download segments, concatenate</li><li><strong>Lane 3 (yt-dlp)</strong>: Complex sites → <code>yt-dlp</code> via native messaging</li><li><strong>Lane 4 (Widepipe)</strong>: DRM content → widepipe pipeline with license exchange</li></ol>
 </body>
 </html>

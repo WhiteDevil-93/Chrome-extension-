@@ -45,6 +45,7 @@ const COPY = [
   'options.css',
   'sidepanel.html',
   'sidepanel.js',
+  'sidepanel.css',
   // popup.js probes for this marker to detect a Tor build; without it the
   // Chromium pack logs a console 404 on every popup open.
   'tor-build.json',

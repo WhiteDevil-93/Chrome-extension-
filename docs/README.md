@@ -20,4 +20,5 @@ maintained references above for current behavior.
 - `integration.md` — superseded by `architecture.md` and `operator-workflow.md`.
 
 HTML renderings beside these Markdown files are generated reading aids; edit the
-Markdown source.
+Markdown source, then run `npm run docs:html`. `tests/docs-html.test.js` fails on
+stale output.

@@ -853,6 +853,113 @@ describe('RT-013: a detail with newlines cannot forge log lines', () => {
   });
 });
 
+describe('native streaming merge protocol', () => {
+  let root;
+  let host;
+  let previousRoots;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-merge-'));
+    previousRoots = process.env.ABLIERATED_HOST_ROOTS;
+    process.env.ABLIERATED_HOST_ROOTS = root;
+    jest.resetModules();
+    host = require('../native-host/host.js');
+  });
+
+  afterEach(() => {
+    if (previousRoots === undefined) delete process.env.ABLIERATED_HOST_ROOTS;
+    else process.env.ABLIERATED_HOST_ROOTS = previousRoots;
+    jest.resetModules();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function call(handler, message) {
+    const frames = [];
+    const original = process.stdout.write;
+    process.stdout.write = (chunk, callback) => {
+      frames.push(Buffer.from(chunk));
+      if (typeof callback === 'function') callback();
+      return true;
+    };
+    try {
+      handler(message);
+    } finally {
+      process.stdout.write = original;
+    }
+    return JSON.parse(frames[0].subarray(4).toString('utf8'));
+  }
+
+  function start(name = 'merged.bin') {
+    const reply = call(host.handleMergeStart, {
+      action: 'mergeStart', requestId: crypto.randomUUID(), output: path.join(root, name)
+    });
+    expect(reply.success).toBe(true);
+    return reply.mergeId;
+  }
+
+  function append(mergeId, data) {
+    return call(host.handleMergeAppend, {
+      action: 'mergeAppend', requestId: crypto.randomUUID(), mergeId,
+      base64: Buffer.from(data).toString('base64')
+    });
+  }
+
+  test('bounded appends produce the exact bytes and streaming SHA-256', () => {
+    const mergeId = start();
+    expect(append(mergeId, 'hello ').success).toBe(true);
+    expect(append(mergeId, 'world').success).toBe(true);
+    const finished = call(host.handleMergeFinish, {
+      action: 'mergeFinish', requestId: 'finish-1', mergeId
+    });
+    expect(finished.success).toBe(true);
+    expect(finished.size).toBe(11);
+    expect(finished.sha256).toBe(crypto.createHash('sha256').update('hello world').digest('hex'));
+    expect(fs.readFileSync(finished.output, 'utf8')).toBe('hello world');
+    const committed = call(host.handleMergeCommit, {
+      action: 'mergeCommit', requestId: 'commit-1', mergeId
+    });
+    expect(committed.success).toBe(true);
+    expect(fs.existsSync(finished.output)).toBe(true);
+  });
+
+  test('an oversized append is refused without reaching the output', () => {
+    const mergeId = start();
+    const reply = call(host.handleMergeAppend, {
+      action: 'mergeAppend', requestId: 'too-large', mergeId,
+      base64: Buffer.alloc(1024 * 1024 + 1).toString('base64')
+    });
+    expect(reply.success).toBe(false);
+    expect(reply.error).toMatch(/chunk cap/);
+    call(host.handleMergeAbort, { action: 'mergeAbort', requestId: 'abort-1', mergeId });
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  test('abort after finish removes a duplicate output', () => {
+    const mergeId = start('duplicate.bin');
+    append(mergeId, 'duplicate');
+    const finished = call(host.handleMergeFinish, {
+      action: 'mergeFinish', requestId: 'finish-2', mergeId
+    });
+    expect(fs.existsSync(finished.output)).toBe(true);
+    const aborted = call(host.handleMergeAbort, {
+      action: 'mergeAbort', requestId: 'abort-2', mergeId
+    });
+    expect(aborted.success).toBe(true);
+    expect(fs.existsSync(finished.output)).toBe(false);
+  });
+
+  test('commit refuses an unfinished merge and an unknown id is named', () => {
+    const mergeId = start('unfinished.bin');
+    expect(call(host.handleMergeCommit, {
+      action: 'mergeCommit', requestId: 'commit-open', mergeId
+    })).toEqual(expect.objectContaining({ success: false, error: 'merge is not finished' }));
+    call(host.handleMergeAbort, { action: 'mergeAbort', requestId: 'abort-open', mergeId });
+    expect(call(host.handleMergeCommit, {
+      action: 'mergeCommit', requestId: 'commit-missing', mergeId: 'missing'
+    })).toEqual(expect.objectContaining({ success: false, error: 'unknown merge id' }));
+  });
+});
+
 describe('RT-019: a semicolon inside a cookie value stays inside it', () => {
   test('a quoted value containing a raw semicolon stays one record', () => {
     // The old split turned this into three cookies, so the jar carried a cookie

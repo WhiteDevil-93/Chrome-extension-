@@ -65,6 +65,12 @@ def _redact_url(value) -> str:
     return re.sub(r"\?[^\s\"']+", "?[REDACTED-QUERY]", str(value if value is not None else ""))
 
 
+def _disk_error_code(error: OSError) -> str:
+    if error.errno in (errno.ENAMETOOLONG, errno.EINVAL):
+        return "name-too-long"
+    return "disk-error"
+
+
 def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe, db=None):
     """Pure dispatch: DRM candidates only to widepipe; normal only to lane 2.
 
@@ -747,9 +753,14 @@ def make_app(
                 print(f"Worker: completed {item_id}")
                 jobs.complete_item(item_id)
         except Exception as e:
-            print(f"Worker: exception for {item_id}: {e}")
+            if isinstance(e, OSError):
+                detail = _disk_error_code(e)
+                print(f"Worker: filesystem error for {item_id}: {detail}")
+            else:
+                detail = f"{type(e).__name__}: {e}"
+                print(f"Worker: exception for {item_id}: {e}")
             try:
-                jobs.fail_item(item_id, ErrorClass.HUB_INTERNAL, f"{type(e).__name__}: {e}")
+                jobs.fail_item(item_id, ErrorClass.HUB_INTERNAL, detail)
             except Exception as fail_error:
                 # The item is already known-broken; a failure to record it must not
                 # take the worker with it, but it must not be silent either.

@@ -870,9 +870,8 @@ async function handleConvertGif(message) {
 }
 
 // M-24: one confinement primitive, applied at every filesystem entry point.
-// Roots come from ABLIERATED_HOST_ROOTS (the platform path-list); while it is
-// unset the legacy unrestricted behaviour is kept and logged once, so an
-// operator upgrade cannot brick a running install. realpath resolves symlinks,
+// Roots come from ABLIERATED_HOST_ROOTS (the platform path-list). With roots
+// unset, mutating actions fail closed and reads remain available. realpath resolves symlinks,
 // so a link inside a root cannot point outside it.
 const HOST_ROOTS = (process.env.ABLIERATED_HOST_ROOTS || '')
   .split(path.delimiter)
@@ -1058,6 +1057,144 @@ function handleVerifyFile(message) {
       resolve();
     });
   });
+}
+
+const MERGE_CHUNK_BYTES = 1024 * 1024;
+const MERGE_IDLE_MS = 60 * 60 * 1000;
+const MERGE_MAX_ACTIVE = 8;
+const mergeStates = new Map();
+
+function mergeState(message) {
+  const state = mergeStates.get(String(message.mergeId || ''));
+  if (!state) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'unknown merge id' });
+    return null;
+  }
+  return state;
+}
+
+function pruneMergeStates() {
+  const now = Date.now();
+  for (const [id, state] of mergeStates) {
+    if (now - state.at < MERGE_IDLE_MS) continue;
+    try { fs.closeSync(state.fd); } catch (error) { /* already closed */ }
+    if (!state.finished) {
+      try { fs.unlinkSync(state.partPath); } catch (error) { /* already gone */ }
+    }
+    mergeStates.delete(id);
+  }
+}
+
+function handleMergeStart(message) {
+  pruneMergeStates();
+  if (mergeStates.size >= MERGE_MAX_ACTIVE) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'too many active native merges' });
+    return;
+  }
+  const confined = confinePath(message.output, 'merge output', { mutating: true });
+  if (!confined.ok) {
+    sendMessage({ requestId: message.requestId, success: false, error: confined.error });
+    return;
+  }
+  const id = crypto.randomUUID();
+  const partPath = `${confined.resolved}.part-${process.pid}-${id}`;
+  try {
+    fs.mkdirSync(path.dirname(confined.resolved), { recursive: true });
+    const fd = fs.openSync(partPath, 'wx');
+    mergeStates.set(id, {
+      output: confined.resolved,
+      partPath,
+      fd,
+      hash: crypto.createHash('sha256'),
+      size: 0,
+      at: Date.now(),
+      finished: false
+    });
+    sendMessage({ requestId: message.requestId, success: true, mergeId: id });
+  } catch (error) {
+    sendMessage({ requestId: message.requestId, success: false, error: `merge start failed: ${error.message}` });
+  }
+}
+
+function handleMergeAppend(message) {
+  const state = mergeState(message);
+  if (!state || state.finished) {
+    if (state) sendMessage({ requestId: message.requestId, success: false, error: 'merge already finished' });
+    return;
+  }
+  try {
+    const encoded = String(message.base64 || '');
+    const data = Buffer.from(encoded, 'base64');
+    if (!encoded || data.length === 0 || data.length > MERGE_CHUNK_BYTES) {
+      throw new Error(`merge append exceeds the ${MERGE_CHUNK_BYTES}-byte chunk cap`);
+    }
+    let offset = 0;
+    while (offset < data.length) {
+      const written = fs.writeSync(state.fd, data, offset, data.length - offset);
+      if (written <= 0) throw new Error('merge write made no progress');
+      offset += written;
+    }
+    state.hash.update(data);
+    state.size += data.length;
+    state.at = Date.now();
+    sendMessage({
+      requestId: message.requestId,
+      success: true,
+      mergeId: message.mergeId,
+      bytesAccepted: data.length,
+      size: state.size
+    });
+  } catch (error) {
+    sendMessage({ requestId: message.requestId, success: false, error: `merge append failed: ${error.message}` });
+  }
+}
+
+function handleMergeFinish(message) {
+  const state = mergeState(message);
+  if (!state) return;
+  try {
+    if (state.finished) throw new Error('merge already finished');
+    if (state.size === 0) throw new Error('refusing an empty merge');
+    fs.fsyncSync(state.fd);
+    fs.closeSync(state.fd);
+    const output = availableOutputPath(state.output);
+    fs.renameSync(state.partPath, output);
+    state.output = output;
+    state.finished = true;
+    state.at = Date.now();
+    sendMessage({
+      requestId: message.requestId,
+      success: true,
+      mergeId: message.mergeId,
+      output,
+      size: state.size,
+      sha256: state.hash.digest('hex')
+    });
+  } catch (error) {
+    sendMessage({ requestId: message.requestId, success: false, error: `merge finish failed: ${error.message}` });
+  }
+}
+
+function handleMergeCommit(message) {
+  const state = mergeState(message);
+  if (!state) return;
+  if (!state.finished) {
+    sendMessage({ requestId: message.requestId, success: false, error: 'merge is not finished' });
+    return;
+  }
+  mergeStates.delete(message.mergeId);
+  sendMessage({ requestId: message.requestId, success: true, output: state.output });
+}
+
+function handleMergeAbort(message) {
+  const state = mergeState(message);
+  if (!state) return;
+  try { fs.closeSync(state.fd); } catch (error) { /* already closed */ }
+  for (const target of [state.partPath, ...(state.finished ? [state.output] : [])]) {
+    try { fs.unlinkSync(target); } catch (error) { /* already gone */ }
+  }
+  mergeStates.delete(message.mergeId);
+  sendMessage({ requestId: message.requestId, success: true });
 }
 
 async function handleMoveFile(message) {
@@ -2440,6 +2577,16 @@ function handleMessage(message) {
       return handleStatFile(message);
     case 'verifyFile':
       return handleVerifyFile(message);
+    case 'mergeStart':
+      return handleMergeStart(message);
+    case 'mergeAppend':
+      return handleMergeAppend(message);
+    case 'mergeFinish':
+      return handleMergeFinish(message);
+    case 'mergeCommit':
+      return handleMergeCommit(message);
+    case 'mergeAbort':
+      return handleMergeAbort(message);
     case 'rootsInfo':
       return handleRootsInfo(message);
     case 'libraryTarget':
@@ -2513,6 +2660,11 @@ module.exports = {
   handleMoveFile,
   handleStatFile,
   handleVerifyFile,
+  handleMergeStart,
+  handleMergeAppend,
+  handleMergeFinish,
+  handleMergeCommit,
+  handleMergeAbort,
   libraryTargetCandidates,
   writableDirectory,
   handleLibraryTarget,

@@ -174,7 +174,7 @@ export function stripJsComments(source) {
     i += 1;
   }
 
-  return out.join('');
+  return out.join('').replace(/[ \t]+$/gm, '');
 }
 
 function syntaxCheck(text) {

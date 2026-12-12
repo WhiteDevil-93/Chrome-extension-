@@ -39,13 +39,13 @@ flowchart TD
     Y --> R
 ```
 
-## Scheduled large-file work
+## Large-file native merge
 
-The structural memory follow-up is native-host streaming SHA-256 plus chunked
-merge/writeback. Its acceptance gates are memory proportional to the active
-chunk rather than total file size, unchanged content-dedup and resume behavior,
-and coverage for files above the 128 MiB page/data-URL ceiling. It is a separate
-engineering item from receipt verification and page-fetch cap enforcement.
+The native host accepts bounded 1 MiB chunk frames, writes them with backpressure,
+and computes SHA-256 as bytes arrive. The worker verifies content-dedup receipts
+before committing the output and discards duplicate or failed merges. Browser and
+offscreen merging remain available when no native library target is configured.
+The real host-process suite verifies multi-chunk byte integrity and digest parity.
 
 ## Key Files
 

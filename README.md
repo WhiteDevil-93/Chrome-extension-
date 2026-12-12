@@ -257,6 +257,13 @@ All detection is local; nothing phones home.
 - **Storage Location**: Choose browser default or custom location
 - **Max Storage Quota**: Set limits for temporary storage usage (options slider 1024-10240 MB)
 
+#### Paced take queue (design — not yet built)
+
+Bulk-acquisition lane under design: hub-paced jobs (150–240 s jitter), real-tab
+playback as telemetry cover, issued-URL grab with sha verification, metadata
+ledger, hub-side pause and stop conditions. Rationale, measured constraints and
+the full state machine: [docs/PACED-TAKE-QUEUE.md](docs/PACED-TAKE-QUEUE.md).
+
 ## Pre-push sanitisation
 
 The origin is public, so the repo ships a pre-push gate that refuses any push

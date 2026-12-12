@@ -14,7 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('node:vm');
-const { webcrypto } = require('node:crypto');
+const { webcrypto, createHash } = require('node:crypto');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -702,7 +702,8 @@ describe('content-hash deduplication', () => {
     expect(second).toEqual({
       duplicate: true,
       savedPath: 'D:\\DWhelper\\same.webp',
-      filename: 'same.webp'
+      filename: 'same.webp',
+      unverified: true
     });
     expect(downloads).toHaveLength(1);
     expect(await storage.hashCount()).toBe(1);
@@ -953,6 +954,36 @@ describe('content-hash deduplication', () => {
     await expect(pending).resolves.toBe('D:\\DWhelper\\event.mp4');
   });
 
+  test('concurrent saves keep each download path outcome attached to its own id', async () => {
+    const { dedupBg, storage } = setupDedup();
+    const resolvers = new Map();
+    let markBothSearching;
+    const bothSearching = new Promise(resolve => { markBothSearching = resolve; });
+    dedupBg.chrome.downloads.download = async (options) => options.url.includes('one') ? 1 : 2;
+    dedupBg.chrome.downloads.search = ({ id }) => new Promise(resolve => {
+      resolvers.set(id, resolve);
+      if (resolvers.size === 2) markBothSearching();
+    });
+
+    const one = storage.startDownload('https://cdn.test/one.mp4', 'one.mp4');
+    const two = storage.startDownload('https://cdn.test/two.mp4', 'two.mp4');
+    await bothSearching;
+    resolvers.get(1)([{ id: 1, state: 'complete', absolutePath: 'D:/DWhelper/one.mp4' }]);
+    resolvers.get(2)([{ id: 2, state: 'complete' }]);
+
+    const [first, second] = await Promise.all([one, two]);
+    expect(first).toEqual(expect.objectContaining({
+      chromeDownloadId: 1,
+      savedPath: 'D:/DWhelper/one.mp4',
+      pathOutcome: 'path'
+    }));
+    expect(second).toEqual(expect.objectContaining({
+      chromeDownloadId: 2,
+      savedPath: null,
+      pathOutcome: 'complete-no-path'
+    }));
+  });
+
   test('an unanswered Save As prompt times out with a pending-user receipt', async () => {
     const timers = [];
     const saveBg = loadBackground({
@@ -972,6 +1003,27 @@ describe('content-hash deduplication', () => {
 
     await expect(pending).resolves.toBe(null);
     expect(saveBg.downloadEngine.storage.lastPathOutcome).toBe('pending-user');
+  });
+
+  test('a byte-producing download times out as active-transfer, not Save As', async () => {
+    const timers = [];
+    const activeBg = loadBackground({
+      setTimeoutFn: {
+        setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+        clearTimeout: () => {}
+      }
+    });
+    activeBg.chrome.downloads.search = async ({ id }) => [{
+      id, state: 'in_progress', bytesReceived: 4096
+    }];
+    activeBg.chrome.downloads.onChanged.addListener = () => {};
+    activeBg.chrome.downloads.onChanged.removeListener = () => {};
+
+    const pending = activeBg.downloadEngine.storage.resolveSavedPath(57, 0);
+    timers.find(timer => timer.ms === 120000).fn();
+
+    await expect(pending).resolves.toBe(null);
+    expect(activeBg.downloadEngine.storage.lastPathOutcome).toBe('active-transfer');
   });
 
   test('a failed in-flight hash lets the concurrent copy save instead of skipping it', async () => {
@@ -1063,7 +1115,8 @@ describe('content-hash deduplication', () => {
       quarantineReason: 'missing-file'
     }));
     expect(await storage.findHash(hash)).toBe(null);
-    expect(posted.filter(message => message.action === 'verifyFile')).toHaveLength(1);
+    expect(posted.filter(message => message.action === 'statFile')).toHaveLength(1);
+    expect(posted.filter(message => message.action === 'verifyFile')).toHaveLength(0);
   });
 
   test.each([
@@ -1081,7 +1134,7 @@ describe('content-hash deduplication', () => {
     await storage.rememberHash(hash, 'old.mp4', savedPath);
 
     expect(await storage.findHash(hash)).toBe(null);
-    expect(posted.find(message => message.action === 'verifyFile').path).toBe(savedPath);
+    expect(posted.find(message => message.action === 'statFile').path).toBe(savedPath);
     expect(storage.memory.hashes.get(hash).quarantineReason).toBe('missing-file');
   });
 
@@ -1125,6 +1178,45 @@ describe('content-hash deduplication', () => {
     expect(receipt.quarantined).not.toBe(true);
   });
 
+  test('an unchanged file reuses its verified hash and an mtime change rehashes', async () => {
+    const { dedupBg, storage } = setupDedup();
+    const hash = '9a'.repeat(32);
+    let modifiedAt = 1000;
+    let hashes = 0;
+    dedupBg.chrome.runtime.connectNative = () => hostPort([], message => {
+      if (message.action === 'ping') return { success: true };
+      if (message.action === 'statFile') {
+        return { success: true, exists: true, size: 5, modifiedAt };
+      }
+      if (message.action === 'verifyFile') {
+        hashes += 1;
+        return { success: true, exists: true, size: 5, modifiedAt, matches: true, sha256: hash };
+      }
+      return { success: false, error: 'unexpected action' };
+    });
+    await storage.rememberHash(hash, 'cached.mp4', 'D:/DWhelper/cached.mp4');
+
+    expect((await storage.findHash(hash)).receiptVerified).toBe(true);
+    const row = storage.memory.hashes.get(hash);
+    expect((await storage.verifyReceipt(row, hash)).cached).toBe(true);
+    expect(hashes).toBe(1);
+
+    modifiedAt = 2000;
+    expect((await storage.verifyReceipt(row, hash)).cached).toBe(false);
+    expect(hashes).toBe(2);
+    await storage.rememberHash(hash, 'cached.mp4', 'D:/DWhelper/cached.mp4', true);
+    expect((await storage.verifyReceipt(row, hash)).cached).toBe(false);
+    expect(hashes).toBe(3);
+  });
+
+  test('an unverifiable receipt is returned with an explicit unverified state', async () => {
+    const { storage } = setupDedup();
+    await storage.rememberHash('ab'.repeat(32), 'relative.mp4', 'relative.mp4');
+    const row = await storage.findHash('ab'.repeat(32));
+    expect(row.receiptVerified).toBe(false);
+    expect(row.receiptVerification).toBe('no-absolute-path');
+  });
+
   test('inline data with identical bytes is skipped too', async () => {
     const { dedupBg, downloads } = setupDedup();
     const request = {
@@ -1143,7 +1235,8 @@ describe('content-hash deduplication', () => {
       success: true,
       skipped: true,
       reason: 'duplicate-content',
-      savedPath: 'feed/repeated.png'
+      savedPath: 'feed/repeated.png',
+      unverified: true
     });
     expect(downloads).toHaveLength(1);
   });
@@ -1192,12 +1285,122 @@ describe('content-hash deduplication', () => {
     expect(secondResult).toEqual({ success: true });
     expect(attempts).toBe(3);
   });
+
+  function nativeMergeScene(options = {}) {
+    const scene = setupDedup();
+    scene.state.storageLocation = 'custom';
+    scene.state.customLocationPath = 'D:/Library';
+    const posted = [];
+    const state = {
+      current: [],
+      commits: 0,
+      aborts: 0,
+      starts: 0,
+      output: 'D:/Library/native.bin'
+    };
+    const respond = (message) => {
+      if (message.action === 'ping' || message.action === 'logEvent') return { success: true };
+      if (message.action === 'mergeStart') {
+        if (options.refuseStart) return { success: false, error: 'output refused' };
+        state.starts += 1;
+        state.current = [];
+        return { success: true, mergeId: `merge-${state.starts}` };
+      }
+      if (message.action === 'mergeAppend') {
+        const bytes = Buffer.from(message.base64, 'base64');
+        state.current.push(bytes);
+        return { success: true, bytesAccepted: bytes.length };
+      }
+      if (message.action === 'mergeFinish') {
+        const bytes = Buffer.concat(state.current);
+        return {
+          success: true,
+          output: state.output,
+          size: bytes.length,
+          sha256: createHash('sha256').update(bytes).digest('hex')
+        };
+      }
+      if (message.action === 'mergeCommit') {
+        state.commits += 1;
+        return { success: true, output: state.output };
+      }
+      if (message.action === 'mergeAbort') {
+        state.aborts += 1;
+        return { success: true };
+      }
+      const bytes = Buffer.concat(state.current);
+      if (message.action === 'statFile') {
+        return { success: true, exists: true, size: bytes.length, modifiedAt: 1000 };
+      }
+      if (message.action === 'verifyFile') {
+        return {
+          success: true,
+          exists: true,
+          size: bytes.length,
+          modifiedAt: 1000,
+          matches: message.sha256 === createHash('sha256').update(bytes).digest('hex')
+        };
+      }
+      return { success: false, error: `unexpected ${message.action}` };
+    };
+    scene.dedupBg.chrome.runtime.connectNative = () => hostPort(posted, respond);
+    return { ...scene, state, posted };
+  }
+
+  test('native merge splits, writes, hashes and commits without a browser download', async () => {
+    const { storage, state, downloads } = nativeMergeScene();
+    await storage.saveChunk('native', 0, new Uint8Array(1024 * 1024 + 17).fill(7).buffer);
+    await storage.saveChunk('native', 1, Uint8Array.from([9, 8]).buffer);
+
+    const result = await storage.mergeChunks('native', 'native.bin');
+
+    expect(result).toEqual(expect.objectContaining({
+      savedPath: 'D:/Library/native.bin',
+      chromeDownloadId: null,
+      absoluteTarget: null
+    }));
+    expect(state.current.map(piece => piece.length)).toEqual([1024 * 1024, 17, 2]);
+    expect(state.commits).toBe(1);
+    expect(state.aborts).toBe(0);
+    expect(downloads).toHaveLength(0);
+    const hash = createHash('sha256').update(Buffer.concat(state.current)).digest('hex');
+    expect(storage.memory.hashes.get(hash).verified).toBe(true);
+  });
+
+  test('an identical native merge aborts its duplicate output', async () => {
+    const { storage, state, posted } = nativeMergeScene();
+    await stage(storage, 'native-first', [4, 5, 6]);
+    await stage(storage, 'native-second', [4, 5, 6]);
+
+    await storage.mergeChunks('native-first', 'native.bin');
+    const second = await storage.mergeChunks('native-second', 'native.bin');
+
+    expect(second).toEqual(expect.objectContaining({
+      duplicate: true,
+      savedPath: 'D:/Library/native.bin',
+      unverified: false
+    }));
+    expect(state.commits).toBe(1);
+    expect({
+      count: state.aborts,
+      ids: posted.filter(message => message.action === 'mergeAbort').map(message => message.mergeId)
+    }).toEqual({ count: 1, ids: ['merge-2'] });
+  });
+
+  test('a refused native merge falls back to the existing browser lane', async () => {
+    const { storage, state, downloads } = nativeMergeScene({ refuseStart: true });
+    await stage(storage, 'fallback', [1, 2, 3]);
+    expect(await storage.mergeChunks('fallback', 'fallback.bin')).toBeDefined();
+    expect(state.starts).toBe(0);
+    expect(downloads).toHaveLength(1);
+  });
 });
 
 describe('browser download outcomes stay separate from transfer failures', () => {
   test.each([
     ['search-failed', 'awaiting-browser', /downloads API could not be read/],
     ['pending-user', 'awaiting-browser', /waiting for a Save As choice/],
+    ['active-transfer', 'awaiting-browser', /still receiving bytes/],
     ['complete-no-path', 'complete-no-path', /completed the download[\s\S]*no readable path/]
   ])('%s produces the non-failure state %s', async (outcome, status, message) => {
     const outcomeBg = loadBackground();
@@ -3165,6 +3368,18 @@ describe('media in escaped framework props', () => {
       'https://cdn.test/two.m3u8'
     ]);
   });
+
+  test('bare quoted media URLs in a devalue payload are found without a key', () => {
+    // Nuxt's devalue shape, as pmvhaven's watch pages carry it: keys point at
+    // array indices and the media sits in the flat string table as a bare
+    // \u002F-escaped URL — no src attribute, no "src" key to match.
+    const html = String.raw`<script type="application/json" data-nuxt-data="nuxt-app">["videoUrl",5,"https:\u002F\u002Fpmvcdn.test\u002Fvideos\u002Ffilm.mp4","https:\u002F\u002Fpmvcdn.test\u002Fvideos\u002Ffilm.mp4\u002F1080p.m3u8"]</script>`;
+    const found = bg.videoScraper.scrapeHtmlWithRegex(html, 'https://site.test/video/film_abc123');
+    expect(found.map(item => item.url)).toEqual([
+      'https://pmvcdn.test/videos/film.mp4',
+      'https://pmvcdn.test/videos/film.mp4/1080p.m3u8'
+    ]);
+  });
 });
 
 describe('listing page recognition and card crawl', () => {
@@ -3834,7 +4049,8 @@ function hostPort(posted, response) {
     postMessage: (message) => {
       posted.push(message);
       // The host answers asynchronously, exactly as the length-prefixed protocol does.
-      Promise.resolve().then(() => listener({ requestId: message.requestId, ...response }));
+      const answer = typeof response === 'function' ? response(message) : response;
+      Promise.resolve().then(() => listener({ requestId: message.requestId, ...answer }));
     }
   };
 }
@@ -7065,6 +7281,25 @@ describe('the yt-dlp progress chain feeds the record (UX pass 5)', () => {
     expect(tick.progress).toBe(45);
     expect(tick.speed).toBe('1.23MiB/s');
     expect(tick.eta).toBe('00:04');
+  });
+
+  test('a done event preserves the postprocess warning in the record and popup event', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    engine.storage.memory.downloads.set('warning-row', {
+      id: 'warning-row', status: 'downloading', url: 'https://x.test/v'
+    });
+    const events = [];
+    bg.chrome.runtime.sendMessage = async (message) => { events.push(message); return { success: true }; };
+    await bg.handleYtDlpEvent('warning-row', {
+      state: 'done', files: ['D:/library/clip.mp4'], warning: 'postprocess failed (exit 1)'
+    });
+
+    expect(engine.storage.memory.downloads.get('warning-row').warning)
+      .toBe('postprocess failed (exit 1)');
+    expect(events.find(message => message.action === 'downloadComplete').warning)
+      .toBe('postprocess failed (exit 1)');
   });
 
   test('an unknown job row answers loudly and invents nothing', async () => {

@@ -40,7 +40,7 @@ for f in native-host/host.js lib/host-normalizer.js native-host/bypass.py native
 done
 ```
 
-Rollback is `/inheritance:e`. `keys/` is covered by the applier (RT-005); the
+Rollback is `/inheritance:e`. `keys/` and `tools/wvdump/out/` (the device-credential dumps) are covered by the applier (RT-005); the
 download root is RT-004 and ships in its own window — `setup-acls.ps1`
 deliberately does not touch it.
 

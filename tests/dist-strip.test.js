@@ -36,6 +36,11 @@ describe('dist background.js comment strip', () => {
     expect(() => new vm.Script(dist, { filename: 'dist-background.js' })).not.toThrow();
   });
 
+  test('the stripped bundle has no trailing horizontal whitespace', () => {
+    const dist = fs.readFileSync(distPath, 'utf8');
+    expect(dist).not.toMatch(/[ \t]+$/gm);
+  });
+
   test('its AST matches the source AST modulo comments and positions', async () => {
     // @babel/parser is jest's own dependency; if this ever fails to resolve,
     // the strip gate in the packers is unverified too — fail loudly.

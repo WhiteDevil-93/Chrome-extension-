@@ -92,6 +92,27 @@ test('the row label names the outcome it actually got', async () => {
   expect(queueOutcomeLabel({ id: null, deduped: null }, '1080p')).toBe('Not queued: 1080p');
 });
 
+test('a completed row renders and fingerprints its postprocess warning', () => {
+  const { downloadStatusReason, rowSignature } = loadPopup(
+    '({ downloadStatusReason, rowSignature })', async (message) => message);
+  const row = {
+    id: 'w1', status: 'complete', filename: 'clip.mp4',
+    warning: 'postprocess failed (exit 1)'
+  };
+  expect(downloadStatusReason(row)).toBe(' — postprocess failed (exit 1)');
+  expect(rowSignature(row)).not.toBe(rowSignature({ ...row, warning: null }));
+});
+
+test('an unverified duplicate is named and changes the row fingerprint', () => {
+  const { downloadStatusReason, rowSignature } = loadPopup(
+    '({ downloadStatusReason, rowSignature })', async (message) => message);
+  const row = {
+    id: 'u1', status: 'skipped', filename: 'clip.mp4', receiptUnverified: true
+  };
+  expect(downloadStatusReason(row)).toMatch(/unverified; Retry saves a fresh copy/);
+  expect(rowSignature(row)).not.toBe(rowSignature({ ...row, receiptUnverified: false }));
+});
+
 test('the status lines name the folder the host reports', () => {
   const source = [fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),

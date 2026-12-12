@@ -17470,6 +17470,11 @@ const OFFSCREEN_MERGE_BATCH_BYTES = 4 * 1024 * 1024;
 const OFFSCREEN_MERGE_ANSWER_MS = 120000;
 
 function offscreenMergeLaneAvailable() {
+
+
+
+
+
   return Boolean(chrome.offscreen
     && typeof chrome.offscreen.createDocument === 'function'
     && chrome.runtime
@@ -18196,6 +18201,90 @@ const ASSET_IDENTITY = Object.freeze({
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = ASSET_IDENTITY;
+}
+
+
+
+
+
+
+
+
+
+const PLATFORM_CAPABILITIES = Object.freeze([
+  'webRequest',
+  'scripting',
+  'downloads',
+  'cookies',
+  'offscreen',
+  'nativeMessaging',
+  'identity',
+  'declarativeNetRequest',
+  'sidePanel',
+  'storage'
+]);
+
+
+
+
+function probeCapabilities(api) {
+  const has = (path) => path.split('.').reduce(
+    (node, key) => (node && typeof node === 'object') ? node[key] : undefined,
+    api) !== undefined;
+  const caps = {};
+  for (const name of PLATFORM_CAPABILITIES) {
+    caps[name] = has(name);
+  }
+  caps.nativeMessaging = caps.nativeMessaging
+    || has('runtime.connectNative') || has('runtime.sendNativeMessage');
+  caps.webRequest = caps.webRequest || has('webRequest.onResponseStarted');
+  caps.offscreen = caps.offscreen || has('offscreen.createDocument');
+  caps.identity = caps.identity || has('identity.getLaunchDetails')
+    || has('identity.getRedirect');
+  return caps;
+}
+
+
+
+
+function lanePlan(caps) {
+  return {
+    inPage: Boolean(caps.scripting),
+    direct: Boolean(caps.webRequest),
+    manifest: Boolean(caps.webRequest
+      && (caps.offscreen || caps.nativeMessaging)),
+    extractor: Boolean(caps.nativeMessaging),
+    sessionRide: Boolean(caps.cookies),
+    driveSink: Boolean(caps.identity),
+  };
+}
+
+
+
+
+
+const PLATFORM_PROFILES = Object.freeze({
+  chrome: Object.freeze({
+    webRequest: true, scripting: true, downloads: true, cookies: true,
+    offscreen: true, nativeMessaging: true, identity: true,
+    declarativeNetRequest: true, sidePanel: true, storage: true
+  }),
+  gecko: Object.freeze({
+    webRequest: true, scripting: true, downloads: true, cookies: true,
+    offscreen: false, nativeMessaging: true, identity: false,
+    declarativeNetRequest: true, sidePanel: false, storage: true
+  })
+});
+
+const PLATFORM_PROBE = Object.freeze({
+  PLATFORM_CAPABILITIES,
+  probeCapabilities,
+  lanePlan,
+  PLATFORM_PROFILES
+});
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = PLATFORM_PROBE;
 }
 
 

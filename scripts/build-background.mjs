@@ -30,6 +30,7 @@ const MODULES = [
   { file: 'lib/widevine-web.js', guard: 'function parseDevice' },
   { file: 'lib/media-kinds.js', guard: 'const KIND_CONTAINERS' },
   { file: 'lib/asset-identity.js', guard: 'const ASSET_IDENTITY' },
+  { file: 'lib/platform-probe.js', guard: 'const PLATFORM_CAPABILITIES' },
   { file: 'lib/media-naming.js', guard: 'function sanitizeFilename' },
   { file: 'lib/adaptive-throttle.js', guard: 'async function paceForHost' },
   { file: 'lib/failure-memory.js', guard: 'function noteFailureMemory' },

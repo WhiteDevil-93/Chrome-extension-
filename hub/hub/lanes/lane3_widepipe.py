@@ -25,8 +25,8 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
 
+from ..hostnames import host_of, normalize_host
 from .lane2_direct import BROWSER_UA, _cookie_header
 from .widepipe_segments import SegmentDownloader, SegmentError
 
@@ -119,7 +119,11 @@ class Lane3Widepipe:
         if not wp.get("enabled", False):
             return None
         engines = wp.get("engines", {}) or {}
-        return engines.get(host.lower()) or engines.get("*")
+        host = normalize_host(host)
+        for name, engine in engines.items():
+            if name != "*" and normalize_host(name) == host:
+                return engine
+        return engines.get("*")
 
     def _headers(self, item: dict) -> list[tuple[str, str]]:
         headers: list[tuple[str, str]] = [("User-Agent", BROWSER_UA)]
@@ -173,7 +177,7 @@ class Lane3Widepipe:
     def fetch_item(self, item: dict, on_progress=None) -> dict:
         item_id = item["itemId"]
         url = item["url"]
-        host = (urlsplit(url).hostname or "").lower()
+        host = host_of(url)
         engine = self.engine_for(host)
         if not engine:
             return {"error": "engine-missing",

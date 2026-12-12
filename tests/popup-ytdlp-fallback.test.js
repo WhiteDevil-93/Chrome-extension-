@@ -18,7 +18,8 @@ function loadPopup(pick, sendMessage) {
     console: { error: () => {} },
     URL
   };
-  const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
+  const source = [fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'media-kinds.js'), 'utf8')].join(String.fromCharCode(10));
   return new vm.Script(`${source}\n;(${pick});`)
@@ -92,7 +93,8 @@ test('the row label names the outcome it actually got', async () => {
 });
 
 test('the status lines name the folder the host reports', () => {
-  const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
+  const source = [fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'media-kinds.js'), 'utf8')].join(String.fromCharCode(10));
   // The toast answers "where did that go" right after a click, and the completed
@@ -155,7 +157,8 @@ test('the rate comes from two samples and a stalled stream reads as stalled', ()
 });
 
 test('the bar is driven by ticks, not by a re-render on a timer', () => {
-  const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
+  const source = [fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'media-kinds.js'), 'utf8')].join(String.fromCharCode(10));
   // The old wording is what made the bar useless: it printed a whole-number
@@ -168,5 +171,5 @@ test('the bar is driven by ticks, not by a re-render on a timer', () => {
   // A finished row must not keep a stale "downloading" label: every terminal
   // message drops the id from the tick bookkeeping.
   const cleanup = "byteSamples.delete(request.downloadId)";
-  expect(source.split(cleanup).length - 1).toBe(3);
+  expect(source.split(cleanup).length - 1).toBe(4);
 });

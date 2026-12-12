@@ -66,6 +66,14 @@ jobs:
           python3 -m pip install --quiet -e ".[test]"
           python3 -m pytest -q
 
+      - name: Disk mutation gate
+        run: python3 scripts/disk_mutation_gate.py --mutate
+
+      - name: Native-host extractor fixtures
+        run: |
+          python3 -m pip install --quiet beautifulsoup4
+          python3 -m pytest native-host/test_bypass.py -q
+
       # The widepipe suite was the last Python package CI never ran. Two of its
       # modules reach past widepipe's own edges and skip at import when their
       # dependencies are missing: test_hub_app_auth drives the real hub app

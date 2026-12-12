@@ -22,6 +22,7 @@ const BASE = path.join(root, 'background.js');
 // renamed module cannot silently erase live code from the bundle.
 const MODULES = [
   { file: 'lib/browser-shim.js', guard: 'globalThis.chrome = globalThis.browser' },
+  { file: 'lib/host-normalizer.js', guard: 'function normalizeHost' },
   { file: 'lib/drop-classes.js', guard: 'const DROP_CLASSES' },
   { file: 'lib/funnel-classes.js', guard: 'function funnelStageClass' },
   { file: 'lib/paywall-detect.js', guard: 'function paywallSignals' },

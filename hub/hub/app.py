@@ -17,17 +17,16 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlsplit
 
 import fastapi
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import __version__
-from . import lane_memory
+from . import __version__, lane_memory
 from .auth import AuthManager
 from .db import HubDB
 from .disk import DiskManager
+from .hostnames import host_of, normalize_host
 from .jobs import JobManager
 from .lanes import Lane1Page, Lane2Direct, Lane3Advanced, Lane3Widepipe
 from .protocol import (
@@ -82,7 +81,7 @@ def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe, db=None):
     if lane == "widepipe":
         return lane3_widepipe
     if db is not None:
-        host = (urlsplit(item.get("url") or "").hostname or "").lower()
+        host = host_of(item.get("url"))
         if host and lane != "advanced":
             memory = lane_memory.fresh_memory(db.lane_outcomes(host))
             direct = memory.get("Lane2Direct") or {}
@@ -132,6 +131,17 @@ def make_app(
     EVENT_TICKET_MAX = 64
     _tickets: dict = {}
     _tickets_lock = threading.Lock()
+    deprecated_event_token_uses = 0
+    _compat_lock = threading.Lock()
+
+    def _note_deprecated_event_token() -> None:
+        nonlocal deprecated_event_token_uses
+        with _compat_lock:
+            deprecated_event_token_uses += 1
+
+    def _deprecated_event_token_count() -> int:
+        with _compat_lock:
+            return deprecated_event_token_uses
 
     def _prune_tickets(now: float) -> None:
         # Caller holds _tickets_lock. Drop expired entries; if still over the
@@ -253,6 +263,7 @@ def make_app(
         if origin_err:
             return origin_err
         auth_header = request.headers.get("authorization")
+        used_deprecated_query_token = False
         # EventSource cannot set headers, so the SSE stream authenticates with
         # ?token= instead. The header always wins when both are present.
         # M-08: the query-string lane is the SSE lane's necessity, not a hub-wide
@@ -262,8 +273,11 @@ def make_app(
             query_token = request.query_params.get("token")
             if query_token:
                 auth_header = f"Bearer {query_token}"
+                used_deprecated_query_token = True
         if not auth.check_token(auth_header):
             return JSONResponse(status_code=403, content=error_body("unauthorized", "bad-token"))
+        if used_deprecated_query_token:
+            _note_deprecated_event_token()
         return None
 
     def _error_response(status: int, error: str, code: Optional[str] = None) -> JSONResponse:
@@ -297,6 +311,7 @@ def make_app(
                 "version": __version__,
                 "uptime": round(time.time() - START_TIME, 1),
                 "port": port,
+                "deprecatedEventTokenUses": _deprecated_event_token_count(),
             },
         )
 
@@ -347,16 +362,12 @@ def make_app(
         if err:
             return err
         url = request.query_params.get("url") or ""
-        host = ""
-        try:
-            host = (urlsplit(url).hostname or "").lower()
-        except ValueError:
-            host = ""
+        host = host_of(url)
         targets = []
         configured = config.get("targets") or {}
         for name, entry in configured.items():
             target_host = entry.get("host") if isinstance(entry, dict) else entry
-            if host and str(target_host or "").lower() == host:
+            if host and normalize_host(str(target_host or "")) == host:
                 targets.append({"name": name, "host": target_host})
         return JSONResponse(status_code=200,
                             content={"url": url, "host": host, "targets": targets})
@@ -370,7 +381,7 @@ def make_app(
         err = _check_auth(request)
         if err:
             return err
-        host = (request.query_params.get("host") or "").lower()
+        host = normalize_host(request.query_params.get("host"))
         if not host:
             return _error_response(400, "bad-request", "host required")
         memory = lane_memory.fresh_memory(jobs.db.lane_outcomes(host))
@@ -714,7 +725,7 @@ def make_app(
             
             lane = choose_lane(item, lane2=lane2, lane3_advanced=lane3,
                               lane3_widepipe=lane3_widepipe, db=jobs.db)
-            host = (urlsplit(item.get("url") or "").hostname or "").lower()
+            host = host_of(item.get("url"))
             lane_name = type(lane).__name__
             result = lane.fetch_item(item, on_progress=on_progress)
             if result.get("degraded") and lane_name != "Lane2Direct":

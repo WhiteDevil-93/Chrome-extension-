@@ -1,0 +1,14 @@
+#!/bin/sh
+# Git rewrites files and can drop their explicit Windows DACLs. Verify immediately
+# after a merge so the next browser launch cannot inherit a silently widened host.
+set -eu
+root=$(git rev-parse --show-toplevel)
+if command -v powershell.exe >/dev/null 2>&1; then
+    shell=powershell.exe
+elif command -v powershell >/dev/null 2>&1; then
+    shell=powershell
+else
+    echo "post-merge-acl: Windows PowerShell unavailable; DACL verification not applicable" >&2
+    exit 0
+fi
+exec "$shell" -NoProfile -ExecutionPolicy Bypass -File "$root/setup-acls.ps1" -Verify

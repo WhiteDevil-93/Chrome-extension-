@@ -31,6 +31,7 @@ const COPY = [
   // background.js and have no runtime file of their own.
   'lib/drop-classes.js',
   'lib/browser-shim.js',
+  'lib/host-normalizer.js',
   'lib/media-kinds.js',
   // The offscreen-document merge lane. Gecko builds ship no chrome.offscreen
   // and never open it; the files ride along so the two targets stay identical.

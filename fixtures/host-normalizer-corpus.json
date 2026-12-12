@@ -1,0 +1,12 @@
+[
+  ["WWW.Example.COM/path?x=1#frag", "example.com"],
+  ["Example.COM.", "example.com"],
+  ["user:pass@Example.com:8080", "example.com"],
+  ["[::1]:8080", "::1"],
+  ["  Host.COM  ", "host.com"],
+  ["no-scheme.example.com/path", "no-scheme.example.com"],
+  ["www.www.example.com", "www.example.com"],
+  ["xn--caf-dma.com", "xn--caf-dma.com"],
+  ["", ""],
+  [null, ""]
+]

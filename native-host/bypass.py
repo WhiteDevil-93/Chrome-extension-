@@ -755,6 +755,16 @@ def _host_is(host: str, domain: str) -> bool:
     return bool(h) and bool(d) and (h == d or h.endswith("." + d))
 
 
+JSON_SCRIPT_SITE_QUERIES = (
+    ("faphouse.com", ("player", "quality")),
+    ("pornhub.com", ("flash", "hd", "sd")),
+    ("xhamster.com", ("quality", "url")),
+    ("youporn.com", ("flash", "hd")),
+    ("onlyfans.com", ("streams", "url")),
+    ("redtube.com", ("flash", "hd")),
+)
+
+
 def site_specific(url, cookie_header=None):
     parts = urlsplit(url)
     host = normalize_host(parts.netloc)
@@ -772,20 +782,11 @@ def site_specific(url, cookie_header=None):
         "html.parser")
 
     found = {}
-    if "faphouse.com" in host:
-        data = _json_script(soup, "player", "quality")
-    elif "pornhub.com" in host:
-        data = _json_script(soup, "flash", "hd", "sd")
-    elif "xhamster.com" in host:
-        data = _json_script(soup, "quality", "url")
-    elif "youporn.com" in host:
-        data = _json_script(soup, "flash", "hd")
-    elif "onlyfans.com" in host:
-        data = _json_script(soup, "streams", "url")
-    elif "redtube.com" in host:
-        data = _json_script(soup, "flash", "hd")
-    else:
-        data = None
+    data = None
+    for domain, query in JSON_SCRIPT_SITE_QUERIES:
+        if _host_is(host, domain):
+            data = _json_script(soup, *query)
+            break
     if data is not None:
         _walk_streams(data, found)
 

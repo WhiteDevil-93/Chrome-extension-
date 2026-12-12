@@ -15,7 +15,10 @@ function load({ tabs = [], posts = [], media = [] } = {}) {
     isSegmentMedia: item => /\.ts(?:\?|$)/i.test(item.url)
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../lib/x-profile.js'), 'utf8'), sandbox);
+  vm.runInContext([
+    fs.readFileSync(path.join(__dirname, '../lib/host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '../lib/x-profile.js'), 'utf8')
+  ].join('\n'), sandbox);
   return sandbox;
 }
 
@@ -64,7 +67,10 @@ function fakeTimeline({ articleCount, videoEvery = 2, outsiderEvery = 0 }) {
 function loadScroller(dom) {
   const sandbox = Object.assign({}, dom);
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../lib/x-profile.js'), 'utf8'), sandbox);
+  vm.runInContext([
+    fs.readFileSync(path.join(__dirname, '../lib/host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '../lib/x-profile.js'), 'utf8')
+  ].join('\n'), sandbox);
   return sandbox;
 }
 
@@ -72,7 +78,7 @@ const FAST = { waitMs: 0, maxScrolls: 200, idleLimit: 3 };
 
 test('profiles and media tabs are recognised, posts and reserved paths are not', () => {
   const bg = load();
-  expect(bg.xProfileName('https://x.com/mcdeksmoot20')).toBe('mcdeksmoot20');
+  expect(bg.xProfileName('https://WWW.X.COM./mcdeksmoot20')).toBe('mcdeksmoot20');
   expect(bg.xProfileName('https://twitter.com/Someone/media')).toBe('someone');
   for (const url of ['https://x.com/home', 'https://x.com/a/status/123', 'https://x.com.evil/a']) {
     expect(bg.xProfileName(url)).toBeNull();

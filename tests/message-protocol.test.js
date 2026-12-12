@@ -98,12 +98,12 @@ describe('native host protocol', () => {
   // CENC with WebCrypto — so they came out with their handlers, same verdict as
   // the nine dispatcher handlers the README calls dead weight. A confined
   // handler with no owner is exposure, not feature.
-  test('host switch implements exactly the documented twenty actions', () => {
+  test('host switch implements exactly the documented twenty-one actions', () => {
     expect(hostActions).toEqual(
       new Set(['ping', 'download', 'remux', 'convertGif', 'convert', 'extractAudio',
         'mux', 'cancel', 'fetchArticle', 'widevine', 'widepipe-acquire',
         'widepipe-targets', 'moveFile', 'libraryTarget', 'laneStats', 'logEvent',
-        'statFile', 'openFolder', 'writeMetadata', 'rootsInfo'])
+        'statFile', 'verifyFile', 'openFolder', 'writeMetadata', 'rootsInfo'])
     );
   });
 

@@ -45,6 +45,7 @@
         "<all_urls>"
       ],
       "js": [
+        "lib/host-normalizer.js",
         "content.js"
       ],
       "run_at": "document_end",

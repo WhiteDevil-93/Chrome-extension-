@@ -803,7 +803,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       // page's own for a single pick, the cards' for a batch) and put the files
       // in front of everything else.
       let gifs = [];
-      if (/(^|\.)redgifs\.com$/i.test(new URL(tab.url).hostname)) {
+      if (/(^|\.)redgifs\.com$/i.test(hostFromUrl(tab.url))) {
         const ownSlug = (String(tab.url).match(/\/(?:watch|gifs)\/([A-Za-z0-9]+)/) || [])[1];
         const found = scope === 'single'
           ? (ownSlug ? [ownSlug] : [])
@@ -1254,14 +1254,30 @@ document.addEventListener('DOMContentLoaded', async () => {
       lastScrapeNote = `linked-page scan: ${first.stage || 'scan'} failed: ${first.error}`;
     }
     const out = [];
+    const seenUrls = new Set();
+    const add = (item, page, fallbackKind) => {
+      if (!item || !item.url || seenUrls.has(item.url)) return;
+      seenUrls.add(item.url);
+      out.push({
+        ...item,
+        kind: item.kind || fallbackKind,
+        pageUrl: item.pageUrl || page.pageUrl || tab.url,
+        site: item.site || page.site || null,
+        title: item.title || page.listingTitle || null,
+        thumbnail: item.thumbnail || page.listingThumbnail || null,
+        filename: item.filename || item.serverFilename || null,
+        contentDispositionName: item.contentDispositionName || item.serverFilename || item.filename || null,
+        scan: true
+      });
+    };
     for (const page of response.pages || []) {
-      const all = [
-        ...(page.hls_streams || []),
-        ...(page.video_sources || []),
-        ...(page.images || [])
-      ];
-      for (const url of all) {
-        out.push({ url, pageUrl: page.pageUrl || tab.url, site: page.site || null });
+      for (const item of page.items || []) {
+        add(item, page, null);
+      }
+      for (const [key, kind] of [['hls_streams', 'media'], ['video_sources', 'media'], ['images', 'image']]) {
+        for (const url of page[key] || []) {
+          add({ url }, page, kind);
+        }
       }
     }
     return out;
@@ -1764,7 +1780,7 @@ function formatMediaLabel(media) {
   let path = '';
   try {
     const url = new URL(media.url);
-    host = url.hostname.replace(/^www\./i, '');
+    host = normalizeHost(url.host);
     path = decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() || '');
   } catch (error) {
     path = String(media.url || '').split('/').pop() || '';
@@ -1804,7 +1820,7 @@ function stripSiteSuffix(title, pageUrl) {
   }
   let brand = '';
   try {
-    brand = new URL(pageUrl).hostname.replace(/^www\./i, '').toLowerCase();
+    brand = hostFromUrl(pageUrl);
   } catch (error) {
     return raw;
   }
@@ -1940,7 +1956,7 @@ function queueItem(item, title, kind, force, scan, index) {
       sharedFallbackTitle: title || null,
       metadata: item.metadata || null,
       mimeType: item.mimeType || item.contentType || null,
-      contentDispositionName: item.contentDispositionName || null,
+      contentDispositionName: item.contentDispositionName || item.serverFilename || item.filename || null,
       index: Number.isFinite(index) ? index : null,
       size: Number.isFinite(item.size) ? item.size : null,
       site: item.site || null,
@@ -2448,8 +2464,8 @@ let downloadListLimit = 8;
 
 const DOWNLOAD_FILTERS = {
   all: () => true,
-  active: d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session' || d.status === 'hub-queued',
-  done: d => d.status === 'complete',
+  active: d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session' || d.status === 'awaiting-browser' || d.status === 'hub-queued',
+  done: d => d.status === 'complete' || d.status === 'complete-no-path',
   failed: d => d.status === 'failed' || d.status === 'cancelled'
 };
 
@@ -2663,15 +2679,18 @@ function renderDownloads(downloads) {
     tally[download.status] = (tally[download.status] || 0) + 1;
     return tally;
   }, {});
-  const active = (counts.downloading || 0) + (counts.pending || 0);
+  const active = (counts.downloading || 0) + (counts.pending || 0) + (counts['awaiting-browser'] || 0);
   const failed = (counts.failed || 0) + (counts.cancelled || 0);
-  const done = counts.complete || 0;
+  const done = (counts.complete || 0) + (counts['complete-no-path'] || 0);
   const dupes = counts.skipped || 0;
 
   // The header is derived from the list, not from whichever event fired last, so
   // a single failure no longer pins it at "Error" for the rest of the session.
   if (active > 0) {
-    updateStatusIndicator('running', `Active - ${active} downloading`);
+    const awaitingBrowser = counts['awaiting-browser'] || 0;
+    updateStatusIndicator('running', awaitingBrowser > 0
+      ? `Active - ${active - awaitingBrowser} downloading, ${awaitingBrowser} awaiting browser`
+      : `Active - ${active} downloading`);
   } else if (failed > 0) {
     updateStatusIndicator('failed', `Idle - ${failed} failed`);
   } else {
@@ -2706,11 +2725,11 @@ function renderDownloads(downloads) {
     return;
   }
 
-  const finished = list.filter(d => ['complete', 'failed', 'cancelled', 'skipped'].includes(d.status));
+  const finished = list.filter(d => ['complete', 'complete-no-path', 'failed', 'cancelled', 'skipped'].includes(d.status));
   const groups = [
     {
       title: 'In progress',
-      rows: list.filter(d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session' || d.status === 'hub-queued')
+      rows: list.filter(d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session' || d.status === 'awaiting-browser' || d.status === 'hub-queued')
     },
     {
       title: 'Recently finished',
@@ -2824,7 +2843,7 @@ function buildMetaLine(download) {
 // named outcome — this is the row telling its half of the story.
 function sessionHostOf(url) {
   try {
-    return new URL(url).hostname.replace(/^www\./, '');
+    return hostFromUrl(url);
   } catch {
     return '';
   }
@@ -2913,14 +2932,16 @@ function updateDownloadRow(item, download) {
     } else {
       const statusLabel = {
         complete: 'Complete',
+        'complete-no-path': 'Complete — path unavailable',
         paused: 'Paused',
         'awaiting-session': 'Awaiting session',
+        'awaiting-browser': 'Awaiting browser',
         failed: 'Failed',
         cancelled: 'Cancelled'
       }[download.status] || download.status;
       // A bare "Error" in the header says something broke but not what, so the
       // reason travels with the row that failed.
-      const reason = download.status === 'failed' && download.errorMessage
+      const reason = ['failed', 'awaiting-browser', 'complete-no-path'].includes(download.status) && download.errorMessage
         ? ` — ${download.errorMessage}`
         : download.status === 'awaiting-session'
           ? ` — session not live; sign in to ${sessionHostOf(download.url) || 'the site'} in this browser and the download starts on its own`
@@ -3223,6 +3244,14 @@ chrome.runtime.onMessage.addListener((request) => {
       dirtyTicks.delete(request.downloadId);
       byteSamples.delete(request.downloadId);
       updateStatusIndicator('completed', 'Completed');
+      refreshDownloads();
+      break;
+
+    case 'downloadPending':
+      tickStates.delete(request.downloadId);
+      dirtyTicks.delete(request.downloadId);
+      byteSamples.delete(request.downloadId);
+      updateStatusIndicator('running', 'Awaiting browser');
       refreshDownloads();
       break;
 

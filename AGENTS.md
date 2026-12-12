@@ -23,7 +23,8 @@ Read before changing anything in `native-host/`, `hub/` or the build.
 `native-host/*.js|py|bat` and `keys/` were world-readable on this share.
 `git` does not carry ACLs, so a fresh clone inherits the share default
 (Authenticated Users: Modify) and RT-003 silently returns. After cloning, run
-the committed script to re-tighten the five native-host files:
+the committed script to re-tighten the five native-host files and the shared
+host-normalizer module that `host.js` executes:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File setup-acls.ps1          # apply
@@ -33,14 +34,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File setup-acls.ps1 -Verify  # re
 Manual equivalent (Git Bash) if npm/PowerShell is unavailable:
 
 ```bash
-for f in native-host/host.js native-host/bypass.py native-host/widevine.py \
+for f in native-host/host.js lib/host-normalizer.js native-host/bypass.py native-host/widevine.py \
          native-host/convert_gif.py native-host/com.ablierated.media_downloader.bat; do
   icacls "$(cygpath -w "$PWD/$f")" /inheritance:r /grant:r "anon3:F" "SYSTEM:F" "Administrators:F"
 done
 ```
 
-Rollback is `/inheritance:e`. `keys/` and the download root are RT-004/005 and
-ship in their own window — `setup-acls.ps1` deliberately does not touch them.
+Rollback is `/inheritance:e`. `keys/` is covered by the applier (RT-005); the
+download root is RT-004 and ships in its own window — `setup-acls.ps1`
+deliberately does not touch it.
 
 **Any operation that rewrites a file drops its explicit DACL.** git replays by
 write-and-rename, and the new inode inherits from the directory, so `checkout`,

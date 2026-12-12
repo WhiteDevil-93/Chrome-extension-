@@ -420,7 +420,7 @@ MediaDetector = class MediaDetector {
     const raw = meta('og:title') || document.title || '';
     // og:site_name is frequently missing, so also compare against the hostname,
     // which is exactly what sites append: "Title - ThisVid.com" on thisvid.com.
-    const host = location.hostname.replace(/^www\./i, '');
+    const host = normalizeHost(location.hostname);
     const brand = host.split('.')[0];
     const suffixes = [meta('og:site_name'), host, brand, host.split('.').pop()]
       .filter(Boolean)
@@ -844,7 +844,7 @@ const SITE_EXTRACTORS = [
 
 function siteExtractForPage() {
   try {
-    const host = (location.hostname || '').toLowerCase();
+    const host = normalizeHost(location.hostname);
     for (const entry of SITE_EXTRACTORS) {
       if (entry.match && entry.match(host)) {
         return entry.extract();
@@ -862,7 +862,7 @@ const bootstrapDetection = () => {
   // scroll-driving + 1s re-init loop measurably break Gmail's virtual-list
   // UI and its account/connect handoffs (blank threads, stuck sign-in tab).
   // Bail out entirely — no observer, no listener, no timers.
-  if (/^(gmail\.com|mail\.google\.com|(?:[a-z]+\.)?gstatic\.com)$/i.test(location.hostname)) {
+  if (/^(gmail\.com|mail\.google\.com|(?:[a-z]+\.)?gstatic\.com)$/i.test(normalizeHost(location.hostname))) {
     return;
   }
 

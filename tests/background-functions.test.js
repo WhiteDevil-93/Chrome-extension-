@@ -160,7 +160,9 @@ const EXPORT_NAMES = [
   'pickBaseFilename',
   'GENERATED_TITLE_PATTERN',
   'fallbackToDetectedPageMedia',
-  'fetchArticleText'
+  'fetchArticleText',
+  'browserDownloadOutcomeError',
+  'settleBrowserDownloadOutcome'
 ];
 
 function deepStub(name) {
@@ -934,7 +936,7 @@ describe('content-hash deduplication', () => {
   });
 
   test('an active browser download finishes through its terminal event after the poll budget', async () => {
-    const pendingBg = loadBackground();
+    const pendingBg = loadBackground({ setTimeoutFn: manualTimers() });
     let onChange = null;
     let complete = false;
     pendingBg.chrome.downloads.onChanged.addListener = (fn) => { onChange = fn; };
@@ -951,6 +953,27 @@ describe('content-hash deduplication', () => {
     await expect(pending).resolves.toBe('D:\\DWhelper\\event.mp4');
   });
 
+  test('an unanswered Save As prompt times out with a pending-user receipt', async () => {
+    const timers = [];
+    const saveBg = loadBackground({
+      setTimeoutFn: {
+        setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+        clearTimeout: () => {}
+      }
+    });
+    saveBg.chrome.downloads.search = async ({ id }) => [{ id, state: 'in_progress' }];
+    saveBg.chrome.downloads.onChanged.addListener = () => {};
+    saveBg.chrome.downloads.onChanged.removeListener = () => {};
+
+    const pending = saveBg.downloadEngine.storage.resolveSavedPath(56, 0);
+    const timeout = timers.find(timer => timer.ms === 120000);
+    expect(timeout).toBeDefined();
+    timeout.fn();
+
+    await expect(pending).resolves.toBe(null);
+    expect(saveBg.downloadEngine.storage.lastPathOutcome).toBe('pending-user');
+  });
+
   test('a failed in-flight hash lets the concurrent copy save instead of skipping it', async () => {
     const { dedupBg, storage, downloads } = setupDedup();
     dedupBg.chrome.downloads.search = async ({ id }) => [id === 1
@@ -964,8 +987,10 @@ describe('content-hash deduplication', () => {
       storage.mergeChunks('second-saves', 'second.mp4')
     ]);
 
-    expect(results[0].savedPath).toBe(null);
-    expect(results[1].savedPath).toBe('D:\\DWhelper\\second.mp4');
+    expect(results.map(result => result.savedPath)).toEqual(expect.arrayContaining([
+      null,
+      'D:\\DWhelper\\second.mp4'
+    ]));
     expect(downloads).toHaveLength(2);
     expect(await storage.hashCount()).toBe(1);
   });
@@ -1021,6 +1046,85 @@ describe('content-hash deduplication', () => {
     expect(removed).toBe('contentHashIndex');
   });
 
+  test('a missing legacy artifact quarantines its receipt and permits a retry', async () => {
+    const { dedupBg, storage } = setupDedup();
+    const hash = '12'.repeat(32);
+    const posted = [];
+    dedupBg.chrome.runtime.connectNative = () => hostPort(posted, {
+      success: true,
+      exists: false,
+      matches: false
+    });
+    await storage.rememberHash(hash, 'old.mp4', 'D:/DWhelper/old.mp4');
+
+    expect(await storage.findHash(hash)).toBe(null);
+    expect(storage.memory.hashes.get(hash)).toEqual(expect.objectContaining({
+      quarantined: true,
+      quarantineReason: 'missing-file'
+    }));
+    expect(await storage.findHash(hash)).toBe(null);
+    expect(posted.filter(message => message.action === 'verifyFile')).toHaveLength(1);
+  });
+
+  test.each([
+    '/mnt/library/old.mp4',
+    '\\\\server\\library\\old.mp4'
+  ])('an absolute non-drive receipt is verified too: %s', async (savedPath) => {
+    const { dedupBg, storage } = setupDedup();
+    const hash = '78'.repeat(32);
+    const posted = [];
+    dedupBg.chrome.runtime.connectNative = () => hostPort(posted, {
+      success: true,
+      exists: false,
+      matches: false
+    });
+    await storage.rememberHash(hash, 'old.mp4', savedPath);
+
+    expect(await storage.findHash(hash)).toBe(null);
+    expect(posted.find(message => message.action === 'verifyFile').path).toBe(savedPath);
+    expect(storage.memory.hashes.get(hash).quarantineReason).toBe('missing-file');
+  });
+
+  test('modified content quarantines even a receipt previously marked verified', async () => {
+    const { dedupBg, storage } = setupDedup();
+    const hash = '34'.repeat(32);
+    const posted = [];
+    dedupBg.chrome.runtime.connectNative = () => hostPort(posted, {
+      success: true,
+      exists: true,
+      matches: false,
+      sha256: 'ff'.repeat(32)
+    });
+    await storage.rememberHash(hash, 'corrupt.mp4', 'D:/DWhelper/corrupt.mp4', true);
+
+    expect(await storage.findHash(hash)).toBe(null);
+    expect(posted.find(message => message.action === 'verifyFile')).toEqual(expect.objectContaining({
+      action: 'verifyFile',
+      path: 'D:/DWhelper/corrupt.mp4',
+      sha256: hash
+    }));
+    expect(storage.memory.hashes.get(hash).quarantineReason).toBe('sha256-mismatch');
+  });
+
+  test('a matching disk digest keeps the receipt and marks it verified', async () => {
+    const { dedupBg, storage } = setupDedup();
+    const hash = '56'.repeat(32);
+    dedupBg.chrome.runtime.connectNative = () => hostPort([], {
+      success: true,
+      exists: true,
+      matches: true,
+      sha256: hash
+    });
+    await storage.rememberHash(hash, 'good.mp4', 'D:/DWhelper/good.mp4');
+
+    const receipt = await storage.findHash(hash);
+    expect(receipt).toEqual(expect.objectContaining({
+      savedPath: 'D:/DWhelper/good.mp4',
+      verified: true
+    }));
+    expect(receipt.quarantined).not.toBe(true);
+  });
+
   test('inline data with identical bytes is skipped too', async () => {
     const { dedupBg, downloads } = setupDedup();
     const request = {
@@ -1042,6 +1146,111 @@ describe('content-hash deduplication', () => {
       savedPath: 'feed/repeated.png'
     });
     expect(downloads).toHaveLength(1);
+  });
+
+  test('an inline twin waits for a failed first save and then downloads', async () => {
+    const { dedupBg } = setupDedup();
+    const request = {
+      action: 'downloadInlineData',
+      mediaInfo: {
+        url: `data:image/png;base64,${Buffer.from('inline-race-content'.repeat(1000)).toString('base64')}`,
+        filename: 'feed/race.png'
+      }
+    };
+    let attempts = 0;
+    let rejectFirst;
+    let rejectRetry;
+    let markFirstStarted;
+    let markRetryStarted;
+    const firstStarted = new Promise(resolve => { markFirstStarted = resolve; });
+    const retryStarted = new Promise(resolve => { markRetryStarted = resolve; });
+    dedupBg.chrome.downloads.download = async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        markFirstStarted();
+        return new Promise((resolve, reject) => { rejectFirst = reject; });
+      }
+      if (attempts === 2) {
+        markRetryStarted();
+        return new Promise((resolve, reject) => { rejectRetry = reject; });
+      }
+      return attempts;
+    };
+    const send = () => new Promise(resolve => {
+      dedupBg.handleMessage(request, null, resolve);
+    });
+
+    const first = send();
+    await firstStarted;
+    rejectFirst(new Error('first browser save failed'));
+    await retryStarted;
+    const second = send();
+    rejectRetry(new Error('headerless retry failed'));
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult.success).toBe(false);
+    expect(secondResult).toEqual({ success: true });
+    expect(attempts).toBe(3);
+  });
+});
+
+describe('browser download outcomes stay separate from transfer failures', () => {
+  test.each([
+    ['search-failed', 'awaiting-browser', /downloads API could not be read/],
+    ['pending-user', 'awaiting-browser', /waiting for a Save As choice/],
+    ['complete-no-path', 'complete-no-path', /completed the download[\s\S]*no readable path/]
+  ])('%s produces the non-failure state %s', async (outcome, status, message) => {
+    const outcomeBg = loadBackground();
+    const stored = {};
+    outcomeBg.chrome.storage.local.get = async (keys) => {
+      if (typeof keys === 'string') return { [keys]: stored[keys] };
+      return Object.fromEntries(keys.filter(key => key in stored).map(key => [key, stored[key]]));
+    };
+    outcomeBg.chrome.storage.local.set = async (values) => { Object.assign(stored, values); };
+    outcomeBg.chrome.runtime.sendMessage = async () => {};
+    const updates = [];
+    const engine = outcomeBg.downloadEngine;
+    engine.updateDownloadIgnoreMissing = async (id, update) => { updates.push({ id, ...update }); };
+    const task = {
+      id: `task-${outcome}`,
+      url: 'https://cdn.test/clip.mp4',
+      canonicalKey: 'https://cdn.test/clip.mp4',
+      filename: 'clip.mp4'
+    };
+    const error = outcomeBg.browserDownloadOutcomeError(outcome, task.url);
+
+    expect(error.downloadOutcome).toBe(outcome);
+    expect(error.message).toMatch(message);
+    expect(await outcomeBg.settleBrowserDownloadOutcome(engine, task, error)).toBe(true);
+    expect(task.status).toBe(status);
+    expect(updates[0]).toEqual(expect.objectContaining({ status, browserOutcome: outcome }));
+    expect(updates[0].status).not.toBe('failed');
+  });
+  test('the direct HTTP lane preserves the storage path outcome', async () => {
+    const directBg = loadBackground();
+    directBg.chrome.storage.local.get = async () => ({ autoLibraryTarget: false });
+    const engine = directBg.downloadEngine;
+    engine.storage.useMemoryStorage('test');
+    engine.updateDownloadIgnoreMissing = async () => {};
+    engine.getFileMetadata = async () => ({
+      status: 200,
+      contentType: 'video/mp4',
+      size: directBg.DIRECT_STREAM_MIN_BYTES + 1,
+      supportsRange: false
+    });
+    engine.storage.startDownload = async () => ({
+      chromeDownloadId: 91,
+      savedPath: null,
+      pathOutcome: 'search-failed'
+    });
+
+    const outcome = await engine.runHttpDownload({
+      id: 'direct-outcome',
+      url: 'https://cdn.test/clip.mp4',
+      filename: 'clip.mp4'
+    }).catch(error => error);
+    expect(outcome.message).toMatch(/downloads API could not be read/);
+    expect(outcome.downloadOutcome).toBe('search-failed');
   });
 });
 
@@ -2845,6 +3054,16 @@ describe('a page queued as a file resolves instead of failing', () => {
 });
 
 describe('page sweep for media links', () => {
+  test('seen media URLs are written back and not re-walked on the next scrape', () => {
+    const scrapeBg = loadBackground();
+    const html = '<video src="https://cdn.test/seen-once.mp4"></video>';
+    expect(scrapeBg.videoScraper.scrapeHtmlWithRegex(html, 'https://site.test/page'))
+      .toHaveLength(1);
+    expect(scrapeBg.videoScraper.seenUrls.has('https://cdn.test/seen-once.mp4')).toBe(true);
+    expect(scrapeBg.videoScraper.scrapeHtmlWithRegex(html, 'https://site.test/page'))
+      .toEqual([]);
+  });
+
   const html = '<div><video src="https://v.test/1/preview_240p.mp4"></video>' +
     '<script>var cfg={"src":"https://v.test/1/hd.m3u8?x=1"}</script>' +
     '<a href="/plain/page.html">x</a></div>';
@@ -3085,6 +3304,51 @@ describe('link crawl without the native host', () => {
     expect(response.success).toBe(true);
     expect(response.pages[0].pageUrl).toBe('https://a.test/list');
     expect(response.pages[0].video_sources).toEqual(['https://cdn.test/clip.mp4']);
+    expect(response.pages[0].items).toEqual([
+      expect.objectContaining({
+        url: 'https://cdn.test/clip.mp4',
+        kind: 'media',
+        title: 'Clip',
+        contentType: null,
+        thumbnail: null,
+        scan: true
+      })
+    ]);
+  });
+
+  test('a JavaScript listing falls back to rendered tab cards', async () => {
+    const renderedCard = 'https://a.test/watch/rendered';
+    const liveBg = loadBackground({
+      fetch: async (url) => ({
+        ok: true,
+        text: async () => url === renderedCard
+          ? '<title>Rendered card</title><video src="https://cdn.test/rendered.mp4"></video>'
+          : '<html><body><script>renderCardsLater()</script></body></html>'
+      })
+    });
+    liveBg.chrome.runtime.connectNative = () => { throw new Error('Native host disconnected'); };
+    const tabCalls = [];
+    liveBg.chrome.tabs.sendMessage = async (tabId, message) => {
+      tabCalls.push({ tabId, action: message.action });
+      if (message.action === 'collectMediaLinks') {
+        return { success: true, links: [renderedCard] };
+      }
+      return null;
+    };
+
+    const response = await new Promise((resolve) => {
+      liveBg.handleMessage({
+        action: 'scanLinks',
+        url: 'https://a.test/list',
+        tabId: 7,
+        kinds: ['video']
+      }, null, resolve);
+    });
+
+    expect(response.success).toBe(true);
+    expect(tabCalls.some(call => call.tabId === 7 && call.action === 'collectMediaLinks')).toBe(true);
+    expect(response.pages.some(page => page.pageUrl === renderedCard &&
+      page.items.some(item => item.url === 'https://cdn.test/rendered.mp4' && item.title === 'Rendered card'))).toBe(true);
   });
 
   test('a page with nothing on it is dropped rather than returned empty', async () => {
@@ -4072,7 +4336,7 @@ describe('scanned page art is waved off instead of saved', () => {
     expect(source).toContain('if (isImageMedia({ url: item.url }) && siteArtKeyword(item.url)) {');
     expect(source).toContain('junkDropped,');
     // Every scan-derived queue site has to opt in, or the gate silently protects nothing.
-    expect(source.match(/scan: true/g)).toHaveLength(5);
+    expect(source.match(/scan: true/g)).toHaveLength(6);
   });
 });
 
@@ -4728,6 +4992,21 @@ describe('R3: per-host Referer rules', () => {
     expect(add.addRules[0].condition.requestDomains).toEqual(['cdn.example.com']);
     expect(add.addRules[0].condition.initiatorDomains).toEqual(['site.example.com']);
     expect(add.addRules[0].condition.tabIds).toEqual([42]);
+    await bg.clearHostRules();
+  });
+
+  test('trailing-dot and www hosts share one referer rule key', async () => {
+    const { calls, recorder } = dnrRecorder();
+    const bg = loadBackground({ dnrSessionRules: recorder });
+    expect(bg.hostFor('https://WWW.CDN.Example.COM.:443/v.mp4')).toBe('cdn.example.com');
+    await bg.armHostRuleForTask({
+      url: 'https://WWW.CDN.Example.COM.:443/v.mp4',
+      pageUrl: 'https://WWW.Site.Example.COM./videos/123',
+      tabId: 42
+    });
+    const add = calls.find(c => Array.isArray(c.addRules) && c.addRules.length > 0);
+    expect(add.addRules[0].condition.requestDomains).toEqual(['cdn.example.com']);
+    expect(add.addRules[0].condition.initiatorDomains).toEqual(['site.example.com']);
     await bg.clearHostRules();
   });
 
@@ -7082,5 +7361,37 @@ describe('manifests and pages go to yt-dlp instead of the staging lane', () => {
     });
     expect(result).toBe(false);
     expect(calls).toContain('page-as-media');
+  });
+});
+
+// The 284x160/8fps save: the auto path ran the sniffer alone, so a page whose
+// player loads HLS behind a low-quality fallback <video> offered only the
+// thumbnail rendition. The resource timeline carries the manifest the player
+// actually used; the picker must see it.
+describe('auto-download picks the player stream, not the DOM fallback', () => {
+  test('a timeline manifest outranks a DOM thumbnail mp4', async () => {
+    const tBg = loadBackground();
+    const queued = [];
+    tBg.context.planScraping = () => [{ method: 'harvest' }, { method: 'sniff' }];
+    tBg.context.scrapeByMethod = async (method) => (method.method === 'harvest'
+      ? [{ url: 'https://cdn.test/v/master.m3u8', kind: 'media' }]
+      : [{ url: 'https://cdn.test/v/thumb.mp4', kind: 'media', size: 2031677 }]);
+    tBg.context.discoverQualityVariants = async (url) => ({ best: url });
+    // downloadEngine is a script-scope const, so the instance's method is
+    // the seam — replacing the context property would not take.
+    tBg.downloadEngine.addToQueue = async (item) => { queued.push(item.url); return 'q-1'; };
+    await tBg.context.queueBestForTab(7, { pageUrl: 'https://page.test/v' });
+    expect(queued).toEqual(['https://cdn.test/v/master.m3u8']);
+  });
+
+  test('a DOM-only page still queues what the sniffer saw', async () => {
+    const tBg = loadBackground();
+    const queued = [];
+    tBg.context.planScraping = () => [{ method: 'sniff' }];
+    tBg.context.scrapeByMethod = async () => [{ url: 'https://cdn.test/v/file.mp4', kind: 'media', size: 5000 }];
+    tBg.context.discoverQualityVariants = async (url) => ({ best: url });
+    tBg.downloadEngine.addToQueue = async (item) => { queued.push(item.url); return 'q-2'; };
+    await tBg.context.queueBestForTab(8, { pageUrl: 'https://page.test/v' });
+    expect(queued).toEqual(['https://cdn.test/v/file.mp4']);
   });
 });

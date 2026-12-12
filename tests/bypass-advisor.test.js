@@ -19,21 +19,11 @@ const {
   BYPASS_DEMOTE_AFTER
 } = require('../lib/bypass-advisor.js');
 
-// Shared with native-host/test_bypass.py — keep the two lists identical.
+// Loaded from fixtures/host-normalizer-corpus.json with native-host/test_bypass.py
+// and hub/tests/test_lane_memory.py, so a change on one side fails the others.
 // normalize_host takes a netloc/host string, not a full URL: bypass.py's
 // host_of() splits the URL before calling it, so the corpus mirrors that.
-const NORMALIZE_CORPUS = [
-  ['WWW.Example.COM/path?x=1#frag', 'example.com'],
-  ['Example.COM.', 'example.com'],
-  ['user:pass@Example.com:8080', 'example.com'],
-  ['[::1]:8080', '::1'],
-  ['  Host.COM  ', 'host.com'],
-  ['no-scheme.example.com/path', 'no-scheme.example.com'],
-  ['www.www.example.com', 'www.example.com'],
-  ['xn--caf-dma.com', 'xn--caf-dma.com'],
-  ['', ''],
-  [null, '']
-];
+const NORMALIZE_CORPUS = require('../fixtures/host-normalizer-corpus.json');
 
 function mockStore(initial) {
   const state = { data: { ...(initial || {}) } };

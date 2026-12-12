@@ -12,7 +12,8 @@
     "build:firefox": "node tor/build.mjs",
     "watch": "node scripts/watch-tests.mjs",
     "inline": "node scripts/build-background.mjs",
-    "inline-cenc": "node scripts/build-background.mjs"
+    "inline-cenc": "node scripts/build-background.mjs",
+    "clean-tmp": "python scripts/clean_tmp.py"
   },
   "keywords": [
     "downloader",

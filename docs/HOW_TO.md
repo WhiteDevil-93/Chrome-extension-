@@ -50,10 +50,32 @@ environment — install and test it yourself.
 
 ### Native host (needed for yt-dlp, remux, GIF conversion)
 
+Enable the repository hooks and restore the protected-file ACLs once per clone:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File setup-acls.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File setup-acls.ps1 -Verify
+```
+
+The final command must print `All eight files PASS verification.` The installed
+`post-merge` hook repeats `-Verify` after merges. Re-run the applier after any
+failed verification, and after a rebase or stash application that rewrote a
+protected file.
+
+Register the host:
+
 ```powershell
 powershell -File scripts\register-native-host.ps1
 powershell -File scripts\register-native-host-firefox.ps1   # separate registry location
 ```
+
+The host writes only inside its configured roots. To grant another library root,
+use the desktop tray's **Host grants…** action, or set
+`ABLIERATED_HOST_EXTRA_ROOTS` at user level before the next host start. The blunt
+`ABLIERATED_HOST_ALLOW_OUTSIDE=1` grant accepts any absolute path. Both grants are
+operator environment settings, read once at host start and logged; restart the
+browser/host after changing them.
 
 Host Python is `C:/Python314/`. Dependencies: `requests`, `beautifulsoup4`, `pysocks`
 (Tor SOCKS), `curl_cffi` (Chrome TLS impersonation), `Pillow` (GIF conversion),
@@ -68,19 +90,14 @@ npm run build
 ```
 
 Chain: inline `lib/**` into `background.js` → regenerate `dist/firefox` + Tor zip →
-lint → full Jest suite. Expected tail:
-
-```
-Test Suites: 32 passed, 32 total
-Tests:       769 passed, 769 total
-```
+lint → full Jest suite. Every suite must pass; the test count changes as coverage
+grows. `npm test` includes `tests/build-consistency.test.js`.
 
 Hub tests are separate:
 
 ```powershell
 cd hub
 C:/Python314/python.exe -m pytest tests/ -q
-# 28 passed
 cd ..
 ```
 
@@ -175,6 +192,8 @@ curl.exe -s -H "Authorization: Bearer $T" http://127.0.0.1:18821/health
 ```
 
 Expected: `200` with JSON. An unauthenticated request returns `403` by design.
+The `deprecatedEventTokenUses` field counts successful legacy `/events?token=`
+authentications; the preferred SSE lane uses short-lived `/events-ticket` tickets.
 
 ### How pairing works (verified live via CDP)
 

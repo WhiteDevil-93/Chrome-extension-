@@ -6,6 +6,7 @@ const path = require('path');
 const os = require('os');
 const net = require('net');
 const crypto = require('crypto');
+const { hostFromUrl } = require('../lib/host-normalizer.js');
 
 const HOST_NAME = 'com.ablierated.media_downloader';
 const DEFAULT_TEMPLATE = '%(title)s.%(ext)s';
@@ -1003,6 +1004,62 @@ function handleStatFile(message) {
   }
 }
 
+function handleVerifyFile(message) {
+  const confined = confinePath(message.path, 'verifyFile');
+  const expected = String(message.sha256 || '').toLowerCase();
+  if (!confined.ok || !/^[a-f0-9]{64}$/.test(expected)) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: confined.ok ? 'verifyFile requires a SHA-256 hex digest' : confined.error
+    });
+    return undefined;
+  }
+
+  let stats;
+  try {
+    stats = fs.statSync(confined.resolved);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EPERM') {
+      sendMessage({ requestId: message.requestId, success: true, exists: false, matches: false });
+      return undefined;
+    }
+    sendMessage({ requestId: message.requestId, success: false, error: `verify failed: ${error.message}` });
+    return undefined;
+  }
+  if (!stats.isFile()) {
+    sendMessage({ requestId: message.requestId, success: true, exists: false, matches: false });
+    return undefined;
+  }
+
+  return new Promise((resolve) => {
+    const digest = crypto.createHash('sha256');
+    const input = fs.createReadStream(confined.resolved);
+    input.on('data', (chunk) => digest.update(chunk));
+    input.on('error', (error) => {
+      sendMessage({
+        requestId: message.requestId,
+        success: false,
+        error: `verify failed: ${error.message}`
+      });
+      resolve();
+    });
+    input.on('end', () => {
+      const actual = digest.digest('hex');
+      sendMessage({
+        requestId: message.requestId,
+        success: true,
+        exists: true,
+        size: stats.size,
+        modifiedAt: Math.round(stats.mtimeMs),
+        sha256: actual,
+        matches: actual === expected
+      });
+      resolve();
+    });
+  });
+}
+
 async function handleMoveFile(message) {
   const sourceConfined = confinePath(message.input, 'moveFile input');
   const destinationConfined = confinePath(message.output, 'moveFile output');
@@ -1470,7 +1527,7 @@ function splitCookieHeader(header) {
 function writeCookieJar(cookieHeader, targetUrl) {
   let hostname = '';
   try {
-    hostname = new URL(targetUrl).hostname;
+    hostname = hostFromUrl(targetUrl);
   } catch (error) {
     return null;
   }
@@ -1895,7 +1952,7 @@ async function handleFetchArticle(message) {
     // An .onion article has no direct route at all: running bypass.py direct
     // spends a DNS round trip to fail with a murky resolve error. Name it.
     let onion = false;
-    try { onion = new URL(articleUrl).hostname.endsWith('.onion'); } catch (urlError) { /* guarded below */ }
+    try { onion = hostFromUrl(articleUrl).endsWith('.onion'); } catch (urlError) { /* guarded below */ }
     if (onion) {
       sendMessage({
         requestId: message.requestId,
@@ -2381,6 +2438,8 @@ function handleMessage(message) {
       return handleWriteMetadata(message);
     case 'statFile':
       return handleStatFile(message);
+    case 'verifyFile':
+      return handleVerifyFile(message);
     case 'rootsInfo':
       return handleRootsInfo(message);
     case 'libraryTarget':
@@ -2453,6 +2512,7 @@ module.exports = {
   handleWidevine,
   handleMoveFile,
   handleStatFile,
+  handleVerifyFile,
   libraryTargetCandidates,
   writableDirectory,
   handleLibraryTarget,

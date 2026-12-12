@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from .hostnames import normalize_host
 from .secret_box import seal_cookies, unseal_cookies
 
 
@@ -709,6 +710,7 @@ class HubDB:
         host's media, and which keep failing. Shaping is raw — the TTL and the
         demotion rule live in lane_memory so every caller agrees on them.
         """
+        host = normalize_host(host)
         rows = self.conn.execute(
             "SELECT lane, ok, fail, status, ts FROM lane_outcomes WHERE host = ?",
             (host,)).fetchall()
@@ -723,6 +725,7 @@ class HubDB:
         rest of the memory: a record that cannot be written must not break the
         download it describes.
         """
+        host = normalize_host(host)
         if not host or not lane:
             return
         try:

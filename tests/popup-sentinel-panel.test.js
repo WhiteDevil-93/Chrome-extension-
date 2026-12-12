@@ -161,7 +161,8 @@ function boot({ streams = [PLAIN, DRM], tab = PAGE } = {}) {
     URL,
     Date
   };
-  const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
+  const source = [fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'media-kinds.js'), 'utf8')].join(String.fromCharCode(10));
   const context = vm.createContext(sandbox);

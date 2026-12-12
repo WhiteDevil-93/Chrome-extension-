@@ -152,7 +152,11 @@ function setup(options = {}) {
   });
   const sandbox = {
     console: { log: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
-    setTimeout,
+    setTimeout: (...args) => {
+      const timer = setTimeout(...args);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+      return timer;
+    },
     clearTimeout,
     setInterval,
     clearInterval,
@@ -201,8 +205,8 @@ describe('worker-driven card tabs', () => {
     jest.useFakeTimers();
   });
   afterEach(() => {
-    // The run-summary flush arms a 60s timer; drop pending fake timers so they
-    // do not outlive the test (the process still exits via Jest's force-exit).
+    // Drop pending fake timers. Real VM timers are unref'd at injection, so the
+    // run-summary flush no longer keeps the Node process alive after teardown.
     jest.clearAllTimers();
     jest.useRealTimers();
   });

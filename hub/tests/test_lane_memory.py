@@ -6,11 +6,14 @@ semantics shared by all three — proven lanes rotate to the front, three
 failures demote, seven days of memory — and the dispatch hint that reads them.
 """
 
+import json
 import time
+from pathlib import Path
 
 import pytest
-
 from hub.db import HubDB
+from hub.hostnames import host_of, normalize_host
+
 from hub import lane_memory
 
 
@@ -37,6 +40,23 @@ def item(url, lane=None):
     if lane:
         out["lane"] = lane
     return out
+
+
+# ---------------------------------------------------------------- host keys
+
+
+NORMALIZE_CORPUS = json.loads((Path(__file__).parents[2]
+                               / "fixtures" / "host-normalizer-corpus.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize("raw,expected", NORMALIZE_CORPUS)
+def test_host_keys_share_the_cross_runtime_corpus(raw, expected):
+    assert normalize_host(raw) == expected
+
+
+def test_host_of_normalizes_a_full_url():
+    assert host_of("https://WWW.Example.COM.:443/a") == "example.com"
+    assert host_of("not a url") == ""
 
 
 # ---------------------------------------------------------------- pure rules
@@ -149,6 +169,14 @@ def test_note_is_namespaced_per_host_and_best_effort(tmp_path):
     assert db.lane_outcomes("") == {}
 
 
+def test_ledger_normalizes_host_spellings(tmp_path):
+    db = HubDB(tmp_path / "hub.db")
+    db.note_lane_outcome("WWW.Example.COM.:443", "Lane2Direct", True)
+    assert db.lane_outcomes("example.com")["Lane2Direct"]["ok"] == 1
+    db.note_lane_outcome("example.com.", "Lane2Direct", True)
+    assert db.lane_outcomes("EXAMPLE.COM")["Lane2Direct"]["ok"] == 2
+
+
 # ---------------------------------------------------------------- dispatch
 
 
@@ -175,14 +203,13 @@ def test_choose_lane_widepipe_is_structural():
 def test_choose_lane_promotes_when_direct_is_demoted_and_advanced_proven(tmp_path):
     from hub.app import choose_lane
     db = HubDB(tmp_path / "hub.db")
-    now = time.time()
     db.note_lane_outcome("example.com", "Lane2Direct", False)
     db.note_lane_outcome("example.com", "Lane2Direct", False)
     db.note_lane_outcome("example.com", "Lane2Direct", False, status="blocked")
     db.note_lane_outcome("example.com", "Lane3Advanced", True)
     lane2 = Lane2Direct()
     advanced = Lane3Advanced(available=True)
-    chosen = choose_lane(item("https://example.com/a.mp4"),
+    chosen = choose_lane(item("https://WWW.Example.COM.:443/a.mp4"),
                          lane2=lane2, lane3_advanced=advanced,
                          lane3_widepipe=Lane3Widepipe(), db=db)
     assert chosen is advanced

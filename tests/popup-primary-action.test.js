@@ -150,7 +150,8 @@ function boot(media, extras = {}) {
     URL,
     Date
   };
-  const source = [fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
+  const source = [fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'media-kinds.js'), 'utf8')].join(String.fromCharCode(10));
   new vm.Script(source).runInContext(vm.createContext(sandbox));
@@ -663,6 +664,43 @@ test('include linked pages folds the crawl into a bulk pass', async () => {
   expect(queued.find((q) => q.url === 'https://cdn.test/linked.mp4').pageUrl)
     .toBe('https://a.test/gallery');
   expect(sent.some((message) => message.action === 'downloadRelatedWithYtDlp')).toBe(true);
+});
+test('structured linked items keep their naming metadata into the queue', async () => {
+  const { ready, elements, queued } = boot(ITEMS, {
+    linkedPages: [{
+      pageUrl: 'https://a.test/watch/structured',
+      listingTitle: 'Listing fallback',
+      listingThumbnail: 'https://cdn.test/listing.jpg',
+      items: [{
+        url: 'https://cdn.test/structured.mp4',
+        kind: 'media',
+        title: 'Structured title',
+        contentType: 'video/mp4',
+        thumbnail: 'https://cdn.test/structured.jpg',
+        filename: 'server-name.mp4',
+        metadata: { figcaption: 'Figure title' },
+        size: 12345
+      }]
+    }]
+  });
+  await ready[0]();
+  const scope = element();
+  scope.dataset = { scope: 'tab' };
+  elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
+  elements.get('includeLinked').checked = true;
+
+  await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
+
+  const item = queued.find(q => q.url === 'https://cdn.test/structured.mp4');
+  expect(item).toEqual(expect.objectContaining({
+    title: 'Structured title',
+    mimeType: 'video/mp4',
+    thumbnail: 'https://cdn.test/structured.jpg',
+    contentDispositionName: 'server-name.mp4',
+    metadata: { figcaption: 'Figure title' },
+    size: 12345,
+    pageUrl: 'https://a.test/watch/structured'
+  }));
 });
 
 

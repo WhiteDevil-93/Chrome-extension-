@@ -69,7 +69,11 @@ const COPY = [
   'options.js',
   'options.css',
   'offscreen-merge.html',
-  'offscreen-merge.js'
+  'offscreen-merge.js',
+  'lib/drop-classes.js',
+  'lib/browser-shim.js',
+  'lib/host-normalizer.js',
+  'lib/media-kinds.js'
 ];
 
 describe('version lockstep', () => {

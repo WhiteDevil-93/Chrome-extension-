@@ -55,7 +55,10 @@ function loadContent({ anchors = [], cards = [] } = {}) {
     URL,
     Date
   };
-  const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
+  ].join('\n');
   new vm.Script(source).runInContext(vm.createContext(sandbox));
   return {
     ask: (request) => new Promise((resolve) => listener(request, {}, resolve))

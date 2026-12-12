@@ -72,6 +72,16 @@ Manual equivalent: `cd hub && python -m hub.desktop_app` (windowed app) or
 
 ### Native host confinement (and its two grants)
 
+Apply and verify the protected-file ACLs after every clone:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File setup-acls.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File setup-acls.ps1 -Verify
+```
+
+The repository's `post-merge` hook runs the verifier after merges. If it fails,
+re-run the applier before launching the host.
+
 The native host confines every filesystem entry point to `ABLIERATED_HOST_ROOTS`
 (the platform path-list the launcher sets). Two operator-side grants widen it —
 both are read once at host start and logged, and neither is a field the

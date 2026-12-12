@@ -44,7 +44,10 @@ function loadContent({ autoScrollFeeds = true, primaryScope } = {}) {
     URL,
     Date
   };
-  const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
+  ].join('\n');
   const script = new vm.Script(`${source}\n;({ MediaDetector, isMediaForPath });`);
   return { ...script.runInContext(vm.createContext(sandbox)), messages };
 }
@@ -195,7 +198,10 @@ test('auto-scroll does not activate on passive media detection', async () => {
 
 test('a second injection does not stack a second listener', () => {
   let listeners = 0;
-  const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
+  ].join('\n');
   const sandbox = {
     MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
     Node: { ELEMENT_NODE: 1 },
@@ -247,7 +253,10 @@ test('init settles quietly and re-runs the tap instead of ticking on a fixed lad
 test('a driveScroll message initialises a detector it has to create', async () => {
   let listener = null;
   let observed = 0;
-  const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
+  ].join('\n');
   const sandbox = {
     // Counts construction AND observation: a detector made for a scroll must be
     // wired up, not just returned.
@@ -304,7 +313,10 @@ test('driveScroll actually scrolls only while the setting is on', async () => {
   async function scrollOnce(autoScrollFeeds) {
     let listener = null;
     let scrolls = 0;
-    const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+    const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
+  ].join('\n');
     const sandbox = {
       MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
       Node: { ELEMENT_NODE: 1 },
@@ -350,7 +362,10 @@ test('wakeForSniff starts a player muted and reports it', async () => {
     autoplay: false,
     play() { played.push(this.muted); return Promise.resolve(); }
   };
-  const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
+  ].join('\n');
   const sandbox = {
     MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
     Node: { ELEMENT_NODE: 1 },
@@ -395,7 +410,10 @@ test('wakeForSniff starts a player muted and reports it', async () => {
 
 function runWakeMessage(media, control = null, docOverrides = null) {
   let listener = null;
-  const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
+  ].join('\n');
   const sandbox = {
     MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
     Node: { ELEMENT_NODE: 1 },

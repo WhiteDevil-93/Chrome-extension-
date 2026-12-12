@@ -39,6 +39,14 @@ flowchart TD
     Y --> R
 ```
 
+## Scheduled large-file work
+
+The structural memory follow-up is native-host streaming SHA-256 plus chunked
+merge/writeback. Its acceptance gates are memory proportional to the active
+chunk rather than total file size, unchanged content-dedup and resume behavior,
+and coverage for files above the 128 MiB page/data-URL ceiling. It is a separate
+engineering item from receipt verification and page-fetch cap enforcement.
+
 ## Key Files
 
 | Component | File | Purpose |
@@ -46,6 +54,7 @@ flowchart TD
 | Extension entry | manifest.json | MV3 manifest, permissions, service worker |
 | Service worker | background.js | Main download engine, media detection, queue |
 | Content script | content.js | Injects into pages, sniffs media elements |
+| Host normalization | lib/host-normalizer.js | Shared JS host matcher; Python parity uses the same fixture corpus |
 | Popup UI | popup.js, popup.html | Quick download actions |
 | Side panel | sidepanel.js, sidepanel.html | Persistent download queue view |
 | Options | options.js, options.html | Settings |

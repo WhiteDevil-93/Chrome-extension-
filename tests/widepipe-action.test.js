@@ -120,6 +120,14 @@ describe('worker allowlist gate', () => {
     expect(bg.widepipeTargetFor('https://ops.example/manifest.mpd', TARGETS)).toBe('Ops staging');
   });
 
+  test('an FQDN trailing dot resolves to the same configured target', () => {
+    const bg = loadBackground();
+    expect(bg.widepipeTargetFor('https://WWW.Ops.Example.:443/manifest.mpd', {
+      ...TARGETS,
+      dev: [{ host: 'WWW.Ops.Example.', name: 'Ops staging' }]
+    })).toBe('Ops staging');
+  });
+
   test('loopback resolves to the host', () => {
     const bg = loadBackground();
     expect(bg.widepipeTargetFor('http://127.0.0.1:9/m.mpd', TARGETS)).toBe('127.0.0.1');

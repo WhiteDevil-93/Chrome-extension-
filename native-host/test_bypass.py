@@ -436,6 +436,15 @@ def test_the_plyr_fixture_still_extracts(origins):
     assert payload["url"] == "https://cdn.tube.test/v/clip.mp4?token=abc"
 
 
+def test_adulttime_generic_ladder_shape_is_a_stable_fixture(origins):
+    """Recorded failure class: no site branch, generic mediaDefinitions wins."""
+    base, _ = origins({"/scene": page(fixture("adulttime.html"))})
+    payload = json.loads(bypass.site_specific(base + "/scene"))
+    assert payload["url"].startswith(
+        "https://cdn.adulttime.test/videos/scene/")
+    assert "token=fixture" in payload["url"]
+
+
 def test_a_trailing_dot_host_still_matches():
     """RT-020: an FQDN with a trailing dot is the same site, and the old
     comparison made the extractor silent on it."""
@@ -480,18 +489,8 @@ def test_the_app_api_lane_is_silent_for_an_unknown_host(monkeypatch):
 # normalize_host takes a netloc/host string, not a full URL: host_of() splits
 # the URL before calling it. Keep this corpus identical to the JS one in
 # tests/bypass-advisor.test.js.
-NORMALIZE_CORPUS = [
-    ("WWW.Example.COM/path?x=1#frag", "example.com"),
-    ("Example.COM.", "example.com"),
-    ("user:pass@Example.com:8080", "example.com"),
-    ("[::1]:8080", "::1"),
-    ("  Host.COM  ", "host.com"),
-    ("no-scheme.example.com/path", "no-scheme.example.com"),
-    ("www.www.example.com", "www.example.com"),
-    ("xn--caf-dma.com", "xn--caf-dma.com"),
-    ("", ""),
-    (None, ""),
-]
+NORMALIZE_CORPUS = json.loads((Path(__file__).parent.parent
+                               / "fixtures" / "host-normalizer-corpus.json").read_text("utf-8"))
 
 
 @pytest.mark.parametrize("raw,expected", NORMALIZE_CORPUS)

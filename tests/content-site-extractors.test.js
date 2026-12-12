@@ -83,7 +83,10 @@ function loadContent(window) {
       storage: { local: { get: async () => ({}), set: async () => {} }, onChanged: { addListener: () => {} } }
     }
   };
-  const source = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
+  ].join('\n');
   const context = vm.createContext(sandbox);
   new vm.Script(source, { filename: 'content.js' }).runInContext(context);
   return sandbox;
@@ -109,7 +112,7 @@ test('a YouTube page with ytInitialPlayerResponse yields the canonical formats',
       ]
     }
   };
-  const sandbox = loadContent(makeWindow({ host: 'www.youtube.com', title: 'A YouTube Video', playerResponse }));
+  const sandbox = loadContent(makeWindow({ host: 'WWW.YouTube.COM.', title: 'A YouTube Video', playerResponse }));
   const response = collectSiteMedia(sandbox);
   expect(response).toBeDefined();
   const urls = response.items.map((i) => i.url);

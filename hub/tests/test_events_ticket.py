@@ -57,9 +57,16 @@ def test_events_ticket_is_not_a_credential_elsewhere(tmp_hub):
 def test_events_query_token_still_streams(tmp_hub):
     """Regression pin: the deprecated ?token= fallback keeps working, so an old
     client is not cut off. This is the behaviour RT-008 mitigates, not removes."""
-    with tmp_hub.client.stream("GET", f"/events?token={tmp_hub.config['token']}") as r:
+    before = tmp_hub.client.get("/health").json()["deprecatedEventTokenUses"]
+    with tmp_hub.client.stream("GET", f"/events?token={tmp_hub.config['token']}",
+                               headers={"authorization": ""}) as r:
         assert r.status_code == 200
         assert "text/event-stream" in r.headers.get("content-type", "")
+    after = tmp_hub.client.get("/health").json()["deprecatedEventTokenUses"]
+    assert after == before + 1
+    rejected = tmp_hub.client.get("/events?token=wrong", headers={"authorization": ""})
+    assert rejected.status_code == 403
+    assert tmp_hub.client.get("/health").json()["deprecatedEventTokenUses"] == after
 
 
 def test_events_ticket_streams(tmp_hub):

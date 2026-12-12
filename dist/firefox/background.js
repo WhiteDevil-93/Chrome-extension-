@@ -1409,6 +1409,69 @@ async function blobToDataUrl(blob) {
   return `data:${blob.type || 'application/octet-stream'};base64,${btoa(binary)}`;
 }
 
+function browserDownloadOutcomeError(outcome, url) {
+  const target = String(url || '').slice(0, 80);
+  const messages = {
+    'complete-no-path': `Chrome completed the download of ${target}, but exposed no readable path. `
+      + 'Inspect the browser download record and, on Chrome, check the downloads.ui permission.',
+    'search-failed': `The browser downloads API could not be read for ${target}. `
+      + 'The download may still be active; inspect chrome://downloads before retrying.',
+    'pending-user': `The browser is still waiting for a Save As choice for ${target}. `
+      + 'Finish or cancel that prompt; the extension queue slot has been released.',
+    timeout: `The browser has not reported a terminal state for ${target}. `
+      + 'The download may still be active; inspect chrome://downloads before retrying.',
+    interrupted: `The browser interrupted the download of ${target}; inspect chrome://downloads.`
+  };
+  const error = new Error(messages[outcome]
+    || `The browser download of ${target} did not expose a readable path; inspect chrome://downloads.`);
+  error.downloadOutcome = outcome || 'unknown';
+  return error;
+}
+
+async function settleBrowserDownloadOutcome(engine, downloadTask, error) {
+  const outcome = error && error.downloadOutcome;
+  if (!['complete-no-path', 'search-failed', 'pending-user', 'timeout'].includes(outcome)) {
+    return false;
+  }
+  const complete = outcome === 'complete-no-path';
+  const status = complete ? 'complete-no-path' : 'awaiting-browser';
+  downloadTask.status = status;
+  downloadTask.errorMessage = String(error.message || error);
+  downloadTask.browserOutcome = outcome;
+  await engine.updateDownloadIgnoreMissing(downloadTask.id, {
+    status,
+    errorMessage: downloadTask.errorMessage,
+    browserOutcome: outcome
+  });
+  logNativeEvent('download-outcome', {
+    downloadId: downloadTask.id,
+    chromeDownloadId: downloadTask.chromeDownloadId || null,
+    outcome
+  });
+  recordRunOutcome(downloadTask.pageUrl, downloadTask.canonicalKey,
+    complete ? 'complete' : 'pending', outcome, downloadTask.url);
+  noteRunSettled(downloadTask.pageUrl);
+  if (complete) {
+    await forgetDownloadKey(downloadTask.canonicalKey);
+    if (downloadTask.assetKey) {
+      await forgetDownloadKey(downloadTask.assetKey);
+    }
+  } else {
+    await rememberDownloadKey(downloadTask.canonicalKey, 'pending');
+    if (downloadTask.assetKey) {
+      await rememberDownloadKey(downloadTask.assetKey, 'pending');
+    }
+  }
+  safeSendMessage({
+    action: complete ? 'downloadComplete' : 'downloadPending',
+    downloadId: downloadTask.id,
+    savedPath: null,
+    outcome,
+    error: downloadTask.errorMessage
+  });
+  return true;
+}
+
 const contentHashesInFlight = new Set();
 
 
@@ -1667,12 +1730,12 @@ async function fetchWidepipeTargets() {
 
 function widepipeTargetFor(url, targets) {
   if (!url || !targets) return null;
-  let host = '';
-  try { host = new URL(url).hostname.toLowerCase(); } catch (error) { return null; }
-  const loopback = (targets.loopback || []).map(h => h.toLowerCase());
-  const denied = (targets.deny || []).map(h => h.toLowerCase());
+  const host = hostFromUrl(url);
+  if (!host) return null;
+  const loopback = (targets.loopback || []).map(h => normalizeHost(h));
+  const denied = (targets.deny || []).map(h => normalizeHost(h));
   if (denied.includes(host)) return null;
-  const dev = (targets.dev || []).find(entry => entry.host === host);
+  const dev = (targets.dev || []).find(entry => normalizeHost(entry.host) === host);
   if (dev) return dev.name || host;
   if (loopback.includes(host)) return host;
   return null;
@@ -1966,7 +2029,7 @@ function composeTitleWithId(title, videoId) {
 
 function deriveSiteName(url) {
   try {
-    const host = new URL(url).hostname.replace(/^www\./i, '');
+    const host = mediaHosts().hostFromUrl(url);
     
     
     if (/^[\d.]+$/.test(host) || host.startsWith('[')) {
@@ -2010,6 +2073,11 @@ function mediaKinds() {
     imageMediaExtensions: IMAGE_MEDIA_EXTENSIONS,
     mediaNameExtensions: MEDIA_NAME_EXTENSIONS
   };
+}
+function mediaHosts() {
+  return (typeof module !== 'undefined' && module.exports)
+    ? require('./host-normalizer.js')
+    : { normalizeHost, hostFromUrl };
 }
 function deriveExtension(urlOrName) {
   const text = String(urlOrName || '').trim();
@@ -2211,7 +2279,7 @@ function stripSiteSuffix(title, pageUrl) {
   }
   let label = '';
   try {
-    label = new URL(pageUrl).hostname.replace(/^www\./i, '').split('.')[0].toLowerCase();
+    label = mediaHosts().hostFromUrl(pageUrl).split('.')[0];
   } catch (error) {
     
   }
@@ -2899,11 +2967,7 @@ const DIRECT_STREAM_MIN_BYTES = 256 * 1024 * 1024;
 
 
 function isOnionUrl(url) {
-  try {
-    return new URL(url).hostname.endsWith('.onion');
-  } catch (e) {
-    return false;
-  }
+  return mediaHosts().hostFromUrl(url).endsWith('.onion');
 }
 
 
@@ -4444,17 +4508,13 @@ class DownloadStorage {
       
       
       
-      
-      
-      if (timeoutMs > 0) {
-        timer = setTimeout(() => {
-          logNativeEvent('download-pending-user', {
-            chromeDownloadId,
-            waitedMs: PENDING_USER_GRACE_MS
-          });
-          finish(null, 'pending-user');
-        }, PENDING_USER_GRACE_MS);
-      }
+      timer = setTimeout(() => {
+        logNativeEvent('download-pending-user', {
+          chromeDownloadId,
+          waitedMs: PENDING_USER_GRACE_MS
+        });
+        finish(null, 'pending-user');
+      }, PENDING_USER_GRACE_MS);
       chrome.downloads.onChanged.addListener(onChange);
       logNativeEvent('download-pending', { chromeDownloadId });
       chrome.downloads.search({ id: chromeDownloadId }).then(results => {
@@ -4480,15 +4540,17 @@ class DownloadStorage {
     if (!row) {
       return null;
     }
-    
-    
-    
-    if (row.verified !== true) {
-      if (await this.receiptIsStale(row)) {
-        await this.forgetHash(hash);
-        return null;
-      }
+    if (row.quarantined) {
+      return null;
+    }
+    const verification = await this.verifyReceipt(row, hash);
+    if (verification.state === 'mismatch') {
+      await this.quarantineHash(hash, row, verification.reason);
+      return null;
+    }
+    if (verification.state === 'verified' && row.verified !== true) {
       await this.markHashVerified(hash, row);
+      return { ...row, verified: true };
     }
     return row;
   }
@@ -4526,21 +4588,67 @@ class DownloadStorage {
     await this.rememberHash(hash, row.filename, row.savedPath, true);
   }
 
+  async quarantineHash(hash, row, reason) {
+    const quarantined = {
+      ...row,
+      hash,
+      verified: false,
+      quarantined: true,
+      quarantineReason: reason,
+      quarantinedAt: Date.now()
+    };
+    if (this.usingMemory) {
+      this.memory.hashes.set(hash, quarantined);
+    } else {
+      try {
+        const transaction = this.db.transaction(['hashes'], 'readwrite');
+        transaction.objectStore('hashes').put(quarantined);
+        await new Promise((resolve, reject) => {
+          transaction.oncomplete = () => resolve();
+          transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error || new Error('transaction aborted'));
+        });
+      } catch (error) {
+        console.warn('Could not persist quarantined hash receipt:', error.message);
+      }
+    }
+    logNativeEvent('hash-receipt-quarantined', {
+      hash,
+      reason,
+      savedPath: row && row.savedPath
+    });
+  }
+
   
   
-  async receiptIsStale(row) {
+  async verifyReceipt(row, hash) {
     const savedPath = row && row.savedPath;
-    if (!savedPath || typeof savedPath !== 'string' || !/^[a-zA-Z]:[\\/]/.test(savedPath)) {
-      return false;
+    if (!savedPath || typeof savedPath !== 'string') {
+      return { state: 'unknown', reason: 'no-absolute-path' };
+    }
+    const absolutePath = /^[a-zA-Z]:[\\/]/.test(savedPath)
+      || savedPath.startsWith('/') || savedPath.startsWith('\\\\');
+    if (!absolutePath) {
+      return { state: 'unknown', reason: 'no-absolute-path' };
     }
     try {
-      const stat = await nativeRequest({ action: 'statFile', path: savedPath }, 15000);
-      if (!stat || stat.success === false) {
-        return false;
+      const verified = await nativeRequest({
+        action: 'verifyFile',
+        path: savedPath,
+        sha256: hash
+      }, 120000);
+      if (!verified || verified.success === false) {
+        return { state: 'unknown', reason: 'host-unavailable' };
       }
-      return stat.exists === false;
+      if (verified.exists === false) {
+        return { state: 'mismatch', reason: 'missing-file' };
+      }
+      if (verified.matches !== true) {
+        return { state: 'mismatch', reason: 'sha256-mismatch' };
+      }
+      return { state: 'verified', reason: null };
     } catch (error) {
-      return false;
+      return { state: 'unknown', reason: 'host-unavailable' };
     }
   }
 
@@ -4787,8 +4895,13 @@ class DownloadStorage {
     const save = (name) => downloadViaOffscreenDocument(chunks, 'application/octet-stream', { filename: name })
       .then((chromeDownloadId) => this.resolveSavedPath(chromeDownloadId, saveDeadlineForBytes(expectedBytes))
         .then((savedPath) => {
-          logNativeEvent('download-complete', { chromeDownloadId, savedPath, via: 'offscreen' });
-          return { chromeDownloadId, savedPath };
+          logNativeEvent('download-complete', {
+            chromeDownloadId,
+            savedPath,
+            pathOutcome: this.lastPathOutcome,
+            via: 'offscreen'
+          });
+          return { chromeDownloadId, savedPath, pathOutcome: this.lastPathOutcome };
         }));
 
     let result;
@@ -4865,11 +4978,13 @@ class DownloadStorage {
       
       
       const savedPath = await this.resolveSavedPath(chromeDownloadId, saveDeadlineForBytes(expectedBytes));
+      const pathOutcome = this.lastPathOutcome;
       logNativeEvent('download-complete', {
         chromeDownloadId,
-        savedPath
+        savedPath,
+        pathOutcome
       });
-      return { chromeDownloadId, savedPath, absoluteTarget, metadata };
+      return { chromeDownloadId, savedPath, pathOutcome, absoluteTarget, metadata };
     } finally {
       await clearDownloadHeaders(ruleId);
     }
@@ -6251,9 +6366,10 @@ class DownloadEngine {
             }
           }
           if (!savedPath) {
-            mergeFailure = new Error(
-              'the download did not land in the browser folder before the worker ' +
-              'could read it back (interrupted, or still finishing in chrome://downloads)');
+            mergeFailure = browserDownloadOutcomeError(
+              merged.pathOutcome || this.storage.lastPathOutcome,
+              downloadTask.url
+            );
           }
         } catch (error) {
           mergeFailure = error;
@@ -6262,6 +6378,9 @@ class DownloadEngine {
       }
 
       if (mergeFailure) {
+        if (await settleBrowserDownloadOutcome(this, downloadTask, mergeFailure)) {
+          return;
+        }
         
         
         
@@ -6405,6 +6524,10 @@ class DownloadEngine {
         savedPath: downloadTask.savedPath || null
       });
     } catch (error) {
+      if (await settleBrowserDownloadOutcome(this, downloadTask, error)) {
+        this.activeDownloads.delete(downloadTask.id);
+        return;
+      }
       const url = await this.taskUrlForLog(downloadTask);
       
       
@@ -7124,9 +7247,8 @@ class DownloadEngine {
           sidecarRecord(downloadTask), downloadTask.totalSize);
       }
       if (!result || !result.savedPath) {
-        throw new Error(
-          `the browser download of ${String(downloadTask.url).slice(0, 80)} was interrupted ` +
-          'or completed without a readable path; inspect chrome://downloads');
+        const outcome = (result && result.pathOutcome) || this.storage.lastPathOutcome;
+        throw browserDownloadOutcomeError(outcome, downloadTask.url);
       }
       downloadTask.savedPath = result.savedPath;
       
@@ -7522,7 +7644,7 @@ class DownloadEngine {
     
     
     const hlsTwin = downloadTask.url.replace(/\.mpd([?#]|$)/i, '.m3u8$1');
-    if (hlsTwin !== downloadTask.url && MPD_TO_M3U8_HOSTS.has(new URL(downloadTask.url).hostname)) {
+    if (hlsTwin !== downloadTask.url && MPD_TO_M3U8_HOSTS.has(hostFromUrl(downloadTask.url))) {
       
       downloadTask.url = hlsTwin;
       return this.runHlsDownload(downloadTask);
@@ -10596,8 +10718,33 @@ async function queueBestForTab(tabId, mediaInfo) {
     return null;
   }
 
-  const plan = planScraping({ tabId, exclude: ['scrape', 'native', 'harvest'] });
-  const candidates = await scrapeByMethod(plan[0]);
+  
+  
+  
+  
+  
+  
+  
+  const plan = planScraping({ tabId, exclude: ['scrape', 'native'] });
+  const candidates = [];
+  const candidateKeys = new Set();
+  for (const method of plan) {
+    let found = [];
+    try {
+      found = await scrapeByMethod(method) || [];
+    } catch (error) {
+      console.warn('Auto-download candidate method failed:', method.method, error.message);
+      continue;
+    }
+    for (const media of found) {
+      const key = media && media.url && normalizeMediaUrl(media.url);
+      if (!key || candidateKeys.has(key)) {
+        continue;
+      }
+      candidateKeys.add(key);
+      candidates.push(media);
+    }
+  }
   const domUrl = mediaInfo && mediaInfo.detectedUrl;
   if (domUrl && !candidates.some(media => media.url === domUrl)) {
     
@@ -11926,6 +12073,10 @@ const HOST_BUCKET_IDLE_MS = 10 * 60 * 1000;
 const HOST_BUCKET_SWEEP_MS = 60 * 1000;
 let lastBucketSweep = 0;
 
+const throttleHosts = (typeof module !== 'undefined' && module.exports)
+  ? require('./host-normalizer.js')
+  : { normalizeHost };
+
 async function paceForHost(url) {
   let host;
   try {
@@ -11933,7 +12084,7 @@ async function paceForHost(url) {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return;
     }
-    host = parsed.hostname.toLowerCase();
+    host = throttleHosts.normalizeHost(parsed.host);
   } catch (error) {
     return;
   }
@@ -12223,12 +12374,12 @@ const HOST_RULE_IDLE_MS = 5 * 60 * 1000;
 const hostRefererRules = new Map();
 let hostRuleSeq = 0;
 
+const headerHosts = (typeof module !== 'undefined' && module.exports)
+  ? require('./host-normalizer.js')
+  : { normalizeHost, hostFromUrl };
+
 function hostFor(url) {
-  try {
-    return new URL(String(url || '')).hostname.toLowerCase() || null;
-  } catch (error) {
-    return null;
-  }
+  return headerHosts.hostFromUrl(url) || null;
 }
 
 async function gcHostRefererRules() {
@@ -12246,16 +12397,11 @@ async function gcHostRefererRules() {
 }
 
 async function ensureHostRule(host, refererPageUrl, tabId) {
-  const key = String(host || '').trim().toLowerCase();
+  const key = headerHosts.normalizeHost(host);
   if (!key || !refererPageUrl) {
     return null;
   }
-  let pageHost = null;
-  try {
-    pageHost = new URL(refererPageUrl).hostname.toLowerCase();
-  } catch (error) {
-    return null;
-  }
+  const pageHost = headerHosts.hostFromUrl(refererPageUrl);
   if (!pageHost) {
     return null;
   }
@@ -14084,6 +14230,10 @@ if (typeof module !== 'undefined' && module.exports) {
 
 
 
+const hubClientHosts = (typeof module !== 'undefined' && module.exports)
+  ? require('./host-normalizer.js')
+  : { hostFromUrl };
+
 const HUB_DEFAULT_URL = 'http://127.0.0.1:18821';
 
 
@@ -14123,13 +14273,11 @@ async function readHubJson(response) {
 }
 
 function hubLoopbackCandidates(configured) {
-  try {
-    const { hostname } = new URL(configured);
-    if (hostname !== '127.0.0.1' && hostname !== 'localhost' && hostname !== '[::1]') {
-      
-      return [];
-    }
-  } catch (error) {
+  const host = hubClientHosts.hostFromUrl(configured);
+  if (!host) {
+    return [];
+  }
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') {
     
     return [];
   }
@@ -14712,10 +14860,14 @@ if (typeof module !== 'undefined' && module.exports) {
  
 
 
+const xProfileHosts = (typeof module !== 'undefined' && module.exports)
+  ? require('./host-normalizer.js')
+  : { normalizeHost, hostFromUrl };
+
 function xProfileName(value) {
   try {
     const url = new URL(value);
-    if (!/^https?:$/.test(url.protocol) || !/^(?:www\.)?(?:x|twitter)\.com$/i.test(url.hostname)) return null;
+    if (!/^https?:$/.test(url.protocol) || !['x.com', 'twitter.com'].includes(xProfileHosts.normalizeHost(url.host))) return null;
     const match = url.pathname.match(/^\/([a-z0-9_]{1,15})(?:\/media)?\/?$/i);
     if (!match || /^(home|explore|search|notifications|messages|settings|i|intent|login|logout)$/i.test(match[1])) return null;
     return match[1].toLowerCase();
@@ -14799,11 +14951,7 @@ async function resolveXProfile(value) {
   
   await harvestTabHistory(tab.id);
   const media = getDetectedMediaForTab(tab.id).filter(item => {
-    try {
-      return new URL(item.url).hostname === 'video.twimg.com' && !isSegmentMedia(item);
-    } catch (error) {
-      return false;
-    }
+    return xProfileHosts.hostFromUrl(item.url) === 'video.twimg.com' && !isSegmentMedia(item);
   });
   if (!posts.length && !media.length) {
     throw new Error('No video posts found while scrolling this profile. Open its Media tab and make sure videos play, then retry; or download an individual /status/ post.');
@@ -14908,7 +15056,7 @@ const SENTINEL_MAX_PER_TAB = 20;
 
 
 
-const SENTINEL_SKIP_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const SENTINEL_SKIP_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
 const SENTINEL_MANIFEST_RE = /\.(?:mpd|m3u8)(?:[?#]|$)/i;
 const SENTINEL_MEDIA_RE = /\.(?:mp4|webm)(?:[?#]|$)/i;
@@ -14965,17 +15113,17 @@ function sentinelClassify(url) {
   return { type, drm };
 }
 
+const sentinelHosts = (typeof module !== 'undefined' && module.exports)
+  ? require('./host-normalizer.js')
+  : { hostFromUrl };
+
 
 
 function sentinelMatchUrl(url) {
   const value = String(url || '');
   if (!value) return null;
-  let host = '';
-  try {
-    host = new URL(value).hostname.toLowerCase();
-  } catch (error) {
-    return null;
-  }
+  const host = sentinelHosts.hostFromUrl(value);
+  if (!host) return null;
   if (SENTINEL_SKIP_HOSTS.has(host)) return null;
   const match = sentinelClassify(value);
   return match.type ? match : null;
@@ -15411,11 +15559,6 @@ async function handleMsgScanLinks(request, respond, sender) {
           links = found.map(link => link.url);
         }
         
-        
-        if (links.length === 0) {
-          noteScrapeFailure('listing-empty', request.url,
-            new Error('listing returned 200 with no links — page may be JavaScript-rendered'));
-        }
       } else {
         
         
@@ -15426,6 +15569,17 @@ async function handleMsgScanLinks(request, respond, sender) {
     } catch (error) {
       console.warn('Link listing fetch failed:', error.message);
       noteScrapeFailure('listing', request.url, error);
+    }
+    if (links.length === 0 && tabId != null) {
+      const live = await chrome.tabs.sendMessage(tabId, { action: 'collectMediaLinks' })
+        .catch(() => null);
+      if (live && Array.isArray(live.links)) {
+        links = live.links.filter(link => typeof link === 'string' && /^https?:/i.test(link));
+      }
+    }
+    if (links.length === 0) {
+      noteScrapeFailure('listing-empty', request.url,
+        new Error('listing returned no links in static HTML or the rendered tab'));
     }
 
     const pages = listing
@@ -15448,13 +15602,35 @@ async function handleMsgScanLinks(request, respond, sender) {
         site: deriveSiteName(url) || null,
         hls_streams: [],
         video_sources: [],
-        images: []
+        images: [],
+        items: []
       };
       const listingEntry = listingMeta.get(url);
       if (listingEntry) {
         pageMedia.listingTitle = listingEntry.title;
         pageMedia.listingThumbnail = listingEntry.thumbnail;
       }
+      const structuredKeys = new Set();
+      const addStructuredItem = (item, fallbackKind) => {
+        if (!item || !item.url) return;
+        const kind = item.kind || fallbackKind || 'media';
+        const key = `${kind}\0${item.url}`;
+        if (structuredKeys.has(key)) return;
+        structuredKeys.add(key);
+        pageMedia.items.push({
+          url: item.url,
+          kind,
+          title: item.title || pageMedia.listingTitle || null,
+          contentType: item.contentType || item.mimeType || null,
+          mimeType: item.mimeType || item.contentType || null,
+          thumbnail: item.thumbnail || pageMedia.listingThumbnail || null,
+          filename: item.filename || item.serverFilename || null,
+          contentDispositionName: item.contentDispositionName || item.serverFilename || item.filename || null,
+          size: Number.isFinite(item.size) ? item.size : null,
+          metadata: item.metadata || null,
+          scan: true
+        });
+      };
       
       
       
@@ -15472,8 +15648,14 @@ async function handleMsgScanLinks(request, respond, sender) {
           const result = await scrapeByMethod(method);
           if (method.method === 'scrape') {
             for (const item of result) {
-              if (item.kind === 'media' && item.url) {
-                pageMedia.video_sources.push(item.url);
+              if (!item || !item.url) continue;
+              if (item.kind === 'media') {
+                const bucket = /\.m3u8(?:[?#]|$)/i.test(item.url) ? 'hls_streams' : 'video_sources';
+                pageMedia[bucket].push(item.url);
+                addStructuredItem(item, 'media');
+              } else if (item.kind === 'image' || item.kind === 'gif') {
+                pageMedia.images.push(item.url);
+                addStructuredItem(item, item.kind);
               }
             }
           } else if (method.method === 'native') {
@@ -15481,6 +15663,16 @@ async function handleMsgScanLinks(request, respond, sender) {
               pageMedia.hls_streams.push(...(result.hls_streams || []));
               pageMedia.video_sources.push(...(result.video_sources || []));
               pageMedia.images.push(...(result.images || []));
+              for (const [key, kind] of [['hls_streams', 'media'], ['video_sources', 'media'], ['images', 'image']]) {
+                for (const itemUrl of result[key] || []) {
+                  addStructuredItem({
+                    url: itemUrl,
+                    title: result.title || null,
+                    contentType: result.contentType || null,
+                    filename: result.filename || result.serverFilename || null
+                  }, kind);
+                }
+              }
             }
           }
         } catch (error) {
@@ -15564,7 +15756,7 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
       try {
         await chrome.scripting.executeScript({
           target: { tabId: tab.id, allFrames },
-          files: ['content.js']
+          files: ['lib/host-normalizer.js', 'content.js']
         });
         return true;
       } catch (error) {
@@ -16379,7 +16571,7 @@ async function handleMsgGetActiveDownloads(request, respond, _sender) {
   
   
   const finishedCount = all.filter(download =>
-    ['complete', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
+    ['complete', 'complete-no-path', 'failed', 'cancelled', 'skipped'].includes(download.status)).length;
   
   
   
@@ -16438,7 +16630,7 @@ async function handleMsgClearFinishedDownloads(request, respond, _sender) {
   
   const all = await downloadEngine.storage.getAllDownloads();
   const finished = all.filter(record => record && [
-    'complete', 'failed', 'cancelled', 'skipped'
+    'complete', 'complete-no-path', 'failed', 'cancelled', 'skipped'
   ].includes(record.status));
   let cleared = 0;
   for (const record of finished) {
@@ -16799,14 +16991,14 @@ async function handleMsgEnsureContentScript(request, respond, _sender) {
     
     await chrome.scripting.executeScript({
       target: { tabId: request.tabId, allFrames: true },
-      files: ['content.js']
+      files: ['lib/host-normalizer.js', 'content.js']
     });
     respond({ success: true });
   } catch (frameError) {
     try {
       await chrome.scripting.executeScript({
         target: { tabId: request.tabId, allFrames: false },
-        files: ['content.js']
+        files: ['lib/host-normalizer.js', 'content.js']
       });
       respond({ success: true });
     } catch (error) {
@@ -17307,46 +17499,16 @@ const BYPASS_LANE_ORDER = [
   'amp', 'rss', 'archive-ph', 'wayback', 'session', 'meter-reset', 'bot-ua'
 ];
 
-
-
+const bypassHosts = (typeof module !== 'undefined' && module.exports)
+  ? require('./host-normalizer.js')
+  : { normalizeHost, hostFromUrl };
 
 function normalizeBypassHost(raw) {
-  let host = String(raw == null ? '' : raw).trim().toLowerCase();
-  if (!host) {
-    return '';
-  }
-  host = host.split('/')[0].split('?')[0].split('#')[0];
-  if (host.includes('@')) {
-    host = host.split('@').pop();
-  }
-  if (host.startsWith('[')) {
-    host = host.split(']')[0].replace(/^\[/, '');
-  } else {
-    host = host.split(':')[0];
-  }
-  host = host.replace(/\.+$/, '');
-  if (host.startsWith('www.')) {
-    host = host.slice(4);
-  }
-  
-  
-  try {
-    const parsed = new URL('http://' + host);
-    if (parsed.hostname) {
-      host = parsed.hostname;
-    }
-  } catch (error) {
-    
-  }
-  return host;
+  return bypassHosts.normalizeHost(raw);
 }
 
 function hostFromBypassUrl(url) {
-  try {
-    return normalizeBypassHost(new URL(url).host);
-  } catch (error) {
-    return '';
-  }
+  return bypassHosts.hostFromUrl(url);
 }
 
 
@@ -17478,6 +17640,57 @@ if (typeof module !== 'undefined' && module.exports) {
     BYPASS_MEMORY_TTL_MS,
     BYPASS_DEMOTE_AFTER
   };
+}
+
+
+
+
+
+function normalizeHost(raw) {
+  let host = String(raw == null ? '' : raw).trim().toLowerCase();
+  if (!host) {
+    return '';
+  }
+  host = host.split('/')[0].split('?')[0].split('#')[0];
+  if (host.includes('@')) {
+    host = host.split('@').pop();
+  }
+  if (host.startsWith('[')) {
+    host = host.split(']')[0].replace(/^\[/, '');
+  } else {
+    host = host.split(':')[0];
+  }
+  host = host.replace(/\.+$/, '');
+  if (host.startsWith('www.')) {
+    host = host.slice(4);
+  }
+  try {
+    const parsed = new URL('http://' + host);
+    if (parsed.hostname) {
+      host = parsed.hostname;
+    }
+  } catch (error) {
+    
+  }
+  return host;
+}
+
+function hostFromUrl(url) {
+  try {
+    return normalizeHost(new URL(String(url || '')).host);
+  } catch (error) {
+    return '';
+  }
+}
+
+function hostIs(rawHost, domain) {
+  const host = normalizeHost(rawHost);
+  const expected = normalizeHost(domain);
+  return Boolean(host && expected && (host === expected || host.endsWith('.' + expected)));
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { normalizeHost, hostFromUrl, hostIs };
 }
 
 

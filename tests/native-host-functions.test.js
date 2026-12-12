@@ -10,6 +10,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 
 const host = require('../native-host/host.js');
 
@@ -524,6 +525,24 @@ describe('session cookie jar', () => {
     expect(fs.existsSync(jar)).toBe(false);
   });
 
+  test('the jar handed to yt-dlp preserves a quoted semicolon in its value', () => {
+    const jar = host.writeCookieJar(
+      'sid=abc123; preference="left;right"; consent=yes',
+      'https://WWW.Example.COM./watch?v=1'
+    );
+    expect(jar).toBeTruthy();
+    try {
+      const body = fs.readFileSync(jar, 'utf8').split('\n');
+      const preference = body.find((line) => line.includes('\tpreference\t'));
+      expect(preference).toBeTruthy();
+      expect(preference.split('\t')[5]).toBe('"left;right"');
+      expect(preference.startsWith('.example.com\t')).toBe(true);
+      expect(body.some((line) => line.includes('\tright"\t'))).toBe(false);
+    } finally {
+      host.removeCookieJar(jar);
+    }
+  });
+
   test('a header that cannot be expressed safely returns null', () => {
     expect(host.writeCookieJar('', 'https://example.com')).toBe(null);
     expect(host.writeCookieJar('sid=has\ttab', 'https://example.com')).toBe(null);
@@ -676,6 +695,16 @@ describe('the stat that verifies a dedup claim', () => {
     return JSON.parse(output.frames[0].subarray(4).toString('utf8'));
   }
 
+  async function asyncReplyFor(handler, message) {
+    const output = captureOutput();
+    try {
+      await handler(message);
+    } finally {
+      output.restore();
+    }
+    return JSON.parse(output.frames[0].subarray(4).toString('utf8'));
+  }
+
   let root;
 
   beforeAll(() => {
@@ -731,6 +760,45 @@ describe('the stat that verifies a dedup claim', () => {
     });
     expect(reply.success).toBe(false);
     expect(reply.error).toContain('absolute');
+  });
+
+  test('verifyFile streams the artifact and compares its SHA-256', async () => {
+    const sha256 = crypto.createHash('sha256').update('bytes').digest('hex');
+    const reply = await asyncReplyFor(host.handleVerifyFile, {
+      action: 'verifyFile',
+      requestId: 'vf-1',
+      path: path.join(root, 'Babe Blonde Boobs.m4s.mp4'),
+      sha256
+    });
+    expect(reply).toEqual(expect.objectContaining({
+      success: true,
+      exists: true,
+      size: 5,
+      sha256,
+      matches: true
+    }));
+  });
+
+  test('verifyFile identifies modified content instead of accepting the path', async () => {
+    const reply = await asyncReplyFor(host.handleVerifyFile, {
+      action: 'verifyFile',
+      requestId: 'vf-2',
+      path: path.join(root, 'Babe Blonde Boobs.m4s.mp4'),
+      sha256: '0'.repeat(64)
+    });
+    expect(reply.success).toBe(true);
+    expect(reply.exists).toBe(true);
+    expect(reply.matches).toBe(false);
+  });
+
+  test('verifyFile keeps a missing artifact distinct from a host failure', async () => {
+    const reply = await asyncReplyFor(host.handleVerifyFile, {
+      action: 'verifyFile',
+      requestId: 'vf-3',
+      path: path.join(root, 'Deleted By Hand.mp4'),
+      sha256: '0'.repeat(64)
+    });
+    expect(reply).toEqual(expect.objectContaining({ success: true, exists: false, matches: false }));
   });
 });
 

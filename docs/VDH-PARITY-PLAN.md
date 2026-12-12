@@ -204,6 +204,13 @@ adapter table — the most *wanted* piece — is not first.
   remedy line, never a junk file, never "no media".
 
 ### Phase 5 — Mux lane (WASM), after Phase 0 proves the need
+
+**Deferred 2026-12-12 (goal run): written reason.** The in-browser muxer needs
+a real-Gecko verification run before it can be claimed (P8 anti-req), and this
+box has no Tor Browser install and Chrome was closed for the run; the Phase 3
+disk-direct segment lane plus native ffmpeg already cover every manifest site
+in the parity set end-to-end (pmvhaven master ACCEPT PASS), so the WASM lane
+adds capability, not coverage. Revisit when a Gecko run is possible.
 - Offscreen document running libav-WASM (Chrome) streams segments in,
   produces the final file, writes via one downloads call (VDH mechanism 2).
   Gecko: matrix-degraded path (no offscreen quirks) — verify in real Gecko
@@ -215,6 +222,13 @@ adapter table — the most *wanted* piece — is not first.
   CENC-free manifest site; Phase 0 no regression; gecko run recorded.
 
 ### Phase 6 — Drive sink correctness (owner scope call)
+
+**Deferred 2026-12-12 (goal run): written reason.** The plan itself marks this
+an owner scope call; the upload path today hands the URL to Drive (bg:9113) and
+the resumable-of-verified-bytes rewrite touches the upload path, hub item
+states and the options surface together. No parity slot depends on it (the
+Phase 0 set has no Drive-designated slot), so deferring costs nothing the
+matrix measures.
 - Resumable uploads (`uploadType=resumable`, session URI, chunked PUTs,
   progress) of the **verified local bytes** — not the URL (bg:9113 today).
   Receipt = Drive fileId + webViewLink beside the library record; upload

@@ -836,9 +836,10 @@ describe('content-hash deduplication', () => {
     const original = URL.createObjectURL;
     URL.createObjectURL = () => { throw new Error('object URLs unavailable'); };
     try {
-      // Past the data-URL gate, and a manifest source the source-URL fallback
-      // would refuse: only the offscreen lane can save this merge.
-      await storage.saveChunk('offscreen-big', 0, new Uint8Array(128 * 1024 * 1024 + 1).buffer);
+      // Phase 3 keeps the offscreen lane for merges at or under the port
+      // ceiling; a manifest source the source-URL fallback would refuse means
+      // only the offscreen lane can save this small merge.
+      await storage.saveChunk('offscreen-big', 0, new Uint8Array(512 * 1024).buffer);
       const result = await storage.mergeChunks('offscreen-big', 'merged.mp4', null, null, 'https://cdn.test/master.m3u8');
       expect(result.chromeDownloadId).toBe(42);
       expect(result.savedPath).toBe('D:\\DWhelper\\merged.mp4');
@@ -853,7 +854,7 @@ describe('content-hash deduplication', () => {
       expect(batches.every(message => Buffer.byteLength(JSON.stringify(message)) <= 64 * 1024 * 1024)).toBe(true);
       const streamed = batches.reduce((total, message) => total + message.parts.reduce(
         (sum, part) => sum + Buffer.from(part, 'base64').byteLength, 0), 0);
-      expect(streamed).toBe(128 * 1024 * 1024 + 1);
+      expect(streamed).toBe(512 * 1024);
     } finally {
       URL.createObjectURL = original;
     }
@@ -875,7 +876,7 @@ describe('content-hash deduplication', () => {
     const original = URL.createObjectURL;
     URL.createObjectURL = () => { throw new Error('object URLs unavailable'); };
     try {
-      await storage.saveChunk('offscreen-fallback', 0, new Uint8Array(128 * 1024 * 1024 + 1).buffer);
+      await storage.saveChunk('offscreen-fallback', 0, new Uint8Array(512 * 1024).buffer);
       const result = await storage.mergeChunks('offscreen-fallback', 'merged.mp4', null, null,
         'https://cdn.test/master.m3u8');
       expect(result.chromeDownloadId).toBe(1);
@@ -906,7 +907,7 @@ describe('content-hash deduplication', () => {
     }
   });
 
-  test('a large manifest fails loudly and names the dead offscreen lane', async () => {
+  test('a large manifest fails loudly and names the refused hub handoff', async () => {
     const { dedupBg, storage } = setupDedup();
     dedupBg.chrome.offscreen = {
       hasDocument: async () => false,
@@ -918,7 +919,7 @@ describe('content-hash deduplication', () => {
       await storage.saveChunk('bigmanifest', 0, new Uint8Array(128 * 1024 * 1024 + 1).buffer);
       await expect(
         storage.mergeChunks('bigmanifest', 'big.ts', null, null, 'https://cdn.test/master.m3u8')
-      ).rejects.toThrow(/too large[\s\S]*offscreen-document lane failed/);
+      ).rejects.toThrow(/too large[\s\S]*hub handoff was refused/);
     } finally {
       URL.createObjectURL = original;
     }
@@ -2586,6 +2587,11 @@ describe('auto-download while an infinite-scrolling page keeps loading clips', (
   // candidate pool. The pick must advance to the next unseen clip, not stall
   // on the overall best until the 25-per-tab cap silences it.
   const feedTab = 424242;
+  // Phase 1 of docs/VDH-PARITY-PLAN.md: the seen set keys by asset identity
+  // (site + family, volatile query stripped), not by raw url — token churn
+  // and rendition churn are one asset, and the set must collapse them.
+  const ASSET_IDENTITY = require('../lib/asset-identity.js');
+  const identityKeyFor = (url) => ASSET_IDENTITY.identityFor(url).key;
   const clipA = 'https://feed.test/vid/alpha.mp4';
   const clipB = 'https://feed.test/vid/beta.mp4';
   const seenKeys = () => bg.seenAutoDownloadUrls.get(feedTab);
@@ -2605,7 +2611,7 @@ describe('auto-download while an infinite-scrolling page keeps loading clips', (
     } catch (error) {
       threw = error;
     }
-    expect(seenKeys().has(bg.normalizeMediaUrl(clipA))).toBe(true);
+    expect(seenKeys().has(identityKeyFor(clipA))).toBe(true);
     expect(seenKeys().size).toBe(1);
     if (threw) {
       expect(threw.message).toContain('transaction'); // storage stub boundary, not the pick
@@ -2619,7 +2625,7 @@ describe('auto-download while an infinite-scrolling page keeps loading clips', (
     } catch (error) {
       threw = error;
     }
-    expect(seenKeys().has(bg.normalizeMediaUrl(clipB))).toBe(true);
+    expect(seenKeys().has(identityKeyFor(clipB))).toBe(true);
     expect(seenKeys().size).toBe(2);
     if (threw) {
       expect(threw.message).toContain('transaction');

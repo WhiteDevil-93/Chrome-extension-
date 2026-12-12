@@ -24,11 +24,16 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from ..hostnames import host_of, normalize_host
 from .lane2_direct import BROWSER_UA, _cookie_header
-from .widepipe_segments import SegmentDownloader, SegmentError
+from .widepipe_segments import (
+    SegmentDownloader,
+    SegmentError,
+    looks_like_manifest,
+)
 
 DEFAULT_TIMEOUT_SEC = 3600
 DEFAULT_ROOT = Path(__file__).resolve().parents[2] / "widepipe"
@@ -94,6 +99,17 @@ def _last_json(stdout: str) -> dict | None:
             if isinstance(value, dict):
                 return value
     return None
+
+
+def _is_mpegts(path: Path) -> bool:
+    """TS sync check: 0x47 at 0 and at the first 188-byte boundary."""
+    try:
+        data = Path(path).read_bytes()[:400]
+    except OSError:
+        return False
+    if len(data) <= 188:
+        return False
+    return data[0] == 0x47 and data[188] == 0x47
 
 
 class Lane3Widepipe:
@@ -174,12 +190,87 @@ class Lane3Widepipe:
             audio_dec.unlink(missing_ok=True)
             muxed.unlink(missing_ok=True)
 
+    def _remux_plaintext(self, item_id, input_path, audio_path, tmp_out,
+                         part_path, segment_dir, started, on_progress) -> dict:
+        """Concat-remux the on-disk track to the final container. Nothing
+        crosses a port; the receipt names bytes, speed and, on failure, why."""
+        wp = self._widepipe_config()
+        timeout = int(wp.get("timeoutSec") or DEFAULT_TIMEOUT_SEC)
+        ffmpeg = self._ffmpeg({})
+        mux = [ffmpeg, "-y", "-v", "error", "-i", str(input_path)]
+        if audio_path:
+            mux += ["-i", str(audio_path)]
+        mux += ["-c", "copy", str(tmp_out)]
+        try:
+            proc = subprocess.run(mux, capture_output=True, text=True,
+                                  timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc = None
+        if proc is None or proc.returncode != 0 or not tmp_out.is_file():
+            tmp_out.unlink(missing_ok=True)
+            shutil.rmtree(segment_dir, ignore_errors=True)
+            reason = (proc.stderr if proc else "timeout") or "unknown"
+            return {"error": "engine-failed",
+                    "code": f"plaintext remux: {str(reason)[-200:]}"}
+        os.replace(tmp_out, part_path)
+        shutil.rmtree(segment_dir, ignore_errors=True)
+        size = part_path.stat().st_size
+        self.jobs.db.update_item(item_id, engine=self.name, executed=1,
+                                 keyCount=0, bytesDone=size, bytesTotal=size)
+        if on_progress:
+            on_progress(item_id, size)
+        elapsed = max(time.time() - started, 1e-6)
+        return {"bytesDone": size, "executed": True, "keyCount": 0,
+                "speedBps": round(size / elapsed), "output": str(part_path)}
+
+    def _fetch_plaintext_manifest(self, item: dict, on_progress=None) -> dict:
+        """Phase 3's disk-direct manifest path with no CENC engine: staged
+        segment parts in a temp dir, an on-disk remux, a receipt that can be
+        read back. An encrypted manifest names the missing engine."""
+        item_id = item["itemId"]
+        wp = self._widepipe_config()
+        subdir = self.jobs.item_subdir(item)
+        part_path = self.disk.part_path(item["finalName"], subdir)
+        part_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_out = part_path.with_name(part_path.name + ".mp4")
+        started = time.time()
+        download_item = dict(item)
+        download_item["maxHeight"] = wp.get("maxHeight")
+        download_item["preferSd"] = bool(wp.get("preferSd"))
+        try:
+            fetched = self.segments.fetch(download_item, on_progress=on_progress)
+        except SegmentError as error:
+            return {"error": error.error, "code": error.code}
+        input_path = Path(fetched["video"])
+        segment_dir = fetched.get("tempDir")
+        if not _is_mpegts(input_path):
+            shutil.rmtree(segment_dir, ignore_errors=True)
+            return {"error": "engine-missing",
+                    "code": "manifest is not plaintext TS: a CENC engine is "
+                            "needed for its keys"}
+        self.jobs.db.update_item(
+            item_id, segmentsFetched=int(fetched.get("segments") or 0),
+            segmentsSource="hub")
+        return self._remux_plaintext(item_id, input_path, fetched.get("audio"),
+                                     tmp_out, part_path, segment_dir, started,
+                                     on_progress)
+
     def fetch_item(self, item: dict, on_progress=None) -> dict:
         item_id = item["itemId"]
         url = item["url"]
+        started = time.time()
         host = host_of(url)
         engine = self.engine_for(host)
         if not engine:
+            presaved = bool((item.get("metadata") or {}).get("encryptedInput")
+                            or (item.get("metadata") or {}).get("inputPath"))
+            if looks_like_manifest(url) and not presaved:
+                # Phase 3: a manifest is stream units, not a file — the segment
+                # lane owns it with or without a CENC engine. Plaintext TS
+                # remuxes with ffmpeg; an encrypted manifest (or a pre-saved
+                # input that needs the engine's keys) names the missing engine
+                # instead of pretending to a file answer.
+                return self._fetch_plaintext_manifest(item, on_progress)
             return {"error": "engine-missing",
                     "code": f"no widepipe engine configured for {host}"}
 
@@ -222,6 +313,15 @@ class Lane3Widepipe:
             self.jobs.db.update_item(
                 item_id, segmentsFetched=int(fetched.get("segments") or 0),
                 segmentsSource="hub")
+
+            if segment_dir is not None and _is_mpegts(Path(input_path)):
+                # Plaintext HLS: the segments already landed as staged parts
+                # and concatenated on disk in the temp dir, so this is a
+                # remux, not a licence round — no widepipe subprocess, no
+                # port-carried blob. The receipt still names bytes and speed.
+                return self._remux_plaintext(item_id, Path(input_path),
+                                             audio_path, tmp_out, part_path,
+                                             segment_dir, started, on_progress)
 
         cmd = [
             str(python), "-m", "widepipe", "acquire", manifest_url,
@@ -321,5 +421,6 @@ class Lane3Widepipe:
         self.jobs.db.update_item(item_id, bytesDone=size, bytesTotal=size)
         if on_progress:
             on_progress(item_id, size)
+        elapsed = max(time.time() - started, 1e-6)
         return {"bytesDone": size, "executed": True, "keyCount": key_count,
-                "output": str(part_path)}
+                "speedBps": round(size / elapsed), "output": str(part_path)}

@@ -1,0 +1,44 @@
+{
+  "vdh_dir": "A:\\parity-vdh",
+  "sites": [
+    {
+      "id": "pmvhaven-watch",
+      "page": "https://pmvhaven.com/video/xmas-last-xmas-mk3_6b1350b846e9de61f7a8eea4",
+      "lane": "scraper"
+    },
+    {
+      "id": "pornhub-search",
+      "page": "https://www.pornhub.com/video/search?search=cock+slut+training",
+      "lane": "scraper"
+    },
+    {
+      "id": "redgifs-watch",
+      "page": "https://www.redgifs.com/watch/unusedeasygoingtadpole",
+      "lane": "scraper",
+      "note": "watch page is client-rendered; the known-good lane for this site is the redgifs adapter (api.redgifs.com temp auth -> urls.hd), recorded here so a miss below reads as a gap, not a surprise"
+    },
+    {
+      "id": "sexcom-gifs",
+      "page": "https://www.sex.com/en/gifs",
+      "lane": "adapter",
+      "adapter_args": [
+        "--site",
+        "sexcom",
+        "--seed",
+        "https://www.sex.com/en/gifs"
+      ]
+    },
+    {
+      "id": "onion-gif-board",
+      "page": "http://t3qi4hdmvqo752lhyglhyb5ysoutggsdocmkxhuojfn62ntpcyydwmqd.onion/",
+      "lane": "onion-socks",
+      "pending": "lane verified working over socks (200 on live onions); no live onion in scripts/onion_services.db exposes content media \u2014 the gif-matching records are UI chrome and the top-media-count live onions are service/status pages. Awaiting a refreshed store or an operator-supplied board."
+    },
+    {
+      "id": "cenc-drm",
+      "page": null,
+      "lane": "scraper",
+      "pending": "owner designation; no CENC page named in docs; public Widevine CENC demo players (e.g. bitmovin magic-player) are the candidate shape"
+    }
+  ]
+}

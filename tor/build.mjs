@@ -106,6 +106,7 @@ async function moduleFiles() {
 const DIGEST_INPUTS_STATIC = [
   'manifest.json',
   'package.json',
+  'adapters.json',
   ...COPY,
   'rules/ads.json',
   'rules/tracking.json',
@@ -193,6 +194,11 @@ async function main() {
       path.join(outDir, 'rules', ruleset)
     );
   }
+
+  // Phase 2 of docs/VDH-PARITY-PLAN.md: the adapter knowledge base ships
+  // with the extension; the chrome build reads it from the repo root (the
+  // unpacked extension directory), so only the firefox outDir needs a copy.
+  await cp(path.join(root, 'adapters.json'), path.join(outDir, 'adapters.json'));
 
   await writeFile(
     path.join(outDir, 'manifest.json'),

@@ -1397,6 +1397,10 @@ async function indexEntryIsStale(entry) {
 // M-130: the data-URL fallback gate. One V8 string plus a ~1.33x btoa inflate;
 // 128 MB stays under the practical string ceiling.
 const DATA_URL_MAX_BYTES = 128 * 1024 * 1024;
+// Parity plan Phase 3: a port-carried merged blob stops here. Above it the hub
+// takes the stream units disk-direct (staged segment parts, on-disk mux)
+// instead of an offscreen document assembling the blob in memory.
+const OFFSCREEN_MERGE_MAX_BYTES = 1024 * 1024;
 const NATIVE_MERGE_CHUNK_BYTES = 1024 * 1024;
 
 async function blobToDataUrl(blob) {
@@ -4960,7 +4964,8 @@ class DownloadStorage {
         }
       }
       let offscreenFailure = null;
-      if (!runtimeHasObjectUrl && offscreenMergeLaneAvailable()) {
+      if (!runtimeHasObjectUrl && offscreenMergeLaneAvailable()
+          && blob.size <= OFFSCREEN_MERGE_MAX_BYTES) {
         // The offscreen lane runs the whole save — folder choice included,
         // because the document needs the final download filename — and comes
         // back with the same result shape startDownload returns.
@@ -4989,6 +4994,31 @@ class DownloadStorage {
           // as the video, so those stay loud.
           if (sourceUrl && !isHlsUrl(sourceUrl) && !isDashUrl(sourceUrl)) {
             downloadUrl = sourceUrl;
+          } else if (sourceUrl) {
+            // Parity plan Phase 3: a large merged HLS/DASH with no object-URL
+            // channel hands the stream units to the hub, which fetches them
+            // disk-direct — staged segment parts and an on-disk mux — instead
+            // of the worker porting a merged blob through an offscreen doc.
+            // The row re-queues as hub-served; the caller's branch below keeps
+            // it out of the failure ladder.
+            const handed = await downloadViaHub({
+              id: `${downloadId}-merge`,
+              url: sourceUrl,
+              filename,
+              metadata: { ...(metadata || {}), mergeHandoff: true },
+            });
+            if (handed) {
+              return {
+                hubHandoff: true,
+                itemId: (handed && handed.itemId) || null,
+                savedPath: null,
+                duplicate: false,
+              };
+            }
+            throw new Error(
+              'File is too large for data-URL download, no object-URL channel, '
+              + 'and the hub handoff was refused'
+              + '. Check that the local hub is running, or reload the add-on.');
           } else {
             throw new Error(
               'File is too large for data-URL download and no object-URL channel is available'
@@ -5803,8 +5833,10 @@ class DownloadEngine {
     // row, the internal-engine fallback and cards the crawl queued. Resolving it
     // here also means the filename, title and extension are derived from the real
     // CDN file rather than from an API path that has no extension at all.
-    if (REDGIFS_JSON_URL.test(downloadOptions.url || '') ||
-        (Array.isArray(downloadOptions.urls) && downloadOptions.urls.some(link => REDGIFS_JSON_URL.test(link)))) {
+    await loadAdapters();
+    const redgifsJsonUrl = redgifsJsonUrlRe();
+    if (redgifsJsonUrl.test(downloadOptions.url || '') ||
+        (Array.isArray(downloadOptions.urls) && downloadOptions.urls.some(link => redgifsJsonUrl.test(link)))) {
       const unwrapped = { ...downloadOptions };
       unwrapped.url = await redGifsFileFor(downloadOptions.url || '');
       if (Array.isArray(downloadOptions.urls)) {
@@ -6430,6 +6462,19 @@ class DownloadEngine {
                 downloadTask.url
               );
           videoMerged = true;
+          if (merged.hubHandoff) {
+            // Parity plan Phase 3: the hub took the stream units disk-direct.
+            // The worker's staged chunks are wreckage now; the row re-queues as
+            // hub-served and startDownload's finally releases the slots.
+            await this.storage.deleteChunks(downloadTask.id);
+            downloadTask.status = 'queued';
+            await this.updateDownloadIgnoreMissing(downloadTask.id, {
+              status: 'queued',
+              savedPath: null,
+              hubHandoffItem: merged.itemId || null,
+            });
+            return;
+          }
           if (merged.duplicate) {
             await this.storage.deleteChunks(downloadTask.id);
             downloadTask.status = 'skipped';
@@ -10707,12 +10752,17 @@ async function resolvePageToMedia(pageUrl, tabId) {
   // For onion URLs, the tabId is required so the scrape runs in-page.
   const plan = planScraping({ pageUrl, tabId, exclude: ["sniff", "harvest", "native"] });
   const found = await scrapeByMethod(plan[0]);
-  let media = found.filter(v => v.kind === 'media' && v.url);
+  // Phase 1 of docs/VDH-PARITY-PLAN.md: every capture path answers through the
+  // same gate and consolidation, so a page link, a sniffer detection and a
+  // scrape all fold renditions and refuse chrome the same way.
+  let media = captureGateAndConsolidate(
+    found.filter(v => v.kind === 'media' && v.url), pageUrl);
   if (media.length === 0 && tabId != null) {
     // Scrape failed (dynamic JS player). Fall back to the sniffer's detected
     // media for this tab — it watches for elements as they mount, which the
     // HTML scrape structurally cannot do.
-    const detected = getDetectedMediaForTab(tabId).filter(m => m.url);
+    const detected = captureGateAndConsolidate(
+      getDetectedMediaForTab(tabId).filter(m => m.url), pageUrl);
     if (detected.length > 0) {
       media = detected;
     }
@@ -10734,7 +10784,48 @@ const siteMediaCache = new Map();
 let redGifsToken = null;
 let redGifsTokenExpiry = 0;
 
-const REDGIFS_API = 'https://api.redgifs.com';
+// Phase 2 of docs/VDH-PARITY-PLAN.md: the adapter knowledge base is read from
+// the extension root at worker start (chrome's unpacked directory is the repo
+// root; the firefox build stages a copy). The literals inside redgifsApi() are
+// the fallback when the file is missing or the fetch fails, so the lane never
+// hard-depends on the file.
+let ADAPTERS_CACHE = null;
+async function loadAdapters() {
+  if (ADAPTERS_CACHE) return ADAPTERS_CACHE;
+  try {
+    const response = await fetchWithTimeout(chrome.runtime.getURL('adapters.json'), { timeoutMs: 5000 });
+    if (response && response.ok) {
+      const parsed = await response.json();
+      ADAPTERS_CACHE = (parsed && parsed.sites) || null;
+    }
+  } catch (error) {
+    // The fallback literals keep the lane honest without the file.
+  }
+  return ADAPTERS_CACHE;
+}
+
+function escapeRe(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function redgifsApi() {
+  const entry = ADAPTERS_CACHE && ADAPTERS_CACHE.redgifs;
+  const api = (entry && entry.api) || null;
+  return {
+    base: (api && api.base) || 'https://api.redgifs.com',
+    tokenPath: (api && api.token_path) || '/v2/auth/temporary',
+    gifPath: (api && api.gif_path) || '/v2/gifs/',
+    searchPath: (api && api.search_path) || '/v2/gifs/search',
+    mediaPath: (api && api.media_json_path) || 'urls.hd',
+  };
+}
+
+function redgifsJsonUrlRe() {
+  const { base, gifPath } = redgifsApi();
+  const host = base.replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  const path = gifPath.split('/').filter(Boolean).join('\/');
+  return new RegExp(`${escapeRe(host)}\/${path}`, 'i');
+}
 
 function redGifsSlug(url) {
   const text = String(url || '');
@@ -10754,7 +10845,9 @@ async function redGifsAuth() {
   if (redGifsToken && Date.now() < redGifsTokenExpiry) {
     return redGifsToken;
   }
-  const response = await fetchWithTimeout(`${REDGIFS_API}/v2/auth/temporary`, {
+  await loadAdapters();
+  const api = redgifsApi();
+  const response = await fetchWithTimeout(`${api.base}${api.tokenPath}`, {
     headers: { accept: 'application/json' }
   });
   if (!response.ok) {
@@ -10784,7 +10877,8 @@ async function redGifsMediaUrl(url) {
     return siteMediaCache.get(slug);
   }
   const token = await redGifsAuth();
-  const response = await fetchWithTimeout(`${REDGIFS_API}/v2/gifs/${slug}`, {
+  const api = redgifsApi();
+  const response = await fetchWithTimeout(`${api.base}${api.gifPath}${slug}`, {
     headers: { accept: 'application/json', authorization: `Bearer ${token}` }
   });
   if (!response.ok) {
@@ -10792,7 +10886,9 @@ async function redGifsMediaUrl(url) {
   }
   const body = await response.json();
   const gif = (body && body.gif) || {};
-  const sources = (gif.urls && (gif.urls.hd || gif.urls.sd || gif.urls.silent)) || null;
+  const [mediaObj, mediaField] = redgifsApi().mediaPath.split('.');
+  const bucket = gif[mediaObj] || {};
+  const sources = bucket[mediaField] || bucket.sd || bucket.silent || null;
   const resolved = typeof sources === 'string' ? sources : null;
   if (resolved) {
     siteMediaCache.set(slug, resolved);
@@ -10807,10 +10903,11 @@ async function redGifsMediaUrl(url) {
 // fallback both reach the queue without passing that swap. Unwrapping in the queue
 // entry point covers both, and the queue is where the extension name, the title
 // and the extension are derived, so the row stops being called yt-dlp.mp4 too.
-const REDGIFS_JSON_URL = /api\.redgifs\.com\/v2\/gifs\//i;
+
 
 async function redGifsFileFor(url) {
-  if (!url || !REDGIFS_JSON_URL.test(url)) {
+  await loadAdapters();
+  if (!url || !redgifsJsonUrlRe().test(url)) {
     return url;
   }
   const direct = await redGifsMediaUrl(url).catch(() => null);
@@ -10891,6 +10988,32 @@ async function resolveSiteTitle(url) {
   return clean;
 }
 
+// Phase 1 of docs/VDH-PARITY-PLAN.md: capture-side gate and consolidation,
+// one helper so every capture path answers the same way. The kind gate
+// refuses site chrome at capture (named, counted in the funnel's postFilter
+// stage); consolidation folds the renditions of one asset into a single
+// entry (counted in the dedupe stage). Both counters ride the existing
+// funnel shape — no new stage keys.
+function captureGateAndConsolidate(list, pageUrl) {
+  const kept = [];
+  let gated = 0;
+  for (const media of list || []) {
+    const gate = ASSET_IDENTITY.kindGate(media);
+    if (!gate.keep) {
+      gated += 1;
+      continue;
+    }
+    kept.push(media);
+  }
+  const consolidated = ASSET_IDENTITY.consolidate(kept, pageUrl);
+  const collapsed = kept.length - consolidated.length;
+  if (pageUrl && (gated || collapsed)) {
+    funnelStage(pageUrl, 'postFilter', gated);
+    funnelStage(pageUrl, 'dedupe', collapsed);
+  }
+  return consolidated;
+}
+
 async function queueBestForTab(tabId, mediaInfo) {
   const settings = await chrome.storage.local.get('autoDownloadEnabled');
   if (settings.autoDownloadEnabled === false) {
@@ -10905,8 +11028,7 @@ async function queueBestForTab(tabId, mediaInfo) {
   // resource timeline carries the manifest the player actually used;
   // pickBestCandidate already ranks manifests above progressive files.
   const plan = planScraping({ tabId, exclude: ['scrape', 'native'] });
-  const candidates = [];
-  const candidateKeys = new Set();
+  const raw = [];
   for (const method of plan) {
     let found = [];
     try {
@@ -10915,20 +11037,17 @@ async function queueBestForTab(tabId, mediaInfo) {
       console.warn('Auto-download candidate method failed:', method.method, error.message);
       continue;
     }
-    for (const media of found) {
-      const key = media && media.url && normalizeMediaUrl(media.url);
-      if (!key || candidateKeys.has(key)) {
-        continue;
-      }
-      candidateKeys.add(key);
-      candidates.push(media);
-    }
+    raw.push(...found);
   }
   const domUrl = mediaInfo && mediaInfo.detectedUrl;
-  if (domUrl && !candidates.some(media => media.url === domUrl)) {
+  if (domUrl) {
     // The DOM's own source still counts, even when the sniffer never saw it.
-    candidates.push({ url: domUrl, size: null, mimeType: '' });
+    raw.push({ url: domUrl, size: null, mimeType: '' });
   }
+  // Phase 1 of docs/VDH-PARITY-PLAN.md: the kind gate refuses site chrome at
+  // capture and consolidation folds the renditions of one asset into a single
+  // entry, so the queue holds one asset per family instead of a fan-out.
+  const candidates = captureGateAndConsolidate(raw, mediaInfo && mediaInfo.pageUrl);
 
   // The auto path is the only caller that does not go through the popup, so it
   // reports its own run-start; the popup does it for the buttons. A page that
@@ -10947,7 +11066,10 @@ async function queueBestForTab(tabId, mediaInfo) {
   // every batch, and the overall best has usually been claimed already: each
   // burst must take the best candidate not queued yet, up to the per-tab cap.
   const unseen = candidates.filter((media) => {
-    const candidateKey = normalizeMediaUrl(media.url);
+    // Identity, not raw url: token churn and rendition churn are the same
+    // asset arriving twice, and the seen set must collapse them across
+    // batches instead of queueing each fetch of it.
+    const candidateKey = ASSET_IDENTITY.identityFor(media.url, mediaInfo && mediaInfo.pageUrl).key;
     return candidateKey && !seen.has(candidateKey);
   });
 
@@ -10963,8 +11085,9 @@ async function queueBestForTab(tabId, mediaInfo) {
     console.log('Auto-download: only a trailer/preview/image-endpoint was on offer, skipping', winner.url.slice(0, 80));
     return null;
   }
+  const identity = ASSET_IDENTITY.identityFor(winner.url, mediaInfo && mediaInfo.pageUrl);
   const key = normalizeMediaUrl(winner.url);
-  seen.add(key);
+  seen.add(identity.key);
 
   // Prefer the item/card's own label. If two different assets in this tab still
   // share it, the later one gets an asset suffix instead of a browser "(1)".
@@ -11323,7 +11446,8 @@ async function crawlCardInTab(job, url) {
         // worker attached — the player's fetch is exactly that when the click
         // landed a moment after the tab was created. Re-read the sniff after it.
         media = await sniffMedia(method.tabId);
-        downloadable = media.filter(item => item && item.url && !isImageMedia(item));
+        downloadable = captureGateAndConsolidate(
+          media.filter(item => item && item.url && !isImageMedia(item)), pageUrl);
         scrapedFrom = downloadable.length === 0;
         continue;
       }
@@ -11336,8 +11460,9 @@ async function crawlCardInTab(job, url) {
         if (!scrapedFrom) {
           continue;
         }
-        downloadable = result.filter(item => item && item.kind === 'media' &&
-          item.url && !isImageMedia(item));
+        downloadable = captureGateAndConsolidate(
+          result.filter(item => item && item.kind === 'media' &&
+            item.url && !isImageMedia(item)), pageUrl);
         continue;
       }
     }
@@ -17878,6 +18003,191 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = { normalizeHost, hostFromUrl, hostIs };
 }
 // <<< lib/host-normalizer.js <<<
+
+// >>> lib/asset-identity.js (generated by scripts/build-background.mjs -- edit lib/asset-identity.js) >>>
+// lib/asset-identity.js -- Phase 1 of docs/VDH-PARITY-PLAN.md: capture-side
+// consolidation and stable asset identity.
+//
+// Quality variants of one asset (the 360p/720p/1080p renditions of one
+// manifest, a low-quality <video> fallback sitting beside the real stream)
+// are the same asset arriving at different moments. Per-batch dedup let them
+// fan out across events -- the 284x160 class. This module gives capture one
+// answer per asset:
+//
+//   identity  the asset's own site plus its family: canonical path with the
+//             rendition suffix and extension stripped -- token churn,
+//             rendition churn and packaging churn (manifest vs progressive)
+//             collapse to one key, siblings and chrome do not;
+//   consolidate  per identity keep the best variant seen (resolution first,
+//             size second, capture order last), losers folded and counted;
+//   kindGate  site chrome (logos, banners, emoji, avatars, sprites, og-image,
+//             placeholders) is refused at capture, not filtered later.
+//
+// Loaded three ways, same as the other lib modules: inlined into background.js
+// by scripts/build-background.mjs, require()d by tests, and as a plain script
+// by popup.html.
+// The drop-classes vocabulary is the single source for why an asset stopped;
+// reference it, never retype it. Node gets the require, the bundle gets the
+// inlined const from lib/drop-classes.js (earlier in MODULES order).
+const DROP_VOCAB = (typeof module !== 'undefined' && module.exports)
+  ? require('./drop-classes.js').DROP_CLASSES
+  : (typeof DROP_CLASSES !== 'undefined' ? DROP_CLASSES : null);
+
+const ASSET_IDENTITY = Object.freeze({
+  // Query names that change per request without changing the asset. Mirrors
+  // the volatile-param list the download engine strips before naming.
+  VOLATILE_QUERY: Object.freeze([
+    'rnd', 'rand', 'random', 'token', 'ts', 'time', 'timestamp', '_',
+    'license_code', 'expire', 'expires', 'expiry', 'signature', 'sig',
+    'auth', 'nonce', 'sign', 'exp', 'acl', 'auth_key', 'authmod', 'ipoverride',
+    'hmac', 'md5', 'policy', 'hdnts', 'keypairid', 'key_pair_id',
+    'x-amz-credential', 'x-amz-date', 'x-amz-security-token', 'x-goog-credential',
+    'x-goog-date', 'x-goog-signature', 'x-goog-expires',
+  ]),
+
+  // Site chrome, not content: the "not logos, banners, emoji" gate at capture.
+  CHROME_RE: /(?:^|[\/._-])(?:logo|banners?|emoji|avatars?|sprites?|favicon|og-image|placeholder|spinner|loading|badge|icons?)(?:[\/._-]|$)/i,
+
+  // Rendition height in a url: 1080p, 1920x1080, _720. Null when absent.
+  resolutionOf(url) {
+    const text = String(url || '');
+    const match = text.match(/(\d{3,4})p(?=[._/?#]|$)/i)
+      || text.match(/x(\d{3,4})(?=[._/?#]|$)/)
+      || text.match(/[._-](\d{3,4})(?=[._/?#]|$)/);
+    if (!match) return null;
+    const value = Number(match[1]);
+    return value >= 144 && value <= 4320 ? value : null;
+  },
+
+  // The url with volatile query params removed and the rest sorted, so two
+  // fetches of one asset canonicalize identically.
+  canonicalUrl(url) {
+    let parsed;
+    try {
+      parsed = new URL(String(url || ''), 'https://relative.invalid/');
+    } catch {
+      return String(url || '');
+    }
+    const volatile = new Set(ASSET_IDENTITY.VOLATILE_QUERY);
+    const kept = [];
+    for (const [name, value] of parsed.searchParams.entries()) {
+      if (!volatile.has(name.toLowerCase())) kept.push(`${name}=${value}`);
+    }
+    kept.sort();
+    const query = kept.length ? `?${kept.join('&')}` : '';
+    return `${parsed.pathname}${query}`;
+  },
+
+  // djb2-xor, 32-bit hex: deterministic, dependency-free, good enough to key
+  // a canonical url that never becomes a filename.
+  hash64(text) {
+    let hash = 5381;
+    const str = String(text || '');
+    for (let i = 0; i < str.length; i += 1) {
+      hash = ((hash * 33) ^ str.charCodeAt(i)) >>> 0;
+    }
+    return hash.toString(16).padStart(8, '0');
+  },
+
+  // The video id a page URL names, or null: /video/<slug>, /watch/<id>,
+  // /gifs/<slug>, /videos/<id>, /v/<id>.
+  videoIdFor(pageUrl) {
+    const match = String(pageUrl || '').match(
+      /\/(?:video|videos|watch|gifs|v)\/([A-Za-z0-9_-]{4,64})(?:[\/?#]|$)/);
+    return match ? match[1] : null;
+  },
+
+  siteFor(url) {
+    try {
+      return new URL(String(url || '')).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  },
+
+  // The asset's family: directory plus the basename stripped of its rendition
+  // suffix (_1080p, .720p, _720x404, .1080) and of its extension, so the
+  // manifest, its renditions and the progressive file of one asset are one
+  // family while a sibling asset or a logo is another.
+  familyOf(url) {
+    const canonical = ASSET_IDENTITY.canonicalUrl(url);
+    const slash = canonical.lastIndexOf('/');
+    const dir = canonical.slice(0, slash + 1);
+    const base = canonical.slice(slash + 1);
+    const stem = base
+      .replace(/\.[A-Za-z0-9]{2,5}$/, '')
+      .replace(/(?:[._-]|\b)?\d{3,4}(?:p|x\d{3,4})?(?:\.\d+)?$/i, '');
+    return { dir, stem: stem || base };
+  },
+
+  // One entry per asset: the asset's own site plus its family. Token churn,
+  // rendition churn and packaging churn (manifest vs progressive) collapse to
+  // one key; siblings and chrome do not. The page's video id is reporting
+  // context, not part of the key: a listing page names many assets and must
+  // not fold them into one.
+  identityFor(url, pageUrl) {
+    const site = ASSET_IDENTITY.siteFor(url);
+    const family = ASSET_IDENTITY.familyOf(url);
+    const canonical = ASSET_IDENTITY.canonicalUrl(url);
+    return {
+      site,
+      videoId: ASSET_IDENTITY.videoIdFor(pageUrl),
+      canonical,
+      key: `${site}|${family.dir}${family.stem}`,
+    };
+  },
+
+  // The page's own asset out of a batch: best variant per identity, first
+  // appearance order, variant count attached. Input order is capture order.
+  consolidate(assets, pageUrl) {
+    const order = [];
+    const byKey = new Map();
+    for (const asset of assets || []) {
+      if (!asset || !asset.url) continue;
+      const identity = ASSET_IDENTITY.identityFor(asset.url, pageUrl);
+      const existing = byKey.get(identity.key);
+      if (!existing) {
+        byKey.set(identity.key, { asset, identity, variants: 1 });
+        order.push(identity.key);
+        continue;
+      }
+      existing.variants += 1;
+      if (ASSET_IDENTITY.better(asset, existing.asset)) existing.asset = asset;
+    }
+    return order.map((key) => {
+      const entry = byKey.get(key);
+      return { ...entry.asset, variants: entry.variants, identity: entry.identity };
+    });
+  },
+
+  // Resolution first, size second, capture order last.
+  better(candidate, current) {
+    const rank = (asset) => {
+      const resolution = ASSET_IDENTITY.resolutionOf(asset && asset.url);
+      const size = Number(asset && asset.size) || 0;
+      return [(resolution || 0), size];
+    };
+    const [candidateRank, candidateSize] = rank(candidate);
+    const [currentRank, currentSize] = rank(current);
+    if (candidateRank !== currentRank) return candidateRank > currentRank;
+    return candidateSize > currentSize;
+  },
+
+  // Capture-time kind gate: site chrome is refused here, named, and never
+  // reaches the queue. Returns {keep, drop} with the drop-classes vocabulary.
+  kindGate(asset) {
+    const url = String((asset && asset.url) || '');
+    if (ASSET_IDENTITY.CHROME_RE.test(url)) {
+      return { keep: false, drop: DROP_VOCAB ? DROP_VOCAB.SITE_ART : null };
+    }
+    return { keep: true, drop: null };
+  },
+});
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = ASSET_IDENTITY;
+}
+// <<< lib/asset-identity.js <<<
 
 if (typeof self !== 'undefined') {
   initialize();

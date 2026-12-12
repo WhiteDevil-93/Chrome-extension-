@@ -103,6 +103,7 @@ class Lane2Direct:
         item_id = item["itemId"]
         final_name = item["finalName"]
         url = item["url"]
+        started = time.time()
         subdir = self.jobs.item_subdir(item)
         part_path = self.disk.part_path(final_name, subdir)
         part_path.parent.mkdir(parents=True, exist_ok=True)
@@ -278,7 +279,12 @@ class Lane2Direct:
         # Record the full acked set from what actually landed
         acked_full = _acked_from_bytes(total_now)
         self.jobs.db.update_item(item_id, ackedChunks=acked_full, bytesDone=total_now)
-        return {"bytesDone": total_now, "rangeRejected": range_rejected}
+        # Every lane reports bytes, speed, reason on failure: the readback
+        # stat above is the file the lane can prove it wrote, and the rate
+        # is measured against the wall this fetch actually took.
+        elapsed = max(time.time() - started, 1e-6)
+        return {"bytesDone": total_now, "rangeRejected": range_rejected,
+                "speedBps": round(total_now / elapsed)}
 
 
 def _contiguous_bytes(acked):

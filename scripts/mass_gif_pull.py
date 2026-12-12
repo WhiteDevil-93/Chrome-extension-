@@ -46,6 +46,16 @@ from pathlib import Path
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
+ADAPTERS_PATH = Path(__file__).resolve().parent.parent / "adapters.json"
+
+
+def _site(name: str) -> dict:
+    """One adapter entry from the shared knowledge base (Phase 2 of
+    docs/VDH-PARITY-PLAN.md): site facts live in adapters.json, read by this
+    script and by the extension's capture lane, so they cannot drift."""
+    sites = json.loads(ADAPTERS_PATH.read_text(encoding="utf-8"))["sites"]
+    return sites[name]
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HUB_CONFIG = REPO_ROOT / "hub" / "config.json"
 DEFAULT_DELAY = 1.0  # seconds between page/API fetches; the pacer's little sibling
@@ -113,7 +123,8 @@ def _collect_strings(node, out: list[str]) -> None:
 def pull_redgifs(terms: list[str], limit: int, delay: float) -> list[dict]:
     """RedGifs search -> urls.hd clips. Temporary auth, no account."""
     items: list[dict] = []
-    token_body = json.loads(fetch("https://api.redgifs.com/v2/auth/temporary",
+    api = _site("redgifs")["api"]
+    token_body = json.loads(fetch(f"{api['base']}{api['token_path']}",
                                   headers={"accept": "application/json"}))
     token = token_body.get("token")
     if not token:
@@ -126,18 +137,21 @@ def pull_redgifs(terms: list[str], limit: int, delay: float) -> list[dict]:
         while len(items) < limit:
             query = urllib.parse.urlencode(
                 {"count": min(100, limit - len(items) + 6), "search": term, "page": page})
-            body = json.loads(fetch(f"https://api.redgifs.com/v2/gifs/search?{query}",
+            body = json.loads(fetch(f"{api['base']}{api['search_path']}?{query}",
                                     headers=auth))
             for gif in body.get("gifs") or []:
                 urls = gif.get("urls") or {}
-                media = urls.get("hd") or urls.get("sd")
+                field = api["media_json_path"].split(".")[-1]
+                media = urls.get(field) or urls.get("sd")
                 if not media:
                     continue
                 slug = gif.get("id") or media.rsplit("/", 1)[-1]
+                redgifs = _site("redgifs")
+                host = f"https://{redgifs['hosts'][0]}"
                 items.append(make_item(
                     "redgifs", media, title=slug,
-                    page_url=f"https://www.redgifs.com/watch/{slug}",
-                    referer="https://www.redgifs.com/",
+                    page_url=f"{host}{redgifs['page_patterns'][0]}{slug}",
+                    referer=f"{host}/",
                     width=gif.get("width"), height=gif.get("height"),
                     duration_sec=gif.get("duration"), kind="gif"))
                 if len(items) >= limit:
@@ -195,14 +209,15 @@ def pull_sexcom(seeds: list[str], limit: int, delay: float,
             item_id, uri = entry["id"], entry["uri"]
             title = entry["title"] or uri.rsplit("/", 1)[-1]
             if item_id:
-                preview = f"https://videos2.sex.com/{item_id}/preview_240p.mp4"
+                sexcom = _site("sexcom")
+                preview = sexcom["preview_template"].format(id=item_id)
                 if preview not in seen:
                     seen.add(preview)
                     items.append(make_item(
                         "sexcom", preview, title=title, page_url=seed,
                         referer="https://www.sex.com/", kind="video"))
             if include_webp:
-                webp = "https://imagex1.sx.cdn.live" + uri
+                webp = sexcom["webp_template"].format(uri=uri)
                 if webp not in seen:
                     seen.add(webp)
                     items.append(make_item(

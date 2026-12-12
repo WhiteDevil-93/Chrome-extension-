@@ -474,3 +474,72 @@ def test_a_header_the_wire_cannot_carry_is_named_before_the_request(tmp_hub):
             "headers": {"x-csrf-token": "tökén-漢字"}})
     assert caught.value.error == "engine-failed"
     assert "x-csrf-token" in caught.value.code
+
+
+def _byterange_manifest() -> str:
+    return (
+        "#EXTM3U\n"
+        "#EXT-X-VERSION:4\n"
+        "#EXT-X-TARGETDURATION:4\n"
+        "#EXT-X-MEDIA-SEQUENCE:0\n"
+        "#EXT-X-PLAYLIST-TYPE:VOD\n"
+        "#EXT-X-BYTERANGE:100@0\n"
+        "seg0.bin\n"
+        "#EXT-X-BYTERANGE:100\n"
+        "seg1.bin\n"
+        "#EXT-X-ENDLIST\n"
+    )
+
+
+def test_parse_hls_byterange_ranges_are_exact_and_cumulative():
+    parsed = parse_hls(_byterange_manifest(), "https://cdn.example/v/p.m3u8")
+    track = parsed.tracks[0]
+    assert track.segments == (
+        "https://cdn.example/v/seg0.bin",
+        "https://cdn.example/v/seg1.bin",
+    )
+    assert track.ranges == ((0, 99), (100, 199))
+
+
+def test_download_one_asks_for_the_exact_range(tmp_path, monkeypatch):
+    seen = {}
+
+    class Resp:
+        status_code = 206
+
+        def iter_content(self, size):
+            yield b"x" * 10
+
+        def close(self):
+            pass
+
+    def fake_get(url, headers, proxies):
+        seen["headers"] = dict(headers)
+        return Resp()
+
+    dl = SegmentDownloader(None, None, {})
+    monkeypatch.setattr(dl, "_get", fake_get)
+    path = tmp_path / "seg.bin"
+    written = dl._download_one("https://cdn.example/v/seg0.bin", path,
+                               {}, None, (0, 99))
+    assert seen["headers"]["Range"] == "bytes=0-99"
+    assert written == 10
+    assert path.read_bytes() == b"x" * 10
+
+
+def test_download_one_names_a_server_that_ignores_the_range(tmp_path, monkeypatch):
+    class Resp:
+        status_code = 200
+
+        def iter_content(self, size):
+            yield b"x"
+
+        def close(self):
+            pass
+
+    dl = SegmentDownloader(None, None, {})
+    monkeypatch.setattr(dl, "_get", lambda url, headers, proxies: Resp())
+    with pytest.raises(SegmentError) as exc:
+        dl._download_one("https://cdn.example/v/seg0.bin", tmp_path / "s.bin",
+                         {}, None, (0, 99))
+    assert exc.value.error == "byterange-ignored"

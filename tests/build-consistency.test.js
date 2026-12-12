@@ -276,6 +276,7 @@ describe('build freshness', () => {
     const inputs = [
       'manifest.json',
       'package.json',
+      'adapters.json',
       ...COPY,
       ...moduleFiles,
       // Every ruleset on disk, not a hand-list: a new file is covered the day

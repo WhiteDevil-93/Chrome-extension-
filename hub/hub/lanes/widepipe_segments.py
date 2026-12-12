@@ -64,6 +64,11 @@ class Track:
     bandwidth: int
     init_url: str
     segments: tuple[str, ...]
+    # Per-segment (start, end) byte ranges for EXT-X-BYTERANGE playlists,
+    # parallel to `segments` (None for whole-file segments). The download
+    # asks for exactly these ranges — a playlist-declared range is the unit,
+    # not an invented chunk size (parity plan Phase 3).
+    ranges: tuple = ()
     playlist_url: str = ""
     # The cenc:default_KID the representation's segments are encrypted with
     # (audit 3.4): a multi-KID service encrypts audio and video under
@@ -233,20 +238,38 @@ def parse_hls(text: str, base_url: str) -> ParsedManifest:
 
     init = ""
     segments: list[str] = []
+    ranges: list = []
+    pending: tuple[int, int] | None = None
+    cursor = 0
     for line in lines:
         if line.startswith("#EXT-X-MAP"):
             match = re.search(r'URI="([^"]+)"', line)
             if match:
                 init = urljoin(base_url, match.group(1))
             continue
+        if line.startswith("#EXT-X-BYTERANGE"):
+            match = re.search(r"EXT-X-BYTERANGE:(\d+)(?:@(\d+))?", line)
+            if match:
+                length = int(match.group(1))
+                # No offset means "continue where the last range ended" in
+                # the same file; the cursor only tracks byterange files.
+                start = int(match.group(2)) if match.group(2) is not None else cursor
+                pending = (start, start + length - 1)
+            continue
         if line.startswith("#") or not line:
             continue
         segments.append(urljoin(base_url, line))
+        if pending is not None:
+            ranges.append(pending)
+            cursor = pending[1] + 1
+            pending = None
+        else:
+            ranges.append(None)
     if not segments:
         raise SegmentError("engine-failed", "HLS playlist declares no segments")
     return ParsedManifest(kind="hls", tracks=(Track(
         kind="video", height=0, bandwidth=0, init_url=init,
-        segments=tuple(segments)),))
+        segments=tuple(segments), ranges=tuple(ranges)),))
 
 
 def parse_manifest(text: str, base_url: str, kind: str | None = None) -> ParsedManifest:
@@ -275,6 +298,13 @@ def choose_tracks(parsed: ParsedManifest, max_height: int | None = None,
         # downloads it twice and muxes two audio streams in with no video.
         chosen_audio = None
     return chosen_video, chosen_audio
+
+
+def looks_like_manifest(url: str) -> bool:
+    """A stream manifest, not a file: the segment lane owns these even when no
+    CENC engine is configured (parity plan Phase 3)."""
+    path = urlsplit(str(url or "")).path.lower()
+    return path.endswith((".m3u8", ".m3u", ".mpd"))
 
 
 def _redact(url: str) -> str:
@@ -350,8 +380,11 @@ class SegmentDownloader:
                 raise SegmentError("signing-expired", f"manifest still 403 after refresh: {_redact(fresh)}")
         return loaded
 
-    def _download_one(self, url: str, path: Path, headers: dict, proxies) -> int:
+    def _download_one(self, url: str, path: Path, headers, proxies,
+                      byte_range=None) -> int:
         part = path.with_name(path.name + ".part")
+        if byte_range is not None:
+            headers = {**headers, "Range": f"bytes={byte_range[0]}-{byte_range[1]}"}
         response = self._get(url, headers, proxies)
         try:
             if response.status_code == 403:
@@ -360,6 +393,12 @@ class SegmentDownloader:
                 raise SegmentError("signing-expired", f"segment 403: {_redact(url)}")
             if response.status_code >= 400:
                 raise SegmentError("engine-failed", f"segment http-{response.status_code}: {_redact(url)}")
+            if byte_range is not None and response.status_code != 206:
+                # An exact Range answered with a whole body would silently
+                # duplicate every following piece in the concat — name it.
+                raise SegmentError(
+                    "byterange-ignored",
+                    f"server answered {response.status_code} to an exact Range: {_redact(url)}")
             written = 0
             with open(part, "wb") as sink:
                 for chunk in response.iter_content(64 * 1024):
@@ -384,9 +423,11 @@ class SegmentDownloader:
             pieces.append(init_path)
         for index, url in enumerate(track.segments, 1):
             path = directory / f"{name}-{index:04d}.m4s"
+            byte_range = (track.ranges[index - 1]
+                          if index - 1 < len(track.ranges) else None)
             for attempt in range(1, SEGMENT_ATTEMPTS + 1):
                 try:
-                    self._download_one(url, path, headers, proxies)
+                    self._download_one(url, path, headers, proxies, byte_range)
                     break
                 except SegmentError as error:
                     if error.error == "cf-block":
@@ -405,7 +446,11 @@ class SegmentDownloader:
                                 if refreshed_track and index <= len(refreshed_track.segments):
                                     url = refreshed_track.segments[index - 1]
                                     try:
-                                        self._download_one(url, path, headers, proxies)
+                                        self._download_one(
+                                            url, path, headers, proxies,
+                                            refreshed_track.ranges[index - 1]
+                                            if index - 1 < len(refreshed_track.ranges)
+                                            else None)
                                         break
                                     except SegmentError:
                                         pass

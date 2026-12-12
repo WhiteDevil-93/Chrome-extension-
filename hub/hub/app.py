@@ -29,6 +29,7 @@ from .disk import DiskManager
 from .hostnames import host_of, normalize_host
 from .jobs import JobManager
 from .lanes import Lane1Page, Lane2Direct, Lane3Advanced, Lane3Widepipe
+from .lanes.widepipe_segments import looks_like_manifest
 from .protocol import (
     ChunkResumeRequest,
     CommandPayload,
@@ -43,6 +44,12 @@ from .telemetry import Telemetry
 # and not a big file. Without a cap request.body() buffers whatever it is given.
 MAX_CHUNK_BYTES = 4 * 1024 * 1024
 MAX_CHUNK_INDEX = 262_144  # RT-015: index * 1 MiB = 256 GiB ceiling
+
+# Parity plan Phase 3: the port-chunk routes are deprecated — merged downloads
+# land as staged parts and merge on disk in the fetch lanes. The routes and
+# their readers stay for older clients; every success on them carries this
+# header so a straggler client is visible in the wire, not guessed at.
+_CHUNK_DEPRECATED_HEADERS = {"Deprecation": "true"}
 
 # Item statuses that are terminal (RT-010): a pause/resume against one is a
 # conflict (409), not a no-op and not a 404 — the item exists, it is just done.
@@ -85,6 +92,10 @@ def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe, db=None):
     """
     lane = item.get("lane")
     if lane == "widepipe":
+        return lane3_widepipe
+    if looks_like_manifest(item.get("url") or "") and lane != "advanced":
+        # Phase 3: a manifest is stream units, not a file — the segment lane
+        # owns it disk-direct whether or not a CENC engine is configured.
         return lane3_widepipe
     if db is not None:
         host = host_of(item.get("url"))
@@ -423,6 +434,10 @@ def make_app(
         )
 
     # ---------------------------------------------------------------- chunk push
+    # DEPRECATED (parity plan Phase 3): merged downloads no longer travel as
+    # port-carried chunks — segments land as staged parts and merge on disk in
+    # the fetch lanes. The routes and their readers stay for older clients;
+    # every success carries a Deprecation header so a straggler is visible.
 
     @app.post("/chunk/{itemId}/{index}")
     async def chunk(itemId: str, index: int, request: Request):
@@ -491,8 +506,10 @@ def make_app(
                 return _error_response(507, "insufficient-storage", "disk-full")
             raise
         if result.get("cancelled"):
-            return JSONResponse(status_code=200, content=result)
-        return JSONResponse(status_code=200, content=result)
+            return JSONResponse(status_code=200, content=result,
+                                headers=_CHUNK_DEPRECATED_HEADERS)
+        return JSONResponse(status_code=200, content=result,
+                            headers=_CHUNK_DEPRECATED_HEADERS)
 
     # ---------------------------------------------------------------- chunk-resume
 
@@ -510,7 +527,8 @@ def make_app(
         if req.type != "CHUNK_RESUME":
             return _error_response(400, "bad-request", "resume-type-mismatch")
         ack = jobs.resume_ack(req.itemId)
-        return JSONResponse(status_code=200, content=ack)
+        return JSONResponse(status_code=200, content=ack,
+                            headers=_CHUNK_DEPRECATED_HEADERS)
 
     # ---------------------------------------------------------------- cancel
 

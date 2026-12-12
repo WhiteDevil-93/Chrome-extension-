@@ -5803,8 +5803,10 @@ class DownloadEngine {
 
 
 
-    if (REDGIFS_JSON_URL.test(downloadOptions.url || '') ||
-        (Array.isArray(downloadOptions.urls) && downloadOptions.urls.some(link => REDGIFS_JSON_URL.test(link)))) {
+    await loadAdapters();
+    const redgifsJsonUrl = redgifsJsonUrlRe();
+    if (redgifsJsonUrl.test(downloadOptions.url || '') ||
+        (Array.isArray(downloadOptions.urls) && downloadOptions.urls.some(link => redgifsJsonUrl.test(link)))) {
       const unwrapped = { ...downloadOptions };
       unwrapped.url = await redGifsFileFor(downloadOptions.url || '');
       if (Array.isArray(downloadOptions.urls)) {
@@ -10707,12 +10709,17 @@ async function resolvePageToMedia(pageUrl, tabId) {
 
   const plan = planScraping({ pageUrl, tabId, exclude: ["sniff", "harvest", "native"] });
   const found = await scrapeByMethod(plan[0]);
-  let media = found.filter(v => v.kind === 'media' && v.url);
+
+
+
+  let media = captureGateAndConsolidate(
+    found.filter(v => v.kind === 'media' && v.url), pageUrl);
   if (media.length === 0 && tabId != null) {
 
 
 
-    const detected = getDetectedMediaForTab(tabId).filter(m => m.url);
+    const detected = captureGateAndConsolidate(
+      getDetectedMediaForTab(tabId).filter(m => m.url), pageUrl);
     if (detected.length > 0) {
       media = detected;
     }
@@ -10734,7 +10741,48 @@ const siteMediaCache = new Map();
 let redGifsToken = null;
 let redGifsTokenExpiry = 0;
 
-const REDGIFS_API = 'https://api.redgifs.com';
+
+
+
+
+
+let ADAPTERS_CACHE = null;
+async function loadAdapters() {
+  if (ADAPTERS_CACHE) return ADAPTERS_CACHE;
+  try {
+    const response = await fetchWithTimeout(chrome.runtime.getURL('adapters.json'), { timeoutMs: 5000 });
+    if (response && response.ok) {
+      const parsed = await response.json();
+      ADAPTERS_CACHE = (parsed && parsed.sites) || null;
+    }
+  } catch (error) {
+
+  }
+  return ADAPTERS_CACHE;
+}
+
+function escapeRe(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function redgifsApi() {
+  const entry = ADAPTERS_CACHE && ADAPTERS_CACHE.redgifs;
+  const api = (entry && entry.api) || null;
+  return {
+    base: (api && api.base) || 'https://api.redgifs.com',
+    tokenPath: (api && api.token_path) || '/v2/auth/temporary',
+    gifPath: (api && api.gif_path) || '/v2/gifs/',
+    searchPath: (api && api.search_path) || '/v2/gifs/search',
+    mediaPath: (api && api.media_json_path) || 'urls.hd',
+  };
+}
+
+function redgifsJsonUrlRe() {
+  const { base, gifPath } = redgifsApi();
+  const host = base.replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  const path = gifPath.split('/').filter(Boolean).join('\/');
+  return new RegExp(`${escapeRe(host)}\/${path}`, 'i');
+}
 
 function redGifsSlug(url) {
   const text = String(url || '');
@@ -10754,7 +10802,9 @@ async function redGifsAuth() {
   if (redGifsToken && Date.now() < redGifsTokenExpiry) {
     return redGifsToken;
   }
-  const response = await fetchWithTimeout(`${REDGIFS_API}/v2/auth/temporary`, {
+  await loadAdapters();
+  const api = redgifsApi();
+  const response = await fetchWithTimeout(`${api.base}${api.tokenPath}`, {
     headers: { accept: 'application/json' }
   });
   if (!response.ok) {
@@ -10784,7 +10834,8 @@ async function redGifsMediaUrl(url) {
     return siteMediaCache.get(slug);
   }
   const token = await redGifsAuth();
-  const response = await fetchWithTimeout(`${REDGIFS_API}/v2/gifs/${slug}`, {
+  const api = redgifsApi();
+  const response = await fetchWithTimeout(`${api.base}${api.gifPath}${slug}`, {
     headers: { accept: 'application/json', authorization: `Bearer ${token}` }
   });
   if (!response.ok) {
@@ -10792,7 +10843,9 @@ async function redGifsMediaUrl(url) {
   }
   const body = await response.json();
   const gif = (body && body.gif) || {};
-  const sources = (gif.urls && (gif.urls.hd || gif.urls.sd || gif.urls.silent)) || null;
+  const [mediaObj, mediaField] = redgifsApi().mediaPath.split('.');
+  const bucket = gif[mediaObj] || {};
+  const sources = bucket[mediaField] || bucket.sd || bucket.silent || null;
   const resolved = typeof sources === 'string' ? sources : null;
   if (resolved) {
     siteMediaCache.set(slug, resolved);
@@ -10807,10 +10860,11 @@ async function redGifsMediaUrl(url) {
 
 
 
-const REDGIFS_JSON_URL = /api\.redgifs\.com\/v2\/gifs\//i;
+
 
 async function redGifsFileFor(url) {
-  if (!url || !REDGIFS_JSON_URL.test(url)) {
+  await loadAdapters();
+  if (!url || !redgifsJsonUrlRe().test(url)) {
     return url;
   }
   const direct = await redGifsMediaUrl(url).catch(() => null);
@@ -10891,6 +10945,32 @@ async function resolveSiteTitle(url) {
   return clean;
 }
 
+
+
+
+
+
+
+function captureGateAndConsolidate(list, pageUrl) {
+  const kept = [];
+  let gated = 0;
+  for (const media of list || []) {
+    const gate = ASSET_IDENTITY.kindGate(media);
+    if (!gate.keep) {
+      gated += 1;
+      continue;
+    }
+    kept.push(media);
+  }
+  const consolidated = ASSET_IDENTITY.consolidate(kept, pageUrl);
+  const collapsed = kept.length - consolidated.length;
+  if (pageUrl && (gated || collapsed)) {
+    funnelStage(pageUrl, 'postFilter', gated);
+    funnelStage(pageUrl, 'dedupe', collapsed);
+  }
+  return consolidated;
+}
+
 async function queueBestForTab(tabId, mediaInfo) {
   const settings = await chrome.storage.local.get('autoDownloadEnabled');
   if (settings.autoDownloadEnabled === false) {
@@ -10905,8 +10985,7 @@ async function queueBestForTab(tabId, mediaInfo) {
 
 
   const plan = planScraping({ tabId, exclude: ['scrape', 'native'] });
-  const candidates = [];
-  const candidateKeys = new Set();
+  const raw = [];
   for (const method of plan) {
     let found = [];
     try {
@@ -10915,20 +10994,17 @@ async function queueBestForTab(tabId, mediaInfo) {
       console.warn('Auto-download candidate method failed:', method.method, error.message);
       continue;
     }
-    for (const media of found) {
-      const key = media && media.url && normalizeMediaUrl(media.url);
-      if (!key || candidateKeys.has(key)) {
-        continue;
-      }
-      candidateKeys.add(key);
-      candidates.push(media);
-    }
+    raw.push(...found);
   }
   const domUrl = mediaInfo && mediaInfo.detectedUrl;
-  if (domUrl && !candidates.some(media => media.url === domUrl)) {
+  if (domUrl) {
 
-    candidates.push({ url: domUrl, size: null, mimeType: '' });
+    raw.push({ url: domUrl, size: null, mimeType: '' });
   }
+
+
+
+  const candidates = captureGateAndConsolidate(raw, mediaInfo && mediaInfo.pageUrl);
 
 
 
@@ -10947,7 +11023,10 @@ async function queueBestForTab(tabId, mediaInfo) {
 
 
   const unseen = candidates.filter((media) => {
-    const candidateKey = normalizeMediaUrl(media.url);
+
+
+
+    const candidateKey = ASSET_IDENTITY.identityFor(media.url, mediaInfo && mediaInfo.pageUrl).key;
     return candidateKey && !seen.has(candidateKey);
   });
 
@@ -10963,8 +11042,9 @@ async function queueBestForTab(tabId, mediaInfo) {
     console.log('Auto-download: only a trailer/preview/image-endpoint was on offer, skipping', winner.url.slice(0, 80));
     return null;
   }
+  const identity = ASSET_IDENTITY.identityFor(winner.url, mediaInfo && mediaInfo.pageUrl);
   const key = normalizeMediaUrl(winner.url);
-  seen.add(key);
+  seen.add(identity.key);
 
 
 
@@ -11323,7 +11403,8 @@ async function crawlCardInTab(job, url) {
 
 
         media = await sniffMedia(method.tabId);
-        downloadable = media.filter(item => item && item.url && !isImageMedia(item));
+        downloadable = captureGateAndConsolidate(
+          media.filter(item => item && item.url && !isImageMedia(item)), pageUrl);
         scrapedFrom = downloadable.length === 0;
         continue;
       }
@@ -11336,8 +11417,9 @@ async function crawlCardInTab(job, url) {
         if (!scrapedFrom) {
           continue;
         }
-        downloadable = result.filter(item => item && item.kind === 'media' &&
-          item.url && !isImageMedia(item));
+        downloadable = captureGateAndConsolidate(
+          result.filter(item => item && item.kind === 'media' &&
+            item.url && !isImageMedia(item)), pageUrl);
         continue;
       }
     }
@@ -17872,6 +17954,191 @@ function hostIs(rawHost, domain) {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { normalizeHost, hostFromUrl, hostIs };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+const DROP_VOCAB = (typeof module !== 'undefined' && module.exports)
+  ? require('./drop-classes.js').DROP_CLASSES
+  : (typeof DROP_CLASSES !== 'undefined' ? DROP_CLASSES : null);
+
+const ASSET_IDENTITY = Object.freeze({
+
+
+  VOLATILE_QUERY: Object.freeze([
+    'rnd', 'rand', 'random', 'token', 'ts', 'time', 'timestamp', '_',
+    'license_code', 'expire', 'expires', 'expiry', 'signature', 'sig',
+    'auth', 'nonce', 'sign', 'exp', 'acl', 'auth_key', 'authmod', 'ipoverride',
+    'hmac', 'md5', 'policy', 'hdnts', 'keypairid', 'key_pair_id',
+    'x-amz-credential', 'x-amz-date', 'x-amz-security-token', 'x-goog-credential',
+    'x-goog-date', 'x-goog-signature', 'x-goog-expires',
+  ]),
+
+
+  CHROME_RE: /(?:^|[\/._-])(?:logo|banners?|emoji|avatars?|sprites?|favicon|og-image|placeholder|spinner|loading|badge|icons?)(?:[\/._-]|$)/i,
+
+
+  resolutionOf(url) {
+    const text = String(url || '');
+    const match = text.match(/(\d{3,4})p(?=[._/?#]|$)/i)
+      || text.match(/x(\d{3,4})(?=[._/?#]|$)/)
+      || text.match(/[._-](\d{3,4})(?=[._/?#]|$)/);
+    if (!match) return null;
+    const value = Number(match[1]);
+    return value >= 144 && value <= 4320 ? value : null;
+  },
+
+
+
+  canonicalUrl(url) {
+    let parsed;
+    try {
+      parsed = new URL(String(url || ''), 'https://relative.invalid/');
+    } catch {
+      return String(url || '');
+    }
+    const volatile = new Set(ASSET_IDENTITY.VOLATILE_QUERY);
+    const kept = [];
+    for (const [name, value] of parsed.searchParams.entries()) {
+      if (!volatile.has(name.toLowerCase())) kept.push(`${name}=${value}`);
+    }
+    kept.sort();
+    const query = kept.length ? `?${kept.join('&')}` : '';
+    return `${parsed.pathname}${query}`;
+  },
+
+
+
+  hash64(text) {
+    let hash = 5381;
+    const str = String(text || '');
+    for (let i = 0; i < str.length; i += 1) {
+      hash = ((hash * 33) ^ str.charCodeAt(i)) >>> 0;
+    }
+    return hash.toString(16).padStart(8, '0');
+  },
+
+
+
+  videoIdFor(pageUrl) {
+    const match = String(pageUrl || '').match(
+      /\/(?:video|videos|watch|gifs|v)\/([A-Za-z0-9_-]{4,64})(?:[\/?#]|$)/);
+    return match ? match[1] : null;
+  },
+
+  siteFor(url) {
+    try {
+      return new URL(String(url || '')).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  },
+
+
+
+
+
+  familyOf(url) {
+    const canonical = ASSET_IDENTITY.canonicalUrl(url);
+    const slash = canonical.lastIndexOf('/');
+    const dir = canonical.slice(0, slash + 1);
+    const base = canonical.slice(slash + 1);
+    const stem = base
+      .replace(/\.[A-Za-z0-9]{2,5}$/, '')
+      .replace(/(?:[._-]|\b)?\d{3,4}(?:p|x\d{3,4})?(?:\.\d+)?$/i, '');
+    return { dir, stem: stem || base };
+  },
+
+
+
+
+
+
+  identityFor(url, pageUrl) {
+    const site = ASSET_IDENTITY.siteFor(url);
+    const family = ASSET_IDENTITY.familyOf(url);
+    const canonical = ASSET_IDENTITY.canonicalUrl(url);
+    return {
+      site,
+      videoId: ASSET_IDENTITY.videoIdFor(pageUrl),
+      canonical,
+      key: `${site}|${family.dir}${family.stem}`,
+    };
+  },
+
+
+
+  consolidate(assets, pageUrl) {
+    const order = [];
+    const byKey = new Map();
+    for (const asset of assets || []) {
+      if (!asset || !asset.url) continue;
+      const identity = ASSET_IDENTITY.identityFor(asset.url, pageUrl);
+      const existing = byKey.get(identity.key);
+      if (!existing) {
+        byKey.set(identity.key, { asset, identity, variants: 1 });
+        order.push(identity.key);
+        continue;
+      }
+      existing.variants += 1;
+      if (ASSET_IDENTITY.better(asset, existing.asset)) existing.asset = asset;
+    }
+    return order.map((key) => {
+      const entry = byKey.get(key);
+      return { ...entry.asset, variants: entry.variants, identity: entry.identity };
+    });
+  },
+
+
+  better(candidate, current) {
+    const rank = (asset) => {
+      const resolution = ASSET_IDENTITY.resolutionOf(asset && asset.url);
+      const size = Number(asset && asset.size) || 0;
+      return [(resolution || 0), size];
+    };
+    const [candidateRank, candidateSize] = rank(candidate);
+    const [currentRank, currentSize] = rank(current);
+    if (candidateRank !== currentRank) return candidateRank > currentRank;
+    return candidateSize > currentSize;
+  },
+
+
+
+  kindGate(asset) {
+    const url = String((asset && asset.url) || '');
+    if (ASSET_IDENTITY.CHROME_RE.test(url)) {
+      return { keep: false, drop: DROP_VOCAB ? DROP_VOCAB.SITE_ART : null };
+    }
+    return { keep: true, drop: null };
+  },
+});
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = ASSET_IDENTITY;
 }
 
 

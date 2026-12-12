@@ -1,0 +1,57 @@
+# Parity-lane allowlist — rules/parity-sites.json survey hosts only.
+#
+# The production door (widepipe/targets.toml) refuses these hosts today, and
+# the parity harness must not widen the production guardrail to measure the
+# lane; it points the scraper at this file with --targets instead. Copy the
+# shape of widepipe/targets.toml: version, [allow] loopback, [[dev]] entries.
+# auth_required false: every host here serves anonymous reads on the page and
+# media paths the parity sites expose.
+
+version = 1
+
+[allow]
+loopback = ["127.0.0.1", "localhost", "::1"]
+dev_opt_in_env = "WIDEPIPE_ALLOW_DEV_TARGETS"
+
+[[dev]]
+host = "pmvhaven.com"
+auth_required = false
+note = "parity survey host; guardrail, not entitlement"
+
+[[dev]]
+host = "pmvhavencloud.s3.eu-west-par.io.cloud.ovh.net"
+auth_required = false
+note = "parity survey media bucket; guardrail, not entitlement"
+
+[[dev]]
+host = "www.redgifs.com"
+auth_required = false
+note = "parity survey host; guardrail, not entitlement"
+
+[[dev]]
+host = "api.redgifs.com"
+auth_required = false
+note = "parity survey api host; guardrail, not entitlement"
+
+[[dev]]
+host = "media.redgifs.com"
+auth_required = false
+note = "parity survey media cdn; guardrail, not entitlement"
+
+[[dev]]
+host = "www.sex.com"
+auth_required = false
+note = "parity survey host; guardrail, not entitlement"
+
+[[dev]]
+host = "videos2.sex.com"
+auth_required = false
+note = "parity survey media host; guardrail, not entitlement"
+
+[[dev]]
+host = "images.sxccdn.com"
+auth_required = false
+note = "parity survey image cdn; guardrail, not entitlement"
+
+[deny]
+hosts = []

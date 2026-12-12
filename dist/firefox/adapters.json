@@ -1,0 +1,53 @@
+{
+  "_comment": [
+    "Phase 2 of docs/VDH-PARITY-PLAN.md: the adapter knowledge base. One file,",
+    "read by the extension's capture lane and by scripts/mass_gif_pull.py, so",
+    "site knowledge lives in one place instead of drifting across two.",
+    "Entries carry declarative facts (hosts, URL shapes, API endpoints); hooks",
+    "are named references to code — a hook is never inlined here.",
+    "Adding a site is adding an entry, not a code path (GP Pillar 2)."
+  ],
+  "sites": {
+    "pmvhaven": {
+      "hosts": [
+        "pmvhaven.com",
+        "pmvhavencloud.s3.eu-west-par.io.cloud.ovh.net"
+      ],
+      "page_patterns": ["/video/", "/stream/"],
+      "media_patterns": ["\\.mp4$", "\\.m3u8$"],
+      "hook": "nuxtPayloadWalk",
+      "note": "the watch page's SSR payload names the bucket's mp4 and HLS masters; the payload walk is the hook, the entry only names it"
+    },
+    "redgifs": {
+      "hosts": [
+        "www.redgifs.com",
+        "media.redgifs.com",
+        "api.redgifs.com"
+      ],
+      "page_patterns": ["/watch/", "/gifs/"],
+      "media_patterns": ["\\.mp4$"],
+      "api": {
+        "base": "https://api.redgifs.com",
+        "auth": "temp-token",
+        "token_path": "/v2/auth/temporary",
+        "search_path": "/v2/gifs/search",
+        "id_regex": "api\\.redgifs\\.com/v2/gifs/([A-Za-z0-9]+)",
+        "media_json_path": "urls.hd"
+      }
+    },
+    "sexcom": {
+      "hosts": [
+        "www.sex.com",
+        "images.sxccdn.com",
+        "videos2.sex.com",
+        "imagex1.sx.cdn.live"
+      ],
+      "page_patterns": ["/en/gifs", "/gif/"],
+      "media_patterns": ["\\.webp$", "\\.mp4$"],
+      "preview_pattern": "videos2\\.sex\\.com/\\d+/preview_\\d+p\\.mp4",
+      "preview_template": "https://videos2.sex.com/{id}/preview_240p.mp4",
+      "webp_template": "https://imagex1.sx.cdn.live{uri}",
+      "note": "the animated item is a webp; the preview clip on videos2 is what the page plays before entitlement"
+    }
+  }
+}

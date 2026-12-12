@@ -298,3 +298,99 @@ def test_the_lane_selects_the_audio_key_by_kid():
     # The positional pick is gone from the call site (the docstring still
     # names it — that is the receipt of the defect, not the defect).
     assert "audio_path, keys[0]" not in source
+
+
+def test_choose_lane_routes_plaintext_manifests_to_the_segment_lane():
+    # Phase 3: a manifest is stream units, not a file — the segment lane owns
+    # it whether or not a CENC engine is configured. The advanced tag stays
+    # structural; an untagged non-manifest stays on the plain lane.
+    lane2 = _Lane()
+    advanced = _Lane()
+    widepipe = _Lane()
+    assert choose_lane({"url": "https://cdn.test/v/master.m3u8"}, lane2=lane2,
+                       lane3_advanced=advanced, lane3_widepipe=widepipe) is widepipe
+    assert choose_lane({"url": "https://cdn.test/v/manifest.mpd"}, lane2=lane2,
+                       lane3_advanced=advanced, lane3_widepipe=widepipe) is widepipe
+    assert choose_lane({"url": "https://cdn.test/v/master.m3u8", "lane": "advanced"},
+                       lane2=lane2, lane3_advanced=advanced,
+                       lane3_widepipe=widepipe) is advanced
+    assert choose_lane({"url": "https://cdn.test/v/file.mp4"}, lane2=lane2,
+                       lane3_advanced=advanced, lane3_widepipe=widepipe) is lane2
+
+
+def test_plaintext_manifest_lands_on_disk_without_an_engine(tmp_hub, tmp_path):
+    """Phase 3 end-to-end, no CENC engine in sight: an untagged plaintext HLS
+    manifest is fetched as stream units into staged parts and remuxed on disk
+    by the configured ffmpeg. The receipt names bytes and a readable file."""
+    ts_packet = bytes([0x47]) + bytes(187)
+    segment = ts_packet * 2
+    fixture = tmp_path / "plain.ts"
+    fixture.write_bytes(segment)
+    fake = tmp_path / "fake-ffmpeg.cmd"
+    fake.write_text(
+        "@echo off\r\n"
+        "set \"OUT=\"\r\n"
+        ":loop\r\n"
+        "if \"%~1\"==\"\" goto done\r\n"
+        "set \"OUT=%~1\"\r\n"
+        "shift\r\n"
+        "goto loop\r\n"
+        ":done\r\n"
+        f"copy /y \"{fixture}\" \"%OUT%\" >nul\r\n",
+        encoding="utf-8")
+
+    class PlainHandler(BaseHTTPRequestHandler):
+        def _send(self, body: bytes, ctype: str, status: int = 200):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/master.m3u8":
+                return self._send(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n"
+                                  b"media.m3u8\n", "application/vnd.apple.mpegurl")
+            if path == "/media.m3u8":
+                return self._send(b"#EXTM3U\n#EXTINF:4,\nseg0.ts\n#EXTINF:4,\n"
+                                  b"seg1.ts\n#EXT-X-ENDLIST\n",
+                                  "application/vnd.apple.mpegurl")
+            if path in ("/seg0.ts", "/seg1.ts"):
+                return self._send(segment, "video/mp2t")
+            return self._send(b"{}", "application/json", 404)
+
+        def log_message(self, *_args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), PlainHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        tmp_hub.config["widepipe"]["engines"] = {}
+        tmp_hub.config["widepipe"]["tools"] = {"ffmpeg": str(fake)}
+        item_id = f"item-plain-{time.time_ns()}"
+        response = tmp_hub.client.post("/enqueue", json={
+            "jobId": f"job-plain-{time.time_ns()}",
+            "items": [{
+                "itemId": item_id,
+                "url": f"http://127.0.0.1:{httpd.server_address[1]}/master.m3u8",
+                "namingHint": "plain-demo",
+                "metadata": {},
+                "laneTag": "server-safe",
+            }],
+            "downloadRoot": "Downloads",
+            "source": "extension",
+        })
+        assert response.status_code == 200, response.text
+        item = _wait(tmp_hub, item_id, timeout=30)
+        assert item["status"] == "complete", item
+        assert item["executed"] == 1
+        assert item["keyCount"] == 0
+        final = tmp_hub.disk.final_path(item["finalName"], subdir="Downloads")
+        assert final.is_file()
+        assert final.read_bytes() == fixture.read_bytes()
+        assert item["bytesDone"] == fixture.stat().st_size
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

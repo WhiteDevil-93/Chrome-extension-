@@ -61,3 +61,13 @@ test('a private pem derives the id from its public half, not the PKCS#8 bytes', 
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
   expect(out.trim()).toBe('ok');
 });
+
+test('every manifest content-script path is in the runtime copy list', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+  const needed = new Set(
+    (manifest.content_scripts ?? []).flatMap((c) => c.js ?? []).filter((f) => f.startsWith('lib/'))
+  );
+  for (const file of needed) {
+    expect(source).toContain(`'${file}'`);
+  }
+});

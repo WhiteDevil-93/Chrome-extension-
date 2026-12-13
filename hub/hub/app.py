@@ -7,6 +7,7 @@ Deviations flagged in the phase report.
 
 from __future__ import annotations
 
+import asyncio
 import concurrent.futures
 import errno
 import json
@@ -22,7 +23,7 @@ import fastapi
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import __version__, lane_memory
+from . import __version__, lane_memory, sites
 from .auth import AuthManager
 from .db import HubDB
 from .disk import DiskManager
@@ -500,6 +501,86 @@ def make_app(
             "counts": _plan_counts(plan),
         }
 
+    # ------------------------------------------------- site catalog + discovery
+    # The ready sites and their parameters come from hub/sites.py, which wraps
+    # the premade adapters in scripts/mass_gif_pull.py. A site plan runs the
+    # adapter off the event loop and stores what it found as rich targets:
+    # staging keeps the naming hint, referer, page URL and metadata the
+    # adapter carried, so downloads name and authenticate themselves.
+
+    _SITE_DISCOVERY_TIMEOUT = 240
+
+    def _auto_plan_name(site_id: str, params: dict) -> str:
+        info = sites.SITE_INFO.get(site_id, {})
+        detail = ""
+        for key in ("search", "seeds", "slugs"):
+            values = params.get(key) or []
+            if values:
+                detail = f" · {str(values[0])[:40]}"
+                break
+        quality = str(params.get("quality") or "original")
+        suffix = f" · {quality}" if quality != "original" else ""
+        return f"{info.get('name', site_id)} — {params.get('limit', '?')} items{suffix}"[:120]
+
+    def _plan_target(item: dict) -> dict:
+        target = {
+            "url": str(item.get("url") or ""),
+            "namingHint": item.get("namingHint"),
+            "referer": item.get("referer"),
+            "pageUrl": item.get("pageUrl"),
+            "metadata": item.get("metadata") or {},
+        }
+        return {k: v for k, v in target.items() if v not in (None, "", {})}
+
+    @app.get("/sites")
+    async def list_sites(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        return JSONResponse(content={"sites": sites.catalog(), "surveyed": sites.surveyed()})
+
+    @app.post("/plans/site")
+    async def create_site_plan(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            body = json.loads(await request.body())
+        except Exception:
+            return _error_response(400, "bad-request", "plan-invalid-body")
+        site_id = str(body.get("site") or "").strip()
+        try:
+            params = sites.validate_params(site_id, body.get("params"))
+        except ValueError as error:
+            return _error_response(400, "bad-request", str(error)[:200])
+        try:
+            discovered = await asyncio.wait_for(
+                asyncio.to_thread(sites.discover, site_id, params),
+                timeout=_SITE_DISCOVERY_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            return _error_response(504, "discovery-slow",
+                                   f"{site_id}: nothing within {_SITE_DISCOVERY_TIMEOUT}s; lower the limit or retry")
+        except Exception as error:
+            return _error_response(502, "discovery-failed", str(error)[:300])
+        targets = [_plan_target(item) for item in discovered if item.get("url")]
+        if not targets:
+            return _error_response(422, "nothing-discovered",
+                                   "the adapter found no items for these parameters")
+        name = str(body.get("name") or "").strip()[:120] or _auto_plan_name(site_id, params)
+        plan_id = f"plan-{secrets.token_hex(6)}"
+        if not jobs.db.create_plan({
+            "planId": plan_id,
+            "name": name,
+            "status": "draft",
+            "targets_json": json.dumps(targets),
+        }):
+            return _error_response(409, "conflict", "plan-exists")
+        return JSONResponse(status_code=201, content={
+            "plan": _plan_dto(jobs.db.get_plan(plan_id)),
+            "discovered": len(targets),
+        })
+
     @app.get("/plans")
     async def list_plans(request: Request):
         err = _check_auth(request)
@@ -575,10 +656,18 @@ def make_app(
             if not url:
                 continue
             job_id = f"planjob-{suffix}-{stamp}-{index}"
+            # Site plans carry the adapter's rich target (naming hint, referer,
+            # page URL, metadata); plain URL plans stay exactly as they were.
+            carried: dict = {}
+            if isinstance(target, dict):
+                for field in ("namingHint", "referer", "pageUrl", "metadata"):
+                    value = target.get(field)
+                    if value not in (None, "", {}):
+                        carried[field] = value
             jobs.enqueue(
                 EnqueuePayload(
                     jobId=job_id,
-                    items=[ItemInput(itemId=f"planitem-{suffix}-{stamp}-{index}", url=url)],
+                    items=[ItemInput(itemId=f"planitem-{suffix}-{stamp}-{index}", url=url, **carried)],
                     source=f"plan:{plan['name']}",
                 ),
                 initialStatus="paused",

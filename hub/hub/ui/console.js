@@ -23,6 +23,7 @@
             document.getElementById('tokenBar').hidden = true;
             connectEvents();
             refreshJobs();
+            loadSites();
         }
 
         // Text size: the extension popup's mechanism (body zoom, clamped) and
@@ -595,6 +596,143 @@
 
         planCreate.addEventListener('click', createPlan);
 
+        // Pre-verified sites: the catalog comes from the hub (adapters.json +
+        // the mass-gif-pull methods). Click a site, fill its parameters, and
+        // discovery turns what the adapter finds into a draft plan — review it,
+        // Stage holds the items paused, Release hands them to the worker pool.
+        const siteChips = document.getElementById('siteChips');
+        const siteForm = document.getElementById('siteForm');
+        const surveyedList = document.getElementById('surveyedList');
+        let siteCatalogLoaded = false;
+
+        async function loadSites() {
+            if (siteCatalogLoaded) return;
+            const response = await plansApi('/sites');
+            if (!response || !response.ok) return;
+            const data = await response.json();
+            const sites = data.sites || [];
+            if (!sites.length) return;
+            siteCatalogLoaded = true;
+            siteChips.textContent = '';
+            for (const site of sites) {
+                const chip = document.createElement('button');
+                chip.type = 'button';
+                chip.className = 'site-chip';
+                chip.textContent = site.name;
+                chip.title = site.yields;
+                chip.addEventListener('click', () => openSiteForm(site));
+                siteChips.append(chip);
+            }
+            for (const row of data.surveyed || []) {
+                const div = document.createElement('div');
+                div.className = 'surveyed-row';
+                const strong = document.createElement('strong');
+                strong.textContent = `${row.name} (${row.tier})`;
+                div.append(strong, document.createTextNode(` — ${row.yields}`));
+                surveyedList.append(div);
+            }
+        }
+
+        function openSiteForm(site) {
+            siteForm.textContent = '';
+            siteForm.classList.remove('hidden');
+            const intro = document.createElement('div');
+            intro.className = 'site-form-intro muted';
+            intro.textContent = `${site.name}: ${site.yields}`;
+            siteForm.append(intro);
+            const fields = {};
+            for (const [key, spec] of Object.entries(site.params || {})) {
+                const row = document.createElement('label');
+                row.className = 'site-field';
+                const label = document.createElement('span');
+                label.textContent = spec.label || key;
+                row.append(label);
+                let input;
+                if (spec.type === 'int') {
+                    input = document.createElement('input');
+                    input.type = 'number';
+                    input.min = String(spec.min);
+                    input.max = String(spec.max);
+                    input.value = String(spec.default !== undefined ? spec.default : spec.min);
+                } else if (spec.type === 'bool') {
+                    input = document.createElement('input');
+                    input.type = 'checkbox';
+                    input.checked = !!spec.default;
+                } else if (spec.type === 'choice') {
+                    input = document.createElement('select');
+                    for (const choice of spec.choices || []) {
+                        const option = document.createElement('option');
+                        option.value = choice;
+                        option.textContent = choice;
+                        if (choice === (spec.default !== undefined ? spec.default : '')) option.selected = true;
+                        input.append(option);
+                    }
+                } else {
+                    input = document.createElement('textarea');
+                    input.rows = 2;
+                    input.placeholder = 'One per line';
+                    if (Array.isArray(spec.default) && spec.default.length) input.value = spec.default.join('\n');
+                }
+                row.append(input);
+                if (spec.hint) {
+                    const hint = document.createElement('small');
+                    hint.className = 'muted';
+                    hint.textContent = spec.hint;
+                    row.append(hint);
+                }
+                siteForm.append(row);
+                fields[key] = { spec, input };
+            }
+            const actions = document.createElement('div');
+            actions.className = 'site-form-actions';
+            const go = document.createElement('button');
+            go.type = 'button';
+            go.className = 'retry-btn';
+            go.textContent = 'Discover & create plan';
+            go.addEventListener('click', () => createSitePlan(site, fields, go));
+            const close = document.createElement('button');
+            close.type = 'button';
+            close.textContent = 'Close';
+            close.addEventListener('click', () => { siteForm.classList.add('hidden'); siteForm.textContent = ''; });
+            actions.append(go, close);
+            siteForm.append(actions);
+        }
+
+        async function createSitePlan(site, fields, button) {
+            const params = {};
+            for (const [key, entry] of Object.entries(fields)) {
+                const spec = entry.spec;
+                const input = entry.input;
+                if (spec.type === 'int') params[key] = Number(input.value) || Number(spec.default) || Number(spec.min);
+                else if (spec.type === 'bool') params[key] = input.checked;
+                else if (spec.type === 'choice') params[key] = input.value;
+                else params[key] = input.value.split('\n').map((line) => line.trim()).filter(Boolean);
+            }
+            button.disabled = true;
+            planState.textContent = `Discovering ${site.name}… this can take a minute`;
+            try {
+                const response = await plansApi('/plans/site', 'POST', { site: site.id, params });
+                if (response && response.ok) {
+                    const data = await response.json();
+                    planState.textContent = `plan created — ${data.discovered} items discovered. Review it below, then Stage.`;
+                    siteForm.classList.add('hidden');
+                    siteForm.textContent = '';
+                    await refreshPlans();
+                } else {
+                    let detail = response ? `refused (${response.status})` : 'token required';
+                    if (response && !response.ok) {
+                        try {
+                            const body = await response.json();
+                            if (body && body.code) detail = `${body.code}`;
+                        } catch { /* keep the status line */ }
+                    }
+                    planState.textContent = detail;
+                }
+            } finally {
+                button.disabled = false;
+            }
+        }
+
         document.getElementById('tokenSave').addEventListener('click', saveToken);
         document.getElementById('tokenInput').addEventListener('keydown', (event) => {
             if (event.key === 'Enter') saveToken();
@@ -622,6 +760,7 @@
         connectEvents();
         refreshJobs();
         refreshPlans();
+        loadSites();
 
         // Periodic refresh
         setInterval(() => { refreshJobs(); refreshPlans(); }, 5000);

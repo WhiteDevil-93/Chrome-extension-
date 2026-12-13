@@ -50,6 +50,14 @@
             <button id="planCreate" type="button">Create plan</button>
             <span id="planState" class="enqueue-state" role="status"></span>
         </div>
+        <div class="site-picker">
+            <div class="site-chips" id="siteChips" role="group" aria-label="Pre-verified sites"><span class="empty compact">Loading sites…</span></div>
+            <div class="site-form hidden" id="siteForm"></div>
+            <details class="surveyed-box">
+                <summary>Surveyed sites — no premade method yet</summary>
+                <div id="surveyedList" class="surveyed-list"></div>
+            </details>
+        </div>
         <div id="planList" aria-live="polite">
             <div class="empty compact">No plans yet</div>
         </div>

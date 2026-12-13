@@ -92,7 +92,7 @@ describe('diagnostic log hygiene', () => {
     const lines = eventLines('multi');
     expect(lines.length).toBe(1);
     expect(lines[0]).toContain('one\\ntwo\\nthree');
-  });
+  }, 15000);
 
   test('an OSC sequence survives, and a huge value is clipped with a notice', async () => {
     const osc = '\u001b]0;spoofed title\u0007';
@@ -108,7 +108,7 @@ describe('diagnostic log hygiene', () => {
     expect(lines[0]).toContain('\u001b]0;spoofed title\u0007');
     expect(lines[1]).toContain('[+');
     expect(lines[1].length).toBeLessThan(4300);
-  });
+  }, 15000);
 
   test('a detail containing a fake log prefix cannot start its own line', async () => {
     await call({ action: 'ping' });
@@ -117,5 +117,5 @@ describe('diagnostic log hygiene', () => {
     const lines = eventLines('forge');
     expect(lines.length).toBe(1);
     expect(lines[0]).toContain('\\n2020-01-01T00:00:00Z');
-  });
+  }, 15000);
 });

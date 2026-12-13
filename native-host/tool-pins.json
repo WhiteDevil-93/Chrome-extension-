@@ -1,0 +1,10 @@
+{
+  "yt-dlp.exe": {
+    "sha256": "49da759c0c598885b2d3237116f7824129f840a8e755598ec9e7c040e7694af7",
+    "note": "reference copy on the operator's box; yt-dlp updates out of band, so a mismatch is logged, not refused"
+  },
+  "ffmpeg.exe": {
+    "sha256": "1326dde4c84ff1f96fe6b8916c5bed29e163e9b5dccf995f6f3db069d143ec5e",
+    "note": "WinGet/Bento-adjacent install; same warn-only rule"
+  }
+}

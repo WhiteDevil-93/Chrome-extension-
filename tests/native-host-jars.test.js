@@ -49,6 +49,29 @@ win('the finally removal deletes the jar', () => {
   expect(fs.existsSync(jar)).toBe(false);
 });
 
+// Two jobs run concurrently: each owns its jar, so one job's teardown must not
+// take the other's session with it, and the names must not collide.
+win('concurrent jars are distinct and one removal spares the other', () => {
+  const first = host.writeCookieJar('a=1', 'https://x.test/v.mp4');
+  const second = host.writeCookieJar('b=2', 'https://x.test/v.mp4');
+  try {
+    expect(first).not.toBe(second);
+    expect(fs.existsSync(first)).toBe(true);
+    expect(fs.existsSync(second)).toBe(true);
+    expect(path.basename(first)).toContain(`-${process.pid}-`);
+    expect(path.basename(first).split('-').pop()).toHaveLength(20); // 16 hex chars + ".txt"
+
+    host.removeCookieJar(first);
+
+    expect(fs.existsSync(first)).toBe(false);
+    expect(fs.existsSync(second)).toBe(true);
+    expect(fs.readFileSync(second, 'utf8')).toContain('b\t2');
+  } finally {
+    host.removeCookieJar(first);
+    host.removeCookieJar(second);
+  }
+});
+
 win('the startup sweep drops dead pids and spares a live one', () => {
   const dir = host.ensureJarDir();
   const dead = path.join(dir, 'ablierated-cookies-999999-dead.txt');

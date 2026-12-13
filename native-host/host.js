@@ -1,6 +1,6 @@
 'use strict';
 
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -239,8 +239,21 @@ async function resolveProxy(message) {
 // the difference between "site unsupported" and "Tor exit blocked". Reported in
 // the reply, never silent.
 const PROXY_BLOCKED = /(?:^|\D)(?:403|429|503)(?:\D|$)|Forbidden|Too Many Requests|Service Unavailable|unusual traffic|Just a moment|Enable JavaScript and cookies|Access denied|captcha/i;
+
+// The fallback below is a judgement made on text nobody here controls, so the
+// evidence has to travel with the decision: which line matched, not a boolean.
+function proxyBlockedLine(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  for (const line of lines) {
+    if (PROXY_BLOCKED.test(line)) {
+      return line.trim();
+    }
+  }
+  return null;
+}
+
 function proxyBlocked(text) {
-  return PROXY_BLOCKED.test(String(text || ''));
+  return proxyBlockedLine(text) !== null;
 }
 
 // Drop an `--proxy <url>` pair so the same argument list can run direct.
@@ -333,7 +346,9 @@ function resolveTool(envVar, candidates, bareName) {
     }
     try {
       if (fs.existsSync(candidate)) {
-        return candidate;
+        // Absolute: a relative PATH entry would otherwise travel into argv as-is
+        // and be re-resolved against whatever cwd the child happened to get.
+        return path.resolve(candidate);
       }
     } catch (error) {
       // Unreadable candidate: try the next one.
@@ -348,7 +363,7 @@ function resolveTool(envVar, candidates, bareName) {
       const candidate = path.join(dir, bareName + extension);
       try {
         if (fs.existsSync(candidate)) {
-          return candidate;
+          return path.resolve(candidate);
         }
       } catch (error) {
         // Unreadable candidate: try the next one.
@@ -422,15 +437,51 @@ let pendingWrites = 0;
 // and so the host knows not to exit while one is still writing files.
 const jobs = new Map();
 
-function killAllJobs() {
-  for (const child of jobs.values()) {
+// Helper children (bypass.py, widepipe, ffmpeg conversions) have no job id — they
+// belong to the request that started them, so they are tracked by requestId. The
+// popup's Stop button knows a job id, but the same `cancel` frame from the worker
+// can carry a requestId and reach these.
+const liveChildren = new Map();
+
+// A child that has spawned its own children (yt-dlp starts ffmpeg for every
+// merge) survives `child.kill()`: only the wrapper dies and the encode keeps
+// running against the partial file. Kill the whole tree. POSIX needs the group,
+// which is why runProcess spawns detached there (negative pid targets it).
+function killTree(child) {
+  if (!child || child.pid === undefined) {
+    return;
+  }
+  if (process.platform === 'win32') {
     try {
-      child.kill();
+      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true },
+        () => { /* the close handler settles the promise */ });
     } catch (error) {
-      // A child that is already gone must not break the shutdown path.
+      // taskkill missing: the plain kill below is still worth a try.
+    }
+  } else {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+      return;
+    } catch (error) {
+      // Not a group leader (or already gone): fall through to the direct kill.
     }
   }
+  try {
+    child.kill();
+  } catch (error) {
+    // Already gone; the caller's close handler is the authority either way.
+  }
+}
+
+function killAllJobs() {
+  for (const child of jobs.values()) {
+    killTree(child);
+  }
+  for (const child of liveChildren.values()) {
+    killTree(child);
+  }
   jobs.clear();
+  liveChildren.clear();
 }
 
 function maybeExit() {
@@ -551,6 +602,93 @@ function writeSidecar(target, metadata) {
   }
 }
 
+// Every frame is JSON, and JSON.parse will happily hand back a number where a
+// path belongs or the string "false" where a boundary-widening flag belongs —
+// `Boolean("false")` is true, so a stringly-typed sender used to widen. Handlers
+// stay readable by trusting their fields; this is the single place that checks.
+// Values JSON cannot express (undefined) are left for the handler's own required
+// checks, so a missing field still reads as missing.
+const STRING_FIELDS = new Set([
+  'requestId', 'url', 'output', 'outputDir', 'input', 'path', 'format', 'device',
+  'mergeId', 'cookiesBrowser', 'manifestUrl', 'jobId', 'cookieHeader', 'torSocks',
+  'licenseUrl', 'licenceUrl', 'template', 'streamType', 'sha256', 'mode',
+  'mimeType', 'event', 'base64'
+]);
+const BOOLEAN_FIELDS = new Set(['playlist', 'embedMetadata', 'dryRun', 'deleteSource']);
+const STRING_ARRAY_FIELDS = new Set(['urls', 'inputs', 'headers']);
+
+function badRequest(field, expected) {
+  return {
+    ok: false,
+    field,
+    error: field
+      ? `bad-request: '${field}' must be ${expected}`
+      : `bad-request: ${expected}`
+  };
+}
+
+function coerceMessage(message) {
+  if (!message || typeof message !== 'object' || Array.isArray(message)) {
+    return badRequest(null, 'a JSON object');
+  }
+  if (typeof message.action !== 'string' || message.action === '') {
+    return badRequest('action', 'a non-empty string');
+  }
+
+  for (const field of STRING_FIELDS) {
+    const value = message[field];
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'string') continue;
+    // Numbers and booleans are unambiguous as text; anything with structure is
+    // not, because the string form a handler would see is "[object Object]".
+    if (typeof value === 'number' || typeof value === 'boolean') {
+      message[field] = String(value);
+      continue;
+    }
+    return badRequest(field, 'a string');
+  }
+
+  for (const field of BOOLEAN_FIELDS) {
+    const value = message[field];
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'boolean') continue;
+    if (value === 'true' || value === 'false') {
+      message[field] = value === 'true';
+      continue;
+    }
+    if (value === 1 || value === 0) {
+      message[field] = value === 1;
+      continue;
+    }
+    return badRequest(field, 'a boolean');
+  }
+
+  for (const field of STRING_ARRAY_FIELDS) {
+    const value = message[field];
+    if (value === undefined || value === null) continue;
+    if (!Array.isArray(value)) {
+      return badRequest(field, 'an array of strings');
+    }
+    for (let i = 0; i < value.length; i += 1) {
+      const entry = value[i];
+      if (typeof entry === 'string') continue;
+      if (typeof entry === 'number' || typeof entry === 'boolean') {
+        value[i] = String(entry);
+        continue;
+      }
+      return badRequest(`${field}[${i}]`, 'a string');
+    }
+  }
+
+  if (message.metadata !== undefined && message.metadata !== null) {
+    if (typeof message.metadata !== 'object' || Array.isArray(message.metadata)) {
+      return badRequest('metadata', 'an object');
+    }
+  }
+
+  return { ok: true, message };
+}
+
 function readMessages(onMessage) {
   let buffer = Buffer.alloc(0);
   process.stdin.on('data', (chunk) => {
@@ -578,9 +716,21 @@ function readMessages(onMessage) {
       try {
         message = JSON.parse(json);
       } catch (error) {
-        sendMessage({ success: false, error: 'Malformed message' });
+        sendMessage({ success: false, code: 'bad-request', error: 'Malformed message' });
         continue;
       }
+      const coerced = coerceMessage(message);
+      if (!coerced.ok) {
+        sendMessage({
+          requestId: message && typeof message === 'object' ? message.requestId : undefined,
+          success: false,
+          code: 'bad-request',
+          field: coerced.field,
+          error: coerced.error
+        });
+        continue;
+      }
+      message = coerced.message;
       inFlight++;
       Promise.resolve()
         .then(() => onMessage(message))
@@ -612,10 +762,14 @@ const PROCESS_TIMEOUT_MS = 30 * 60 * 1000;
 
 // Runs a tool to completion. `onLine` receives each stdout line as it arrives so
 // long jobs can stream progress back to the extension.
-function runProcess(tool, args, onLine, env, cwd) {
+function runProcess(tool, args, onLine, env, cwd, owner) {
   return new Promise((resolve) => {
     let child;
     const opts = { windowsHide: true };
+    // POSIX: own process group, so killTree can take a tool's children with it.
+    if (process.platform !== 'win32') {
+      opts.detached = true;
+    }
     if (env) {
       opts.env = env;
     }
@@ -627,6 +781,9 @@ function runProcess(tool, args, onLine, env, cwd) {
     } catch (error) {
       resolve({ code: -1, stdout: '', stderr: `Failed to start ${tool}: ${error.message}` });
       return;
+    }
+    if (owner && child.pid !== undefined) {
+      liveChildren.set(owner, child);
     }
 
     let stdout = '';
@@ -641,6 +798,9 @@ function runProcess(tool, args, onLine, env, cwd) {
         clearTimeout(timer);
         timer = null;
       }
+      if (owner && liveChildren.get(owner) === child) {
+        liveChildren.delete(owner);
+      }
       if (pending && onLine) {
         onLine(pending);
       }
@@ -649,11 +809,7 @@ function runProcess(tool, args, onLine, env, cwd) {
 
     timer = setTimeout(() => {
       stderr += `\nTimed out after ${Math.round(PROCESS_TIMEOUT_MS / 60000)} minutes`;
-      try {
-        child.kill();
-      } catch (error) {
-        // The child may have already exited; the close handler settles.
-      }
+      killTree(child);
       finish(-1);
     }, PROCESS_TIMEOUT_MS);
     if (typeof timer.unref === 'function') {
@@ -690,6 +846,85 @@ async function toolVersion(tool, args) {
   const { code, stdout } = await runProcess(tool, args);
   if (code !== 0) return null;
   return (stdout.split(/\r?\n/)[0] || '').trim() || null;
+}
+
+// A pinned digest is evidence, not a gate: yt-dlp updates itself out of band and
+// refusing on mismatch would brick the host after every update. A mismatch is
+// logged with both digests so a surprise binary is visible after the fact, and a
+// locked or half-written binary (an update in progress) gets one retry instead of
+// taking the host down at startup.
+const TOOL_PIN_FILE = path.join(__dirname, 'tool-pins.json');
+
+function toolPins() {
+  try {
+    return JSON.parse(fs.readFileSync(TOOL_PIN_FILE, 'utf8'));
+  } catch (error) {
+    return {};
+  }
+}
+
+function sha256File(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function verifyTool(tool, label, versionArgs) {
+  if (!tool) {
+    return { ok: false, error: `${label} not resolved` };
+  }
+  if (!path.isAbsolute(tool)) {
+    // The bare-name fallback still runs through PATH, but the check cannot see
+    // which file that will be, and a PATH hijack wins silently.
+    return { ok: false, bare: true, error: `${label} resolved to a bare name: ${tool}` };
+  }
+
+  let locked = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.statSync(tool);
+      locked = null;
+      break;
+    } catch (error) {
+      locked = error;
+      if (error.code !== 'EPERM' && error.code !== 'EACCES' && error.code !== 'EBUSY') {
+        break;
+      }
+      // a running updater holds the file for a moment; give it one beat
+      await sleep(250);
+    }
+  }
+  if (locked) {
+    return { ok: false, error: `${label} unusable at ${tool}: ${locked.code || locked.message}` };
+  }
+
+  const pin = toolPins()[path.basename(tool).toLowerCase()];
+  let hashMatch = null;
+  if (pin && pin.sha256) {
+    try {
+      const actual = sha256File(tool);
+      hashMatch = actual === pin.sha256.toLowerCase();
+      if (!hashMatch) {
+        return { ok: true, hashMatch, expected: pin.sha256.toLowerCase(), actual };
+      }
+    } catch (error) {
+      return { ok: false, error: `${label} unreadable at ${tool}: ${error.code || error.message}` };
+    }
+  }
+
+  // The lock shows up at exec time as well; the version probe is the one that
+  // proves the copy can actually start, which stat alone does not.
+  let version = await toolVersion(tool, versionArgs);
+  if (version === null) {
+    await sleep(250);
+    version = await toolVersion(tool, versionArgs);
+  }
+  if (version === null) {
+    return { ok: false, error: `${label} did not run: ${tool}` };
+  }
+  return { ok: true, hashMatch, version };
 }
 
 // RT-001 residual: the extension cannot observe the roots, so it cannot tell
@@ -764,7 +999,7 @@ async function handleRemux(message) {
     message.output
   ];
 
-  const { code, stderr } = await runProcess(FFMPEG_PATH, args);
+  const { code, stderr } = await runProcess(FFMPEG_PATH, args, undefined, undefined, undefined, message.requestId);
   if (code === 0) {
     if (message.deleteSource) {
       try {
@@ -844,7 +1079,7 @@ async function handleConvertGif(message) {
     CONVERT_GIF_SCRIPT,
     message.input,
     output
-  ]);
+  ], undefined, undefined, undefined, message.requestId);
   let valid = false;
   if (code === 0) {
     try {
@@ -1433,7 +1668,7 @@ async function handleMux(message) {
   // '?': the muxed stream may itself already carry video; fail only if audio is absent.
   args.push('-map', '0:v:0?', '-map', '1:a:0', '-c', 'copy', '-movflags', '+faststart', message.output);
 
-  const { code, stderr } = await runProcess(FFMPEG_PATH, args);
+  const { code, stderr } = await runProcess(FFMPEG_PATH, args, undefined, undefined, undefined, message.requestId);
   if (code === 0) {
     if (message.deleteSource) {
       for (const input of inputs) {
@@ -1528,7 +1763,7 @@ async function handleConvert(message) {
   }
   args.push(output);
 
-  const { code, stderr } = await runProcess(FFMPEG_PATH, args);
+  const { code, stderr } = await runProcess(FFMPEG_PATH, args, undefined, undefined, undefined, message.requestId);
   if (code === 0) {
     if (message.deleteSource) {
       try { fs.unlinkSync(input); } catch (error) { /* best-effort */ }
@@ -1578,7 +1813,7 @@ async function handleExtractAudio(message) {
     output
   ];
 
-  const { code, stderr } = await runProcess(FFMPEG_PATH, args);
+  const { code, stderr } = await runProcess(FFMPEG_PATH, args, undefined, undefined, undefined, message.requestId);
   if (code === 0) {
     if (message.deleteSource) {
       try { fs.unlinkSync(input); } catch (error) { /* best-effort */ }
@@ -1976,12 +2211,23 @@ async function handleDownload(message) {
   let lastPercent = -1;
   let lastTitle = null;
 
-  progress({ state: 'started', outputDir, targets: targets.length, args: args.slice(0, -targets.length) });
+  progress({
+    state: 'started',
+    outputDir,
+    targets: targets.length,
+    proxied: Boolean(socksUrl),
+    direct: false,
+    args: args.slice(0, -targets.length)
+  });
 
   let stderr = '';
   let pending = '';
   let settled = false;
   let settleJob = null;
+  // When the Tor exit is the thing the site refused, the job may run direct.
+  // Once proven, the rest of the job stays direct instead of re-deciding per
+  // segment on text the remote site wrote. The record carries the matched line.
+  let directFallback = null;
   // The handler has to stay pending for the whole download: inFlight is what
   // stops the host exiting when the client disconnects mid-job, so resolving
   // this only in finish() is what lets a download outlive the service worker.
@@ -1992,6 +2238,13 @@ async function handleDownload(message) {
     settled = true;
     settleJob();
     jobs.delete(jobId);
+    // Provenance travels on every terminal record: a file whose bytes came off
+    // the operator's own IP must be distinguishable from one that used Tor.
+    const provenance = {
+      direct: Boolean(directFallback),
+      directReason: directFallback ? directFallback.reason : null,
+      directMatched: directFallback ? directFallback.matched : null
+    };
 
     const files = Array.from(destinations).filter((file) => {
       try {
@@ -2012,18 +2265,20 @@ async function handleDownload(message) {
           success: false,
           code,
           files: [],
-          error: 'yt-dlp exited 0 but wrote no bytes (empty file)'
+          error: 'yt-dlp exited 0 but wrote no bytes (empty file)',
+          ...provenance
         });
         return;
       }
-      progress({ state: 'done', success: true, code, files: found, title: lastTitle });
+      progress({ state: 'done', success: true, code, files: found, title: lastTitle, ...provenance });
     } else {
       const found = nonEmptyFiles(files);
       const outcome = terminalOutcome(code, found);
       if (outcome.state === 'done') {
         progress({
           state: 'done', success: true, code, files: found, title: lastTitle,
-          warning: outcome.warning
+          warning: outcome.warning,
+          ...provenance
         });
         return;
       }
@@ -2032,7 +2287,8 @@ async function handleDownload(message) {
         success: false,
         code,
         files,
-        error: `yt-dlp exited with code ${code}: ${stderr.trim().slice(-500) || 'no error output'}`
+        error: `yt-dlp exited with code ${code}: ${stderr.trim().slice(-500) || 'no error output'}`,
+        ...provenance
       });
     }
   };
@@ -2077,7 +2333,7 @@ async function handleDownload(message) {
   // One yt-dlp run, resolved with its exit code so the caller can decide to retry.
   const runAttempt = (attemptArgs) => new Promise((resolve) => {
     pending = '';
-    const child = spawn(YTDLP_PATH, attemptArgs, { windowsHide: true });
+    const child = spawnImpl(YTDLP_PATH, attemptArgs, { windowsHide: true });
     jobs.set(jobId, child);
 
     child.stdout.on('data', (data) => {
@@ -2101,13 +2357,29 @@ async function handleDownload(message) {
   (async () => {
     let code;
     try {
-      code = await runAttempt(args);
-      if (code !== 0 && socksUrl && proxyBlocked(stderr)) {
+      // A job that has already had to go direct stays direct for its remaining
+      // segments: the refusal that justified it will not un-happen, and each
+      // segment re-deciding on remote text is a chance to leak the real IP.
+      const attemptArgs = () => (directFallback ? withoutProxyFlag(args) : args);
+      code = await runAttempt(attemptArgs());
+      if (code !== 0 && socksUrl && !directFallback) {
         // Tor exit blocked the site, not the other way round: retry the same job
         // direct once, and say so rather than reporting a refusal.
-        progress({ state: 'retry', reason: 'proxy-blocked', direct: true });
-        stderr = '';
-        code = await runAttempt(withoutProxyFlag(args));
+        const matched = proxyBlockedLine(stderr);
+        if (matched) {
+          directFallback = {
+            reason: 'proxy-blocked',
+            matched: matched.slice(0, 200)
+          };
+          progress({
+            state: 'retry',
+            reason: directFallback.reason,
+            direct: true,
+            matched: directFallback.matched
+          });
+          stderr = '';
+          code = await runAttempt(withoutProxyFlag(args));
+        }
       }
     } finally {
       // The jar holds live session cookies, so it must not outlive the run
@@ -2124,17 +2396,22 @@ async function handleDownload(message) {
 async function handleCancel(message) {
   const jobId = message.jobId;
   const child = jobId ? jobs.get(jobId) : null;
-  if (!child) {
-    sendMessage({ requestId: message.requestId, jobId, success: false, error: 'no such job' });
+  if (child) {
+    // The tree, not just the wrapper: yt-dlp's ffmpeg merge child would keep
+    // writing the very file the user just cancelled.
+    killTree(child);
+    sendMessage({ requestId: message.requestId, jobId, success: true, cancelled: true });
     return;
   }
-  try {
-    child.kill();
-  } catch (error) {
-    sendMessage({ requestId: message.requestId, jobId, success: false, error: error.message });
+  // Helper children belong to the request that started them, so a cancel that
+  // carries only a requestId still reaches them.
+  const owned = message.requestId ? liveChildren.get(message.requestId) : null;
+  if (owned) {
+    killTree(owned);
+    sendMessage({ requestId: message.requestId, jobId, success: true, cancelled: true });
     return;
   }
-  sendMessage({ requestId: message.requestId, jobId, success: true, cancelled: true });
+  sendMessage({ requestId: message.requestId, jobId, success: false, error: 'no such job' });
 }
 
 // Runs bypass.py for one URL; its stdout is a JSON payload {source, text}.
@@ -2186,7 +2463,9 @@ async function handleFetchArticle(message) {
     PYTHON_PATH,
     args,
     null,
-    env
+    env,
+    undefined,
+    message.requestId
   );
   if (code !== 0) {
     sendMessage({
@@ -2272,7 +2551,7 @@ async function handleWidevine(message) {
     WIDEPIPE_WVD_PATH: message.device
   };
 
-  const { code, stdout, stderr } = await runProcess(PYTHON_PATH, args, null, env, WIDEPIPE_ROOT);
+  const { code, stdout, stderr } = await runProcess(PYTHON_PATH, args, null, env, WIDEPIPE_ROOT, message.requestId);
   if (code !== 0) {
     sendMessage({
       requestId: message.requestId,
@@ -2443,10 +2722,26 @@ async function handleWidepipeAcquire(message) {
     (line) => {
       lastLine = line;
       progress({ state: 'progress', line: line.slice(0, 300) });
-    }, env, WIDEPIPE_ROOT);
+    }, env, WIDEPIPE_ROOT, message.requestId);
 
   const finalLine = lastLine || stdout.trim().split('\n').pop() || '';
   progress(interpretWidepipeResult(code, stdout, stderr, finalLine));
+}
+
+// A failed check is a log line, not an exit: a convert-only session needs no
+// yt-dlp, and a locked binary recovers on its own. It runs beside the frame
+// reader rather than in front of it, so a slow probe never delays the first
+// request.
+async function verifyStartupTools() {
+  await Promise.all([
+    ['yt-dlp', YTDLP_PATH, ['--version']],
+    ['ffmpeg', FFMPEG_PATH, ['-version']]
+  ].map(async ([label, tool, versionArg]) => {
+    const result = await verifyTool(tool, label, versionArg);
+    logDiag('tool-verify', result.ok
+      ? `${label}=ok${result.hashMatch === false ? ' hash-mismatch' : ''} ${result.version || ''}`.trim()
+      : `${label}=FAIL ${result.error}`);
+  }));
 }
 
 function main() {
@@ -2460,8 +2755,12 @@ function main() {
   // learn after the fact what the host actually saw.
   logDiag('startup', `node=${process.execPath} ffmpeg=${FFMPEG_PATH} ytdlp=${YTDLP_PATH} python=${PYTHON_PATH} path=${process.env.PATH || '(empty)'}`);
   readMessages(handleMessage);
+  // Tests spawn hosts by the dozen and pay the probes on every one; production
+  // launches once, so the default stays on.
+  if (process.env.ABLIERATED_TOOL_VERIFY !== '0') {
+    verifyStartupTools();
+  }
 }
-
 // The browser has no filesystem, so it cannot know whether the library share is mounted
 // on the machine it happens to be running on, let alone where. The host can, so the
 // destination lives in one file beside this script and the extension asks for it instead
@@ -2763,5 +3062,12 @@ module.exports = {
   jarDir,
   // M-83: exported so the confinement tests can pin the primitive directly
   // instead of inferring it from handler refusals.
-  confinePath
+  confinePath,
+  killTree,
+  liveChildren,
+  coerceMessage,
+  verifyTool,
+  handleCancel,
+  proxyBlocked,
+  proxyBlockedLine
 };

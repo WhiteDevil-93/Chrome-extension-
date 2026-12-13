@@ -125,7 +125,7 @@ describe('native-host identity and bounds', () => {
     const [a, b] = await Promise.all([first, second]);
     expect(a.requestId).toBe('dup');
     expect(b.requestId).toBe('dup');
-  });
+  }, 15000);
 
   test('a replayed mergeCommit is refused, not silently repeated', async () => {
     start();

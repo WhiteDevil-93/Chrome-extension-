@@ -528,3 +528,80 @@ def test_classify_reports_the_miss_reason_in_priority_order():
     finally:
         bypass._LAST.clear()
         bypass._LAST.update(last)
+
+
+# --------------------------------------------------------------------------
+# F8 / F4 — a media candidate's origin comes from page-controlled markup, so a
+# hostile page must not be able to steer the download to an origin crafted to
+# impersonate the page's own host. Honest third-party CDNs (a page on one host,
+# its stream on another) are left alone; only the confusion shapes are refused.
+# --------------------------------------------------------------------------
+
+PAGE = "https://rt4.themyscira.app/page/x"
+
+
+def test_candidate_guard_allows_the_page_host_and_honest_cdns():
+    # Same host, including the case- and trailing-dot forms that normalize to it:
+    # the same destination, so not a confusion at all.
+    assert bypass._candidate_is_safe(PAGE, "https://rt4.themyscira.app/media/clip.mp4")
+    assert bypass._candidate_is_safe(PAGE, "https://RT4.THEMYSCIRA.APP/media/clip.mp4")
+    assert bypass._candidate_is_safe(PAGE, "https://rt4.themyscira.app./media/clip.mp4")
+    # A genuine subdomain of the page host is a pure suffix — allowed.
+    assert bypass._candidate_is_safe(PAGE, "https://media.rt4.themyscira.app/c.mp4")
+    # An honest cross-host CDN that does not dress up as the page — allowed,
+    # because media legitimately lives off-host in this tool.
+    assert bypass._candidate_is_safe(PAGE, "https://cdn.tube.test/v/clip.mp4?t=1")
+
+
+def test_candidate_guard_refuses_origins_dressed_as_the_page_host():
+    # userinfo @-trick: the real host is evil.*, the page host is only decoration.
+    assert not bypass._candidate_is_safe(
+        PAGE, "https://rt4.themyscira.app@evil.rt4.themyscira.app/media/clip.mp4")
+    # punycode / IDN homograph lookalike.
+    assert not bypass._candidate_is_safe(
+        PAGE, "https://rt4.xn--themyscra-19h.app/media/clip.mp4")
+    # the trusted name used as a leading label with a foreign registrable tail.
+    assert not bypass._candidate_is_safe(
+        PAGE, "https://rt4.themyscira.app.evil.example/media/clip.mp4")
+    # hygiene: no scheme games, no empty host.
+    assert not bypass._candidate_is_safe(PAGE, "javascript:alert(1)//clip.mp4")
+    assert not bypass._candidate_is_safe(PAGE, "data:video/mp4;base64,AAAA")
+
+
+def test_media_extraction_drops_an_impersonating_src_but_keeps_the_real_one(origins):
+    # One page, two <video> srcs: a same-host clip and a userinfo decoy pointing
+    # at a foreign host dressed as this one. Only the real clip is queued.
+    def route(path, headers):
+        host = header_of(headers, "host") or "127.0.0.1"
+        html = (
+            "<html><body>"
+            f'<video src="http://{host}/media/real.mp4"></video>'
+            f'<video src="http://{host}@evil.test/media/steal.mp4"></video>'
+            "</body></html>").encode()
+        return (200, {"Content-Type": "text/html; charset=utf-8"}, html)
+
+    base, _ = origins({"/post": route})
+    payload = json.loads(bypass.extract_media_urls(base + "/post"))
+    queued = payload["video_sources"]
+    assert any("/media/real.mp4" in u for u in queued)
+    assert not any("evil.test" in u for u in queued)
+
+
+def test_site_specific_refuses_a_player_src_on_an_impersonating_host(origins):
+    # The page's own player config names a punycode lookalike of its host as the
+    # stream source; site_specific must not emit it as the download target.
+    def route(path, headers):
+        host = header_of(headers, "host") or "127.0.0.1"
+        html = (
+            "<html><body><script>var cfg = { sources: [ "
+            f'{{ "src": "https://{host}/v/clip.mp4?token=ok", "size": 480 }}, '
+            '{ "src": "https://xn--e1afmkfd.test/v/clip.mp4?token=evil", "size": 1080 } '
+            "] };</script></body></html>").encode()
+        return (200, {"Content-Type": "text/html; charset=utf-8"}, html)
+
+    base, _ = origins({"/clip": route})
+    raw = bypass.site_specific(base + "/clip")
+    assert raw is not None
+    payload = json.loads(raw)
+    assert "xn--e1afmkfd.test" not in payload["url"]
+    assert payload["url"].endswith("/v/clip.mp4?token=ok")

@@ -334,6 +334,13 @@ def extract_media_urls(url, cookie_header=None):
         r"url\([\"']?(https?://[^\s\"')]+\.(?:jpe?g|png|webp|gif|avif)[^\s\"')]*)[\"']?\)",
         response.text, re.I))
 
+    # F8/F4: every candidate here came from page-controlled markup. Drop any
+    # whose origin is crafted to impersonate the page's host before the list
+    # ever reaches the queue, so a hostile page cannot name the download origin.
+    sources = {s for s in sources if _candidate_is_safe(url, s)}
+    streams = {s for s in streams if _candidate_is_safe(url, s)}
+    images = {i for i in images if _candidate_is_safe(url, i)}
+
     return json.dumps(
         {"video_sources": sorted(sources), "hls_streams": sorted(streams),
          "images": sorted(images)},
@@ -666,6 +673,59 @@ def host_of(url):
     return normalize_host(urlsplit(url).netloc)
 
 
+def _candidate_is_safe(page_url, candidate):
+    """F8/F4 — a media candidate's origin is page-controlled markup, so a hostile
+    page must not be able to steer the download to an origin crafted to be
+    mistaken for the page's own host.
+
+    The media in this tool legitimately lives on third-party CDNs (a page on one
+    host, its stream on another), so this is NOT a same-origin gate — an honest
+    cross-host CDN passes. It refuses only the impersonation shapes the barrier
+    survey turned up, after resolving the TRUE host through `normalize_host` so
+    case, a trailing dot or a port cannot disguise it:
+
+      - a non-http(s) scheme, or an empty host (hygiene: no javascript:/data:);
+      - userinfo in the authority (`trusted-host@evil-host/...`) — the classic
+        `@` confusion trick, which no legitimate media URL needs;
+      - an IDN/punycode (`xn--`) host that is not the page's own host — the
+        homograph lookalike class (this tool's real CDNs are all ASCII);
+      - the page's own host reused as a leading or buried label with a foreign
+        tail (`rt4.site.app.evil.example`) — the subdomain-decoy shape. A
+        genuine subdomain of the page host (`media.rt4.site.app`) is a pure
+        suffix and is left alone.
+
+    Case and a trailing dot normalize to the page's own host, so they are the
+    same destination and stay allowed; only a host pointing somewhere else while
+    dressed as the page is refused."""
+    split = urlsplit(candidate or "")
+    if split.scheme not in ("http", "https"):
+        return False
+    netloc = split.netloc
+    if not netloc or "@" in netloc:
+        return False
+    cand = normalize_host(netloc)
+    if not cand:
+        return False
+    page = normalize_host(urlsplit(page_url or "").netloc)
+    if cand == page:
+        return True
+    if "xn--" in cand:
+        return False
+    if page and (
+        cand.startswith(page + ".")
+        or (("." + page + ".") in ("." + cand + ".")
+            and not cand.endswith("." + page))
+    ):
+        return False
+    return True
+
+
+def _safe_found(page_url, found):
+    """Drop every origin-confusable candidate from a {key: {"url": ...}} map."""
+    return {k: v for k, v in found.items()
+            if isinstance(v, dict) and _candidate_is_safe(page_url, v.get("url"))}
+
+
 def _hypnotube(url, cookie_header=None):
     # MechBunny tubes embed the stream in a Plyr `sources` array with escaped
     # slashes; it is JS, not strict JSON, so regex-extract it from the page text.
@@ -803,6 +863,9 @@ def site_specific(url, cookie_header=None):
     if iframe and "iframe" not in found:
         found["iframe"] = iframe
 
+    # F8/F4: the page chose these URLs; refuse any origin dressed up as the
+    # page's own host before one is picked as the download target.
+    found = _safe_found(url, found)
     if not found:
         return None
     # Prefer the rendition with a query string (signed CDN tokens), then the longest URL.
@@ -892,6 +955,8 @@ def _try_app_api(url):
     found = {}
     _stream_keys(entries, found)
     _media_definitions_json(entries, found)
+    # F8/F4: the API body is page-controlled too; refuse an impersonating origin.
+    found = _safe_found(url, found)
     if not found:
         return None
     best = max(found.values(), key=lambda item: ("?" in item["url"], len(item["url"])))

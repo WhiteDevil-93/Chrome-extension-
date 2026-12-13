@@ -615,7 +615,7 @@
     {
       // M-145: lint now covers the whole tree ("eslint ."), so the CJS config
       // files need their env named instead of being left off the list.
-      "files": ["jest.config.js"],
+      "files": ["jest.config.js", "jest.security.config.js"],
       "env": {
         "node": true
       }

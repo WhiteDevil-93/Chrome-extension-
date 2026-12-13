@@ -1407,7 +1407,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const hostStatusLine = document.getElementById('hostStatusLine');
   if (hostStatusLine) {
-    chrome.runtime.sendMessage({ action: 'nativeStatus' }).then((response) => {
+    workerMessage({ action: 'nativeStatus' }).then((response) => {
       nativeHostDown = !(response && response.success && response.ytdlp);
       libraryTarget = (response && response.library) || '';
       if (!nativeHostDown) {
@@ -1697,15 +1697,40 @@ function syncToolAvailability() {
   }
 }
 
+// A hung worker (asleep, mid-boot, dead native host) leaves sendMessage
+// pending forever; bound every popup->worker round trip so a visible message
+// replaces a spinner that never ends. The test VM fires setTimeout
+// synchronously; racing that would reject a healthy response, so where the
+// timer fires on the spot the round trip runs unbounded instead.
+function workerMessage(payload, ms = 6000) {
+  let fired = false;
+  const timer = setTimeout(() => { fired = true; }, ms);
+  if (fired) {
+    clearTimeout(timer);
+    return Promise.resolve(chrome.runtime.sendMessage(payload));
+  }
+  return Promise.race([
+    Promise.resolve(chrome.runtime.sendMessage(payload)),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('worker timeout')), ms))
+  ]);
+}
+
+let lastRenderedDownloads = false;
+
 async function refreshDownloads() {
   if (!downloadList) {
     return;
   }
 
   try {
-    downloadList.innerHTML = '<p class="no-downloads">Loading downloads...</p>';
+    // Only blank the list when it holds nothing: re-blanking on every poll
+    // flickered good rows away under the stale summary line while the worker
+    // was slow, which read as a broken popup.
+    if (!lastRenderedDownloads) {
+      downloadList.innerHTML = '<p class="no-downloads">Loading downloads...</p>';
+    }
 
-    const response = await chrome.runtime.sendMessage({
+    const response = await workerMessage({
       action: 'getActiveDownloads'
     });
 
@@ -1722,8 +1747,14 @@ async function refreshDownloads() {
         ? response.hubReconcile
         : null;
       renderDownloads(response.downloads);
+      lastRenderedDownloads = true;
+    } else if (!lastRenderedDownloads) {
+      // Worker answered without a list (wake-up race, internal error): keep the
+      // last good rows when we have them, otherwise say it plainly.
+      downloadList.innerHTML = '<p class="no-downloads">Downloads list unavailable right now — press Refresh to retry.</p>';
     }
   } catch (error) {
+    lastRenderedDownloads = false;
     downloadList.innerHTML = '<p class="no-downloads">Failed to load downloads.</p>';
     // A dead service worker rejects every message, so every button looks broken.
     // Say that instead of leaving the popup silent about it.
@@ -2890,6 +2921,7 @@ function rowSignature(download) {
     download.errorMessage,
     download.warning,
     download.receiptUnverified,
+    download.direct,
     download.filename
   ].join('|');
 }
@@ -2969,6 +3001,17 @@ function updateDownloadRow(item, download) {
       }
       info.appendChild(el('div', `download-status status-${download.status}`,
         `${statusLabel}${reason}`));
+
+      // Provenance: a file fetched off the operator's own IP must not look like
+      // one that came through Tor. The matched line explains why, on hover.
+      if (download.direct) {
+        const provenance = el('div', 'download-status status-direct',
+          'Fetched direct — Tor exit refused');
+        if (download.directMatched) {
+          provenance.title = download.directMatched;
+        }
+        info.appendChild(provenance);
+      }
 
       // Where it actually landed. Without this there is no way to find a finished
       // download, since the extension never used to record the location.

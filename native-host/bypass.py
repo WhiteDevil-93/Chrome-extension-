@@ -133,6 +133,21 @@ def _origin_of(url):
     return f"{split.scheme}://{split.netloc}"
 
 
+def _auth_headers():
+    # Bearer-token sites (Cognito SPAs like AdultTime) gate media by a JWT in an
+    # Authorization header, not a cookie. The extension captures the page's own
+    # "Authorization: ..." header and hands it over in ABLIERATED_AUTH_HEADER
+    # (env, never argv). "Name: value"; no colon, no header. It rides through
+    # _fetch_with_credentials, which strips it on a cross-origin redirect.
+    raw = os.environ.get("ABLIERATED_AUTH_HEADER") or ""
+    at = raw.find(":")
+    if at <= 0:
+        return {}
+    name = raw[:at].strip()
+    value = raw[at + 1:].strip()
+    return {name: value} if name and value else {}
+
+
 def _fetch_with_credentials(url, headers, timeout):
     """Follow redirects by hand so a credential rides only while the origin
     holds. M-33: an explicit Cookie/Authorization header survives requests'
@@ -293,6 +308,7 @@ def extract_media_urls(url, cookie_header=None):
     headers = dict(HEADERS)
     if cookie_header:
         headers["Cookie"] = cookie_header
+    headers.update(_auth_headers())
     response = _fetch_with_credentials(url, headers, 20)
     if response.status_code != 200:
         return None
@@ -828,7 +844,10 @@ JSON_SCRIPT_SITE_QUERIES = (
 def site_specific(url, cookie_header=None):
     parts = urlsplit(url)
     host = normalize_host(parts.netloc)
-    headers = dict(HEADERS, Cookie=cookie_header) if cookie_header else HEADERS
+    headers = dict(HEADERS)
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+    headers.update(_auth_headers())
     if _host_is(host, "civitai.com"):
         return _civitai(url, cookie_header)
     if _host_is(host, "hypnotube.com"):

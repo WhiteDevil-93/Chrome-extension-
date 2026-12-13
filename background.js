@@ -3237,7 +3237,8 @@ async function nativeScan(pageUrl) {
     action: 'fetchArticle',
     url: pageUrl,
     mode: 'media',
-    cookieHeader: ((site[new URL(pageUrl).origin] || {}).cookieHeader) || null
+    cookieHeader: ((site[new URL(pageUrl).origin] || {}).cookieHeader) || null,
+    authHeader: ((site[new URL(pageUrl).origin] || {}).authHeader) || null
   }, 45000);
 }
 
@@ -16277,7 +16278,8 @@ async function handleMsgFetchArticle(request, respond, _sender) {
         action: 'fetchArticle',
         url: request.url,
         mode: request.mode || null,
-        cookieHeader: (siteEntry && siteEntry.cookieHeader) || null
+        cookieHeader: (siteEntry && siteEntry.cookieHeader) || null,
+        authHeader: (siteEntry && siteEntry.authHeader) || null
       }, 45000);
     } catch (error) {
       console.warn('bypass.py unavailable, using in-extension fetcher:', error.message);

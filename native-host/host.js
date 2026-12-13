@@ -610,7 +610,7 @@ function writeSidecar(target, metadata) {
 // checks, so a missing field still reads as missing.
 const STRING_FIELDS = new Set([
   'requestId', 'url', 'output', 'outputDir', 'input', 'path', 'format', 'device',
-  'mergeId', 'cookiesBrowser', 'manifestUrl', 'jobId', 'cookieHeader', 'torSocks',
+  'mergeId', 'cookiesBrowser', 'manifestUrl', 'jobId', 'cookieHeader', 'authHeader', 'torSocks',
   'licenseUrl', 'licenceUrl', 'template', 'streamType', 'sha256', 'mode',
   'mimeType', 'event', 'base64'
 ]);
@@ -2458,6 +2458,13 @@ async function handleFetchArticle(message) {
   }
   if (message.cookieHeader) {
     env.ABLIERATED_COOKIE_HEADER = message.cookieHeader;
+  }
+  // Bearer-token sites (Cognito SPAs like AdultTime) gate media by a JWT, not a
+  // cookie; the captured "Authorization: ..." header rides the same env channel,
+  // never argv. bypass.py parses "Name: value" and sends it on the origin that
+  // captured it.
+  if (message.authHeader) {
+    env.ABLIERATED_AUTH_HEADER = message.authHeader;
   }
   const { code, stdout, stderr } = await runProcess(
     PYTHON_PATH,

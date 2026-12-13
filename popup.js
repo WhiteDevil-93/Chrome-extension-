@@ -73,12 +73,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (area === 'local' && changes.theme) {
       document.documentElement.dataset.theme = changes.theme.newValue || 'dark';
     }
+    if (area === 'local' && changes.useHub) {
+      hubPillUseHub = changes.useHub.newValue === true;
+      void renderHubPill();
+    }
   });
 
   const versionBadge = document.getElementById('versionBadge');
   if (versionBadge) {
     versionBadge.textContent = `v${chrome.runtime.getManifest().version}`;
   }
+  void renderHubPill();
 
   // The Gecko manifest carries browser_specific_settings, so the build can be
   // recognised synchronously — before tor-build.json has finished loading.
@@ -1618,6 +1623,34 @@ let lastStatusCounts = null;
 // when the hub answered and every parked row was settled (or none were parked).
 let lastHubReconcile = null;
 
+// The header pill mirrors the side panel's hub readout: the useHub setting says
+// on/off, the worker's reconcile says whether the hub actually answered.
+let hubPillUseHub = null;
+async function renderHubPill() {
+  const pill = document.getElementById('hubPill');
+  const text = document.getElementById('hubText');
+  if (!pill || !text) return;
+  if (hubPillUseHub === null) {
+    try {
+      const stored = await chrome.storage.local.get('useHub');
+      hubPillUseHub = stored.useHub === true;
+    } catch (error) {
+      hubPillUseHub = false;
+    }
+  }
+  const reason = lastHubReconcile && lastHubReconcile.reason;
+  const unreachable = hubPillUseHub && reason === 'hub-unreachable';
+  pill.classList.toggle('error', unreachable);
+  pill.classList.toggle('online', hubPillUseHub && !unreachable);
+  let label = hubPillUseHub ? 'Hub on' : 'Hub off';
+  if (unreachable) {
+    label = 'Hub unreachable';
+  } else if (hubPillUseHub && lastHubReconcile && lastHubReconcile.checked > 0 && !reason) {
+    label = 'Hub online';
+  }
+  text.textContent = label;
+}
+
 function countByStatus(statuses) {
   return lastDownloads.filter(download => statuses.includes(download.status)).length;
 }
@@ -1746,6 +1779,7 @@ async function refreshDownloads() {
       lastHubReconcile = response.hubReconcile && typeof response.hubReconcile === 'object'
         ? response.hubReconcile
         : null;
+      void renderHubPill();
       renderDownloads(response.downloads);
       lastRenderedDownloads = true;
     } else if (!lastRenderedDownloads) {

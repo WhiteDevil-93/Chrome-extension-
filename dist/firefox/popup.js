@@ -73,12 +73,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (area === 'local' && changes.theme) {
       document.documentElement.dataset.theme = changes.theme.newValue || 'dark';
     }
+    if (area === 'local' && changes.useHub) {
+      hubPillUseHub = changes.useHub.newValue === true;
+      void renderHubPill();
+    }
   });
 
   const versionBadge = document.getElementById('versionBadge');
   if (versionBadge) {
     versionBadge.textContent = `v${chrome.runtime.getManifest().version}`;
   }
+  void renderHubPill();
 
   // The Gecko manifest carries browser_specific_settings, so the build can be
   // recognised synchronously — before tor-build.json has finished loading.
@@ -1407,7 +1412,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const hostStatusLine = document.getElementById('hostStatusLine');
   if (hostStatusLine) {
-    chrome.runtime.sendMessage({ action: 'nativeStatus' }).then((response) => {
+    workerMessage({ action: 'nativeStatus' }).then((response) => {
       nativeHostDown = !(response && response.success && response.ytdlp);
       libraryTarget = (response && response.library) || '';
       if (!nativeHostDown) {
@@ -1618,6 +1623,34 @@ let lastStatusCounts = null;
 // when the hub answered and every parked row was settled (or none were parked).
 let lastHubReconcile = null;
 
+// The header pill mirrors the side panel's hub readout: the useHub setting says
+// on/off, the worker's reconcile says whether the hub actually answered.
+let hubPillUseHub = null;
+async function renderHubPill() {
+  const pill = document.getElementById('hubPill');
+  const text = document.getElementById('hubText');
+  if (!pill || !text) return;
+  if (hubPillUseHub === null) {
+    try {
+      const stored = await chrome.storage.local.get('useHub');
+      hubPillUseHub = stored.useHub === true;
+    } catch (error) {
+      hubPillUseHub = false;
+    }
+  }
+  const reason = lastHubReconcile && lastHubReconcile.reason;
+  const unreachable = hubPillUseHub && reason === 'hub-unreachable';
+  pill.classList.toggle('error', unreachable);
+  pill.classList.toggle('online', hubPillUseHub && !unreachable);
+  let label = hubPillUseHub ? 'Hub on' : 'Hub off';
+  if (unreachable) {
+    label = 'Hub unreachable';
+  } else if (hubPillUseHub && lastHubReconcile && lastHubReconcile.checked > 0 && !reason) {
+    label = 'Hub online';
+  }
+  text.textContent = label;
+}
+
 function countByStatus(statuses) {
   return lastDownloads.filter(download => statuses.includes(download.status)).length;
 }
@@ -1697,15 +1730,40 @@ function syncToolAvailability() {
   }
 }
 
+// A hung worker (asleep, mid-boot, dead native host) leaves sendMessage
+// pending forever; bound every popup->worker round trip so a visible message
+// replaces a spinner that never ends. The test VM fires setTimeout
+// synchronously; racing that would reject a healthy response, so where the
+// timer fires on the spot the round trip runs unbounded instead.
+function workerMessage(payload, ms = 6000) {
+  let fired = false;
+  const timer = setTimeout(() => { fired = true; }, ms);
+  if (fired) {
+    clearTimeout(timer);
+    return Promise.resolve(chrome.runtime.sendMessage(payload));
+  }
+  return Promise.race([
+    Promise.resolve(chrome.runtime.sendMessage(payload)),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('worker timeout')), ms))
+  ]);
+}
+
+let lastRenderedDownloads = false;
+
 async function refreshDownloads() {
   if (!downloadList) {
     return;
   }
 
   try {
-    downloadList.innerHTML = '<p class="no-downloads">Loading downloads...</p>';
+    // Only blank the list when it holds nothing: re-blanking on every poll
+    // flickered good rows away under the stale summary line while the worker
+    // was slow, which read as a broken popup.
+    if (!lastRenderedDownloads) {
+      downloadList.innerHTML = '<p class="no-downloads">Loading downloads...</p>';
+    }
 
-    const response = await chrome.runtime.sendMessage({
+    const response = await workerMessage({
       action: 'getActiveDownloads'
     });
 
@@ -1721,9 +1779,16 @@ async function refreshDownloads() {
       lastHubReconcile = response.hubReconcile && typeof response.hubReconcile === 'object'
         ? response.hubReconcile
         : null;
+      void renderHubPill();
       renderDownloads(response.downloads);
+      lastRenderedDownloads = true;
+    } else if (!lastRenderedDownloads) {
+      // Worker answered without a list (wake-up race, internal error): keep the
+      // last good rows when we have them, otherwise say it plainly.
+      downloadList.innerHTML = '<p class="no-downloads">Downloads list unavailable right now — press Refresh to retry.</p>';
     }
   } catch (error) {
+    lastRenderedDownloads = false;
     downloadList.innerHTML = '<p class="no-downloads">Failed to load downloads.</p>';
     // A dead service worker rejects every message, so every button looks broken.
     // Say that instead of leaving the popup silent about it.
@@ -2890,6 +2955,7 @@ function rowSignature(download) {
     download.errorMessage,
     download.warning,
     download.receiptUnverified,
+    download.direct,
     download.filename
   ].join('|');
 }
@@ -2969,6 +3035,17 @@ function updateDownloadRow(item, download) {
       }
       info.appendChild(el('div', `download-status status-${download.status}`,
         `${statusLabel}${reason}`));
+
+      // Provenance: a file fetched off the operator's own IP must not look like
+      // one that came through Tor. The matched line explains why, on hover.
+      if (download.direct) {
+        const provenance = el('div', 'download-status status-direct',
+          'Fetched direct — Tor exit refused');
+        if (download.directMatched) {
+          provenance.title = download.directMatched;
+        }
+        info.appendChild(provenance);
+      }
 
       // Where it actually landed. Without this there is no way to find a finished
       // download, since the extension never used to record the location.

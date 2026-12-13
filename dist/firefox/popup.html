@@ -11,7 +11,27 @@
   <header>
     <span class="brand-mark" aria-hidden="true"></span>
     <h1>Media Downloader <span class="version-badge" id="versionBadge"></span></h1>
+    <span class="hub-pill" id="hubPill" role="status" title="Local hub connection">
+      <span class="hub-dot" id="hubDot" aria-hidden="true"></span><span id="hubText">Hub …</span>
+    </span>
   </header>
+
+  <!-- Surface actions: they were a footer row at the bottom of the popup; the
+       operator asked for them at the top. Same buttons, same ids, same handlers. -->
+  <div class="top-actions" role="group" aria-label="Panel, library and refresh">
+    <button id="panelButton" type="button" class="footer-button" title="Keep the download list open beside the page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM15 5v14"/></svg>
+      Panel
+    </button>
+    <button id="optionsButton" type="button" class="footer-button" title="Open the options page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H10v16H5.5A1.5 1.5 0 0 1 4 18.5zM14 4h4.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H14z"/></svg>
+      Library
+    </button>
+    <button id="refreshButton" type="button" class="footer-button" title="Refresh detected media and the download list">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
+      Refresh
+    </button>
+  </div>
 
   <div class="status-row">
     <p class="status-line"><span class="status-indicator running"></span><span class="status-text">Active</span></p>
@@ -186,21 +206,6 @@
   </main>
 
   <p class="host-status" id="hostStatusLine">Checking local tools…</p>
-
-  <footer>
-    <button id="panelButton" type="button" class="footer-button" title="Keep the download list open beside the page">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM15 5v14"/></svg>
-      Panel
-    </button>
-    <button id="optionsButton" type="button" class="footer-button">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H10v16H5.5A1.5 1.5 0 0 1 4 18.5zM14 4h4.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H14z"/></svg>
-      Library
-    </button>
-    <button id="refreshButton" type="button" class="footer-button">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
-      Refresh
-    </button>
-  </footer>
 
   <script src="lib/browser-shim.js"></script>
   <script src="lib/host-normalizer.js"></script>

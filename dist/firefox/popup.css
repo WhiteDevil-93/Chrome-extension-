@@ -778,6 +778,43 @@ header h1 {
   stroke-linejoin: round;
 }
 
+/* Surface actions moved from the popup footer to a toolbar under the header;
+   same buttons, tighter padding so the row reads as navigation, not primary. */
+.top-actions {
+  display: flex;
+  gap: 6px;
+  margin: -4px 0 10px;
+}
+
+.top-actions .footer-button {
+  margin-top: 0;
+  padding: 7px 6px;
+  font-size: 12px;
+}
+
+.hub-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #9aa4b2;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.hub-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6b7280;
+}
+
+.hub-pill.online .hub-dot { background: var(--accent); }
+.hub-pill.error .hub-dot { background: #ff8a80; }
+
 .download-item.complete .action-btn {
   background: rgba(33, 150, 243, 0.4);
 }

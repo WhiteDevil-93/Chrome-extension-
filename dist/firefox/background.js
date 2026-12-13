@@ -1269,6 +1269,11 @@ async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
     } else if (previous.path) {
       entry.path = previous.path;
     }
+
+
+    if (meta && meta.direct === true) {
+      entry.direct = true;
+    }
     recent[canonicalKey] = entry;
 
     const entries = Object.entries(recent);
@@ -10018,7 +10023,10 @@ async function handleYtDlpEvent(downloadId, event) {
       status: 'complete',
       filename: name,
       progress: 100,
-      warning: event.warning || null
+      warning: event.warning || null,
+      direct: event.direct === true,
+      directReason: event.directReason || null,
+      directMatched: event.directMatched || null
     });
 
 
@@ -10035,7 +10043,8 @@ async function handleYtDlpEvent(downloadId, event) {
         for (const key of dedupKeysForRecord(record)) {
           await rememberDownloadKey(key, 'complete', {
             size: null,
-            path: files.length === 1 ? files[0] : null
+            path: files.length === 1 ? files[0] : null,
+            direct: event.direct === true
           });
         }
       } else if (requested > 0) {
@@ -10083,7 +10092,10 @@ async function handleYtDlpEvent(downloadId, event) {
     }
     await downloadEngine.storage.updateDownload(downloadId, {
       status: 'failed',
-      errorMessage: message
+      errorMessage: message,
+      direct: event.direct === true,
+      directReason: event.directReason || null,
+      directMatched: event.directMatched || null
     });
     safeSendMessage({ action: 'downloadFailed', downloadId, error: message });
   }
@@ -15612,14 +15624,9 @@ sentinelSetChangeListener((tabId) => {
 
 
 
-async function handleMsgSaveSiteTokens(request, respond, sender) {
+async function handleMsgSaveSiteTokens(_request, respond, _sender) {
 {
-  const origin = sender.tab && sender.tab.url
-    ? new URL(sender.tab.url).origin
-    : null;
-  if (origin && request.tokens && typeof request.tokens === 'object') {
-    await saveSiteAuth(origin, { tokens: request.tokens }).catch(() => {});
-  }
+
   respond({ success: true });
   return;
 }

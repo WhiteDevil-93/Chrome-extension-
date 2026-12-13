@@ -28,8 +28,13 @@ class JobManager:
 
     # ------------------------------------------------------------ enqueue
 
-    def enqueue(self, payload: EnqueuePayload) -> tuple[dict, bool]:
-        """First-writer wins — idempotent on jobId. Returns (job, created)."""
+    def enqueue(self, payload: EnqueuePayload, initialStatus: str = "queued") -> tuple[dict, bool]:
+        """First-writer wins — idempotent on jobId. Returns (job, created).
+
+        initialStatus lets a plan stage items as "paused": the worker pool only
+        selects "queued", so staged items exist and are reviewable without
+        spending a byte until they are released.
+        """
         existing = self.db.get_job(payload.jobId)
         if existing:
             return existing, False
@@ -65,7 +70,7 @@ class JobManager:
                 "headers": it.headers,
                 "priority": it.priority,
                 "lane": it.laneTag.value,
-                "status": "queued",
+                "status": initialStatus,
                 "bytesDone": 0,
                 "bytesTotal": it.totalBytes,
                 "finalName": finalName,

@@ -233,6 +233,20 @@ SCHEMA_V11 = """CREATE TABLE IF NOT EXISTS lane_outcomes (
 );
 """
 
+# v13: crawl/download plans — a named batch of targets the operator stages and
+# releases as one unit. Staging expands a plan into items created paused, so a
+# plan is reviewable and spends no bandwidth until it is released.
+SCHEMA_V13 = """CREATE TABLE IF NOT EXISTS plans (
+  planId TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft',
+  targets_json TEXT NOT NULL,
+  job_ids_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+"""
+
 SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
 ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
 ALTER TABLE items ADD COLUMN keyCount INTEGER DEFAULT 0;
@@ -728,6 +742,19 @@ class HubDB:
                 (_utcnow_iso(),),
             )
             self.conn.commit()
+        if current < 13:
+            for stmt in SCHEMA_V13.split(";"):
+                stmt = stmt.strip()
+                if stmt:
+                    try:
+                        cur.execute(stmt)
+                    except sqlite3.OperationalError:
+                        pass  # table already present on a hand-migrated DB
+            cur.execute(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (13, ?)",
+                (_utcnow_iso(),),
+            )
+            self.conn.commit()
 
     # ------------------------------------------------------------- lane memory
 
@@ -778,6 +805,57 @@ class HubDB:
     # ------------------------------------------------------------- jobs
 
 
+
+    # ------------------------------------------------------------- plans
+
+    def create_plan(self, plan: dict) -> bool:
+        """First-writer wins on planId, same contract as create_job."""
+        now = _utcnow_iso()
+        try:
+            self.conn.execute(
+                "INSERT INTO plans(planId, name, status, targets_json, job_ids_json, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    plan["planId"],
+                    plan["name"],
+                    plan.get("status", "draft"),
+                    plan["targets_json"],
+                    plan.get("job_ids_json", "[]"),
+                    now,
+                    now,
+                ),
+            )
+            self.conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+    def get_plan(self, planId: str) -> Optional[dict]:
+        cur = self.conn.execute("SELECT * FROM plans WHERE planId=?", (planId,))
+        row = cur.fetchone()
+        if row is None:
+            return None
+        return dict(zip((c[0] for c in cur.description), row, strict=True))
+
+    def list_plans(self) -> list:
+        cur = self.conn.execute("SELECT * FROM plans ORDER BY created_at DESC, planId DESC")
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+    def update_plan(self, planId: str, **fields) -> bool:
+        if not fields:
+            return False
+        fields["updated_at"] = _utcnow_iso()
+        assignments = ", ".join(f"{key} = ?" for key in fields)
+        try:
+            cur = self.conn.execute(
+                f"UPDATE plans SET {assignments} WHERE planId=?",
+                (*fields.values(), planId),
+            )
+            self.conn.commit()
+            return cur.rowcount > 0
+        except sqlite3.Error:
+            return False
 
     def create_job(self, job: dict) -> bool:
 

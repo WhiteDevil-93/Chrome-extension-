@@ -40,6 +40,21 @@
         <span id="enqueueState" class="enqueue-state" role="status"></span>
     </section>
 
+    <section class="plans-box" aria-labelledby="plansTitle">
+        <div class="section-heading">
+            <div><h2 id="plansTitle">Crawl plans</h2><span class="muted">Stage a batch as paused items, review it in Downloads, then release</span></div>
+        </div>
+        <div class="plan-create">
+            <input id="planName" type="text" placeholder="Plan name — e.g. onion catalog sweep" aria-label="Plan name" spellcheck="false">
+            <textarea id="planTargets" rows="3" placeholder="One URL per line" aria-label="Target URLs, one per line" spellcheck="false"></textarea>
+            <button id="planCreate" type="button">Create plan</button>
+            <span id="planState" class="enqueue-state" role="status"></span>
+        </div>
+        <div id="planList" aria-live="polite">
+            <div class="empty compact">No plans yet</div>
+        </div>
+    </section>
+
     <section class="stats" aria-label="Queue summary">
         <div class="stat-card"><div id="statQueued" class="value">0</div><div class="label">Queued</div></div>
         <div class="stat-card"><div id="statDownloading" class="value active">0</div><div class="label">Downloading</div></div>

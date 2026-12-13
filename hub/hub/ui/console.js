@@ -477,6 +477,124 @@
             if (event.key === 'Enter') enqueueFromConsole();
         });
 
+        // Crawl plans: a named batch of targets. Stage creates the items paused
+        // (they show in Downloads, spend nothing), Release hands them to the
+        // worker pool. Counts read from the items themselves.
+        const planName = document.getElementById('planName');
+        const planTargets = document.getElementById('planTargets');
+        const planCreate = document.getElementById('planCreate');
+        const planState = document.getElementById('planState');
+        const planList = document.getElementById('planList');
+
+        async function plansApi(path, method = 'GET', body) {
+            const response = await fetch(`${HUB_URL}${path}`, {
+                method,
+                headers: {
+                    'content-type': 'application/json',
+                    ...(token ? { authorization: `Bearer ${token}` } : {})
+                },
+                ...(body ? { body: JSON.stringify(body) } : {})
+            });
+            if (response.status === 401 || response.status === 403) {
+                showTokenBar('token required');
+                return null;
+            }
+            return response;
+        }
+
+        function planCountsLine(counts) {
+            const bits = [`${counts.total || 0} targets`];
+            if (counts.paused) bits.push(`${counts.paused} staged`);
+            if (counts.queued) bits.push(`${counts.queued} queued`);
+            if (counts.active) bits.push(`${counts.active} active`);
+            if (counts.complete) bits.push(`${counts.complete} done`);
+            if (counts.failed) bits.push(`${counts.failed} failed`);
+            if (counts.stopped) bits.push(`${counts.stopped} stopped`);
+            return bits.join(' · ');
+        }
+
+        async function refreshPlans() {
+            const response = await plansApi('/plans');
+            if (!response || !response.ok) return;
+            const data = await response.json();
+            const plans = data.plans || [];
+            planList.textContent = '';
+            if (!plans.length) {
+                const empty = document.createElement('div');
+                empty.className = 'empty compact';
+                empty.textContent = 'No plans yet';
+                planList.append(empty);
+                return;
+            }
+            for (const plan of plans) {
+                const row = document.createElement('div');
+                row.className = 'plan';
+                const info = document.createElement('div');
+                info.className = 'plan-info';
+                const title = document.createElement('div');
+                title.className = 'plan-title';
+                title.textContent = plan.name;
+                const meta = document.createElement('div');
+                meta.className = 'plan-meta';
+                meta.textContent = planCountsLine(plan.counts || {});
+                info.append(title, meta);
+                const badge = document.createElement('span');
+                badge.className = `plan-badge ${plan.status}`;
+                badge.textContent = plan.status;
+                row.append(info, badge);
+                const actions = document.createElement('div');
+                actions.className = 'plan-actions';
+                const buttonFor = (label, className, action) => {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = className;
+                    button.textContent = label;
+                    button.addEventListener('click', () => planAction(plan.planId, action));
+                    return button;
+                };
+                if (plan.status === 'draft') actions.append(buttonFor('Stage', 'retry-btn', 'stage'));
+                if (plan.status === 'staged') actions.append(buttonFor('Release', 'ctrl-btn', 'release'));
+                if (plan.status !== 'cancelled') actions.append(buttonFor('Cancel', 'cancel-btn', 'cancel'));
+                row.append(actions);
+                planList.append(row);
+            }
+        }
+
+        async function planAction(planId, action) {
+            planState.textContent = `${action}…`;
+            const response = await plansApi(`/plans/${encodeURIComponent(planId)}/${action}`, 'POST');
+            planState.textContent = response && response.ok ? `${action} done` : 'refused';
+            await refreshPlans();
+        }
+
+        async function createPlan() {
+            const name = (planName.value || '').trim();
+            const targets = (planTargets.value || '')
+                .split('\n')
+                .map((line) => line.split('|')[0].trim())
+                .filter(Boolean);
+            if (!name || !targets.length) {
+                planState.textContent = 'needs a name and at least one URL';
+                return;
+            }
+            planCreate.disabled = true;
+            try {
+                const response = await plansApi('/plans', 'POST', { name, targets });
+                if (response && response.ok) {
+                    planState.textContent = `plan created (${targets.length} targets)`;
+                    planName.value = '';
+                    planTargets.value = '';
+                    await refreshPlans();
+                } else {
+                    planState.textContent = response ? `refused (${response.status})` : 'token required';
+                }
+            } finally {
+                planCreate.disabled = false;
+            }
+        }
+
+        planCreate.addEventListener('click', createPlan);
+
         document.getElementById('tokenSave').addEventListener('click', saveToken);
         document.getElementById('tokenInput').addEventListener('keydown', (event) => {
             if (event.key === 'Enter') saveToken();
@@ -496,13 +614,14 @@
         const statusFilter = document.getElementById('statusFilter');
         jobSearch.addEventListener('input', () => { jobLimit = 20; renderJobs(allJobs); });
         statusFilter.addEventListener('change', () => { jobLimit = 20; renderJobs(allJobs); });
-        document.getElementById('refreshNow').addEventListener('click', refreshJobs);
+        document.getElementById('refreshNow').addEventListener('click', () => { refreshJobs(); refreshPlans(); });
 
         if (!token) showTokenBar('paste the token to see the queue');
 
         // Initial load
         connectEvents();
         refreshJobs();
+        refreshPlans();
 
         // Periodic refresh
-        setInterval(refreshJobs, 5000);
+        setInterval(() => { refreshJobs(); refreshPlans(); }, 5000);

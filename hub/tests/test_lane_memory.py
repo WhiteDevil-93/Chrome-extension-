@@ -145,7 +145,9 @@ def test_migration_creates_the_ledger(tmp_path):
 def test_v12_migrates_and_merges_legacy_host_spellings(tmp_path):
     path = tmp_path / "hub.db"
     db = HubDB(path)
-    db.conn.execute("DELETE FROM schema_version WHERE version = 12")
+    # >= 12, not = 12: a later schema version would otherwise keep `current`
+    # above 12 and the v12 merge block below would be skipped entirely.
+    db.conn.execute("DELETE FROM schema_version WHERE version >= 12")
     rows = [
         ("WWW.Example.COM.", "Lane2Direct", 1, 2, "blocked", 100.0),
         ("example.com", "Lane2Direct", 3, 1, "internal", 200.0),

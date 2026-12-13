@@ -97,6 +97,21 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .health-list dt { color: var(--muted); }
 .health-list dd { text-align: right; font-variant-numeric: tabular-nums; }
 .health-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px #66d19e66; }
+.plans-box { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+.plan-create { display: grid; gap: 8px; margin-bottom: 12px; }
+.plan-create input, .plan-create textarea { background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 8px 10px; border-radius: 6px; font: inherit; resize: vertical; }
+.plan-create button { justify-self: start; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); padding: 8px 14px; border-radius: 6px; }
+.plan-create button:hover { border-color: var(--accent); }
+.plan { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 11px 10px; border-bottom: 1px solid var(--border); }
+.plan:last-child { border-bottom: none; }
+.plan-info { flex: 1; min-width: 220px; }
+.plan-title { font-size: 14px; color: var(--text); }
+.plan-meta { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.plan-badge { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+.plan-badge.staged { border-color: var(--warning); color: var(--warning); }
+.plan-badge.released { border-color: var(--active); color: var(--active); }
+.plan-badge.cancelled { border-color: var(--danger); color: var(--danger); }
+.plan-actions { display: flex; gap: 6px; margin-left: auto; }
 @media (max-width: 1100px) {
     .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .dashboard-grid { grid-template-columns: 1fr; }

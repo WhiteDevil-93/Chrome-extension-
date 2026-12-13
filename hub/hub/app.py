@@ -35,6 +35,7 @@ from .protocol import (
     CommandPayload,
     EnqueuePayload,
     ErrorClass,
+    ItemInput,
     ItemState,
     LedgerEvent,
 )
@@ -443,6 +444,189 @@ def make_app(
                      "items": [{"itemId": it["itemId"], "finalName": it["finalName"],
                                 "status": it["status"]} for it in jobs.db.list_items(payload.jobId)]},
         )
+
+    # ---------------------------------------------------------------- plans
+    # A plan is a named batch of targets. Stage expands it into one job per
+    # target with the items created paused — reviewable, zero bandwidth. Release
+    # flips them to queued and the worker pool picks them up like any other
+    # item. Progress is aggregated from the items on read; there is no separate
+    # bookkeeping thread to keep honest.
+
+    def _plan_job_ids(plan: dict) -> list:
+        try:
+            ids = json.loads(plan.get("job_ids_json") or "[]")
+        except (TypeError, ValueError):
+            return []
+        return [str(j) for j in ids] if isinstance(ids, list) else []
+
+    def _plan_counts(plan: dict) -> dict:
+        counts = {"total": 0, "paused": 0, "queued": 0, "active": 0,
+                  "complete": 0, "failed": 0, "stopped": 0,
+                  "bytesDone": 0, "bytesTotal": 0}
+        for job_id in _plan_job_ids(plan):
+            for item in jobs.db.list_items(job_id):
+                status = item.get("status") or ""
+                counts["total"] += 1
+                if status == "paused":
+                    counts["paused"] += 1
+                elif status == "queued":
+                    counts["queued"] += 1
+                elif status in ("connecting", "downloading", "resuming"):
+                    counts["active"] += 1
+                elif status == "complete":
+                    counts["complete"] += 1
+                elif status == "failed":
+                    counts["failed"] += 1
+                else:
+                    counts["stopped"] += 1
+                counts["bytesDone"] += int(item.get("bytesDone") or 0)
+                counts["bytesTotal"] += int(item.get("bytesTotal") or 0)
+        return counts
+
+    def _plan_dto(plan: dict) -> dict:
+        def _loads(value):
+            try:
+                return json.loads(value or "[]")
+            except (TypeError, ValueError):
+                return []
+        return {
+            "planId": plan["planId"],
+            "name": plan["name"],
+            "status": plan["status"],
+            "targets": _loads(plan.get("targets_json")),
+            "jobIds": _loads(plan.get("job_ids_json")),
+            "createdAt": plan.get("created_at"),
+            "updatedAt": plan.get("updated_at"),
+            "counts": _plan_counts(plan),
+        }
+
+    @app.get("/plans")
+    async def list_plans(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        return JSONResponse(content={"plans": [_plan_dto(p) for p in jobs.db.list_plans()]})
+
+    @app.get("/plans/{planId}")
+    async def get_plan(planId: str, request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        plan = jobs.db.get_plan(planId)
+        if not plan:
+            return _error_response(404, "not-found", "plan-not-found")
+        return JSONResponse(content={"plan": _plan_dto(plan)})
+
+    @app.post("/plans")
+    async def create_plan(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            body = json.loads(await request.body())
+        except Exception:
+            return _error_response(400, "bad-request", "plan-invalid-body")
+        name = str(body.get("name") or "").strip()[:120]
+        raw = body.get("targets")
+        if not name or not isinstance(raw, list) or not raw:
+            return _error_response(400, "bad-request", "plan-needs-name-and-targets")
+        targets = []
+        seen = set()
+        for entry in raw:
+            url = entry.strip() if isinstance(entry, str) else (
+                str(entry.get("url") or "").strip() if isinstance(entry, dict) else "")
+            if not url or not re.match(r"^https?://", url, re.IGNORECASE) or url in seen:
+                continue
+            seen.add(url)
+            targets.append({"url": url})
+        if not targets:
+            return _error_response(400, "bad-request", "plan-needs-an-http-url")
+        if len(targets) > 500:
+            return _error_response(400, "bad-request", "plan-too-many-targets")
+        plan_id = f"plan-{secrets.token_hex(6)}"
+        if not jobs.db.create_plan({
+            "planId": plan_id,
+            "name": name,
+            "status": "draft",
+            "targets_json": json.dumps(targets),
+        }):
+            return _error_response(409, "conflict", "plan-exists")
+        return JSONResponse(status_code=201, content={"plan": _plan_dto(jobs.db.get_plan(plan_id))})
+
+    @app.post("/plans/{planId}/stage")
+    async def stage_plan(planId: str, request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        plan = jobs.db.get_plan(planId)
+        if not plan:
+            return _error_response(404, "not-found", "plan-not-found")
+        if plan["status"] != "draft":
+            return _error_response(409, "conflict", "plan-not-draft")
+        try:
+            targets = json.loads(plan.get("targets_json") or "[]")
+        except (TypeError, ValueError):
+            targets = []
+        job_ids = []
+        stamp = int(time.time() * 1000)
+        suffix = planId[-8:]
+        for index, target in enumerate(targets):
+            url = str(target.get("url") or "") if isinstance(target, dict) else str(target)
+            if not url:
+                continue
+            job_id = f"planjob-{suffix}-{stamp}-{index}"
+            jobs.enqueue(
+                EnqueuePayload(
+                    jobId=job_id,
+                    items=[ItemInput(itemId=f"planitem-{suffix}-{stamp}-{index}", url=url)],
+                    source=f"plan:{plan['name']}",
+                ),
+                initialStatus="paused",
+            )
+            job_ids.append(job_id)
+        jobs.db.update_plan(planId, status="staged", job_ids_json=json.dumps(job_ids))
+        return JSONResponse(content={
+            "plan": _plan_dto(jobs.db.get_plan(planId)), "staged": len(job_ids)})
+
+    @app.post("/plans/{planId}/release")
+    async def release_plan(planId: str, request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        plan = jobs.db.get_plan(planId)
+        if not plan:
+            return _error_response(404, "not-found", "plan-not-found")
+        if plan["status"] != "staged":
+            return _error_response(409, "conflict", "plan-not-staged")
+        released = 0
+        for job_id in _plan_job_ids(plan):
+            for item in jobs.db.list_items(job_id):
+                if item.get("status") == "paused":
+                    jobs.set_state(item["itemId"], ItemState.QUEUED)
+                    released += 1
+        jobs.db.update_plan(planId, status="released")
+        return JSONResponse(content={
+            "plan": _plan_dto(jobs.db.get_plan(planId)), "released": released})
+
+    @app.post("/plans/{planId}/cancel")
+    async def cancel_plan(planId: str, request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        plan = jobs.db.get_plan(planId)
+        if not plan:
+            return _error_response(404, "not-found", "plan-not-found")
+        if plan["status"] == "cancelled":
+            return _error_response(409, "conflict", "plan-already-cancelled")
+        cancelled = 0
+        for job_id in _plan_job_ids(plan):
+            for item in jobs.db.list_items(job_id):
+                if item.get("status") not in _TERMINAL_ITEM_STATUSES:
+                    jobs.cancel_item(item["itemId"])
+                    cancelled += 1
+        jobs.db.update_plan(planId, status="cancelled")
+        return JSONResponse(content={
+            "plan": _plan_dto(jobs.db.get_plan(planId)), "cancelled": cancelled})
 
     # ---------------------------------------------------------------- chunk push
     # DEPRECATED (parity plan Phase 3): merged downloads no longer travel as

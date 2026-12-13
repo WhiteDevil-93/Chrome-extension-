@@ -555,8 +555,18 @@ describe('session cookie jar', () => {
 // only thing that can put a file in an indexer's watch folder. These tests use the real
 // file system because the promise is exactly that: bytes end up somewhere else.
 describe('a finished download can be handed to a folder outside the browser', () => {
+  const roots = [];
+  const mktmp = (prefix) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    roots.push(root);
+    return root;
+  };
+  afterAll(() => {
+    for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+  });
+
   test('the file lands in the target and the source disappears', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-move-'));
+    const root = mktmp('abl-move-');
     const downloads = path.join(root, 'Downloads');
     const target = path.join(root, 'Media', 'Video');
     fs.mkdirSync(downloads);
@@ -579,7 +589,7 @@ describe('a finished download can be handed to a folder outside the browser', ()
     // The chunk engine fetches bytes itself, so the title, the page and the site
     // exist only in the browser's IndexedDB. A move is the last moment they can be
     // written down where the library can read them after the browser forgets.
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-side-'));
+    const root = mktmp('abl-side-');
     const source = path.join(root, 'Title [abc].mp4');
     fs.writeFileSync(source, 'bytes');
     await host.handleMoveFile({
@@ -607,7 +617,7 @@ describe('a finished download can be handed to a folder outside the browser', ()
   });
 
   test('a move with no metadata writes no sidecar', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-side-'));
+    const root = mktmp('abl-side-');
     const source = path.join(root, 'plain.mp4');
     fs.writeFileSync(source, 'bytes');
     await host.handleMoveFile({
@@ -620,7 +630,7 @@ describe('a finished download can be handed to a folder outside the browser', ()
   });
 
   test('the target folder is created on demand', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-move-'));
+    const root = mktmp('abl-move-');
     const source = path.join(root, 'a.mp4');
     fs.writeFileSync(source, 'bytes');
     const nested = path.join(root, 'deep', 'darker', 'still');
@@ -633,7 +643,7 @@ describe('a finished download can be handed to a folder outside the browser', ()
   });
 
   test('a missing source leaves nothing behind and does not throw', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-move-'));
+    const root = mktmp('abl-move-');
     await host.handleMoveFile({
       requestId: 'r-gone',
       input: path.join(root, 'gone.mp4'),
@@ -649,7 +659,7 @@ describe('a finished download can be handed to a folder outside the browser', ()
   });
 
   test('a file already in the right place is a no-op, not a deletion', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-move-'));
+    const root = mktmp('abl-move-');
     const only = path.join(root, 'a.mp4');
     fs.writeFileSync(only, 'bytes');
     // Windows answers case-insensitively and mixes separators, which is why a

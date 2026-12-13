@@ -217,3 +217,67 @@ deleted file invalidates and re-queues instead of hiding behind a terminal row.
 - Owner kind: assert
 - Plant: trust the receipt unconditionally — the sha256 comparison always passes, so a tampered file stays complete forever.
 - Plant command: sed -i "s/return self.disk.sha256_file(path) == checksum/return True/" hub/hub/jobs.py && python -m pytest hub/tests/test_receipts.py -q
+
+## E23 — A download candidate cannot be steered to an origin dressed as the page's host
+Media URLs come from page-controlled markup, so a hostile page must not be able
+to name the download origin. A candidate whose host impersonates the page's own
+host — a `trusted@evil` userinfo trick, a punycode/IDN homograph, or the trusted
+name reused as a decoy label with a foreign tail — is refused before it is
+queued; an honest off-host CDN (where media legitimately lives) still passes.
+
+- Owner: `python -m pytest native-host/test_bypass.py -q -k "refuses or drops"`
+- Owner kind: assert
+- Plant: neuter the guard so it blesses every candidate; the impersonating origins ride through and the refusal tests go red.
+- Plant command: sed -i "s/    split = urlsplit(candidate or \"\")/    return True/" native-host/bypass.py && python -m pytest native-host/test_bypass.py -q -k "refuses or drops"
+
+
+## E24 - A page's localStorage tokens are never persisted into siteAuth
+localStorage is page-controlled, so a hostile page could seed arbitrary
+`auth`/`jwt`/`session` values into the extension's persistent
+`siteAuth[origin].tokens` (surviving localStorage.clear() and reload), and a
+legitimate SPA's real session was over-captured into extension storage that
+nothing ever read. The capture lane is removed: a `saveSiteTokens` message
+persists no tokens and creates no origin entry.
+
+- Owner: `npx jest tests/background-functions.test.js -t "F9"`
+- Owner kind: assert
+- Plant: reintroduce the persist so a page's localStorage tokens land in siteAuth again; the F9 test goes red.
+- Plant command: sed -i "s|  // F9: localStorage tokens are page-controlled and had no consumer; dropped.|  if (_sender \&\& _sender.tab \&\& _request.tokens) await saveSiteAuth(new URL(_sender.tab.url).origin, { tokens: _request.tokens });|" lib/msg-auth.js && node scripts/build-background.mjs && npx jest tests/background-functions.test.js -t "F9"
+
+## E25 — A Tor-refused fetch says so in the record
+A download that had to leave the Tor exit and go direct is a different privacy
+claim from one that stayed on Tor. The matched stderr line is carried into the
+retry frame and the terminal record, and the popup renders it.
+
+- Owner: `npx jest tests/native-host-proxy-fallback.test.js -t "names the line"`
+- Owner kind: assert
+- Plant: drop the provenance from the success record so a direct fetch reports `direct` absent; the owner goes red.
+- Plant command: sed -i "s/progress({ state: 'done', success: true, code, files: found, title: lastTitle, ...provenance });/progress({ state: 'done', success: true, code, files: found, title: lastTitle });/" native-host/host.js && npx jest tests/native-host-proxy-fallback.test.js -t "names the line"
+
+## E26 — Cancel kills the process tree, not the wrapper
+yt-dlp starts ffmpeg for every merge; killing only yt-dlp leaves the encode
+running against the file the user just cancelled.
+
+- Owner: `npx jest tests/native-host-cancel.test.js -t "tree is requested"`
+- Owner kind: assert
+- Plant: make `killTree` a plain `child.kill()` and return; the grandchild survives and the owner goes red.
+- Plant command: sed -i "s/  if (process.platform === 'win32') {/  child.kill(); return;\n  if (process.platform === 'win32') {/" native-host/host.js && npx jest tests/native-host-cancel.test.js -t "tree is requested"
+
+## E27 — A wrong-typed frame is refused before the handler
+`Boolean("false")` is true, so a stringly-typed sender used to widen the
+boundary. Coercion runs once at frame decode and answers `bad-request` with the
+field named.
+
+- Owner: `npx jest tests/native-host-frames.test.js -t "string where urls"`
+- Owner kind: assert
+- Plant: hand the raw message to the dispatcher, skipping coercion; the refusal becomes an ordinary handler outcome and the owner goes red.
+- Plant command: sed -i "s/      const coerced = coerceMessage(message);/      const coerced = { ok: true, message };/" native-host/host.js && npx jest tests/native-host-frames.test.js -t "string where urls"
+
+## E28 — A jar belongs to one job
+Two concurrent downloads each own their session jar; one job's teardown must not
+delete the other's file.
+
+- Owner: `npx jest tests/native-host-jars.test.js -t "one removal spares"`
+- Owner kind: assert
+- Plant: make the jar name fixed so the second write lands on the first path; the distinctness assertion goes red.
+- Plant command: sed -i "s/ablierated-cookies-\\${process.pid}-\\${crypto.randomBytes(8).toString('hex')}.txt/ablierated-cookies-current.txt/" native-host/host.js && npx jest tests/native-host-jars.test.js -t "one removal spares"

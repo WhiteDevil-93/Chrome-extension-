@@ -180,11 +180,13 @@ def main(argv: Optional[list] = None) -> int:
             return os.environ.get(name, '')
 
     def write_user_grant(name: str, value: str) -> None:
+        no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if value:
-            subprocess.run(['setx', name, value], capture_output=True)
+            subprocess.run(['setx', name, value], capture_output=True,
+                           creationflags=no_window)
         else:
             subprocess.run(['reg', 'delete', r'HKCU\Environment', '/v', name, '/f'],
-                           capture_output=True)
+                           capture_output=True, creationflags=no_window)
 
     def show_host_grants():
         from PySide6.QtWidgets import (

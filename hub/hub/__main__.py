@@ -28,6 +28,11 @@ from .db import HubDB
 from .disk import DiskManager
 from .telemetry import Telemetry
 
+# Child consoles allocate a visible window when the parent is windowless
+# pythonw (tray/desktop) — every icacls in the ACL walk flashed one. The
+# getattr keeps POSIX imports of this module working.
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_PORT = 18789
@@ -109,7 +114,8 @@ def _acl_is_tight(path: Path) -> bool:
     apply still runs."""
     try:
         out = subprocess.run(["icacls", str(path)], capture_output=True,
-                             text=True, errors="replace", timeout=10).stdout
+                             text=True, errors="replace", timeout=10,
+                             creationflags=_NO_WINDOW).stdout
     except Exception:
         return False
     if not out:
@@ -164,10 +170,12 @@ def _tighten_acl(path: Path) -> None:
                 ["icacls", str(path), "/inheritance:r",
                  "/remove:g", "*S-1-5-11", "*S-1-5-32-545"],
                 capture_output=True, check=False, timeout=10,
+                creationflags=_NO_WINDOW,
             )
             subprocess.run(
                 ["icacls", str(path), "/grant:r", *grants],
                 capture_output=True, check=False, timeout=10,
+                creationflags=_NO_WINDOW,
             )
         if on_disk:
             for child in path.iterdir():
@@ -359,10 +367,12 @@ def boot_server(config_path: Path, cfg: dict, explicit_port: Optional[int] = Non
     assert db_lock is not None  # the name keeps the OS lock alive until exit
     disk = DiskManager(Path(cfg["root_dir"]))
     # RT-004/005: tighten the library root and keys/ now that the root exists.
-    try:
-        _tighten_data_dirs(cfg)
-    except Exception as e:
-        print(f"hub: data-dir ACLs skipped: {e}", file=sys.stderr)
+    # Background daemon thread: the walk runs one icacls per file and takes
+    # minutes on a full library — synchronously it blocked boot_server before
+    # the port bind, so the tray probed a dead port while the walk ground on.
+    # The root's own DACL lands within seconds; children are best-effort.
+    threading.Thread(target=_tighten_data_dirs, args=(cfg,),
+                     name="acl-tighten", daemon=True).start()
     # RT-006: rows from before the seal carry plaintext JSON; re-seal at boot.
     try:
         resealed = db.reseal_legacy_secrets()

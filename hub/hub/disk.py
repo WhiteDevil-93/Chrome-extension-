@@ -166,7 +166,8 @@ class DiskManager:
             return
         try:
             subprocess.run(["fsutil", "sparse", "setflag", str(path)],
-                           capture_output=True, timeout=10, check=False)
+                           capture_output=True, timeout=10, check=False,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except Exception:
             pass
 

@@ -156,9 +156,11 @@ def list_services(con, live_only=False):
 def refresh(con, limit=None):
     """Re-check each service through the Tor exit and update status in place.
 
-    Only flips a record's live flag when the daemon actually answers now; a dead read
-    does not erase an existing title/media history, it just records the new status.
-    Returns (checked, now_live).
+    Live is sticky: a previously-live record keeps live=1 even when this check
+    times out or errors (onion services flap; one failed dial is not evidence of
+    death). The status/error/last_seen fields still record what this check saw,
+    and title/media history is never erased. A dead record only becomes live on
+    an actually-successful fetch. Returns (checked, now_live).
     """
     import requests  # only needed for refresh
     cur = con.cursor()
@@ -186,7 +188,7 @@ def refresh(con, limit=None):
             # M-62: exception strings carry the target URL, query and all.
             error = re.sub(r"\?[^\s]*", "?...", str(e))[:200]
             ok = False
-        new_live = _is_live(status)
+        new_live = bool(_is_live(status)) or bool(_was_live)
         refresh_update(cur, url, status, error, new_live)
         checked += 1
         if new_live:

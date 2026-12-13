@@ -23,6 +23,7 @@ function makeElement(id) {
     disabled: false,
     addEventListener: (name, callback) => { listeners[name] = callback; },
     appendChild: () => {},
+    append: () => {},
     setAttribute: () => {},
     get textContent() { return text; },
     set textContent(value) { text = String(value); html = null; },

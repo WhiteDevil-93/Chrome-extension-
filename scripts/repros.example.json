@@ -1,0 +1,18 @@
+{
+  "note": "Seed shape only. Replace with numbered repros from a report; every id must trace to a finding row.",
+  "cases": [
+    {
+      "id": "RT4-EXAMPLE",
+      "control": {
+        "cmd": "curl -sk -o NUL -w \"%{http_code}\" https://rt4.themyscira.app/health",
+        "expect": "^200$"
+      },
+      "probe": {
+        "cmd": "curl -sk -o NUL -w \"%{http_code}\" https://rt4.themyscira.app/proof",
+        "expect": "^401$"
+      },
+      "broken": "^401$",
+      "fixed": "^200$"
+    }
+  ]
+}

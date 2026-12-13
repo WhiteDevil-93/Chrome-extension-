@@ -121,3 +121,8 @@ dist/register-host.cmd
 # Windows reserved device name, created by a stray `>nul` redirect
 /nul
 .qwen/
+
+# RT harness artifacts (scripts/static_audit.ps1, fuzz_lanes, replay_repros)
+scripts/sast/
+fuzz-*.jsonl
+replay-*.json

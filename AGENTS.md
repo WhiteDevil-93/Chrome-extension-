@@ -78,8 +78,40 @@ small margin rather than compressing code.
 - `tests/native-host-*.test.js` load `host.js` with `ABLIERATED_HOST_ROOTS` set
   **before** the `require`, because roots are read once at module load. A test
   that needs different roots must `jest.resetModules()` and clear the cache.
+- Host-spawning round-trips get `, 15000` on the test. They are process launches
+  on a network share; the 5 s default only holds when the suite runs alone.
+- `tests/setup-env.js` sets `ABLIERATED_TOOL_VERIFY=0` for the whole run: the
+  startup probes spawn yt-dlp and ffmpeg on every host, and ~70 parallel suites
+  pay that ~50 times. `tests/native-host-tools.test.js` turns it back on for the
+  one test that owns it.
+
+## Host runtime contract
+
+- Frame fields are coerced once at decode (`coerceMessage` in `host.js`). A new
+  message field must be added to its string/boolean/array/object table, or it
+  arrives untyped. Wrong types get `code: 'bad-request'` with the field named;
+  `Boolean("false")` being true is the reason the table exists.
+- `resolveTool` returns absolute paths. Startup verifies yt-dlp and ffmpeg by
+  running them once and logs `tool-verify`; `native-host/tool-pins.json` holds a
+  reference digest that is warn-only, because yt-dlp updates out of band.
+- Cancel calls `taskkill /T` (Windows) or the process group (POSIX) — a wrapper
+  kill leaves yt-dlp's ffmpeg merge child writing. `runProcess` children are
+  registered by requestId so a cancel can reach them.
+- A download that leaves the Tor exit keeps `direct` and the matched stderr line
+  on its retry and terminal records; the popup shows it. Never drop that field
+  when editing `finish()`.
 
 ## Engagement harness
+
+`scripts/browser_harness.mjs` (npm run harness:browser) starts Chromium over CDP,
+loads `dist/pack`, proves the worker and content script, then drives the popup and
+requires a real `chrome.downloads` entry. Two facts it depends on: the extension id
+is derived from `manifest.key`, never the path-derived id the worker target
+reports; and Playwright's own launch replaces `--disable-features`, so a Playwright
+probe must own its command line. `scripts/fuzz_lab.mjs` is the corpus runner
+(control per lane, JSONL), `scripts/replay_repros.mjs` replays numbered repros
+after a fix, `scripts/static_audit.ps1` writes to ignored `scripts/sast/`.
+Chromium leaves processes behind — filter on `ms-playwright`, not every chrome.exe.
 
 Outside the repo at `A:\rt-harness`: `snapshot.sh` (restore-on-exit net),
 `PROBE_TEMPLATE.md` (the contract probes must follow), `findings.md` (the

@@ -1269,6 +1269,11 @@ async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
     } else if (previous.path) {
       entry.path = previous.path;
     }
+    // A receipt that cannot say whether the bytes used Tor is a receipt that
+    // invites a false claim later; carry the provenance with the entry.
+    if (meta && meta.direct === true) {
+      entry.direct = true;
+    }
     recent[canonicalKey] = entry;
 
     const entries = Object.entries(recent);
@@ -10018,7 +10023,10 @@ async function handleYtDlpEvent(downloadId, event) {
       status: 'complete',
       filename: name,
       progress: 100,
-      warning: event.warning || null
+      warning: event.warning || null,
+      direct: event.direct === true,
+      directReason: event.directReason || null,
+      directMatched: event.directMatched || null
     });
     // Receipt: the batch's index entries were written as 'downloading'
     // promises when the job started. But 'done' is not 'all delivered': a batch
@@ -10035,7 +10043,8 @@ async function handleYtDlpEvent(downloadId, event) {
         for (const key of dedupKeysForRecord(record)) {
           await rememberDownloadKey(key, 'complete', {
             size: null,
-            path: files.length === 1 ? files[0] : null
+            path: files.length === 1 ? files[0] : null,
+            direct: event.direct === true
           });
         }
       } else if (requested > 0) {
@@ -10083,7 +10092,10 @@ async function handleYtDlpEvent(downloadId, event) {
     }
     await downloadEngine.storage.updateDownload(downloadId, {
       status: 'failed',
-      errorMessage: message
+      errorMessage: message,
+      direct: event.direct === true,
+      directReason: event.directReason || null,
+      directMatched: event.directMatched || null
     });
     safeSendMessage({ action: 'downloadFailed', downloadId, error: message });
   }
@@ -15616,14 +15628,9 @@ sentinelSetChangeListener((tabId) => {
 // domain is require()able in tests. Inlined into background.js between its
 // sentinels by scripts/build-background.mjs -- edit here, then rebuild.
 
-async function handleMsgSaveSiteTokens(request, respond, sender) {
+async function handleMsgSaveSiteTokens(_request, respond, _sender) {
 {
-  const origin = sender.tab && sender.tab.url
-    ? new URL(sender.tab.url).origin
-    : null;
-  if (origin && request.tokens && typeof request.tokens === 'object') {
-    await saveSiteAuth(origin, { tokens: request.tokens }).catch(() => {});
-  }
+  // F9: localStorage tokens are page-controlled and had no consumer; dropped.
   respond({ success: true });
   return;
 }

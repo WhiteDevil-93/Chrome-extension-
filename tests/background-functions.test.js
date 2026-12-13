@@ -5902,6 +5902,21 @@ describe('R4: partition-aware capture + session probe', () => {
     return bg;
   }
 
+  test('F9: a page cannot persist its localStorage tokens into siteAuth', async () => {
+    const bg = setupSiteAuth({ siteAuth: {} });
+    await new Promise((resolve) => bg.handleMessage(
+      { action: 'saveSiteTokens', tokens: { auth_jwt: 'EVIL-HTML-JWT', session: 'seeded' } },
+      { tab: { url: 'https://evil.test/watch' } },
+      resolve
+    ));
+    const map = await bg.getSiteAuthMap();
+    // The capture lane is gone: the page's origin gets no siteAuth entry, and in
+    // particular no page-supplied tokens are persisted.
+    expect(map['https://evil.test']).toBeUndefined();
+    const entry = map['https://evil.test'];
+    expect(entry && entry.tokens).toBeFalsy();
+  });
+
   test('a CHIPS cookie is captured from its store even when the flat list misses it', async () => {
     const bg = setupSiteAuth({ siteAuth: {} });
     const stores = [{ id: 'store-1' }, { id: 'store-2' }];

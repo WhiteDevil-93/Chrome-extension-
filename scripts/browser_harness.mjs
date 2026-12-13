@@ -7,11 +7,13 @@
 // content script injected on the lab page. A download leg is attempted and
 // reported, never assumed.
 //
-// Usage: node scripts/browser_harness.mjs [--keep]
+// Usage: node scripts/package.mjs --allow-dirty --stage-only && node scripts/browser_harness.mjs [--keep]
+// (the harness loads dist/pack, so the stage must be current)
 // Needs the rt4 lab up (curl https://rt4.themyscira.app/health -> ok).
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -42,7 +44,8 @@ async function evaluate(wsUrl, expression) {
     ws.addEventListener('error', rej, { once: true });
   });
   const id = 1;
-  ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
+  // awaitPromise: page APIs return promises; without it the value serialises as {}.
+  ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: `Promise.resolve(${expression})`, returnByValue: true, awaitPromise: true } }));
   const value = await new Promise((res) => {
     ws.addEventListener('message', (event) => {
       const msg = JSON.parse(event.data);
@@ -53,8 +56,31 @@ async function evaluate(wsUrl, expression) {
   return value;
 }
 
+async function send(wsUrl, method, params = {}) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((res, rej) => {
+    ws.addEventListener('open', res, { once: true });
+    ws.addEventListener('error', rej, { once: true });
+  });
+  ws.send(JSON.stringify({ id: 1, method, params }));
+  await new Promise((res) => {
+    ws.addEventListener('message', (event) => {
+      if (JSON.parse(event.data).id === 1) res();
+    });
+  });
+  ws.close();
+}
+
 const profile = mkdtempSync(path.join(tmpdir(), 'abl-browser-'));
 const exe = (await import('node:fs')).existsSync(EDGE) ? EDGE : CHROME;
+
+// Chrome derives the extension id from manifest.key; the path-derived id that
+// the service worker target reports does not serve pages (measured).
+const extensionId = () => {
+  const manifest = JSON.parse(readFileSync(path.join(EXT, 'manifest.json'), 'utf8'));
+  const digest = createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex').slice(0, 32);
+  return digest.replace(/[0-9a-f]/g, (c) => String.fromCharCode(97 + parseInt(c, 16)));
+};
 const child = spawn(exe, [
   `--user-data-dir=${profile}`,
   `--remote-debugging-port=${PORT}`,
@@ -73,8 +99,14 @@ try {
   }
   check('browser exposes CDP', Boolean(version), version?.Browser ?? 'no answer');
 
-  const targets = await cdp('/json/list');
-  const worker = targets.find((t) => t.type === 'service_worker' && t.url.includes('background.js'));
+  // Registration is racy; poll, and match on the script only: the target can
+  // report the path-derived id while pages serve the key-derived one.
+  let worker = null;
+  for (let i = 0; i < 20 && !worker; i += 1) {
+    const targets = await cdp('/json/list');
+    worker = targets.find((t) => t.type.includes('worker') && t.url.endsWith('/background.js'));
+    if (!worker) await sleep(300);
+  }
   check('extension service worker is running', Boolean(worker), worker?.url ?? 'not found');
 
   // open a target with the URL directly: a first-run sync dialog otherwise
@@ -103,6 +135,51 @@ try {
   const page = await evaluate(tab.webSocketDebuggerUrl, probe);
   check('lab page loaded', page?.href?.includes('rt4.themyscira.app'), JSON.stringify(page));
   check('fixture markup present', (page?.a ?? 0) >= 5 && (page?.v ?? 0) >= 1, JSON.stringify(page));
+  }
+
+  // The popup surface. Opened through chrome.windows.create into the SAME window
+  // as the lab tab: the popup resolves the active tab within currentWindow, so a
+  // popup in its own window would see none. Control: rows must render first.
+  let popup = null;
+  await evaluate(worker.webSocketDebuggerUrl,
+    `chrome.windows.create({ url: [${JSON.stringify(PAGE)}, ${JSON.stringify(`chrome-extension://${extensionId()}/popup.html`)}], type: 'popup', width: 460, height: 900 })`);
+  for (let i = 0; i < 24 && !popup; i++) {
+    await sleep(500);
+    const targets = await cdp('/json/list');
+    popup = targets.find((t) => t.type === 'page' && t.url.endsWith('popup.html'));
+  }
+  check('popup target opens', Boolean(popup), popup?.url ?? 'not found');
+
+  if (popup) {
+    await sleep(3000);
+    const countRows = () => evaluate(popup.webSocketDebuggerUrl,
+      `document.querySelectorAll('[data-action="download"], .detected-item, .media-item').length`);
+    let rows = await countRows();
+    if ((rows ?? 0) === 0 && tab) {
+      // The popup resolves the active tab; make the lab strip active and reload
+      // the popup, the way a user reopens it after switching back.
+      await send(tab.webSocketDebuggerUrl, 'Page.bringToFront');
+      await send(popup.webSocketDebuggerUrl, 'Page.reload');
+      await sleep(2500);
+      rows = await countRows();
+    }
+    const strip = await evaluate(popup.webSocketDebuggerUrl,
+      `new Promise((r) => chrome.tabs.query({ currentWindow: true }, (tabs) => r(tabs.map((t) => (t.url || '').slice(0, 30)))))`);
+    check('popup renders detected rows', (rows ?? 0) > 0, `rows=${rows} strip=${JSON.stringify(strip)}`);
+
+    if ((rows ?? 0) > 0) {
+      const before = await evaluate(popup.webSocketDebuggerUrl,
+        `new Promise((r) => chrome.downloads.search({}, (d) => r(d.length)))`);
+      await evaluate(popup.webSocketDebuggerUrl,
+        `(() => { const b = document.querySelector('[data-action="download"], .detected-item, .media-item'); b.click(); return b.className; })()`);
+      let after = before;
+      for (let i = 0; i < 24 && after <= before; i++) {
+        await sleep(500);
+        after = await evaluate(popup.webSocketDebuggerUrl,
+          `new Promise((r) => chrome.downloads.search({}, (d) => r(d.length)))`);
+      }
+      check('popup click produces a chrome.downloads entry', after > before, `before=${before} after=${after}`);
+    }
   }
 
   const failed = results.filter((r) => !r).length;

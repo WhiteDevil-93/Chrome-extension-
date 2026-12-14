@@ -1528,10 +1528,8 @@ class HubDB:
             # update_item could not write them even by accident -- referer and
             # pageUrl included, which is how a page URL survived the wire, the
             # plan path and the protocol model and then died at the INSERT.
-            # cookies/headers/metadata are stored sealed or as JSON, so a caller
-            # writing them passes the stored shape, not a fresh dict; a dict
-            # reaches sqlite and fails loudly at parameter binding rather than
-            # silently, which is the right failure for this set.
+            # cookies/headers/metadata arrive as the caller's dict and are
+            # encoded on the way in (RT-COERCE), not passed raw to sqlite.
             "referer", "pageUrl", "cookies", "headers", "metadata",
             # RT-LANEFACT: `lane` used to be missing from this set, so a
             # write-back of the lane that actually ran was silently dropped by
@@ -1559,6 +1557,20 @@ class HubDB:
             # identifier never reaches the SQL.
             if not str(k).isidentifier():
                 continue
+
+            # RT-COERCE: three columns store an encoded shape, not the value a
+            # caller holds. cookies and headers are sealed exactly the way the
+            # INSERT seals them, metadata is JSON, and ackedChunks already
+            # followed that rule. Widening the allowlist in RT-PAGE exposed the
+            # gap: update_item(cookies={...}) used to be dropped by the
+            # `continue` above, and once the column was writable the same call
+            # died at parameter binding with "type 'dict' is not supported"
+            # (broke an existing test on its first run). A str passes through
+            # untouched, so a caller holding the stored blob is not re-encoded.
+            if k in ("cookies", "headers") and isinstance(v, (dict, list)):
+                v = seal_cookies(json.dumps(v)) if v else None
+            elif k == "metadata" and isinstance(v, (dict, list)):
+                v = json.dumps(v) if v else None
 
             sets.append(f"{k}=?")
 

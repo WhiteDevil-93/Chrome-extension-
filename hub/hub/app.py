@@ -11,6 +11,7 @@ import asyncio
 import concurrent.futures
 import errno
 import json
+import os
 import re
 import secrets
 import threading
@@ -78,6 +79,28 @@ def _redact_url(value) -> str:
     """M-64: worker stdout is a log surface. A signed CDN query in it is a
     credential at rest, so the query never leaves the process."""
     return re.sub(r"\?[^\s\"']+", "?[REDACTED-QUERY]", str(value if value is not None else ""))
+
+
+def _max_workers_from_env(default: int = 4) -> int:
+    """Pool width for the pump, from ABL_HUB_MAX_WORKERS.
+
+    RT-WIDENESS (operator experiment, 2026-12-14): "try 2 then 4" could only be
+    answered by editing source, because the width was a literal. It matters
+    more than it looks: a minted link dies on http-410 while it WAITS, not
+    while it downloads, so the width sets how long the last item in a batch
+    sits before its fetch starts (roughly rank/width x mean service time).
+    Two is luffy's ceiling and the gentlest face to a CDN; four is what the
+    deployed db has run on. Garbage falls back to `default`, and the value is
+    clamped to 1..8 — the ration is one consumer box, not a farm.
+    """
+    raw = os.environ.get("ABL_HUB_MAX_WORKERS")
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        width = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(8, width))
 
 
 def _disk_error_code(error: OSError) -> str:
@@ -1058,7 +1081,7 @@ def make_app(
     lane3_widepipe = lane3_widepipe or Lane3Widepipe(config, disk, jobs, telemetry)
 
     # Start a background worker to process enqueued jobs
-    MAX_WORKERS = 4
+    MAX_WORKERS = _max_workers_from_env()
     # M-40: bounded submissions per pump pass (two waves of the pool).
     MAX_SUBMITS_PER_PASS = MAX_WORKERS * 2
     

@@ -70,6 +70,29 @@ The hub is a local FastAPI server with a web console, and it opens as a
 Manual equivalent: `cd hub && python -m hub.desktop_app` (windowed app) or
 `python -m hub` (tray + server, headless with `--no-tray`).
 
+### Asking a running hub from a shell
+
+Every hub route except the shell itself is bearer-gated and the token lives in
+the OS credential store, not `config.json`, so `curl /health` from a bare shell
+answers `{"error":"unauthorized","code":"bad-token"}`. The `hub` command resolves
+the token itself and answers in words:
+
+```bash
+cd hub
+python -m hub status              # health + the table-wide shape, one screen
+python -m hub lanes [host ...]    # which lanes this hub trusts, per host
+python -m hub tail [N]            # newest N rows; the first column is the itemId
+python -m hub attempts <itemId>   # every try that row had: lane, ms, reason
+python -m hub next [browser] [N]  # dispense up to 8 stored URLs (marks them presented)
+python -m hub replay <itemId>     # hop, page, request stamp, and the curl that repeats it
+```
+
+Exit codes are stable because a verb you cannot test from a script is a print
+statement: `0` answered, `2` refused or no token to ask with, `4` nothing
+listening, `6` the arguments were wrong. A hub older than the route prints
+`restart it onto the current build` rather than pretending — the running hub
+keeps serving while you read this.
+
 ### Native host confinement (and its two grants)
 
 Apply and verify the protected-file ACLs after every clone:

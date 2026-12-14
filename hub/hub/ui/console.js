@@ -221,6 +221,17 @@
         // every one of the 1235 live rows predates the vocabulary and still
         // carries `hub-offline` beside an `http-410`.
         const DEAD_LINK_CLASSES = ['expired-url', 'signing-expired', 'not-found', 'bad-request'];
+        // RT-BULK2: the row and the bulk button ask the same question, so one
+        // function answers it. The two HTTP tables in the lanes drifted apart the
+        // same way and had to be re-merged by hand; this file is not immune, and
+        // the drift here is a button calling a row retryable while the row itself
+        // says the link is gone.
+        function linkDeadFor(job) {
+            const row = job || {};
+            return DEAD_LINK_CLASSES.includes(String(row.errorClass || '')) ||
+                /410|gone/i.test(String(row.errorCode || '')) ||
+                /expired/i.test(String(row.errorClass || ''));
+        }
         // RT-CARDS: the cards are the primary filter; #statusFilter stays the
         // single source of truth. Ids instead of querySelectorAll because the
         // card set is fixed, ordered and already in index.html — and the vm test
@@ -241,6 +252,9 @@
         // accept. Kept beside jobLimit because both are about scope: one caps
         // what is drawn, the other names what a bulk click touches.
         let retryVisibleIds = [];
+        // RT-BULK2: rows the filter holds that the button deliberately did not
+        // count, so the note after the click can name them.
+        let retryDeadLeft = 0;
         let allJobs = [];
         let laneCacheKey = '';
         let laneCacheAt = 0;
@@ -627,12 +641,30 @@
         // click, and the size of it has to be readable first. Disabled at zero
         // rather than answering "re-armed 0", because "nothing here to retry" is
         // a fact about the filter and the operator should not have to probe for it.
-        function syncRetryButton(ids) {
+        function syncRetryButton(rows) {
             const button = document.getElementById('retryVisible');
             if (!button) return;
-            retryVisibleIds = Array.isArray(ids) ? ids : [];
+            const list = Array.isArray(rows) ? rows : [];
+            // RT-BULK2: re-presenting a dead link is a NEW failure, not progress.
+            // Measured on the live hub 2026-12-14: 712 of 1243 rows are expired,
+            // and a bulk retry over rows like these answered with fresh 410s inside
+            // three seconds each — which is how the Failed card grew while nothing
+            // downloaded. So the number on the button is the number the click
+            // moves, and the dead ones are named on the label instead of quietly
+            // included in it.
+            const live = list.filter((row) => !linkDeadFor(row));
+            retryVisibleIds = live.map((row) => row.itemId);
+            retryDeadLeft = list.length - live.length;
             button.disabled = retryVisibleIds.length === 0;
-            button.textContent = `Retry these ${retryVisibleIds.length}`;
+            button.textContent = retryDeadLeft
+                ? `Retry these ${retryVisibleIds.length} \u00b7 ${retryDeadLeft} dead left`
+                : `Retry these ${retryVisibleIds.length}`;
+        }
+
+        // The click says what it left behind, because "re-armed 4" over a filter
+        // holding 712 expired rows reads as if the sweep had finished the job.
+        function deadNote() {
+            return retryDeadLeft ? `, ${retryDeadLeft} dead left alone` : '';
         }
 
         async function retryVisible() {
@@ -672,7 +704,7 @@
                 }
                 const sweep = [`re-armed ${done}`];
                 if (blocked) sweep.push(`${blocked} refused`);
-                say(`${sweep.join(', ')} — one call each`);
+                say(`${sweep.join(', ')} — one call each${deadNote()}`);
                 await refreshJobs();
                 return;
             }
@@ -693,7 +725,7 @@
             const bits = [`re-armed ${retried}`];
             if (refused) bits.push(`${refused} refused`);
             if (missing) bits.push(`${missing} unknown`);
-            say(bits.join(', '));
+            say(bits.join(', ') + deadNote());
             await refreshJobs();
         }
 
@@ -712,7 +744,7 @@
             // jobLimit must not be allowed to make a bulk click quietly mean less
             // than what the operator read.
             syncRetryButton(filtered.filter(job =>
-                RETRYABLE_STATUSES.includes(job.status) && job.itemId).map(job => job.itemId));
+                RETRYABLE_STATUSES.includes(job.status) && job.itemId));
             // RT-SUMMARY: honest about the window. While the loaded rows are the
             // whole table the sentence is plain; once the table outgrows them it
             // says so instead of implying the list is everything.
@@ -748,9 +780,7 @@
                 // literally itemId "retry-retry-retry-item-…", each 410 inside 3 s).
                 // The button stays — re-enqueue is still a legal move — but it says
                 // what actually has to happen: re-open the page and mint a new link.
-                const linkDead = DEAD_LINK_CLASSES.includes(String(job.errorClass || '')) ||
-                    /410|gone/i.test(String(job.errorCode || '')) ||
-                    /expired/i.test(String(job.errorClass || ''));
+                const linkDead = linkDeadFor(job);
                 // RT-CARDS2: the label has to match the click. With a recorded
                 // page the button navigates there (reopenAttr); without one the
                 // same click re-presents the dead URL, and "Re-open page" was a

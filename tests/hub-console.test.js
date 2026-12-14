@@ -658,6 +658,60 @@ test('the bulk Retry posts the filtered ids once and says what came back', async
   expect(elements.get('retryVisible').textContent).toBe('Retry these 3');
 });
 
+test('a dead link shows on the bulk button but is not re-armed by it', async () => {
+  // RT-BULK2: 712 of the 1243 live rows are expired. "Retry these N" over rows
+  // like that used to earn N fresh 410s inside three seconds each, so the Failed
+  // card grew while nothing downloaded and the operator read a rising failure
+  // count as the hub breaking. The label now names the dead tail, and the click
+  // only posts rows that can still answer.
+  const log = [];
+  const rows = [
+    { itemId: 'x-1', jobId: 'job-x', url: 'https://cdn.test/x1.mp4', status: 'failed', progress: 0, errorClass: 'hub-offline' },
+    { itemId: 'x-2', jobId: 'job-x', url: 'https://cdn.test/x2.mp4', status: 'expired', progress: 0, errorClass: 'expired-url' },
+    { itemId: 'x-3', jobId: 'job-x', url: 'https://cdn.test/x3.mp4', status: 'failed', progress: 0, errorClass: 'not-found' }
+  ];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/api/retry')) {
+      return { ok: true, status: 200, json: async () => ({ retried: ['x-1'], refused: [], missing: [], count: 1, requested: 1 }) };
+    }
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(rows, log, fetcher);
+  await context.refreshJobs();
+  const button = elements.get('retryVisible');
+  expect(button.textContent).toBe('Retry these 1 \u00b7 2 dead left');
+  // Not disabled: there is one row here that can still be saved.
+  expect(button.disabled).toBe(false);
+  await button.listeners.click();
+  const calls = log.filter(entry => String(entry.url).endsWith('/api/retry'));
+  expect(calls).toHaveLength(1);
+  expect(JSON.parse(calls[0].options.body).itemIds).toEqual(['x-1']);
+  expect(elements.get('retryState').textContent).toBe('re-armed 1, 2 dead left alone');
+});
+
+test('a filter of nothing but dead links offers no bulk retry', async () => {
+  // Control for the test above, and the pre-vocabulary case: y-2 carries no
+  // errorClass at all, only the http-410 code every live row still has, and is
+  // still read as dead. With no live row in scope the button goes idle rather
+  // than promising a sweep that can only fail again — and the dead count stays on
+  // the label so the rows are not silently invisible.
+  const log = [];
+  const rows = [
+    { itemId: 'y-1', jobId: 'job-y', url: 'https://cdn.test/y1.mp4', status: 'expired', progress: 0, errorClass: 'expired-url' },
+    { itemId: 'y-2', jobId: 'job-y', url: 'https://cdn.test/y2.mp4', status: 'failed', progress: 0, errorCode: 'http-410' }
+  ];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  const button = elements.get('retryVisible');
+  expect(button.textContent).toBe('Retry these 0 \u00b7 2 dead left');
+  expect(button.disabled).toBe(true);
+  const before = log.length;
+  await button.listeners.click();
+  expect(log.length).toBe(before);
+});
+
 for (const absentStatus of [404, 405]) {
 test(`a hub without the bulk route (${absentStatus}) still retries, one call each`, async () => {
   // Migration window: the console is served from disk and goes live on refresh,

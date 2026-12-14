@@ -110,6 +110,11 @@ class Lane3Advanced:
         base_cmd = [yt_dlp, "--no-playlist", "--force-overwrite"]
         if item.get("referer"):
             base_cmd += ["--referer", item["referer"]]
+        # RT-STAMP: only what this hub actually handed the engine. yt-dlp picks
+        # its own User-Agent and this lane never checked it, so nothing is
+        # claimed for it — a stamp that guesses is worse than a thin stamp.
+        if item.get("referer"):
+            self.jobs.db.stamp_request(item_id, {"Referer": item["referer"]})
         proxies = _proxies_for(item)
         # Same exit-block rule as lane 2: a 403/429 from Cloudflare names the exit,
         # not the URL. One direct retry, recorded on the item.

@@ -255,14 +255,42 @@
         // the site sees is the operator's; 'direct' is a proxy that was skipped;
         // 'engine' is widepipe's own socket; a socks URL is the Tor exit. NULL
         // (no route recorded) is shown as nothing, never as a false "home".
-        function routeBadge(route) {
+        // RT-STAMP: the hover text carries the request that produced the bytes,
+        // because a stored URL with an unknown User-Agent and Referer is not a
+        // replay. /api/jobs answers lean (no decoding), so the stamp arrives as
+        // the JSON string it is stored as; parse it here rather than make the
+        // hub decode per row for a tooltip.
+        function requestHint(raw) {
+            if (!raw) return '';
+            let parsed = raw;
+            if (typeof raw === 'string') {
+                try { parsed = JSON.parse(raw); } catch (error) { return ''; }
+            }
+            if (!parsed || typeof parsed !== 'object') return '';
+            const pick = (name) => parsed[name] || parsed[name.toLowerCase()] || '';
+            const parts = [];
+            const agent = String(pick('User-Agent'));
+            if (agent) parts.push(agent.replace(/ *\([^)]*\)/g, '').trim().slice(0, 42));
+            const referer = String(pick('Referer'));
+            if (referer) {
+                let host = '';
+                try { host = new URL(referer).hostname.replace(/^www\./i, ''); } catch (error) { host = ''; }
+                parts.push(host || referer.slice(0, 28));
+            }
+            const range = String(pick('Range'));
+            if (range) parts.push(`range ${range.replace(/^bytes=/, '')}`);
+            return parts.join(' · ');
+        }
+
+        function routeBadge(route, hint) {
+            const tail = hint ? ` · ${hint}` : '';
             if (!route) return '';
-            if (route === 'home') return '<span class="rt rt-home" title="Direct home line — your IP is exposed">home</span>';
-            if (route === 'direct') return '<span class="rt rt-direct" title="Proxy offered but skipped — home line">bypassed</span>';
-            if (route === 'engine') return '<span class="rt rt-engine" title="Widepipe engine opened its own socket">engine</span>';
+            if (route === 'home') return `<span class="rt rt-home" title="Home line — your IP is exposed${tail}">home</span>`;
+            if (route === 'direct') return `<span class="rt rt-direct" title="Proxy offered but skipped — home line${tail}">bypassed</span>`;
+            if (route === 'engine') return `<span class="rt rt-engine" title="Widepipe engine opened its own socket${tail}">engine</span>`;
             const port = String(route).match(/:(\d+)\/?$/);
             const label = port ? `tor :${port[1]}` : 'tor';
-            return `<span class="rt rt-tor" title="Routed through ${escapeHtml(route)}">${label}</span>`;
+            return `<span class="rt rt-tor" title="Routed through ${escapeHtml(route)}${escapeHtml(tail)}">${label}</span>`;
         }
 
         function hostOf(url) {
@@ -626,7 +654,7 @@
                 if (job.keyCount) details.push(`${job.keyCount} key${job.keyCount === 1 ? '' : 's'}`);
                 if (job.segmentsFetched) details.push(`${job.segmentsFetched} segments${job.segmentsSource ? ` (${job.segmentsSource})` : ''}`);
                 const metaText = escapeHtml(details.join(' · '));
-                const badge = routeBadge(job.route);
+                const badge = routeBadge(job.route, requestHint(job.request));
                 const metaHtml = [badge, metaText].filter(Boolean).join('');
                 const error = [job.errorClass, job.errorCode].filter(Boolean).join(': ');
                 const output = job.output || '';

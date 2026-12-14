@@ -333,6 +333,7 @@ class Lane2Direct:
         resp = None
         used_proxies = proxies
         attempt_headers = headers
+        referer_healed = False     # RT-STAMP: did the hotlink heal drop the Referer?
         last_exc = None
         for attempt_proxies, direct in attempts:
             if direct:
@@ -410,7 +411,19 @@ class Lane2Direct:
                 resp.close()
                 return verdict
             resp = healed
+            referer_healed = True
 
+        # RT-STAMP: recorded once the response is final, from the header dict
+        # that produced it — Range popped if the 416 path restarted the read,
+        # Referer dropped if the hotlink heal won. A copy is stamped rather
+        # than attempt_headers rebound, because line 482's stream-retry copies
+        # that dict: silently unsetting the refused Referer there would be a
+        # behaviour change dressed up as a record.
+        stamped_request = attempt_headers
+        if referer_healed:
+            stamped_request = {k: v for k, v in attempt_headers.items()
+                               if k.lower() != "referer"}
+        self.jobs.db.stamp_request(item_id, stamped_request)
         range_rejected = resp.status_code == 200 and resume_offset > 0
         # RT-TOTAL: this lane used to leave bytesTotal NULL, so every pull it ran
         # rendered "691.9 MB / 0 B" and a 0% bar (measured 2026-12-14: 658 of 710

@@ -292,6 +292,20 @@ SCHEMA_V15 = """CREATE TABLE IF NOT EXISTS attempts (
 SCHEMA_V16 = """ALTER TABLE items ADD COLUMN route TEXT;
 """
 
+# v17: the request the hub actually sent (RT-STAMP). items.headers exists since
+# v10 and is NULL in 0 of 1176 live rows — M-116's column waited for a sender
+# that never started sending, so no row could say which User-Agent or Referer
+# its bytes were fetched under, and a retry could not be replayed. It is not
+# reused for the effective request because _browser_headers() treats that column
+# as item-supplied input that WINS over the assembled headers: writing the
+# derived request back into it would make the derived value an input on the next
+# attempt, and a Referer the host refused (REFERER_HOSTILE) would come back from
+# the dead column and undo the learned drop. Plaintext on purpose: with the
+# credential headers excluded there is nothing secret in it, and a shell can
+# read it without the key.
+SCHEMA_V17 = """ALTER TABLE items ADD COLUMN request TEXT;
+"""
+
 SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
 ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
 ALTER TABLE items ADD COLUMN keyCount INTEGER DEFAULT 0;
@@ -846,6 +860,19 @@ class HubDB:
                 (_utcnow_iso(),),
             )
             self.conn.commit()
+        if current < 17:
+            for stmt in SCHEMA_V17.split(";"):
+                stmt = stmt.strip()
+                if stmt:
+                    try:
+                        cur.execute(stmt)
+                    except sqlite3.OperationalError:
+                        pass  # column already present on a hand-migrated DB
+            cur.execute(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (17, ?)",
+                (_utcnow_iso(),),
+            )
+            self.conn.commit()
 
     # ---------------------------------------------------------------- attempts
 
@@ -862,6 +889,27 @@ class HubDB:
         except sqlite3.OperationalError:
             return None      # predates V16 on a hub whose migrations have not run
         return row[0] if row else None
+
+    def stamp_request(self, itemId: str, headers: dict) -> None:
+        """Persist the request the lane actually sent (RT-STAMP).
+
+        Credential headers are dropped here, once, so the rule cannot drift
+        between callers: the jar has its own sealed column and a plaintext copy
+        of a session cookie in this one would put the session somewhere the
+        seal does not reach. Nothing reads this column back into a request —
+        see SCHEMA_V17 for why writing it into `headers` would.
+        """
+        skip = ("cookie", "authorization", "x-api-key")
+        clean = {}
+        for name, value in (headers or {}).items():
+            if not name or value in (None, ""):
+                continue
+            if str(name).strip().lower() in skip:
+                continue
+            clean[str(name)] = str(value)
+        if not clean:
+            return
+        self.update_item(itemId, request=json.dumps(clean, sort_keys=True))
 
     def record_attempt(self, itemId: str, *, attempt: int = 0, lane: str = "",
                        outcome: str, errorClass=None, errorCode=None,
@@ -1232,6 +1280,15 @@ class HubDB:
                 except Exception:
                     d["headers"] = None
 
+        if d.get("request"):
+            # RT-STAMP: plaintext JSON (no secret survives stamp_request). A
+            # value that will not parse stays as the raw string rather than
+            # becoming None — a corrupt stamp is still evidence.
+            try:
+                d["request"] = json.loads(d["request"])
+            except (ValueError, TypeError):
+                pass
+
         if d.get("ackedChunks"):
             try:
                 d["ackedChunks"] = json.loads(d["ackedChunks"])
@@ -1435,7 +1492,8 @@ class HubDB:
             # proxy written after insert was dropped by the `continue` below —
             # the same silent trap that swallowed `lane` (RT-LANEFACT). `route`
             # is the new fact column: the hop that actually served the bytes.
-            "proxy", "route",
+            # RT-STAMP: `request` is the effective request the hub sent.
+            "proxy", "route", "request",
             # RT-LANEFACT: `lane` used to be missing from this set, so a
             # write-back of the lane that actually ran was silently dropped by
             # the `continue` below — the row kept whatever lane the dispatcher

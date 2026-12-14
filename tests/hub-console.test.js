@@ -1011,3 +1011,29 @@ test('a row with no route carries no pill: absence is not a claim of home line',
   expect(html).not.toContain('class="rt ');
   expect(html).not.toContain('home line');
 });
+
+// --- RT-STAMP: the hover text carries the request that made the bytes --------
+// A stored URL whose User-Agent and Referer are unknown cannot be replayed, and
+// items.headers (v10) is NULL in every live row, so today none of them can.
+
+test('the route pill hover names the agent and the referer host', async () => {
+  const rows = [{ itemId: 'st-1', jobId: 'j', url: 'https://cdn.test/s1.mp4',
+    status: 'complete', progress: 100, route: 'home',
+    request: JSON.stringify({ 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0) Chrome/131.0',
+                              Referer: 'https://page.test/watch/7' }) }];
+  const { context, elements } = loadConsole(rows, []);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('Chrome/131.0');
+  expect(html).toContain('page.test');
+});
+
+test('an unparsable stamp costs a tooltip, not the row', async () => {
+  const rows = [{ itemId: 'st-2', jobId: 'j', url: 'https://cdn.test/s2.mp4',
+    status: 'complete', progress: 100, route: 'home', request: '{not json' }];
+  const { context, elements } = loadConsole(rows, []);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('rt-home');
+  expect(html).toContain('Home line');
+});

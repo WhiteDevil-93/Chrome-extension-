@@ -62,6 +62,9 @@ _TERMINAL_ITEM_STATUSES = frozenset(
 
 
 START_TIME = time.time()
+# X1: a per-process id so clients can tell a hub restart from a same-port
+# impostor without timing the uptime field.
+INSTANCE_ID = secrets.token_hex(6)
 
 
 def error_body(error: str, code: Optional[str] = None) -> dict:
@@ -341,6 +344,7 @@ def make_app(
                 "version": __version__,
                 "uptime": round(time.time() - START_TIME, 1),
                 "port": port,
+                "instance": INSTANCE_ID,
                 "deprecatedEventTokenUses": _deprecated_event_token_count(),
             },
         )
@@ -376,7 +380,7 @@ def make_app(
             persist_config(config)
         return JSONResponse(
             status_code=200,
-            content={"token": auth.token, "port": port},
+            content={"token": auth.token, "port": port, "instance": INSTANCE_ID},
         )
 
     # ---------------------------------------------------------------- link peek

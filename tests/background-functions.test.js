@@ -7689,3 +7689,45 @@ test('drm-unarmed renders its word humanized with the remedy', () => {
   expect(line).toMatch(/device blob plus licence URL/);
   expect(line).toMatch(/Nothing was saved/);
 });
+
+// W2: the quality-variant probe costs up to 8 HEAD requests per asset and the
+// same URL re-enters discoverQualityVariants on every auto-download batch of a
+// tab. The verdict must be cached per URL — including the negative "no quality
+// segment" verdict — so repeat batches pay zero fetches.
+test('quality variant probes are cached per URL, including negatives', async () => {
+  const calls = [];
+  const tBg = loadBackground({
+    fetch: (url, options) => {
+      calls.push({ url, method: (options && options.method) || 'GET' });
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        blob: () => Promise.resolve(new Blob([])),
+        text: () => Promise.resolve(''),
+        json: () => Promise.resolve({}),
+      });
+    },
+  });
+  const discover = tBg.context.discoverQualityVariants;
+  expect(typeof discover).toBe('function');
+
+  // Control: a first probe of a quality-segmented URL actually fetches.
+  const first = await discover('https://cdn.test/stream/42/240p/file.mp4');
+  expect(calls.length).toBeGreaterThan(0);
+  expect(first.best).toContain('2160p');
+
+  // The repeat call is served from cache: zero new fetches, same verdict.
+  calls.length = 0;
+  const second = await discover('https://cdn.test/stream/42/240p/file.mp4');
+  expect(calls.length).toBe(0);
+  expect(second.best).toBe(first.best);
+
+  // Negative caching: a URL with no quality segment never fetches, on the
+  // first call or any later one.
+  const plain = 'https://cdn.test/video/file.mp4';
+  const negFirst = await discover(plain);
+  const negSecond = await discover(plain);
+  expect(calls.length).toBe(0);
+  expect(negFirst.variants).toEqual([plain]);
+  expect(negSecond.best).toBe(plain);
+}, 30000);

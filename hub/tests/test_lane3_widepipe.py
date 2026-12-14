@@ -248,6 +248,24 @@ def test_missing_engine_is_a_named_skip(tmp_hub, tmp_path):
     assert "no widepipe engine" in row["errorCode"]
 
 
+def test_missing_engine_on_a_dead_link_is_signing_expired(tmp_hub, tmp_path):
+    """W3: live rows were labelled engine-missing on URLs that were already
+    dead (xhcdn 403 "Key is expired"). The no-engine branch probes the link; a
+    401/403/404/410 answer renames the failure to signing-expired. The control
+    is test_missing_engine_is_a_named_skip above: a URL the server answers 200
+    keeps the engine-missing label."""
+    tmp_hub.config["widepipe"]["engines"] = {}
+    with _Server() as server:
+        # _Server answers 404 for anything that is not /manifest.mpd.
+        url = f"http://127.0.0.1:{server.port}/expired.mp4"
+        item_id = _enqueue(tmp_hub, url, {})
+        item = _wait(tmp_hub, item_id, timeout=10)
+        assert item["status"] == "failed"
+        assert item["errorClass"] == "signing-expired"
+        assert "link dead before engine" in (item["errorCode"] or "")
+        assert "404" in (item["errorCode"] or "")
+
+
 # Audit 3.4: the audio mux used to take keys[0] regardless of which KID the
 # audio representation was encrypted under. The selection lives in
 # _audio_key; these pin every branch of it.

@@ -25,6 +25,8 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from ..hostnames import host_of, normalize_host
@@ -37,6 +39,12 @@ from .widepipe_segments import (
 
 DEFAULT_TIMEOUT_SEC = 3600
 DEFAULT_ROOT = Path(__file__).resolve().parents[2] / "widepipe"
+# W3: HTTP answers that mean "this link is dead", not "no engine".
+_DEAD_LINK_STATUSES = frozenset({401, 403, 404, 410})
+# The probe is deterministic and direct: environment proxies must not make it a
+# second failure mode (urllib does not speak SOCKS from the environment), and a
+# probe that cannot reach the net fails safe back to engine-missing.
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _redact(value: str) -> str:
@@ -255,6 +263,43 @@ class Lane3Widepipe:
                                      tmp_out, part_path, segment_dir, started,
                                      on_progress)
 
+    def _probe_link_dead(self, item: dict) -> str | None:
+        """W3: an engine miss on an already-dead signed URL (observed: xhcdn
+        403 "Key is expired", 15 live rows) must not be labelled
+        engine-missing — the engine was never the problem. Best-effort ranged
+        GET with the browser UA and the item's own cookie jar; 401/403/404/410
+        means the link died before any engine could touch it. Any other status
+        and any probe error keep the engine-missing label: fail in the safe
+        direction, and never let the probe add a second failure mode.
+
+        Returns the code suffix (query-redacted) or None."""
+        try:
+            req = urllib.request.Request(item["url"], headers={
+                "User-Agent": BROWSER_UA,
+                "Range": "bytes=0-0",
+            })
+            cookie = _cookie_header(item)
+            if cookie:
+                req.add_header("Cookie", cookie)
+            with _NO_PROXY_OPENER.open(req, timeout=8) as resp:
+                return None if resp.status not in _DEAD_LINK_STATUSES \
+                    else f"HTTP {resp.status}"
+        except urllib.error.HTTPError as error:
+            if error.code not in _DEAD_LINK_STATUSES:
+                return None
+            suffix = ""
+            try:
+                snippet = _redact(
+                    " ".join(error.read(200).decode("utf-8", "replace").split())
+                )[:80]
+                if snippet:
+                    suffix = f" ({snippet})"
+            except Exception:
+                pass
+            return f"HTTP {error.code}{suffix}"
+        except Exception:
+            return None
+
     def fetch_item(self, item: dict, on_progress=None) -> dict:
         item_id = item["itemId"]
         url = item["url"]
@@ -271,6 +316,10 @@ class Lane3Widepipe:
                 # input that needs the engine's keys) names the missing engine
                 # instead of pretending to a file answer.
                 return self._fetch_plaintext_manifest(item, on_progress)
+            dead = self._probe_link_dead(item)
+            if dead:
+                return {"error": "signing-expired",
+                        "code": f"link dead before engine: {dead}"}
             return {"error": "engine-missing",
                     "code": f"no widepipe engine configured for {host}"}
 

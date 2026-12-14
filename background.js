@@ -6,6 +6,53 @@ const NATIVE_HOST_NAME = 'com.ablierated.media_downloader';
 const seenAutoDownloadUrls = new Map();
 const autoDownloadTitles = new Map();
 
+// W5: an MV3 service worker can be evicted between harvest batches, and the
+// in-memory seen map dies with it — already-queued assets re-enter the queue on
+// the next batch. Mirror each tab's identity-key set into chrome.storage.session
+// (survives eviction, cleared when the browser exits) and hydrate from it on a
+// miss. Read-modify-write races are accepted: the worst case is one lost key,
+// which costs one duplicate queue entry — still better than a re-queue storm.
+function seenStorageKey(tabId) {
+  return 'amdSeen:' + tabId;
+}
+
+function sessionStoreAvailable() {
+  return typeof chrome !== 'undefined' && !!(chrome.storage && chrome.storage.session);
+}
+
+function ignoreStorageError(promise) {
+  if (promise && typeof promise.catch === 'function') {
+    promise.catch(() => {});
+  }
+}
+
+async function hydrateSeenSet(tabId) {
+  if (!sessionStoreAvailable()) {
+    return new Set();
+  }
+  try {
+    const key = seenStorageKey(tabId);
+    const stored = await chrome.storage.session.get(key);
+    const keys = stored ? stored[key] : null;
+    return new Set(Array.isArray(keys) ? keys : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+
+function persistSeenSet(tabId, seen) {
+  if (!sessionStoreAvailable()) {
+    return;
+  }
+  try {
+    ignoreStorageError(
+      chrome.storage.session.set({ [seenStorageKey(tabId)]: Array.from(seen) })
+    );
+  } catch (e) {
+    // Storage unavailable: dedup degrades to the in-memory map, as before.
+  }
+}
+
 // Safety net: a page that keeps handing out fresh URLs must not be able to queue
 // unbounded downloads on its own.
 const MAX_AUTO_DOWNLOADS_PER_TAB = 25;
@@ -67,7 +114,7 @@ const DEFAULT_SETTINGS = {
   // On by default: with no hub listening, hubEnqueue returns null and the queue
   // downloads each item directly, so enabling it costs nothing until a hub answers.
   useHub: true,
-  hubUrl: 'http://127.0.0.1:18821',
+  hubUrl: 'http://127.0.0.1:18789',
   // Widevine L3: path to the .wvd device blob and the licence-server URL to POST
   // challenges to. Both are site-specific, so they are operator settings rather
   // than constants.
@@ -3060,10 +3107,33 @@ function pickSubtitleRendition(renditions) {
 
 // Only defined in Node. In the service worker this whole file is inlined and
 // `module` does not exist, so the block is skipped there.
+// W2: one probe run costs up to 8 HEAD requests per asset, and the same URL
+// re-enters on every auto-download batch of the tab. Cache the verdict per URL
+// — including the "no quality segment" early return (negative caching) — and
+// evict the oldest key at the cap. tabId is accepted for call-site context but
+// the cache is keyed on the URL alone: the probe result is host state, not tab
+// state.
+const QUALITY_VARIANT_CACHE = new Map();
+const QUALITY_VARIANT_CACHE_MAX = 200;
+
+function rememberQualityVariants(url, result) {
+  if (QUALITY_VARIANT_CACHE.size >= QUALITY_VARIANT_CACHE_MAX) {
+    const oldest = QUALITY_VARIANT_CACHE.keys().next().value;
+    if (oldest !== undefined) {
+      QUALITY_VARIANT_CACHE.delete(oldest);
+    }
+  }
+  QUALITY_VARIANT_CACHE.set(url, result);
+  return result;
+}
+
 // Detect quality variants from a base URL. Sites like pedohub serve different
 // qualities at /stream/ID/80p, /stream/ID/240p, etc. Given one variant URL,
 // try to discover higher quality variants by probing common quality suffixes.
-async function discoverQualityVariants(url) {
+async function discoverQualityVariants(url, tabId) {
+  if (QUALITY_VARIANT_CACHE.has(url)) {
+    return QUALITY_VARIANT_CACHE.get(url);
+  }
   const qualities = ['80p', '144p', '240p', '360p', '480p', '720p', '1080p', '1440p', '2160p'];
   const variants = [];
   
@@ -3079,7 +3149,7 @@ async function discoverQualityVariants(url) {
   }
   
   if (!foundQuality) {
-    return { variants: [url], best: url };
+    return rememberQualityVariants(url, { variants: [url], best: url });
   }
   
   // Probe higher qualities
@@ -3102,11 +3172,11 @@ async function discoverQualityVariants(url) {
   }
   
   if (variants.length === 0) {
-    return { variants: [url], best: url };
+    return rememberQualityVariants(url, { variants: [url], best: url });
   }
   
   variants.sort((a, b) => qualities.indexOf(b.quality) - qualities.indexOf(a.quality));
-  return { variants, best: variants[0].url };
+  return rememberQualityVariants(url, { variants, best: variants[0].url });
 }
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -9464,6 +9534,14 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   detectedMediaByTab.delete(tabId);
   seenAutoDownloadUrls.delete(tabId);
   autoDownloadTitles.delete(tabId);
+  // W5: the mirror goes with the tab, or a recycled tab id inherits stale keys.
+  if (sessionStoreAvailable()) {
+    try {
+      ignoreStorageError(chrome.storage.session.remove(seenStorageKey(tabId)));
+    } catch (e) {
+      // Nothing to clean; the map delete above already did the real work.
+    }
+  }
 });
 
 function isManifestMedia(media) {
@@ -11079,10 +11157,13 @@ async function queueBestForTab(tabId, mediaInfo) {
   // page count, the candidates stage the post-filter count it actually saw.
   funnelStage(mediaInfo && mediaInfo.pageUrl, 'scanned', lastHarvestScanned.get(tabId) || candidates.length); funnelStage(mediaInfo && mediaInfo.pageUrl, 'candidates', candidates.length);
 
-  if (!seenAutoDownloadUrls.has(tabId)) {
-    seenAutoDownloadUrls.set(tabId, new Set());
+  // W5: on a miss, hydrate from session storage — after a worker eviction the
+  // map is empty but the tab's history is not.
+  let seen = seenAutoDownloadUrls.get(tabId);
+  if (!seen) {
+    seen = await hydrateSeenSet(tabId);
+    seenAutoDownloadUrls.set(tabId, seen);
   }
-  const seen = seenAutoDownloadUrls.get(tabId);
 
   // A page that keeps loading more media (infinite scrolling) re-runs this pick
   // every batch, and the overall best has usually been claimed already: each
@@ -11110,6 +11191,7 @@ async function queueBestForTab(tabId, mediaInfo) {
   const identity = ASSET_IDENTITY.identityFor(winner.url, mediaInfo && mediaInfo.pageUrl);
   const key = normalizeMediaUrl(winner.url);
   seen.add(identity.key);
+  persistSeenSet(tabId, seen);
 
   // Prefer the item/card's own label. If two different assets in this tab still
   // share it, the later one gets an asset suffix instead of a browser "(1)".
@@ -11734,6 +11816,7 @@ const MESSAGE_HANDLERS = {
   'crawlCardsInTabs': handleMsgCrawlCardsInTabs,
   'cancelCrawlCardsInTabs': handleMsgCancelCrawlCardsInTabs,
   'scanLinks': handleMsgScanLinks,
+  'enqueuePagesToHub': handleMsgEnqueuePagesToHub,
   'toggleAdBlocking': handleMsgToggleAdBlocking,
   'toggleTrackers': handleMsgToggleAdBlocking,
   'popupVisible': handleMsgPopupVisible,
@@ -14565,13 +14648,15 @@ const hubClientHosts = (typeof module !== 'undefined' && module.exports)
   ? require('./host-normalizer.js')
   : { hostFromUrl };
 
-const HUB_DEFAULT_URL = 'http://127.0.0.1:18821';
+const HUB_DEFAULT_URL = 'http://127.0.0.1:18789';
 
-// The hub prefers 18821 and walks 18789-18795 when a port is taken, and any of
-// those ports can belong to an unrelated local app instead. Candidates are
-// probed in order, but only a responder that completes the nonce handshake and
-// then passes an authenticated /health is accepted as the hub.
-const HUB_CANDIDATE_PORTS = [18821, 18789, 18790, 18791, 18792, 18793, 18794, 18795];
+// The hub defaults to 18789 and walks 18789-18795 when a port is taken, and any
+// of those ports can belong to an unrelated local app instead. 18821 was a
+// legacy extension-side default the hub never used; it stays in the list, last,
+// so an old install is still found without delaying the current one. Candidates
+// are probed in order, but only a responder that completes the nonce handshake
+// and then passes an authenticated /health is accepted as the hub.
+const HUB_CANDIDATE_PORTS = [18789, 18790, 18791, 18792, 18793, 18794, 18795, 18821];
 const HUB_PROBE_TIMEOUT_MS = 1500;
 const HUB_SESSION_TTL_MS = 60000;
 
@@ -16202,7 +16287,14 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
   // tab holding a URL supplies the record, whatever order the workers finished
   // in. A Set filled during the race would make the winner depend on timing.
   const seen = new Set();
+  const seenPages = new Set();
   const videos = [];
+  // Linked video pages (kind:'page') are not media, but they are not junk
+  // either: the hub's server-safe lane scrapes a page URL for its stream
+  // (hub/lanes/lane2_direct.py). Collect them deduped so the popup can hand
+  // them to the hub instead of the old `kind !== 'media'` drop throwing them
+  // away — the same URLs findRelatedVideos worked to find.
+  const pages = [];
   for (const entry of results) {
     if (!entry) {
       continue;
@@ -16211,6 +16303,14 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
     const tabItems = entry.items;
     const tabMediaCount = tabItems.filter(item => item.kind === 'media').length;
     for (const item of tabItems) {
+      if (item.kind === 'page') {
+        const pageKey = normalizeMediaUrl(item.url) || item.url;
+        if (pageKey && !seenPages.has(pageKey)) {
+          seenPages.add(pageKey);
+          pages.push({ url: item.url, pageUrl: tab.url, title: item.title || null });
+        }
+        continue;
+      }
       if (item.kind !== 'media') {
         continue;
       }
@@ -16238,6 +16338,7 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
     scanned,
     openTabs: tabs.length,
     found: videos.length,
+    pages: pages.length,
     partial,
     harvestedTabs,
     harvestedItems,
@@ -16250,6 +16351,7 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
     success: true,
     videos,
     count: videos.length,
+    pages,
     tabs: scanned,
     openTabs: tabs.length,
     partial,
@@ -16352,6 +16454,46 @@ async function handleMsgGetAllDetectedMedia(request, respond, _sender) {
     }
   }
   respond({ success: true, tabs: result });
+  return;
+}
+}
+
+// The all-tabs scrape now collects linked video pages (kind:'page') that the
+// old `kind !== 'media'` drop threw away. The hub's server-safe lane scrapes a
+// page URL for its stream (hub/lanes/lane2_direct.py), so hand them over
+// through the same hubEnqueue rail the media queue uses — the hub dedupes
+// against its persistent index, and an .onion page rides the Tor SOCKS route
+// hubEnqueue already tags. One hub job per page; counts go back so the popup
+// can say what left for the hub instead of failing silently.
+async function handleMsgEnqueuePagesToHub(request, respond, _sender) {
+{
+  const pages = Array.isArray(request.pages) ? request.pages : [];
+  let enqueued = 0;
+  let skipped = 0;
+  for (const page of pages) {
+    const url = String((page && page.url) || '');
+    if (!/^https?:\/\//i.test(url)) {
+      skipped += 1;
+      continue;
+    }
+    const downloadTask = {
+      id: `page-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      url,
+      title: (page && page.title) || null,
+      pageUrl: (page && page.pageUrl) || url,
+      site: null
+    };
+    // hubEnqueue returns null when the hub is off or unreachable (it logs the
+    // warning itself); count that page as skipped rather than throwing.
+    const result = await hubEnqueue(downloadTask).catch(() => null);
+    if (result) {
+      enqueued += 1;
+    } else {
+      skipped += 1;
+    }
+  }
+  logNativeEvent('enqueue-pages-to-hub', { enqueued, skipped });
+  respond({ success: true, enqueued, skipped });
   return;
 }
 }

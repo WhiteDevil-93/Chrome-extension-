@@ -8,6 +8,53 @@ const autoDownloadTitles = new Map();
 
 
 
+
+
+
+
+function seenStorageKey(tabId) {
+  return 'amdSeen:' + tabId;
+}
+
+function sessionStoreAvailable() {
+  return typeof chrome !== 'undefined' && !!(chrome.storage && chrome.storage.session);
+}
+
+function ignoreStorageError(promise) {
+  if (promise && typeof promise.catch === 'function') {
+    promise.catch(() => {});
+  }
+}
+
+async function hydrateSeenSet(tabId) {
+  if (!sessionStoreAvailable()) {
+    return new Set();
+  }
+  try {
+    const key = seenStorageKey(tabId);
+    const stored = await chrome.storage.session.get(key);
+    const keys = stored ? stored[key] : null;
+    return new Set(Array.isArray(keys) ? keys : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+
+function persistSeenSet(tabId, seen) {
+  if (!sessionStoreAvailable()) {
+    return;
+  }
+  try {
+    ignoreStorageError(
+      chrome.storage.session.set({ [seenStorageKey(tabId)]: Array.from(seen) })
+    );
+  } catch (e) {
+
+  }
+}
+
+
+
 const MAX_AUTO_DOWNLOADS_PER_TAB = 25;
 
 
@@ -67,7 +114,7 @@ const DEFAULT_SETTINGS = {
 
 
   useHub: true,
-  hubUrl: 'http://127.0.0.1:18821',
+  hubUrl: 'http://127.0.0.1:18789',
 
 
 
@@ -3063,7 +3110,30 @@ function pickSubtitleRendition(renditions) {
 
 
 
-async function discoverQualityVariants(url) {
+
+
+
+const QUALITY_VARIANT_CACHE = new Map();
+const QUALITY_VARIANT_CACHE_MAX = 200;
+
+function rememberQualityVariants(url, result) {
+  if (QUALITY_VARIANT_CACHE.size >= QUALITY_VARIANT_CACHE_MAX) {
+    const oldest = QUALITY_VARIANT_CACHE.keys().next().value;
+    if (oldest !== undefined) {
+      QUALITY_VARIANT_CACHE.delete(oldest);
+    }
+  }
+  QUALITY_VARIANT_CACHE.set(url, result);
+  return result;
+}
+
+
+
+
+async function discoverQualityVariants(url, tabId) {
+  if (QUALITY_VARIANT_CACHE.has(url)) {
+    return QUALITY_VARIANT_CACHE.get(url);
+  }
   const qualities = ['80p', '144p', '240p', '360p', '480p', '720p', '1080p', '1440p', '2160p'];
   const variants = [];
 
@@ -3079,7 +3149,7 @@ async function discoverQualityVariants(url) {
   }
 
   if (!foundQuality) {
-    return { variants: [url], best: url };
+    return rememberQualityVariants(url, { variants: [url], best: url });
   }
 
 
@@ -3102,11 +3172,11 @@ async function discoverQualityVariants(url) {
   }
 
   if (variants.length === 0) {
-    return { variants: [url], best: url };
+    return rememberQualityVariants(url, { variants: [url], best: url });
   }
 
   variants.sort((a, b) => qualities.indexOf(b.quality) - qualities.indexOf(a.quality));
-  return { variants, best: variants[0].url };
+  return rememberQualityVariants(url, { variants, best: variants[0].url });
 }
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -9464,6 +9534,14 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   detectedMediaByTab.delete(tabId);
   seenAutoDownloadUrls.delete(tabId);
   autoDownloadTitles.delete(tabId);
+
+  if (sessionStoreAvailable()) {
+    try {
+      ignoreStorageError(chrome.storage.session.remove(seenStorageKey(tabId)));
+    } catch (e) {
+
+    }
+  }
 });
 
 function isManifestMedia(media) {
@@ -11079,10 +11157,13 @@ async function queueBestForTab(tabId, mediaInfo) {
 
   funnelStage(mediaInfo && mediaInfo.pageUrl, 'scanned', lastHarvestScanned.get(tabId) || candidates.length); funnelStage(mediaInfo && mediaInfo.pageUrl, 'candidates', candidates.length);
 
-  if (!seenAutoDownloadUrls.has(tabId)) {
-    seenAutoDownloadUrls.set(tabId, new Set());
+
+
+  let seen = seenAutoDownloadUrls.get(tabId);
+  if (!seen) {
+    seen = await hydrateSeenSet(tabId);
+    seenAutoDownloadUrls.set(tabId, seen);
   }
-  const seen = seenAutoDownloadUrls.get(tabId);
 
 
 
@@ -11110,6 +11191,7 @@ async function queueBestForTab(tabId, mediaInfo) {
   const identity = ASSET_IDENTITY.identityFor(winner.url, mediaInfo && mediaInfo.pageUrl);
   const key = normalizeMediaUrl(winner.url);
   seen.add(identity.key);
+  persistSeenSet(tabId, seen);
 
 
 
@@ -11734,6 +11816,7 @@ const MESSAGE_HANDLERS = {
   'crawlCardsInTabs': handleMsgCrawlCardsInTabs,
   'cancelCrawlCardsInTabs': handleMsgCancelCrawlCardsInTabs,
   'scanLinks': handleMsgScanLinks,
+  'enqueuePagesToHub': handleMsgEnqueuePagesToHub,
   'toggleAdBlocking': handleMsgToggleAdBlocking,
   'toggleTrackers': handleMsgToggleAdBlocking,
   'popupVisible': handleMsgPopupVisible,
@@ -14565,13 +14648,15 @@ const hubClientHosts = (typeof module !== 'undefined' && module.exports)
   ? require('./host-normalizer.js')
   : { hostFromUrl };
 
-const HUB_DEFAULT_URL = 'http://127.0.0.1:18821';
+const HUB_DEFAULT_URL = 'http://127.0.0.1:18789';
 
 
 
 
 
-const HUB_CANDIDATE_PORTS = [18821, 18789, 18790, 18791, 18792, 18793, 18794, 18795];
+
+
+const HUB_CANDIDATE_PORTS = [18789, 18790, 18791, 18792, 18793, 18794, 18795, 18821];
 const HUB_PROBE_TIMEOUT_MS = 1500;
 const HUB_SESSION_TTL_MS = 60000;
 
@@ -16198,7 +16283,14 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
 
 
   const seen = new Set();
+  const seenPages = new Set();
   const videos = [];
+
+
+
+
+
+  const pages = [];
   for (const entry of results) {
     if (!entry) {
       continue;
@@ -16207,6 +16299,14 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
     const tabItems = entry.items;
     const tabMediaCount = tabItems.filter(item => item.kind === 'media').length;
     for (const item of tabItems) {
+      if (item.kind === 'page') {
+        const pageKey = normalizeMediaUrl(item.url) || item.url;
+        if (pageKey && !seenPages.has(pageKey)) {
+          seenPages.add(pageKey);
+          pages.push({ url: item.url, pageUrl: tab.url, title: item.title || null });
+        }
+        continue;
+      }
       if (item.kind !== 'media') {
         continue;
       }
@@ -16234,6 +16334,7 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
     scanned,
     openTabs: tabs.length,
     found: videos.length,
+    pages: pages.length,
     partial,
     harvestedTabs,
     harvestedItems,
@@ -16246,6 +16347,7 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
     success: true,
     videos,
     count: videos.length,
+    pages,
     tabs: scanned,
     openTabs: tabs.length,
     partial,
@@ -16348,6 +16450,46 @@ async function handleMsgGetAllDetectedMedia(request, respond, _sender) {
     }
   }
   respond({ success: true, tabs: result });
+  return;
+}
+}
+
+
+
+
+
+
+
+
+async function handleMsgEnqueuePagesToHub(request, respond, _sender) {
+{
+  const pages = Array.isArray(request.pages) ? request.pages : [];
+  let enqueued = 0;
+  let skipped = 0;
+  for (const page of pages) {
+    const url = String((page && page.url) || '');
+    if (!/^https?:\/\//i.test(url)) {
+      skipped += 1;
+      continue;
+    }
+    const downloadTask = {
+      id: `page-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      url,
+      title: (page && page.title) || null,
+      pageUrl: (page && page.pageUrl) || url,
+      site: null
+    };
+
+
+    const result = await hubEnqueue(downloadTask).catch(() => null);
+    if (result) {
+      enqueued += 1;
+    } else {
+      skipped += 1;
+    }
+  }
+  logNativeEvent('enqueue-pages-to-hub', { enqueued, skipped });
+  respond({ success: true, enqueued, skipped });
   return;
 }
 }

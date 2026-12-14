@@ -175,6 +175,21 @@
             if (el) el.textContent = text || '';
         }
 
+        function setMix(id, mix) {
+            // RT-MIX: the split, not just the loudest reason. Measured on the live
+            // hub 2026-12-15: 47 failed rows across six classes (hub-offline 17,
+            // auth-wall 12, expired-url 4, bad-request 3, engine-failed 2,
+            // not-found 2) — one reason on the card said "hub-offline" and left the
+            // operator with the impression that one fault was the story.
+            const el = document.getElementById(id);
+            if (!el) return;
+            const body = (mix && typeof mix === 'object') ? mix : { line: '', title: '' };
+            el.textContent = body.line || '';
+            // An empty title attribute draws no tooltip, so there is nothing to
+            // remove and no removeAttribute needed in the test harness either.
+            el.setAttribute('title', body.title || '');
+        }
+
         function updateStats(data) {
             // RT-PRESENT: the Queued card answers "how many URLs are still waiting
             // for a browser?", which is the number the operator actually plans
@@ -201,6 +216,8 @@
             setNote('noteFailed', data.noteFailed ?? topReason(data.failedRows || []));
             setNote('noteExpired', data.noteExpired ?? topReason(data.expiredRows || []));
             setNote('noteToPresent', data.noteToPresent ?? oldestWait(data.waitingRows || []));
+            setMix('mixFailed', data.mixFailed);
+            setMix('mixExpired', data.mixExpired);
         }
 
         // The statuses a settled row can be in: nothing left to cancel.
@@ -525,6 +542,32 @@
             return note;
         }
 
+        // The class roll-up the hub already sends — top three classes per status,
+        // ordered by count. Three is the hub's SQL limit, not the truth of the
+        // table, so the remainder is stated in ROWS (statusCounts minus what the
+        // three name) and never as a number of classes the hub did not send.
+        function mixFor(summary, status) {
+            const classes = ((summary || {}).classCounts || {})[status] || [];
+            const rows = classes.filter(entry => entry && entry.errorClass && entry.count > 0);
+            if (rows.length < 2) return { line: '', title: '' };
+            const total = Number((summary.statusCounts || {})[status] || 0);
+            const named = rows.reduce((sum, entry) => sum + entry.count, 0);
+            const shown = rows.slice(0, 3);
+            // '+N' counts CLASSES the hub named but did not display; the tooltip
+            // counts ROWS the payload left unclassified. Two different leftovers,
+            // so they get two different words.
+            let line = shown.map(entry => `${clip(entry.errorClass)} \u00d7${entry.count}`).join(' \u00b7 ');
+            if (rows.length > shown.length) line += ` +${rows.length - shown.length}`;
+            const parts = rows.map(entry => {
+                const share = total > 0 ? ` (${Math.round((entry.count / total) * 100)}%)` : '';
+                return `${entry.errorClass} ${entry.count}${share}`;
+            });
+            const rest = Math.max(0, total - named);
+            const title = parts.join(' \u00b7 ')
+                + (rest > 0 ? ` \u00b7 ${rest} further row(s) with no class named` : '');
+            return { line, title };
+        }
+
         function applySummary(summary) {
             const counts = summary.statusCounts || {};
             const waiting = Number(summary.oldestUnpresentedAgeSec);
@@ -542,6 +585,8 @@
                 received: summary.bytesDone || 0,
                 noteFailed: noteFor(summary, 'failed'),
                 noteExpired: noteFor(summary, 'expired'),
+                mixFailed: mixFor(summary, 'failed'),
+                mixExpired: mixFor(summary, 'expired'),
                 noteToPresent: Number.isFinite(waiting) && waiting > 0
                     ? `oldest ${formatUptime(waiting)}` : ''
             });

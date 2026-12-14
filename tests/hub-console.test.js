@@ -1412,6 +1412,84 @@ test('a hub that answers no hosts keeps the reason-only note', async () => {
   expect(elements.get('noteFailed').textContent).toBe('hub-offline: http-410 ×155');
 });
 
+// RT-MIX: one reason on the card was not the truth when the failures were several
+// different faults. Measured 2026-12-15 on the live hub: 47 failed rows spread
+// over six classes (hub-offline 17, auth-wall 12, expired-url 4, bad-request 3,
+// engine-failed 2, not-found 2) — the card said "hub-offline" and the operator
+// reasonably read that as one fault.
+
+function summaryWithManyClasses() {
+  return {
+    total: 1252,
+    statusCounts: { queued: 0, downloading: 1, complete: 425, failed: 47,
+      expired: 712, cancelled: 67 },
+    toPresent: 0, atBrowser: 0, oldestUnpresentedAgeSec: null, bytesDone: 90000000000,
+    reasons: [{ status: 'failed', errorClass: 'hub-offline',
+      errorCode: 'interrupted: hub stopped', count: 17 }],
+    classCounts: {
+      // The hub's roll-up is capped at three; this fixture sends five to prove the
+      // card counts the leftovers as classes and the residue as rows.
+      failed: [{ errorClass: 'hub-offline', count: 17 }, { errorClass: 'auth-wall', count: 12 },
+        { errorClass: 'expired-url', count: 4 }, { errorClass: 'bad-request', count: 3 },
+        { errorClass: 'engine-failed', count: 2 }],
+      expired: [{ errorClass: 'expired-url', count: 712 }]
+    }
+  };
+}
+
+function summaryFetcher(summary, rows, log) {
+  return async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    if (String(url).endsWith('/api/summary')) return { ok: true, status: 200, json: async () => summary };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+}
+
+test('the Failed card shows the split when the failures are several faults', async () => {
+  const log = [];
+  const rows = [{ itemId: 'm-1', url: 'https://cdn.test/a.mp4', status: 'failed',
+    errorClass: 'hub-offline', errorCode: 'interrupted: hub stopped' }];
+  const { context, elements } = loadConsole(rows, log,
+    summaryFetcher(summaryWithManyClasses(), rows, log));
+  expect(await context.refreshSummary()).toBe(true);
+  await context.refreshJobs();
+  expect(elements.get('mixFailed').textContent)
+    .toBe('hub-offline ×17 · auth-wall ×12 · expired-url ×4 +2');
+  // Percentages are the answer to "skyrocketing": 36% is not 90%, and the tooltip
+  // is where the classes that did not fit can still be read.
+  expect(elements.get('mixFailed').attributes.title).toBe(
+    'hub-offline 17 (36%) · auth-wall 12 (26%) · expired-url 4 (9%)'
+    + ' · bad-request 3 (6%) · engine-failed 2 (4%)'
+    + ' · 9 further row(s) with no class named');
+});
+
+test('one class is not a split, so the card does not repeat its own number', async () => {
+  const log = [];
+  const rows = [{ itemId: 'm-2', url: 'https://cdn.test/b.mp4', status: 'expired',
+    errorClass: 'expired-url', errorCode: 'http-410' }];
+  const { context, elements } = loadConsole(rows, log,
+    summaryFetcher(summaryWithManyClasses(), rows, log));
+  expect(await context.refreshSummary()).toBe(true);
+  await context.refreshJobs();
+  expect(elements.get('mixExpired').textContent).toBe('');
+  expect(elements.get('mixExpired').attributes.title).toBe('');
+});
+
+test('an older hub with no class roll-up loses the line, not the card', async () => {
+  const log = [];
+  const rows = [{ itemId: 'm-3', url: 'https://cdn.test/c.mp4', status: 'failed',
+    errorClass: 'hub-offline', errorCode: 'http-410' }];
+  const summary = summaryWithManyClasses();
+  delete summary.classCounts;
+  const { context, elements } = loadConsole(rows, log, summaryFetcher(summary, rows, log));
+  expect(await context.refreshSummary()).toBe(true);
+  await context.refreshJobs();
+  expect(elements.get('mixFailed').textContent).toBe('');
+  expect(elements.get('noteFailed').textContent)
+    .toBe('hub-offline: interrupted: hub stopped ×17');
+});
+
 // RT-CURL: the console's whole job is handing URLs to a browser, and until now
 // the answer to "so what do I actually run?" was a truncated URL plus a hover
 // tooltip. The row now carries the command the hub really sent (RT-STAMP) or,

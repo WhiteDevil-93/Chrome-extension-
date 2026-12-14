@@ -56,6 +56,9 @@ button.stat-card { width: 100%; min-width: 0; transition: border-color .12s ease
 button.stat-card:hover { border-color: var(--accent); }
 button.stat-card[aria-pressed="true"] { border-color: var(--active); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--active); }
 .stat-note { margin-top: 5px; font-size: 10.5px; color: var(--muted); min-height: 12px; overflow-wrap: anywhere; }
+/* RT-MIX: the split underneath the top reason. min-height stays 0 on purpose — a
+   card whose failures are all one class shows nothing here, not an empty gap. */
+.stat-mix { margin-top: 2px; font-size: 10px; color: var(--muted); opacity: .85; min-height: 0; overflow-wrap: anywhere; }
 .stat-totals { flex: 0 0 132px; }
 .stat-card .value { font-size: 26px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
 .stat-card .value.active { color: var(--active); }

@@ -504,6 +504,11 @@ def verb_replay(base: str, token: Optional[str], out, item_id: str) -> int:
     out(f"  page    " + (str(page)[:100] if page else "none recorded"))
     route = body.get("route")
     out("  hop     " + (_hop_word(route) if route else "not stamped (row predates RT-ROUTE)"))
+    # RT-DURATION: the run clock, not queue-plus-run. Spelled out when absent
+    # because "no duration" and "zero duration" are different claims, and the
+    # row cannot tell them apart from the CLI otherwise.
+    ms = body.get("durationMs")
+    out("  ran     " + (_human_ms(ms) if ms else "not timed (row predates RT-DURATION)"))
     request = _request_dict(body)
     if request:
         stamp = ", ".join(f"{k}={str(v)[:60]}" for k, v in sorted(request.items()))

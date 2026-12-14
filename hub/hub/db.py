@@ -318,6 +318,18 @@ SCHEMA_V17 = """ALTER TABLE items ADD COLUMN request TEXT;
 SCHEMA_V18 = """ALTER TABLE items ADD COLUMN pageUrl TEXT;
 """
 
+# v19: how long the run took (RT-DURATION). Measured 2026-12-14 on the live db:
+# items has created_at and updated_at at ONE-second resolution and 12 rows of a
+# burst share one second, so a row cannot even tell you whether it ran for a
+# third of a second; meanwhile attempts.ms has been recording per-try durations
+# since RT-ATTEMPT and nothing on a row could read them back. Both columns are
+# written by the worker, so this is run duration, not queue-plus-run: the two
+# questions an operator asks are "how long did the download take" and "how long
+# did it wait", and only the first one is worth a column.
+SCHEMA_V19 = """ALTER TABLE items ADD COLUMN startedAt TEXT;
+ALTER TABLE items ADD COLUMN durationMs INTEGER;
+"""
+
 SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
 ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
 ALTER TABLE items ADD COLUMN keyCount INTEGER DEFAULT 0;
@@ -895,6 +907,19 @@ class HubDB:
                         pass  # column already present on a hand-migrated DB
             cur.execute(
                 "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (18, ?)",
+                (_utcnow_iso(),),
+            )
+            self.conn.commit()
+        if current < 19:
+            for stmt in SCHEMA_V19.split(";"):
+                stmt = stmt.strip()
+                if stmt:
+                    try:
+                        cur.execute(stmt)
+                    except sqlite3.OperationalError:
+                        pass  # column already present on a hand-migrated DB
+            cur.execute(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (19, ?)",
                 (_utcnow_iso(),),
             )
             self.conn.commit()
@@ -1607,6 +1632,10 @@ class HubDB:
             "retryAttempt", "partPath", "checksum", "finalName", "ackedChunks",
 
             "proxyBypassed", "priority", "presentedAt",
+            # RT-DURATION: the two run-clock columns. Left out of this set they
+            # would be dropped by the `continue` below -- the same silent trap
+            # that swallowed `lane`, `proxy` and `pageUrl` before it.
+            "startedAt", "durationMs",
             # RT-ROUTE: `proxy` was missing from this set, so an enqueue-time
             # proxy written after insert was dropped by the `continue` below —
             # the same silent trap that swallowed `lane` (RT-LANEFACT). `route`

@@ -250,6 +250,23 @@
             return `${Math.round(number)} B`;
         }
 
+        // RT-DURATION: "how long did that take" was unanswerable from a row --
+        // created_at/updated_at are one-second strings and 12 rows of an enqueue
+        // burst share a second, so the hub could not tell you whether a pull ran
+        // for a third of a second or a full one. durationMs is the RUN clock the
+        // worker writes. Absent (a row predating the column, or a run still in
+        // flight) prints nothing: a stale number on a downloading row would
+        // claim the current try had already finished.
+        function formatDuration(ms) {
+            const number = Number(ms);
+            if (!Number.isFinite(number) || number <= 0) return '';
+            if (number < 1000) return `${Math.round(number)} ms`;
+            if (number < 60000) return `${(number / 1000).toFixed(1)} s`;
+            const minutes = Math.floor(number / 60000);
+            const seconds = Math.round((number % 60000) / 1000);
+            return `${minutes}m ${seconds}s`;
+        }
+
         // RT-ROUTE: the route badge is the "is my IP hidden?" answer per row.
         // 'home' means the request left through the residential line — the IP
         // the site sees is the operator's; 'direct' is a proxy that was skipped;
@@ -780,6 +797,9 @@
                         : `${formatBytes(job.bytesDone || 0)} / unknown`);
                 }
                 if (job.engine) details.push(String(job.engine));
+                if (TERMINAL_STATUSES.includes(job.status) && formatDuration(job.durationMs)) {
+                    details.push(`took ${formatDuration(job.durationMs)}`);
+                }
                 if (job.retryAttempt) details.push(`Retry ${job.retryAttempt}`);
                 if (job.keyCount) details.push(`${job.keyCount} key${job.keyCount === 1 ? '' : 's'}`);
                 if (job.segmentsFetched) details.push(`${job.segmentsFetched} segments${job.segmentsSource ? ` (${job.segmentsSource})` : ''}`);

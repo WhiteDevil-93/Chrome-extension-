@@ -544,6 +544,10 @@ def make_app(
             "engine": item.get("engine"),
             "createdAt": item.get("created_at"),
             "updatedAt": item.get("updated_at"),
+            # RT-DURATION: run time, not queue time. NULL means the row predates
+            # the column, which is not a claim that it took no time.
+            "startedAt": item.get("startedAt"),
+            "durationMs": item.get("durationMs"),
         })
 
     # ---------------------------------------------------------------- enqueue
@@ -1220,6 +1224,12 @@ def make_app(
             # M-64: worker stdout is a log surface; a signed query in it is
             # a credential at rest.
             print(f"Worker: processing {item_id} from {_redact_url(item.get('url', 'unknown'))}")
+            # RT-DURATION: the run clock starts here, not at the terminal write,
+            # so the column is the download and not the download plus whatever it
+            # sat queued. Re-stamped on every dispatch, because the row describes
+            # the try that produced it; the trail of every earlier try is in
+            # attempts and keeps its own ms.
+            jobs.db.update_item(item_id, startedAt=utc_now_iso())
             jobs.set_state(item_id, ItemState.DOWNLOADING)
             
             def on_progress(item_id, bytes_done):
@@ -1330,8 +1340,15 @@ def make_app(
                 # take the worker with it, but it must not be silent either.
                 print(f"Worker: fail_item({item_id}) also failed: {fail_error}")
         finally:
+            # One clock for both facts written below, so the row and its attempt
+            # trail can never disagree about how long the try was (RT-DURATION).
+            duration_ms = int((time.monotonic() - started) * 1000)
             # Recording the try must never be the thing that kills a worker, and
             # it must never be silent when it fails - same rule as fail_item above.
+            try:
+                jobs.db.update_item(item_id, durationMs=duration_ms)
+            except Exception as duration_error:
+                print(f"Worker: durationMs({item_id}) failed: {duration_error}")
             try:
                 jobs.db.record_attempt(
                     item_id,
@@ -1343,7 +1360,7 @@ def make_app(
                     outcome=attempt_fact.get("outcome"),
                     errorClass=attempt_fact.get("errorClass"),
                     errorCode=attempt_fact.get("errorCode"),
-                    ms=int((time.monotonic() - started) * 1000),
+                    ms=duration_ms,
                     # RT-ROUTE: the trail names the hop that actually ran.
                     # items.proxy still holds the request, so the attempt row
                     # loses nothing by being factual instead of a copy of it —
@@ -1551,6 +1568,9 @@ def make_app(
                 "bytesTotal": int(item["bytesTotal"]) if item.get("bytesTotal") is not None else None,
                 "createdAt": item.get("created_at"),
                 "updatedAt": item.get("updated_at"),
+                # RT-DURATION: the console prints "took 4.2s" from this; the
+                # seconds-resolution timestamps beside it cannot answer it.
+                "durationMs": item.get("durationMs"),
                 # RT-PRESENT: null means "no browser has opened this yet", which is
                 # exactly what the queued tally is allowed to count.
                 "presentedAt": item.get("presentedAt"),

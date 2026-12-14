@@ -445,7 +445,8 @@ def boot_server(config_path: Path, cfg: dict, explicit_port: Optional[int] = Non
 
 def main() -> None:
     # RT-CLI: `hub status`, `hub lanes [host...]`, `hub tail [N]`,
-    # `hub attempts <itemId>` and `hub next [browser] [N]` are clients
+    # `hub attempts <itemId>`, `hub next [browser] [N]` and
+    # `hub replay <itemId>` are clients
     # of a running hub, not a server start. Intercepted before argparse so the
     # server flags (--root, --no-tray, --socks-proxy) stay exactly as they were
     # and a verb never has to be threaded through the server's parser; a bare

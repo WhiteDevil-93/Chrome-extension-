@@ -7,13 +7,18 @@ client was the extension or the console tab. The token is not in config.json
 either — it lives in the OS credential store — so "just curl it" is not a
 sentence that survives contact with this hub.
 
-Four verbs, all read-only, all resolving the token themselves:
+Six verbs, all resolving the token themselves. Five are read-only; `next` writes
+on purpose, because a dispense that does not mark what it handed out dispenses
+the same three URLs forever.
 
     hub status              health + the table-wide shape in one screen
     hub lanes [host ...]    which lanes the hub currently trusts, for the hosts it
                             just worked (the host list comes from the newest rows)
     hub tail [N]            the newest N rows, one per line
     hub attempts <itemId>   every try this item had, oldest first, with ms and reason
+    hub next [browser] [N]  dispense the next bounded batch (marks them presented)
+    hub replay <itemId>     one card: hop, page, request stamp, and the curl that
+                            repeats exactly what the hub sent
 
 They deliberately do NOT go through the browser or the extension: the point is
 to ask the running hub a question when the browser is the thing you are trying
@@ -34,7 +39,7 @@ from hub.__main__ import HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, _keychain_get, lo
 from hub.protocol import lane_label
 
 DEFAULT_PORT = 18790
-VERBS = ("status", "lanes", "tail", "attempts", "next")
+VERBS = ("status", "lanes", "tail", "attempts", "next", "replay")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
@@ -384,6 +389,124 @@ def verb_next(base: str, token: Optional[str], out, browser=None, limit: int = 3
     return EXIT_OK
 
 
+def _sh_quote(value) -> str:
+    """One POSIX single-quoted word, safe to paste into a shell.
+
+    `hub replay` exists to be pasted, so the quoting has to be the shell's rule
+    rather than a cosmetic pair of apostrophes: a URL with a `'` in it (they
+    happen on query strings from scraped pages) otherwise closes the quote early
+    and the paste runs a different command than the one printed.
+    """
+    text = str(value if value is not None else "")
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+#: The request-stamp keys worth pasting back. Everything else the hub stores in
+#: `request` (cookies, x-ranges, engine flags) changes what the server sees but
+#: is not part of the one-line reproduction, and cookies are the one thing that
+#: expires before the operator gets the shell open.
+CURL_HEADER_KEYS = ("User-Agent", "Referer", "Range")
+
+
+def _request_dict(row) -> dict:
+    """The `request` stamp as a dict, whatever shape it travelled in.
+
+    /item answers an object: db.get_item decodes the JSON column, so that is the
+    normal case. The string branch is not paranoia -- the decode is inside a
+    try in `_item_from_row`, so a stamp that was never valid JSON arrives here
+    still a string -- and a caller with a hand-written row (a test, a future
+    JSON client) should not have to know which. Anything unparseable becomes
+    `{}`, which prints as "no request recorded", not as a crash or an invented
+    header.
+    """
+    raw = row.get("request")
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, TypeError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _curl_line(row) -> str:
+    """The reproduction command, built only from what the hub actually sent.
+
+    Deliberately minimal: `-L` because every one of these URLs is a redirect
+    chain (the CDN hops are the reason `route` exists), then the recorded
+    headers, then the URL, then the output name. A UA is never invented -- a
+    curl that silently adds `curl/8.x` to a lane-2 pull that used Chrome's UA
+    will 403 and the operator will blame the network.
+    """
+    bits = ["curl -L"]
+    request = _request_dict(row)
+    lowered = {str(k).lower(): v for k, v in request.items()}
+    for header in CURL_HEADER_KEYS:
+        value = lowered.get(header.lower())
+        if value:
+            bits.append(f"-H {_sh_quote(f'{header}: {value}')}")
+    bits.append(_sh_quote(row.get("url") or ""))
+    bits.append("-o")
+    bits.append(_sh_quote(row.get("finalName") or row.get("output") or "out.bin"))
+    return " ".join(bits)
+
+
+def verb_replay(base: str, token: Optional[str], out, item_id: str) -> int:
+    """Print the one-screen truth about a single item, and how to run it again.
+
+    `hub tail` tells you what happened to a row and `hub attempts` tells you how
+    many times, but neither answers the question that actually arrives at 2am:
+    *"what did the hub send, and can I make it happen again?"* That answer was
+    already stored -- route, proxy, referer, pageUrl and the request stamp
+    (RT-STAMP/RT-ROUTE) -- and it was unreadable, because /items/state returns
+    the event shape and the event shape has none of it.
+
+    Bounded on purpose: one card, four facts, one command. The whole corpus is
+    `hub tail`; this is the item you are arguing with.
+    """
+    status, body = get(base, token, f"/item?itemId={urllib.parse.quote(item_id)}")
+    if status == 0:
+        out("replay: hub not listening")
+        return EXIT_NO_HUB
+    if status in (401, 403):
+        out(f"replay: refused ({body.get('code') or status}) - is this the hub's token?")
+        return EXIT_NO_TOKEN
+    if status == 404 and (body.get("code") or "") == "item-unknown":
+        out(f"replay: {item_id} is not in this hub (try `hub tail`)")
+        return EXIT_BAD_ARGS
+    if status in (404, 405):
+        out("replay: this hub has no /item - restart it onto the current build")
+        return EXIT_NO_HUB
+    if status != 200 or not isinstance(body, dict):
+        out(f"replay: hub answered {status} ({body.get('code') or '-'})")
+        return EXIT_NO_HUB
+
+    error = body.get("errorClass") or body.get("errorCode")
+    head = [f"replay {body.get('itemId') or item_id}", str(body.get("status") or "?")]
+    if error:
+        head.append(f"{body.get('errorClass') or '-'}/{body.get('errorCode') or '-'}")
+    head.append(f"try {int(body.get('retryAttempt') or 0) + 1}")
+    head.append(str(body.get("lane") or "no-lane"))
+    out("  ".join(head))
+
+    page = body.get("pageUrl") or body.get("referer")
+    out(f"  page    " + (str(page)[:100] if page else "none recorded"))
+    route = body.get("route")
+    out("  hop     " + (_hop_word(route) if route else "not stamped (row predates RT-ROUTE)"))
+    request = _request_dict(body)
+    if request:
+        stamp = ", ".join(f"{k}={str(v)[:60]}" for k, v in sorted(request.items()))
+        out(f"  sent    {stamp[:160]}")
+    else:
+        out("  sent    no request recorded (row predates RT-STAMP)")
+    done, total = body.get("bytesDone") or 0, body.get("bytesTotal")
+    out("  bytes   " + _human_bytes(done) + (f"/{_human_bytes(total)}" if total else ""))
+    out(f"  curl    {_curl_line(body)}")
+    return EXIT_OK
+
+
 def verb_attempts(base: str, token: Optional[str], out, item_id: str) -> int:
     status, body = get(base, token, f"/attempts?itemId={urllib.parse.quote(item_id)}")
     if status == 0:
@@ -420,7 +543,7 @@ def verb_attempts(base: str, token: Optional[str], out, item_id: str) -> int:
 
 def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None,
         out=print) -> int:
-    """Entry point for `hub status|lanes|tail|attempts|next`. Returns an exit code."""
+    """Entry point for `hub status|lanes|tail|attempts|next|replay`. Returns an exit code."""
     verb = argv[0] if argv else "status"
     if verb not in VERBS:
         out(f"hub: unknown verb {verb!r} (expected one of {', '.join(VERBS)})")
@@ -466,6 +589,12 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
             out("usage: hub attempts <itemId>   (the id is in the console row or `hub tail`)")
             return EXIT_BAD_ARGS
         return verb_attempts(base, token, out, argv[1])
+    if verb == "replay":
+        if len(argv) < 2:
+            out("usage: hub replay <itemId>   (one card: hop, referer, request stamp, "
+                "and the curl that repeats it)")
+            return EXIT_BAD_ARGS
+        return verb_replay(base, token, out, argv[1])
     count = 15
     if len(argv) > 1:
         try:

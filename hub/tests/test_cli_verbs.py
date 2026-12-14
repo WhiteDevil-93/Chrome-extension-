@@ -265,3 +265,72 @@ def test_next_says_when_a_stale_lease_came_back(tmp_hub, hub_base):
     text = "\n".join(_lines(out))
     assert "nx-lease" in text, text
     assert "1 lease expired" in text, text
+
+
+# RT-REPLAY: `hub replay <itemId>` is the card that answers "what did the hub
+# send, and how do I make it happen again?" -- which `tail` (what happened) and
+# `attempts` (how many tries) both leave open, because /items/state answers the
+# event shape and the event shape carries no route, no request stamp, no pageUrl.
+
+def test_replay_prints_the_hop_the_page_and_a_pasteable_curl(tmp_hub, hub_base):
+    """Control first: the stamps are on the row through the same calls a lane
+    uses, so the card is reading the hub's memory rather than the CLI's."""
+    _enqueue(tmp_hub, "rp-cli", url="https://cdn.gff.network/p/x.mp4")
+    tmp_hub.db.update_item("rp-cli", route="socks5h://127.0.0.1:9150",
+                           proxy="socks5h://127.0.0.1:9150", status="failed",
+                           errorClass="expired-url", errorCode="410",
+                           pageUrl="https://justthegays.tv/p6921/trending-recent")
+    tmp_hub.db.stamp_request("rp-cli", {"User-Agent": "Mozilla/5.0 Chrome",
+                                        "Referer": "https://justthegays.tv/p6921",
+                                        "Cookie": "sid=not-printed"})
+    out = []
+    code = cli.run(["replay", "rp-cli"], base=hub_base,
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK
+    text = "\n".join(_lines(out))
+    assert "replay rp-cli" in text and "failed" in text, text
+    assert "expired-url/410" in text, text
+    assert "tor:9150" in text, text
+    assert "justthegays.tv/p6921" in text, text
+    curl = [line for line in _lines(out) if "curl -L" in line]
+    assert curl, text
+    assert "-H 'User-Agent: Mozilla/5.0 Chrome'" in curl[0], curl[0]
+    assert "-H 'Referer: https://justthegays.tv/p6921'" in curl[0], curl[0]
+    assert "sid=not-printed" not in text, text
+    assert "https://cdn.gff.network/p/x.mp4" in curl[0], curl[0]
+
+
+def test_replay_says_when_a_row_predates_the_stamps(tmp_hub, hub_base):
+    """1035 of 1037 live rows were stamped by neither RT-ROUTE nor RT-STAMP. The
+    card has to say 'not stamped' and not print a hop the hub never recorded."""
+    _enqueue(tmp_hub, "rp-old")
+    out = []
+    code = cli.run(["replay", "rp-old"], base=hub_base,
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK
+    text = "\n".join(_lines(out))
+    assert "not stamped (row predates RT-ROUTE)" in text, text
+    assert "no request recorded (row predates RT-STAMP)" in text, text
+    assert "page    none recorded" in text, text
+
+
+def test_replay_exits_six_for_an_id_the_hub_does_not_have(tmp_hub, hub_base):
+    """A stale console row or a typo is the operator's error, not the hub's."""
+    out = []
+    code = cli.run(["replay", "rp-never"], base=hub_base,
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_BAD_ARGS
+    assert "not in this hub" in " ".join(out), out
+
+
+def test_replay_calls_a_dead_hub_dead_and_needs_an_id(tmp_hub, hub_base):
+    out = []
+    code = cli.run(["replay", "rp-x"], base="http://127.0.0.1:1",
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_NO_HUB
+    assert _lines(out) == ["replay: hub not listening"]
+    out = []
+    code = cli.run(["replay"], base=hub_base,
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_BAD_ARGS
+    assert "usage: hub replay" in " ".join(out), out

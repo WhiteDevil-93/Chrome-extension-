@@ -480,6 +480,55 @@ def make_app(
                             content={"itemId": item_id,
                                      "attempts": jobs.db.list_attempts(item_id)})
 
+    @app.get("/item")
+    async def api_item(request: Request):
+        """Read-only: one stored row, for `hub replay` (RT-REPLAY).
+
+        Why a route and not /items/state: that endpoint answers the extension's
+        reconcile lane in the event shape, and the event shape has no route, no
+        request stamp and no pageUrl -- the three fields the replay card exists to
+        show. Why an explicit field list and not the row dict: /api/jobs shipped
+        four fields the console reads and did not answer (RT-API), so a new route
+        states its universe here rather than three commits later.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        item_id = request.query_params.get("itemId")
+        if not item_id:
+            return _error_response(400, "bad-request", "itemId required")
+        item = jobs.db.get_item(item_id)
+        if not item:
+            return _error_response(404, "not-found", "item-unknown")
+        return JSONResponse(status_code=200, content={
+            "itemId": item.get("itemId"),
+            "jobId": item.get("jobId"),
+            "url": item.get("url"),
+            "status": item.get("status"),
+            "lane": item.get("lane"),
+            # The stamped facts. NULL means the hub never recorded it -- a row that
+            # predates the stamp -- which is not a claim of "home line" or "no referer".
+            "route": item.get("route"),
+            # get_item already decodes the JSON column, so this answers an object.
+            # cookies/headers are absent on purpose: they are the sealed input, and
+            # a replay card that printed them would put the session jar on stdout.
+            "request": item.get("request"),
+            "proxy": item.get("proxy"),
+            "referer": item.get("referer"),
+            "pageUrl": item.get("pageUrl"),
+            "errorClass": item.get("errorClass"),
+            "errorCode": item.get("errorCode"),
+            "retryAttempt": int(item.get("retryAttempt") or 0),
+            "bytesDone": int(item.get("bytesDone") or 0),
+            "bytesTotal": item.get("bytesTotal"),
+            "finalName": item.get("finalName"),
+            "output": item.get("output"),
+            "checksum": item.get("checksum"),
+            "engine": item.get("engine"),
+            "createdAt": item.get("created_at"),
+            "updatedAt": item.get("updated_at"),
+        })
+
     # ---------------------------------------------------------------- enqueue
 
     @app.post("/enqueue")

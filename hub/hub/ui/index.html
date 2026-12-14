@@ -40,6 +40,24 @@
         <span id="enqueueState" class="enqueue-state" role="status"></span>
     </section>
 
+    <!-- RT-CARDS: the tallies are the filter control, not decoration. The
+         operator's question is "what is stuck", and a number you cannot click
+         makes them go find the dropdown and translate the word. Each card sets
+         the same #statusFilter the dropdown owns, so there is one source of
+         truth and the two controls can never disagree. -->
+    <section class="stats" aria-label="Queue summary — the counts are buttons that filter the list">
+        <div id="statCards" class="stat-cards" role="group" aria-label="Filter by queue state">
+        <button id="cardQueued" class="stat-card" type="button" data-filter="toPresent" title="Stored URLs no browser has opened yet. The hub cannot mint a signed link itself, so these are waiting for a browser, not for a lane."><div id="statQueued" class="value">0</div><div class="label">To present</div><div id="noteToPresent" class="stat-note"></div></button>
+        <button id="cardAtBrowser" class="stat-card" type="button" data-filter="atBrowser" title="Handed to a browser by /next; the mint has not come back yet"><div id="statAtBrowser" class="value">0</div><div class="label">At browser</div><div id="noteAtBrowser" class="stat-note"></div></button>
+        <button id="cardDownloading" class="stat-card" type="button" data-filter="downloading" title="Bytes moving right now — the pool width is ABL_HUB_MAX_WORKERS"><div id="statDownloading" class="value active">0</div><div class="label">Downloading</div><div id="noteDownloading" class="stat-note"></div></button>
+        <button id="cardComplete" class="stat-card" type="button" data-filter="complete" title="Every byte acknowledged and hashed"><div id="statComplete" class="value complete">0</div><div class="label">Complete</div><div id="noteComplete" class="stat-note"></div></button>
+        <button id="cardExpired" class="stat-card" type="button" data-filter="expired" title="The origin answered 410 Gone: the signed link died before the bytes arrived. Retry re-presents the same dead URL — re-open the page and mint a new one instead"><div id="statExpired" class="value expired">0</div><div class="label">Expired link</div><div id="noteExpired" class="stat-note"></div></button>
+        <button id="cardFailed" class="stat-card" type="button" data-filter="failed" title="The run did not produce the file and the URL is worth presenting again"><div id="statFailed" class="value failed">0</div><div class="label">Failed</div><div id="noteFailed" class="stat-note"></div></button>
+        <button id="cardStopped" class="stat-card" type="button" data-filter="stopped" title="cancelled, skipped and paused"><div id="statStopped" class="value">0</div><div class="label">Stopped</div><div id="noteStopped" class="stat-note"></div></button>
+        </div>
+        <div class="stat-card stat-totals" title="Bytes received across the current queue"><div id="statBytes" class="value bytes">0 B</div><div class="label">Received</div><div id="noteBytes" class="stat-note"></div></div>
+    </section>
+
     <section class="plans-box" aria-labelledby="plansTitle">
         <div class="section-heading">
             <div><h2 id="plansTitle">Crawl plans</h2><span class="muted">Stage a batch as paused items, review it in Downloads, then release</span></div>
@@ -63,17 +81,6 @@
         </div>
     </section>
 
-    <section class="stats" aria-label="Queue summary">
-        <div class="stat-card" title="Stored URLs no browser has opened yet. The hub cannot mint a signed link itself, so these are waiting for a browser, not for a lane."><div id="statQueued" class="value">0</div><div class="label">To present</div></div>
-        <div class="stat-card" title="Handed to a browser by /next; the mint has not come back yet"><div id="statAtBrowser" class="value">0</div><div class="label">At browser</div></div>
-        <div class="stat-card"><div id="statDownloading" class="value active">0</div><div class="label">Downloading</div></div>
-        <div class="stat-card"><div id="statComplete" class="value complete">0</div><div class="label">Complete</div></div>
-        <div class="stat-card" title="The origin answered 410 Gone: the signed link died before the bytes arrived. Retry re-presents the same dead URL — re-open the page and mint a new one instead"><div id="statExpired" class="value expired">0</div><div class="label">Expired link</div></div>
-        <div class="stat-card"><div id="statFailed" class="value failed">0</div><div class="label">Failed</div></div>
-        <div class="stat-card" title="cancelled, skipped and paused"><div id="statStopped" class="value">0</div><div class="label">Stopped</div></div>
-        <div class="stat-card" title="Bytes received across the current queue"><div id="statBytes" class="value bytes">0 B</div><div class="label">Received</div></div>
-    </section>
-
     <div class="dashboard-grid">
         <section class="jobs" aria-labelledby="downloadsTitle">
             <div class="section-heading">
@@ -82,12 +89,18 @@
             </div>
             <div class="queue-tools">
                 <input id="jobSearch" type="search" placeholder="Search filename, URL, host or error" aria-label="Search downloads">
+                <!-- RT-CARDS: one vocabulary for both controls. A card writes a
+                     value the select must own, or setting it would silently
+                     snap back to "All statuses". -->
                 <select id="statusFilter" aria-label="Filter downloads by status">
                     <option value="all">All statuses</option>
                     <option value="live">In flight</option>
+                    <option value="toPresent">Waiting for a browser</option>
+                    <option value="atBrowser">At browser</option>
+                    <option value="downloading">Downloading</option>
                     <option value="complete">Complete</option>
-                    <option value="failed">Failed</option>
                     <option value="expired">Expired link</option>
+                    <option value="failed">Failed</option>
                     <option value="stopped">Stopped</option>
                 </select>
             </div>

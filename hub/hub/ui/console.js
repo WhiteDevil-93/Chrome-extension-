@@ -75,6 +75,11 @@
             }
         }
 
+        function setNote(id, text) {
+            const el = document.getElementById(id);
+            if (el) el.textContent = text || '';
+        }
+
         function updateStats(data) {
             // RT-PRESENT: the Queued card answers "how many URLs are still waiting
             // for a browser?", which is the number the operator actually plans
@@ -95,6 +100,12 @@
             }
             const received = document.getElementById('statBytes');
             if (received) received.textContent = formatBytes(data.received || 0);
+            // RT-CARDS: the number alone is what made "why is failures skyrocketing"
+            // a database query. Each note answers it from rows already in hand, so
+            // no extra request and no second place to look.
+            setNote('noteFailed', topReason(data.failedRows || []));
+            setNote('noteExpired', topReason(data.expiredRows || []));
+            setNote('noteToPresent', oldestWait(data.waitingRows || []));
         }
 
         // The statuses a settled row can be in: nothing left to cancel.
@@ -107,6 +118,21 @@
         const STOPPED_STATUSES = ['cancelled', 'skipped', 'paused'];
         // Rows the Retry verb applies to — jobs.retry_item's own gate, mirrored.
         const RETRYABLE_STATUSES = ['failed', 'expired', 'skipped'];
+        // RT-CARDS: the cards are the primary filter; #statusFilter stays the
+        // single source of truth. Ids instead of querySelectorAll because the
+        // card set is fixed, ordered and already in index.html — and the vm test
+        // harness answers getElementById while querySelectorAll returns nothing.
+        const STAT_CARD_IDS = ['cardQueued', 'cardAtBrowser', 'cardDownloading', 'cardComplete',
+                               'cardExpired', 'cardFailed', 'cardStopped'];
+
+        function syncCardStates(filter) {
+            for (const id of STAT_CARD_IDS) {
+                const card = document.getElementById(id);
+                if (card && card.setAttribute) {
+                    card.setAttribute('aria-pressed', String(card.dataset && card.dataset.filter === filter));
+                }
+            }
+        }
         let jobLimit = 20;
         let allJobs = [];
         let laneCacheKey = '';
@@ -136,7 +162,45 @@
         function statusMatches(job, filter) {
             if (filter === 'live') return ['queued', 'downloading'].includes(job.status);
             if (filter === 'stopped') return STOPPED_STATUSES.includes(job.status);
+            // RT-CARDS: the two halves of the queue wait for different things.
+            // A queued URL with no presentedAt is waiting for a browser to open
+            // it (only a browser can mint the signed link); one with it is
+            // waiting for a mint to come back. Counting them together is why
+            // "queued 40" never told you which knob to turn.
+            if (filter === 'toPresent') return job.status === 'queued' && !job.presentedAt;
+            if (filter === 'atBrowser') return job.status === 'queued' && Boolean(job.presentedAt);
             return filter === 'all' || job.status === filter;
+        }
+
+        // The single reason that explains the most rows in a group, with how
+        // many. The Failed card was 82% one cause and said nothing about it,
+        // which is why "why is failures skyrocketing" needed a database query.
+        function topReason(rows) {
+            const counts = new Map();
+            for (const row of rows) {
+                const reason = [row.errorClass, row.errorCode].filter(Boolean).join(': ')
+                    || 'no reason recorded';
+                counts.set(reason, (counts.get(reason) || 0) + 1);
+            }
+            let best = '';
+            let bestCount = 0;
+            for (const [reason, count] of counts) {
+                if (count > bestCount) { best = reason; bestCount = count; }
+            }
+            if (!best) return '';
+            const label = best.length > 42 ? `${best.slice(0, 41)}…` : best;
+            return `${label} ×${bestCount}`;
+        }
+
+        function oldestWait(rows) {
+            let oldestMs = 0;
+            for (const row of rows) {
+                const stamp = Date.parse(row.createdAt || '');
+                if (Number.isFinite(stamp)) {
+                    oldestMs = Math.max(oldestMs, Date.now() - stamp);
+                }
+            }
+            return oldestMs > 0 ? `oldest ${formatUptime(oldestMs / 1000)}` : '';
         }
 
         function formatUptime(seconds) {
@@ -211,6 +275,7 @@
             const list = document.getElementById('jobList');
             const filter = document.getElementById('statusFilter').value || 'all';
             const query = (document.getElementById('jobSearch').value || '').trim().toLowerCase();
+            syncCardStates(filter);
             const filtered = allJobs.filter(job => statusMatches(job, filter) && (!query ||
                 [job.finalName, job.url, hostOf(job.url), job.errorClass, job.errorCode]
                     .some(value => String(value || '').toLowerCase().includes(query))));
@@ -376,6 +441,9 @@
                     let queued = 0, toPresent = 0, atBrowser = 0,
                         downloading = 0, complete = 0, failed = 0, stopped = 0,
                         expired = 0, received = 0;
+                    // RT-CARDS: the rows behind three of the cards, kept so the
+                    // card can name its own biggest cause / oldest waiter.
+                    const failedRows = [], expiredRows = [], waitingRows = [];
                     for (const job of jobs) {
                         received += Math.max(0, Number(job.bytesDone) || 0);
                         switch (job.status) {
@@ -384,16 +452,16 @@
                                 // RT-PRESENT: a queued URL with no presentedAt has
                                 // never been handed to a browser; one with it is out
                                 // there waiting for a mint to come back.
-                                if (job.presentedAt) { atBrowser++; } else { toPresent++; }
+                                if (job.presentedAt) { atBrowser++; } else { toPresent++; waitingRows.push(job); }
                                 break;
                             case 'downloading': downloading++; break;
                             case 'complete': complete++; break;
-                            case 'failed': failed++; break;
+                            case 'failed': failed++; failedRows.push(job); break;
                             // RT-EXPIRED: a dead signed link used to land in
                             // `failed`, so the Failed card mixed two different
                             // operator actions — "retry it" and "go get a new
                             // link". It now has its own card.
-                            case 'expired': expired++; break;
+                            case 'expired': expired++; expiredRows.push(job); break;
                             default:
                                 if (STOPPED_STATUSES.includes(job.status)) {
                                     stopped++;
@@ -402,7 +470,8 @@
                         }
                     }
                     updateStats({ queued, toPresent, atBrowser, downloading, complete,
-                                  failed, expired, stopped, received });
+                                  failed, expired, stopped, received,
+                                  failedRows, expiredRows, waitingRows });
                     document.getElementById('lastUpdated').textContent =
                         `Updated ${new Date().toLocaleTimeString()}`;
                     await Promise.allSettled([refreshHealth(), refreshLaneLearning(jobs)]);
@@ -807,6 +876,23 @@
         const statusFilter = document.getElementById('statusFilter');
         jobSearch.addEventListener('input', () => { jobLimit = 20; renderJobs(allJobs); });
         statusFilter.addEventListener('change', () => { jobLimit = 20; renderJobs(allJobs); });
+        // RT-CARDS: pressing a card IS choosing its value in the dropdown, not a
+        // second filter that has to be reconciled with the first. Bound once, on
+        // the container, so re-renders never orphan it. Pressing the already-
+        // pressed card returns to All statuses — the operator needs an undo that
+        // does not require finding the select in the header.
+        const statCards = document.getElementById('statCards');
+        if (statCards && statCards.addEventListener) {
+            statCards.addEventListener('click', (event) => {
+                const target = event && event.target;
+                const card = target && target.closest ? target.closest('.stat-card') : null;
+                if (!card || !card.dataset || !card.dataset.filter) return;
+                statusFilter.value = (card.dataset.filter === statusFilter.value)
+                    ? 'all' : card.dataset.filter;
+                jobLimit = 20;
+                renderJobs(allJobs);
+            });
+        }
         document.getElementById('refreshNow').addEventListener('click', () => { refreshJobs(); refreshPlans(); });
 
         if (!token) showTokenBar('paste the token to see the queue');

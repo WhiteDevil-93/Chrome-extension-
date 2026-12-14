@@ -24,7 +24,7 @@ function makeElement(id) {
     addEventListener: (name, callback) => { listeners[name] = callback; },
     appendChild: () => {},
     append: () => {},
-    setAttribute: () => {},
+    attributes: {},
     get textContent() { return text; },
     set textContent(value) { text = String(value); html = null; },
     // Two writers, one reader: escapeHtml writes textContent and reads the
@@ -38,6 +38,7 @@ function makeElement(id) {
     },
     set innerHTML(value) { html = String(value); }
   };
+  element.setAttribute = (name, value) => { element.attributes[name] = String(value); };
   return element;
 }
 
@@ -497,4 +498,65 @@ test('a download with no known total says unknown, not zero bytes', async () => 
   expect(html).not.toContain('/ 0 B');
   // the known row keeps its real denominator
   expect(/4\.0 MB \/ 10\.0 MB/.test(html.replace(/&nbsp;/g, ' '))).toBe(true);
+});
+
+// RT-CARDS: the stats row is the filter, not a readout next to a filter.
+// These three pin the parts that only exist so the operator stops having to
+// translate the dropdown: a card that filters, a reason under the number, and
+// the age of the oldest URL waiting for a browser.
+test('the Failed card names the reason that explains the most rows', async () => {
+  const log = [];
+  const rows = [
+    { itemId: 'r-1', url: 'https://cdn.test/1.mp4', status: 'failed', errorClass: 'hub-offline', errorCode: 'connect-refused' },
+    { itemId: 'r-2', url: 'https://cdn.test/2.mp4', status: 'failed', errorClass: 'hub-offline', errorCode: 'connect-refused' },
+    { itemId: 'r-3', url: 'https://cdn.test/3.mp4', status: 'failed', errorClass: 'engine-failed' },
+    { itemId: 'r-4', url: 'https://cdn.test/4.mp4', status: 'expired', errorClass: 'signing-expired', errorCode: 'manifest http-410' }
+  ];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  expect(elements.get('statFailed').textContent).toBe('3');
+  expect(elements.get('noteFailed').textContent).toBe('hub-offline: connect-refused ×2');
+  expect(elements.get('noteExpired').textContent).toBe('signing-expired: manifest http-410 ×1');
+});
+
+test('pressing the Expired card filters the list, marks itself, and un-presses', async () => {
+  const log = [];
+  const rows = [
+    { itemId: 'c-1', url: 'https://cdn.test/1.mp4', status: 'expired', errorClass: 'signing-expired' },
+    { itemId: 'c-2', url: 'https://cdn.test/2.mp4', status: 'queued' }
+  ];
+  const { context, elements, document } = loadConsole(rows, log);
+  const card = document.getElementById('cardExpired');
+  card.dataset.filter = 'expired';
+  await context.refreshJobs();
+  const listener = elements.get('statCards').listeners.click;
+  expect(listener).toBeTruthy();
+  const press = () => listener({ target: { closest: (sel) => (sel === '.stat-card' ? card : null) } });
+  press();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('https://cdn.test/1.mp4');
+  expect(html).not.toContain('https://cdn.test/2.mp4');
+  // one source of truth: the card wrote the select, the select owns the list
+  expect(elements.get('statusFilter').value).toBe('expired');
+  expect(card.attributes['aria-pressed']).toBe('true');
+  press();
+  expect(elements.get('statusFilter').value).toBe('all');
+  expect(card.attributes['aria-pressed']).toBe('false');
+  expect(elements.get('jobList').innerHTML).toContain('https://cdn.test/2.mp4');
+});
+
+test('the To present card says how long the oldest waiting URL has been waiting', async () => {
+  const log = [];
+  const threeHoursAgo = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+  const rows = [
+    { itemId: 'w-1', url: 'https://cdn.test/1.mp4', status: 'queued', createdAt: threeHoursAgo },
+    { itemId: 'w-2', url: 'https://cdn.test/2.mp4', status: 'queued', createdAt: new Date().toISOString() },
+    // presented, so it waits on the mint and must not age the browser queue
+    { itemId: 'w-3', url: 'https://cdn.test/3.mp4', status: 'queued', presentedAt: threeHoursAgo, createdAt: threeHoursAgo }
+  ];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  expect(elements.get('statQueued').textContent).toBe('2');
+  expect(elements.get('statAtBrowser').textContent).toBe('1');
+  expect(elements.get('noteToPresent').textContent).toBe('oldest 3h 0m');
 });

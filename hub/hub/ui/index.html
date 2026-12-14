@@ -85,7 +85,15 @@
         <section class="jobs" aria-labelledby="downloadsTitle">
             <div class="section-heading">
                 <div><h2 id="downloadsTitle">Downloads</h2><span id="queueCount" class="muted">0 items</span></div>
-                <button id="refreshNow" class="secondary-btn" type="button" title="Refresh queue, lane learning and health">Refresh</button>
+                <!-- RT-DISPENSE: the hub->browser handoff, at the size the
+                     operator asked for. Three URLs per click because 178 stored
+                     links must not become 178 windows, and the browser opens
+                     them because only a browser can mint the signed link. -->
+                <div class="section-actions">
+                    <button id="presentNext" class="secondary-btn" type="button" title="Ask the hub for up to 3 stored URLs no browser has opened yet and open them here. A browser pass is the only thing that can mint a signed link, so this is what moves a queued URL instead of waiting for one.">Open 3 in browser</button>
+                    <span id="presentState" class="muted" role="status" aria-live="polite"></span>
+                    <button id="refreshNow" class="secondary-btn" type="button" title="Refresh queue, lane learning and health">Refresh</button>
+                </div>
             </div>
             <div class="queue-tools">
                 <input id="jobSearch" type="search" placeholder="Search filename, URL, host or error" aria-label="Search downloads">

@@ -1360,3 +1360,119 @@ test('a clipboard that does not exist falls through without claiming success', a
   // answer is a refusal, not a silent success.
   expect(button.textContent).toBe('copy failed');
 });
+
+// --- RT-DISPENSE -----------------------------------------------------------
+// The console is /next's only client: three queued URLs per click, opened as
+// blank tabs BEFORE the request (Chrome spends its one-shot user activation on
+// the await), then filled from the hub's answer.
+
+function dispenseFetch(log, reply, status) {
+  return async (url, options) => {
+    log.push({ url, options });
+    if (String(url).includes('/api/jobs')) {
+      return { ok: true, status: 200, json: async () => ROWS };
+    }
+    if (String(url).includes('/next')) {
+      if (status && status !== 200) {
+        return { ok: false, status, json: async () => ({}) };
+      }
+      return { ok: true, status: 200, json: async () => reply };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+}
+
+function newTab() {
+  const tab = { location: { href: '' }, closed: false };
+  tab.close = () => { tab.closed = true; };
+  return tab;
+}
+
+// Returns the fake window plus `opened`, the window.open results in order, so a
+// test can still see the third popup after all three have been handed out.
+function dispenseWindow(openResults) {
+  const opened = [];
+  const queue = openResults.slice();
+  return {
+    opened,
+    window: {
+      location: { origin: 'http://127.0.0.1:18790', search: '' },
+      open: () => {
+        const tab = queue.length ? queue.shift() : null;
+        opened.push(tab);
+        return tab;
+      }
+    }
+  };
+}
+
+test('the dispense click posts /next and fills the tabs it opened first', async () => {
+  const log = [];
+  const disp = dispenseWindow([newTab(), newTab(), newTab()]);
+  const { elements } = loadConsole(ROWS, log,
+    dispenseFetch(log, { items: [{ url: 'https://cdn.test/1.mp4' }, { url: 'https://cdn.test/2.mp4' }], waiting: 1 }),
+    { window: disp.window });
+  await elements.get('presentNext').listeners.click({});
+  const tabs = disp.opened;
+  expect(tabs.length).toBe(3);
+  const next = log.find((entry) => String(entry.url).includes('/next'));
+  expect(next).toBeTruthy();
+  expect(next.options.method).toBe('POST');
+  expect(JSON.parse(next.options.body)).toEqual({ limit: 3, browser: 'chrome' });
+  expect(next.options.headers.authorization).toBe('Bearer tok');
+  expect(tabs[0].location.href).toBe('https://cdn.test/1.mp4');
+  expect(tabs[1].location.href).toBe('https://cdn.test/2.mp4');
+  // The third blank tab was never needed: closed again.
+  expect(tabs[2].closed).toBe(true);
+  expect(elements.get('presentState').textContent).toBe('opened 2 · 1 still waiting');
+});
+
+test('nothing waiting closes every tab and says the hub is idle, not dead', async () => {
+  const log = [];
+  const disp = dispenseWindow([newTab(), newTab(), newTab()]);
+  const { elements } = loadConsole(ROWS, log,
+    dispenseFetch(log, { items: [], waiting: 0, reclaimed: 2 }),
+    { window: disp.window });
+  await elements.get('presentNext').listeners.click({});
+  const tabs = disp.opened;
+  expect(tabs.every((tab) => tab.closed)).toBe(true);
+  expect(tabs.every((tab) => tab.location.href === '')).toBe(true);
+  // The lease count belongs in this sentence: the browser took them and never opened them.
+  expect(elements.get('presentState').textContent).toBe('nothing waiting · 2 lease expired');
+});
+
+test('a popup blocked by the browser counts as blocked, never as opened', async () => {
+  const log = [];
+  // Third window.open returns null: popup blocking, not an error.
+  const disp = dispenseWindow([newTab(), newTab(), null]);
+  const { elements } = loadConsole(ROWS, log,
+    dispenseFetch(log, {
+      items: [{ url: 'https://cdn.test/1.mp4' }, { url: 'https://cdn.test/2.mp4' }, { url: 'https://cdn.test/3.mp4' }],
+      waiting: 5
+    }),
+    { window: disp.window });
+  await elements.get('presentNext').listeners.click({});
+  expect(disp.opened[2]).toBeNull();
+  expect(elements.get('presentState').textContent).toBe('opened 2 · 1 blocked · 5 still waiting');
+});
+
+test('a hub with no /next says restart it instead of claiming an empty queue', async () => {
+  const log = [];
+  const disp = dispenseWindow([newTab(), newTab(), newTab()]);
+  const { elements } = loadConsole(ROWS, log,
+    dispenseFetch(log, {}, 404),
+    { window: disp.window });
+  await elements.get('presentNext').listeners.click({});
+  expect(disp.opened.every((tab) => tab.closed)).toBe(true);
+  expect(elements.get('presentState').textContent).toBe('this hub has no /next - restart it');
+});
+
+test('a browser with no window.open refuses without spending a request', async () => {
+  const log = [];
+  const { elements } = loadConsole(ROWS, log, dispenseFetch(log, { items: [] }), {
+    window: { location: { origin: 'http://127.0.0.1:18790', search: '' } }
+  });
+  await elements.get('presentNext').listeners.click({});
+  expect(elements.get('presentState').textContent).toBe('this browser cannot open tabs');
+  expect(log.filter((entry) => String(entry.url).includes('/next')).length).toBe(0);
+});

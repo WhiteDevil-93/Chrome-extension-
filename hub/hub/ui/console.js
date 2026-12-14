@@ -853,6 +853,105 @@
             return div.innerHTML;
         }
 
+        // RT-DISPENSE: the button that turns /next from a rumour into a caller.
+        // /next answered since RT-PRESENT with exactly zero callers -- presentedAt
+        // was NULL in all 1226 live rows -- so the "At browser" card had never
+        // read anything but zero and the dispense's whole promise (the next ask
+        // moves forward instead of handing out the same stale three) had never
+        // been exercised by any client. This is that client, at the size the
+        // operator asked for: three URLs per click, because 178 stored links must
+        // not become 178 windows, and a browser pass is the only thing in this
+        // system that can mint the signed link a queued URL is waiting for.
+        //
+        // The windows open BEFORE the request. Chrome's user activation is
+        // transient and one-shot and an `await fetch` spends it, so the second and
+        // third window.open of a loop is exactly what popup blocking eats: blank
+        // tabs now, URLs when the hub answers, extras closed again.
+        const PRESENT_BATCH = 3;
+
+        function sayPresent(text) {
+            const state = document.getElementById('presentState');
+            if (state) state.textContent = text;
+        }
+
+        async function presentNext() {
+            const button = document.getElementById('presentNext');
+            const tabs = [];
+            let noBrowser = false;
+            for (let i = 0; i < PRESENT_BATCH; i += 1) {
+                if (typeof window === 'undefined' || !window || typeof window.open !== 'function') {
+                    noBrowser = true;
+                    break;
+                }
+                // null is popup blocking, not an error: the count says so later.
+                tabs.push(window.open('about:blank', '_blank', 'noopener'));
+            }
+            if (noBrowser) {
+                sayPresent('this browser cannot open tabs');
+                return;
+            }
+            const closeFrom = (index) => {
+                for (let i = index; i < tabs.length; i += 1) {
+                    const tab = tabs[i];
+                    if (tab && typeof tab.close === 'function') tab.close();
+                }
+            };
+            if (button) button.disabled = true;
+            let response = null;
+            try {
+                response = await hubPost('/next', { limit: PRESENT_BATCH, browser: 'chrome' });
+            } finally {
+                if (button) button.disabled = false;
+            }
+            if (response === null) {
+                closeFrom(0);
+                sayPresent('hub not listening');
+                return;
+            }
+            if (response.status === 404 || response.status === 405) {
+                closeFrom(0);
+                sayPresent('this hub has no /next - restart it');
+                return;
+            }
+            if (!response.ok) {
+                closeFrom(0);
+                sayPresent(`refused (${response.status})`);
+                return;
+            }
+            let reply = {};
+            try { reply = await response.json(); } catch (error) { reply = {}; }
+            const items = (reply && reply.items) || [];
+            if (!items.length) {
+                // Nothing waiting is not the same sentence as a dead hub, and the
+                // lease count belongs here: "nothing waiting" next to "2 leases
+                // expired" means the browser took them and never opened them.
+                closeFrom(0);
+                sayPresent(reply.reclaimed
+                    ? `nothing waiting · ${reply.reclaimed} lease expired`
+                    : 'nothing waiting for this browser');
+                await refreshJobs();
+                return;
+            }
+            let landed = 0;
+            let blocked = 0;
+            items.forEach((item, index) => {
+                const url = item && item.url;
+                if (!url) return;
+                const tab = tabs[index];
+                if (!tab) { blocked += 1; return; }
+                if (tab.location) tab.location.href = url;
+                landed += 1;
+            });
+            closeFrom(items.length);
+            const bits = [];
+            bits.push(landed ? `opened ${landed}` : 'opened none');
+            if (blocked) bits.push(`${blocked} blocked`);
+            if (reply.waiting !== null && reply.waiting !== undefined) bits.push(`${reply.waiting} still waiting`);
+            if (reply.reclaimed) bits.push(`${reply.reclaimed} lease expired`);
+            sayPresent(bits.join(' · '));
+            await refreshJobs();
+        }
+
         async function connectEvents() {
             if (eventSource) {
                 eventSource.close();
@@ -1404,6 +1503,11 @@
                 renderJobs(allJobs);
             });
         }
+        const presentButton = document.getElementById('presentNext');
+        if (presentButton && presentButton.addEventListener) {
+            presentButton.addEventListener('click', presentNext);
+        }
+
         document.getElementById('refreshNow').addEventListener('click', () => {
             refreshSummary(); refreshJobs(); refreshPlans();
         });

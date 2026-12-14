@@ -130,6 +130,9 @@ button.stat-card[aria-pressed="true"] { border-color: var(--active); background:
    border so a wall of expired rows reads differently without a new colour. */
 .retry-btn.retry-dead-link { border-style: dashed; }
 .ctrl-btn { border: 1px solid var(--active); color: var(--active); }
+/* RT-DISPENSE: the header carries a verb now, not just a heading. */
+.section-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.section-actions #presentState { font-size: 11px; white-space: nowrap; }
 .show-more { display: block; width: 100%; margin-top: 10px; padding: 8px; background: transparent; border: 1px solid var(--border); color: var(--text); border-radius: 6px; }
 .sidebar { display: grid; gap: 16px; }
 .help { color: var(--muted); font-size: 11px; line-height: 1.5; margin-bottom: 10px; }

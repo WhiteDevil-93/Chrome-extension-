@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '80693a0729599ec4', modules: 31 };
+const ABLIERATED_BUILD = { digest: '921c123d9252fadf', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -543,7 +543,12 @@ async function handleHubStatusUpdate(data) {
       hubJobId: data.jobId
     });
   } else if (data.state === 'failed' || data.state === 'expired' || data.state === 'cancelled') {
-    const status = data.state === 'failed' ? 'failed' : 'cancelled';
+
+
+
+
+
+    const status = (data.state === 'failed' || data.state === 'expired') ? 'failed' : 'cancelled';
     const reason = data.errorClass || `hub-${data.state}`;
     const record = await settleHubDownload(downloadId, {
       patch: { status, error: reason },

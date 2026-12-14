@@ -796,11 +796,18 @@ class HubDB:
             for row in rows
         }
 
-    def note_lane_outcome(self, host: str, lane: str, ok: bool, status=None) -> None:
+    def note_lane_outcome(self, host: str, lane: str, ok: bool, status=None,
+                          *, counts_fail: bool = True) -> None:
         """Record one lane outcome for one host. bypass.py semantics: a success
         resets the fail count, ts is the last-outcome time. Best effort like the
         rest of the memory: a record that cannot be written must not break the
         download it describes.
+
+        RT-EXPIRED: `counts_fail=False` files a non-ok outcome without
+        incrementing the demotion counter. Three fails demote a lane for that
+        host, and a lane that was merely first to notice a dead signed URL
+        deserves the stamp (`status` still records what happened) but not the
+        demotion — the URL was gone, the lane was fine.
         """
         host = normalize_host(host)
         if not host or not lane:
@@ -812,7 +819,7 @@ class HubDB:
             if ok:
                 ok_n += 1
                 fail_n = 0
-            else:
+            elif counts_fail:
                 fail_n += 1
             self.conn.execute(
                 "INSERT INTO lane_outcomes(host, lane, ok, fail, status, ts) "

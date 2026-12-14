@@ -68,6 +68,7 @@
         <div class="stat-card" title="Handed to a browser by /next; the mint has not come back yet"><div id="statAtBrowser" class="value">0</div><div class="label">At browser</div></div>
         <div class="stat-card"><div id="statDownloading" class="value active">0</div><div class="label">Downloading</div></div>
         <div class="stat-card"><div id="statComplete" class="value complete">0</div><div class="label">Complete</div></div>
+        <div class="stat-card" title="The origin answered 410 Gone: the signed link died before the bytes arrived. Retry re-presents the same dead URL — re-open the page and mint a new one instead"><div id="statExpired" class="value expired">0</div><div class="label">Expired link</div></div>
         <div class="stat-card"><div id="statFailed" class="value failed">0</div><div class="label">Failed</div></div>
         <div class="stat-card" title="cancelled, skipped and paused"><div id="statStopped" class="value">0</div><div class="label">Stopped</div></div>
         <div class="stat-card" title="Bytes received across the current queue"><div id="statBytes" class="value bytes">0 B</div><div class="label">Received</div></div>
@@ -86,6 +87,7 @@
                     <option value="live">In flight</option>
                     <option value="complete">Complete</option>
                     <option value="failed">Failed</option>
+                    <option value="expired">Expired link</option>
                     <option value="stopped">Stopped</option>
                 </select>
             </div>

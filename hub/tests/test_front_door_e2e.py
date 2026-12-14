@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from hub.app import choose_lane
+from hub.db import TERMINAL_STATUSES
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "cenc"
 KID = "00112233-4455-6677-8899-aabbccddeeff"
@@ -175,7 +176,9 @@ def _wait(tmp_hub, item_id: str, timeout: float = 90.0) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         item = tmp_hub.db.get_item(item_id)
-        if item and item.get("status") in ("complete", "failed"):
+        # The store's terminal set, so an `expired` row (RT-EXPIRED) settles
+        # instead of burning the whole timeout.
+        if item and item.get("status") in TERMINAL_STATUSES:
             return item
         time.sleep(0.1)
     raise AssertionError(f"item {item_id} did not settle in {timeout}s")

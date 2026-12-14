@@ -27,6 +27,33 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 # Statuses an exit node earns and a home line does not.
 BLOCKED_BY_EXIT = (403, 429, 503)
 
+# RT-EXPIRED (measured 2026-12-14): http-410 was the single largest media-side
+# failure in the live db — 158 rows died on it, and every one was filed as
+# `hub-offline`, which is the class that means "the hub could not reach the
+# origin". That label is wrong on both counts: the origin answered, and it
+# answered "this signed URL is gone". A dead signed link is a different fact
+# from a dead network, and the difference is what an operator acts on — one
+# needs a re-mint, the other needs Tor or the hub back up. 410 goes out under
+# the class that already existed for it in protocol.py and has had no producer
+# until now; the worker files it as `expired`, not `failed`, and the lane
+# ledger is told not to punish the lane for it.
+DEAD_LINK_STATUSES = (410,)
+DEAD_LINK_ERROR = "expired-url"
+
+
+def _http_error(status):
+    """Lane result for an HTTP 4xx the origin actually answered.
+
+    One helper so both 4xx return sites (the pre-stream response and a
+    stream-retry re-GET) classify 410 the same way; the two sites had already
+    drifted once.
+    """
+    code = f"http-{status}"
+    if status in DEAD_LINK_STATUSES:
+        return {"error": DEAD_LINK_ERROR, "code": code}
+    return {"error": "hub-offline", "code": code}
+
+
 # "bytes 700-999/1552" -> 1552, and a 416's "bytes */1552" names 1552 as well
 # (there the star is the range, not the total). Only "bytes 0-0/*" — a total of
 # star — declares nothing, and that shape is refused by name downstream.
@@ -359,18 +386,18 @@ class Lane2Direct:
             attempt_headers.pop("Range", None)
             resp = _confined_get(url, attempt_headers, used_proxies, 60)
             if resp.status_code >= 400:
-                code = f"http-{resp.status_code}"
+                verdict = _http_error(resp.status_code)
                 resp.close()
-                return {"error": "hub-offline", "code": code}
+                return verdict
         elif resp.status_code >= 400:
             # A 4xx on a media URL is not always a dead URL: a foreign Referer
             # is enough for a hotlink-protecting CDN (see _referer_retry). One
             # retry without it before the row is filed.
             healed = _referer_retry(url, attempt_headers, used_proxies, resp)
             if healed is None:
-                code = f"http-{resp.status_code}"
+                verdict = _http_error(resp.status_code)
                 resp.close()
-                return {"error": "hub-offline", "code": code}
+                return verdict
             resp = healed
 
         range_rejected = resp.status_code == 200 and resume_offset > 0
@@ -456,8 +483,9 @@ class Lane2Direct:
                     resp.close()
                     break
                 if resp.status_code >= 400:
+                    verdict = _http_error(resp.status_code)
                     resp.close()
-                    return {"error": "hub-offline", "code": f"http-{resp.status_code}"}
+                    return verdict
                 fresh_rejected = resp.status_code == 200 and landed > 0
                 if fresh_rejected and not range_rejected:
                     # Switching to the full re-fetch branch restarts the

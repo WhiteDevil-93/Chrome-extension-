@@ -89,16 +89,24 @@
             if (stopped) {
                 stopped.textContent = data.stopped || 0;
             }
+            const expired = document.getElementById('statExpired');
+            if (expired) {
+                expired.textContent = data.expired || 0;
+            }
             const received = document.getElementById('statBytes');
             if (received) received.textContent = formatBytes(data.received || 0);
         }
 
         // The statuses a settled row can be in: nothing left to cancel.
-        const TERMINAL_STATUSES = ['complete', 'failed', 'cancelled', 'skipped'];
+        // `expired` belongs here: the origin said the URL is gone, so the row
+        // is settled and the only move left is a fresh mint, not a cancel.
+        const TERMINAL_STATUSES = ['complete', 'failed', 'expired', 'cancelled', 'skipped'];
         // The rows a pause verb bites: moving and waiting.
         const PAUSABLE_STATUSES = ['queued', 'downloading'];
         // Held states the Stopped card sums: nothing in flight, nothing settled.
         const STOPPED_STATUSES = ['cancelled', 'skipped', 'paused'];
+        // Rows the Retry verb applies to — jobs.retry_item's own gate, mirrored.
+        const RETRYABLE_STATUSES = ['failed', 'expired', 'skipped'];
         let jobLimit = 20;
         let allJobs = [];
         let laneCacheKey = '';
@@ -238,7 +246,10 @@
                 // what actually has to happen: re-open the page and mint a new link.
                 const linkDead = /410|gone/i.test(String(job.errorCode || '')) ||
                     /expired/i.test(String(job.errorClass || ''));
-                const retryBtn = (job.status === 'failed' || job.status === 'skipped')
+                // RT-EXPIRED: `expired` is retryable in exactly the same sense
+                // `failed` is — jobs.retry_item accepts both — and the label
+                // below is what makes the row honest about the verb.
+                const retryBtn = RETRYABLE_STATUSES.includes(job.status)
                     ? `<button class="retry-btn${linkDead ? ' retry-dead-link' : ''}" type="button" ` +
                       `data-retry="${itemAttr}" data-retry-url="${urlAttr}" ` +
                       `data-retry-hint="${hintAttr}" ` +
@@ -363,7 +374,8 @@
 
                     // Calculate stats
                     let queued = 0, toPresent = 0, atBrowser = 0,
-                        downloading = 0, complete = 0, failed = 0, stopped = 0, received = 0;
+                        downloading = 0, complete = 0, failed = 0, stopped = 0,
+                        expired = 0, received = 0;
                     for (const job of jobs) {
                         received += Math.max(0, Number(job.bytesDone) || 0);
                         switch (job.status) {
@@ -377,6 +389,11 @@
                             case 'downloading': downloading++; break;
                             case 'complete': complete++; break;
                             case 'failed': failed++; break;
+                            // RT-EXPIRED: a dead signed link used to land in
+                            // `failed`, so the Failed card mixed two different
+                            // operator actions — "retry it" and "go get a new
+                            // link". It now has its own card.
+                            case 'expired': expired++; break;
                             default:
                                 if (STOPPED_STATUSES.includes(job.status)) {
                                     stopped++;
@@ -384,7 +401,8 @@
                                 break;
                         }
                     }
-                    updateStats({ queued, toPresent, atBrowser, downloading, complete, failed, stopped, received });
+                    updateStats({ queued, toPresent, atBrowser, downloading, complete,
+                                  failed, expired, stopped, received });
                     document.getElementById('lastUpdated').textContent =
                         `Updated ${new Date().toLocaleTimeString()}`;
                     await Promise.allSettled([refreshHealth(), refreshLaneLearning(jobs)]);

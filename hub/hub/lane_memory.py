@@ -25,6 +25,11 @@ ENTITLEMENT_HINTS = ("session-gated", "not-a-file", "members", "subscribe",
                      "pay-per-view")
 BLOCKED_HINTS = ("http-401", "http-403", "http-429", "stream-broken",
                  "access-denied")
+# A dead signed link says nothing about the lane that noticed it. Checked
+# first: these codes must never be read as entitlement or blocked, and the
+# bucket reuses "unavailable" rather than inventing a fifth value — the
+# extension mirror (lib/bypass-advisor.js) only understands the four.
+DEAD_LINK_HINTS = ("http-410", "gone", "expired")
 
 
 def classify_lane_error(code) -> str:
@@ -32,6 +37,8 @@ def classify_lane_error(code) -> str:
     code. Unknown codes are internal: the honest default when nothing in the
     string says what happened."""
     low = str(code or "").lower()
+    if any(hint in low for hint in DEAD_LINK_HINTS):
+        return "unavailable"
     if any(hint in low for hint in ENTITLEMENT_HINTS):
         return "entitlement"
     if any(hint in low for hint in BLOCKED_HINTS):

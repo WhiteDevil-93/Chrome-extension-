@@ -31,8 +31,9 @@ from .disk import DiskManager
 from .hostnames import host_of, normalize_host
 from .jobs import JobManager
 from .lanes import Lane1Page, Lane2Direct, Lane3Advanced, Lane3Widepipe
-from .lanes.lane2_direct import ESCALATE_MANIFEST
+from .lanes.lane2_direct import DEAD_LINK_ERROR, ESCALATE_MANIFEST
 from .lanes.widepipe_segments import looks_like_manifest
+
 from .protocol import (
     ChunkResumeRequest,
     CommandPayload,
@@ -45,6 +46,12 @@ from .protocol import (
     utc_now_iso,
 )
 from .telemetry import Telemetry
+
+# RT-EXPIRED: the two ways a lane can report "this signed URL is gone" — the
+# plain lane's 410 and the segment lane's expired signing key. Both file the
+# row as `expired` rather than `failed`, and neither counts against the lane in
+# the per-host ledger.
+DEAD_LINK_ERRORS = (DEAD_LINK_ERROR, ErrorClass.SIGNING_EXPIRED)
 
 # 4 MiB: the extension sends 1 MiB chunks, so anything past this is a wrong client
 # and not a big file. Without a cap request.body() buffers whatever it is given.
@@ -1140,12 +1147,28 @@ def make_app(
                     lane_memory.classify_lane_error(result.get("code") or "degraded"))
                 lane_name = "Lane2Direct"
                 result = lane2.fetch_item(item, on_progress=on_progress)
-            status = (lane_memory.classify_lane_error(result.get("code"))
-                      if result.get("error") else None)
-            jobs.db.note_lane_outcome(host, lane_name, not result.get("error"), status)
-            if result.get("error"):
-                print(f"Worker: error for {item_id}: {_redact_url(result['error'])}")
-                jobs.fail_item(item_id, result.get("error") or ErrorClass.HUB_OFFLINE, result.get("code"))
+            error = result.get("error")
+            # RT-EXPIRED: a dead signed link is not evidence against the lane.
+            # Two lanes can say it — the plain lane on 410, the segment lane on
+            # a 403 key — and both are the same operator fact: the URL died
+            # while it waited. The ledger stamp still goes in (`status` records
+            # what the lane saw) but it does not count toward the three-fails
+            # demotion, so a host whose minted links age out before the pool
+            # reaches them stops silently closing the lane that was only first
+            # to notice.
+            dead_link = error in DEAD_LINK_ERRORS
+            if dead_link:
+                status = "unavailable"
+            else:
+                status = lane_memory.classify_lane_error(result.get("code")) if error else None
+            jobs.db.note_lane_outcome(host, lane_name, not error, status,
+                                      counts_fail=not dead_link)
+            if dead_link:
+                print(f"Worker: expired link for {item_id}: {_redact_url(result.get('code'))}")
+                jobs.expire_item(item_id, error, result.get("code"))
+            elif error:
+                print(f"Worker: error for {item_id}: {_redact_url(error)}")
+                jobs.fail_item(item_id, error or ErrorClass.HUB_OFFLINE, result.get("code"))
             else:
                 print(f"Worker: completed {item_id}")
                 jobs.complete_item(item_id)

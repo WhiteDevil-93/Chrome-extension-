@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from hub.app import choose_lane
+from hub.db import TERMINAL_STATUSES
 from hub.lanes.lane3_widepipe import _audio_key, _last_json
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "cenc"
@@ -115,7 +116,9 @@ def _wait(tmp_hub, item_id: str, timeout: float = 60.0) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         item = tmp_hub.db.get_item(item_id)
-        if item and item.get("status") in ("complete", "failed"):
+        # The store's own terminal set, not a hand-copied tuple: a row that
+        # settles `expired` (RT-EXPIRED) must not read as a timeout here.
+        if item and item.get("status") in TERMINAL_STATUSES:
             return item
         time.sleep(0.1)
     raise AssertionError(f"item {item_id} did not settle in {timeout}s")
@@ -260,7 +263,9 @@ def test_missing_engine_on_a_dead_link_is_signing_expired(tmp_hub, tmp_path):
         url = f"http://127.0.0.1:{server.port}/expired.mp4"
         item_id = _enqueue(tmp_hub, url, {})
         item = _wait(tmp_hub, item_id, timeout=10)
-        assert item["status"] == "failed"
+        # RT-EXPIRED: the link was dead, so the row is `expired` — re-armable,
+        # and the label says the URL died rather than the engine being absent.
+        assert item["status"] == "expired", item
         assert item["errorClass"] == "signing-expired"
         assert "link dead before engine" in (item["errorCode"] or "")
         assert "404" in (item["errorCode"] or "")

@@ -322,7 +322,7 @@ test('lane learning and health expose authenticated operational details', async 
 test('the console shell exposes the new dashboard controls and stylesheet', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'hub', 'hub', 'ui', 'index.html'), 'utf8');
   expect(html).toContain('href="/console.css"');
-  for (const id of ['jobSearch', 'statusFilter', 'laneList', 'healthVersion', 'statBytes', 'refreshNow']) {
+  for (const id of ['jobSearch', 'statusFilter', 'laneList', 'healthVersion', 'statBytes', 'refreshNow', 'statExpired']) {
     expect(html).toContain(`id="${id}"`);
   }
 });
@@ -403,6 +403,41 @@ test('the queued tally counts URLs waiting to be presented, not downloads in fli
   expect(elements.get('statQueued').textContent).toBe('1');
   expect(elements.get('statAtBrowser').textContent).toBe('1');
   expect(elements.get('statDownloading').textContent).toBe('1');
+});
+
+test('a dead signed link gets its own card, its own filter, and no Cancel', async () => {
+  // RT-EXPIRED: 158 http-410 rows were filed as failed/hub-offline, so the
+  // Failed card mixed "retry it" with "go mint a new link" and the Expired
+  // state in the protocol rendered nowhere at all.
+  const log = [];
+  const rows = [
+    { itemId: 'x-1', jobId: 'job-x', url: 'https://cdn.gff.network/p/tok', status: 'expired', progress: 0,
+      errorClass: 'expired-url', errorCode: 'http-410' },
+    { itemId: 'x-2', jobId: 'job-x', url: 'https://cdn.test/e.mp4', status: 'failed', progress: 0,
+      errorClass: 'hub-offline', errorCode: 'ConnectionError' },
+    { itemId: 'x-3', jobId: 'job-x', url: 'https://cdn.test/f.mp4', status: 'cancelled', progress: 0 }
+  ];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  expect(elements.get('statExpired').textContent).toBe('1');
+  expect(elements.get('statFailed').textContent).toBe('1');
+  expect(elements.get('statStopped').textContent).toBe('1');
+  let html = elements.get('jobList').innerHTML;
+  // Terminal: nothing left to cancel, but the retry verb is offered and named
+  // for the move that can actually work.
+  expect(html).not.toContain('data-item="x-1"');
+  expect(html).toContain('data-retry="x-1"');
+  expect(html).toContain('Re-open page');
+  expect(html).toContain('class="job expired"');
+  // And the filter can isolate the wall on its own.
+  elements.get('statusFilter').value = 'expired';
+  await context.refreshJobs();
+  html = elements.get('jobList').innerHTML;
+  expect(html).toContain('x-1');
+  expect(html).not.toContain('x-2');
+  const shell = fs.readFileSync(path.join(__dirname, '..', 'hub', 'hub', 'ui', 'index.html'), 'utf8');
+  expect(shell).toContain('id="statExpired"');
+  expect(shell).toContain('value="expired"');
 });
 
 test('a retry carries the name the row already earned as namingHint', async () => {

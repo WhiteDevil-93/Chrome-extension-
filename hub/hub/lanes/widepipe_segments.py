@@ -23,6 +23,7 @@ from urllib.parse import urljoin, urlsplit
 import requests
 
 from .lane2_direct import (
+    DEAD_LINK_STATUSES,
     HeaderEncodeError,
     _browser_headers,
     _proxies_for,
@@ -32,6 +33,18 @@ from .lane2_direct import (
 SEGMENT_ATTEMPTS = 3
 SEGMENT_BACKOFF_S = 1.0
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+
+
+def _http_failure(status) -> str:
+    """Which SegmentError a 4xx answer becomes.
+
+    RT-EXPIRED: a 410 on a manifest or a segment is the signed link dying, not
+    the engine failing — no engine had been reached yet. Filing it
+    as `engine-failed` sent the operator hunting for a missing mp4decrypt
+    (measured: 8 `manifest http-410` rows against config.widepipe.enabled=false,
+    where the engine was switched off entirely).
+    """
+    return "signing-expired" if status in DEAD_LINK_STATUSES else "engine-failed"
 
 
 class SegmentError(Exception):
@@ -344,7 +357,12 @@ class SegmentDownloader:
                 return None, "cf-block" if mitigated else "expired"
             if response.status_code >= 400:
                 response.close()
-                raise SegmentError("engine-failed", f"manifest http-{response.status_code}")
+                # RT-EXPIRED: a 410 here was filed `engine-failed` — "the
+                # decrypting engine failed" — for a URL that died before any
+                # engine was reached (measured: 8 rows as "manifest http-410").
+                # Same fact as the plain lane's 410, so same error name.
+                raise SegmentError(_http_failure(response.status_code),
+                                   f"manifest http-{response.status_code}")
             body = response.content[:MAX_MANIFEST_BYTES]
             final = response.url or current
             response.close()
@@ -392,7 +410,8 @@ class SegmentDownloader:
                     raise SegmentError("cf-block", _cf_code(url, "segment"))
                 raise SegmentError("signing-expired", f"segment 403: {_redact(url)}")
             if response.status_code >= 400:
-                raise SegmentError("engine-failed", f"segment http-{response.status_code}: {_redact(url)}")
+                raise SegmentError(_http_failure(response.status_code),
+                                   f"segment http-{response.status_code}: {_redact(url)}")
             if byte_range is not None and response.status_code != 206:
                 # An exact Range answered with a whole body would silently
                 # duplicate every following piece in the concat — name it.

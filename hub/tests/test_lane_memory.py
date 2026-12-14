@@ -128,6 +128,19 @@ def test_classify_lane_error_separates_the_facts():
     assert lane_memory.classify_lane_error(None) == "internal"
 
 
+def test_a_dead_link_is_unavailable_and_never_a_new_bucket():
+    """RT-EXPIRED: 410 must not read as blocked (that means "another lane") or
+    entitlement (that means "the account"), and it must land in a bucket the
+    extension mirror already understands — lib/bypass-advisor.js renders four
+    words, so a fifth value here would render as nothing there."""
+    for code in ("http-410", "gone", "expired-url", "signing-expired",
+                 "playlist link expired"):
+        assert lane_memory.classify_lane_error(code) == "unavailable", code
+    buckets = {lane_memory.classify_lane_error(code) for code in
+               ("not-a-file", "http-403", "hub-offline", "nonsense")}
+    assert buckets == {"entitlement", "blocked", "unavailable", "internal"}
+
+
 # ---------------------------------------------------------------- the ledger
 
 

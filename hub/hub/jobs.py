@@ -245,6 +245,14 @@ class JobManager:
             checksum=checksum,
             bytesDone=bytes_done,
             output=str(final_path),
+            # A row that finished must not still wear the scar of the attempt
+            # that failed. Measured 2026-12-14: 35 `complete` rows carried an
+            # errorClass (32 hub-offline, 3 engine-missing) because retries
+            # wrote the class and completion never cleared it — so the console
+            # showed a green row labelled as an error and the errorClass census
+            # could not be trusted.
+            errorClass=None,
+            errorCode=None,
             **writeback,
         )
         # M-37: the reservation releases only once the row says complete. A
@@ -274,25 +282,56 @@ class JobManager:
         self._ledger(item, "hub-failed", {"reason": "cancelled"})
         return event
 
-    def fail_item(self, itemId: str, errorClass: str, errorCode: Optional[str] = None) -> dict:
+    def _terminate_item(self, itemId: str, errorClass, errorCode,
+                        status: str) -> dict:
+        """Shared teardown for a run that ended short of completion.
+
+        Both terminal shapes — `failed` and `expired` — release the same three
+        things: the `.part` (unless keep_failed_parts kept it), the name
+        reservation, and the ack record that describes the bytes that were
+        there. Only the status string and the wording differ.
+
+        The ack record must not outlive the `.part` it describes: a stale
+        record makes the next retry Range from a phantom offset at a file
+        that is gone (measured 2026-12-14: 32 items failed http-416 on
+        exactly this — the server correctly said "nothing past byte N").
+        """
         item = self.db.get_item(itemId)
         if not item:
             return {}
-        # Same release as cancel: a failed name must be free for the retry, and
-        # its .part is wreckage unless keep_failed_parts kept it.
         self.disk.delete_part(item["finalName"], subdir=self.item_subdir(item))
         self.reserved.discard(item["finalName"])
-        # The ack record must not outlive the .part it describes: a stale
-        # record makes the next retry Range from a phantom offset at a file
-        # that is gone (measured 2026-12-14: 32 items failed http-416 on
-        # exactly this — the server correctly said "nothing past byte N").
-        self.db.update_item(itemId, status="failed", errorClass=errorClass,
+        self.db.update_item(itemId, status=status, errorClass=errorClass,
                             errorCode=errorCode, ackedChunks=[], bytesDone=0)
         item = self.db.get_item(itemId)
-        event = self._status_event(item, ItemState.FAILED)
+        event = self._status_event(item, ItemState(status))
         self.telemetry.emit(event)
-        self._ledger(item, "hub-failed", {"errorClass": errorClass, "errorCode": errorCode})
+        self._ledger(item, "hub-failed", {"errorClass": errorClass,
+                                          "errorCode": errorCode,
+                                          "status": status})
         return event
+
+    def fail_item(self, itemId: str, errorClass: str,
+                  errorCode: Optional[str] = None) -> dict:
+        """Terminal `failed`: the run did not produce the file."""
+        return self._terminate_item(itemId, errorClass, errorCode, "failed")
+
+    def expire_item(self, itemId: str, errorClass: str = "expired-url",
+                    errorCode: Optional[str] = None) -> dict:
+        """Terminal `expired`: the origin said the URL itself is gone.
+
+        Nothing set EXPIRED until now. `ItemState.EXPIRED` existed in the
+        protocol, `retry_item` already accepted it, the library sweep already
+        counted it as terminal, and the console already gave it a row style —
+        but no producer existed, so every http-410 was filed as `failed` under
+        the class `hub-offline` ("the hub could not reach the origin") when the
+        origin had in fact answered. Measured 2026-12-14: 158 such rows, and
+        `expired` held 67 rows that only the sweep could write. The status is
+        re-armable exactly like `failed`, and the distinction is what an
+        operator acts on: `failed` means retry the URL, `expired` means go back
+        to the page and mint a new one.
+        """
+        return self._terminate_item(itemId, errorClass, errorCode, "expired")
 
     def retry_item(self, itemId: str) -> dict:
         """Re-arm a `failed`/`expired` row so the worker pool picks it up again.

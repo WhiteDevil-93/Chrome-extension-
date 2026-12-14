@@ -47,6 +47,38 @@ before committing the output and discards duplicate or failed merges. Browser an
 offscreen merging remain available when no native library target is configured.
 The real host-process suite verifies multi-chunk byte integrity and digest parity.
 
+## Hub item states
+
+The hub's store answers one question per row: what became of this URL. Four
+answers are terminal (`hub/db.py:TERMINAL_STATUSES`) and two of them are
+routinely confused for each other:
+
+- **failed** — the run did not produce the file, and re-presenting the *same*
+  URL is a reasonable next move (`hub-offline`, `engine-failed`, `auth-wall`).
+- **expired** — the origin answered that *this URL* is gone (`http-410` from
+  the server-safe lane, `signing-expired` from the segment lane). Re-presenting
+  it can only expire again; the move is back to the page for a fresh mint.
+  Both rows are re-armable by `jobs.retry_item`, and both drop the `.part` and
+  its ack record, so a later attempt never Ranges from a phantom offset.
+- **cancelled** — an operator stopped it. Nothing to infer.
+- **complete** — bytes landed and `sha256` was computed over the final file.
+
+Two honesty rules hold those meanings:
+
+1. **A dead link does not demote a lane.** The per-host ledger
+   (`lane_outcomes`, learned by `lane_memory`) still records the stamp —
+   `unavailable` — but with `counts_fail=False`, because three expired links on
+   a host must not close the lane that was only first to notice (the demotion
+   rule is three fails).
+2. **A completed row wears no scar.** `complete_item` clears
+   `errorClass`/`errorCode`, so a row that succeeded on its second attempt does
+   not still display the first attempt's error.
+
+Before 2026-12-14 nothing produced `expired` at all: 152 of 185 failed rows in
+the live db were `http-410` filed as `hub-offline` ("could not reach the
+origin"), and 8 more were `manifest http-410` filed as `engine-failed` on a
+config where the engine was switched off.
+
 ## Key Files
 
 | Component | File | Purpose |

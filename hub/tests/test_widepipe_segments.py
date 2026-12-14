@@ -325,7 +325,9 @@ def _wait(tmp_hub, item_id, timeout=60):
     deadline = time.time() + timeout
     while time.time() < deadline:
         item = tmp_hub.db.get_item(item_id)
-        if item and item.get("status") in ("complete", "failed"):
+        # RT-EXPIRED: `expired` is terminal too, so a dead signed link must not
+        # look like a hang here — it is the answer, not a timeout.
+        if item and item.get("status") in ("complete", "failed", "expired", "cancelled"):
             return item
         time.sleep(0.1)
     raise AssertionError(f"{item_id} did not settle")
@@ -381,7 +383,10 @@ def test_refresh_failure_is_signing_expired_and_cleans_up(tmp_hub, tmp_path):
         page = f"http://127.0.0.1:{server.port}/page"
         item_id = _enqueue(tmp_hub, url, referer=page)
         item = _wait(tmp_hub, item_id, timeout=30)
-        assert item["status"] == "failed"
+        # RT-EXPIRED: a dead signed link files `expired`, not `failed`. It is
+        # still re-armable (retry_item accepts both) and the .part is still
+        # wreckage-free, which is what the rest of this test proves.
+        assert item["status"] == "expired", item
         assert item["errorClass"] == "signing-expired"
         assert "fresh token" in (item["errorCode"] or "")
         assert not (tmp_hub.disk._dir("Downloads") / f".{item_id}-segments").exists()
@@ -409,7 +414,7 @@ def test_segment_403_stays_signing_expired(tmp_hub, tmp_path):
         url = f"http://127.0.0.1:{server.port}/fresh.mpd"
         item_id = _enqueue(tmp_hub, url)
         item = _wait(tmp_hub, item_id, timeout=60)
-        assert item["status"] == "failed"
+        assert item["status"] == "expired", item  # RT-EXPIRED: dead link, not failure
         assert item["errorClass"] == "signing-expired"
         assert "seg1.m4s" in (item["errorCode"] or "")
 
@@ -543,3 +548,56 @@ def test_download_one_names_a_server_that_ignores_the_range(tmp_path, monkeypatc
         dl._download_one("https://cdn.example/v/seg0.bin", tmp_path / "s.bin",
                          {}, None, (0, 99))
     assert exc.value.error == "byterange-ignored"
+
+
+def test_a_dead_segment_link_is_not_blamed_on_the_engine(tmp_path, monkeypatch):
+    """RT-EXPIRED: a 410 segment is the signed link dying, not a missing
+    mp4decrypt — the engine had not been reached yet."""
+    class Resp:
+        status_code = 410
+
+        def close(self):
+            pass
+
+    dl = SegmentDownloader(None, None, {})
+    monkeypatch.setattr(dl, "_get", lambda url, headers, proxies: Resp())
+    with pytest.raises(SegmentError) as exc:
+        dl._download_one("https://cdn.example/v/seg0.bin", tmp_path / "s.bin", {}, None)
+    assert exc.value.error == "signing-expired", exc.value.error
+    assert "http-410" in exc.value.code, exc.value.code
+
+
+def test_a_dead_manifest_link_is_not_blamed_on_the_engine(monkeypatch):
+    """The 8 live `manifest http-410` rows were all filed engine-failed, on a
+    config where the engine was switched off — the label was never the cause."""
+    class Resp:
+        status_code = 410
+
+        def close(self):
+            pass
+
+    dl = SegmentDownloader(None, None, {})
+    monkeypatch.setattr(dl, "_get",
+                        lambda url, headers, proxies, allow_redirects=False: Resp())
+    with pytest.raises(SegmentError) as exc:
+        dl._fetch_manifest({"url": "https://cdn.example/v/p.m3u8"},
+                           "https://cdn.example/v/p.m3u8")
+    assert exc.value.error == "signing-expired", exc.value.error
+    assert "http-410" in exc.value.code, exc.value.code
+
+
+def test_a_real_engine_failure_keeps_its_own_name(monkeypatch):
+    """The 410 carve-out must not swallow a genuine 500."""
+    class Resp:
+        status_code = 500
+
+        def close(self):
+            pass
+
+    dl = SegmentDownloader(None, None, {})
+    monkeypatch.setattr(dl, "_get",
+                        lambda url, headers, proxies, allow_redirects=False: Resp())
+    with pytest.raises(SegmentError) as exc:
+        dl._fetch_manifest({"url": "https://cdn.example/v/p.m3u8"},
+                           "https://cdn.example/v/p.m3u8")
+    assert exc.value.error == "engine-failed", exc.value.error

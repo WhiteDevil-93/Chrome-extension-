@@ -199,6 +199,26 @@ def egress_line(health):
             f"{'  hidden_pull' if body.get('hiddenPull') else ''}{leak}")
 
 
+def history_line(health):
+    """One line for how long the history the operator is reading will survive.
+
+    None when the hub did not report it. The sentence is short on purpose, but it
+    has to carry "at boot", because a hub that runs for a month prunes nothing for
+    that month and then prunes everything in one go (RT-RETAIN)."""
+    body = (health or {}).get("retention")
+    if not isinstance(body, dict):
+        return None
+    days = body.get("days")
+    bits = []
+    if not days:
+        bits.append("history  rows kept - retention_days 0, nothing is pruned")
+    else:
+        bits.append(f"history  terminal rows older than {days}d pruned at boot")
+    if body.get("keepFailedParts"):
+        bits.append("failed .part files kept")
+    return "  ".join(bits)
+
+
 def verb_status(base: str, token: Optional[str], out) -> int:
     health_status, health = get(base, token, "/health")
     if health_status == 0:
@@ -216,6 +236,9 @@ def verb_status(base: str, token: Optional[str], out) -> int:
     posture = egress_line(health)
     out(posture if posture
         else "egress  hub did not report - restart it onto the current build")
+    history = history_line(health)
+    out(history if history
+        else "history  hub did not report a retention policy - restart it")
     summary_status, summary = get(base, token, "/api/summary")
     if summary_status == 200 and isinstance(summary, dict) and summary:
         counts = summary.get("statusCounts") or {}

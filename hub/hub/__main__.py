@@ -97,6 +97,9 @@ def load_config(path: Path, root_dir: Optional[str] = None) -> dict:
     cfg.setdefault("root_dir", root_dir or _default_root())
     cfg.setdefault("port", DEFAULT_PORT)
     cfg.setdefault("keep_failed_parts", False)
+    # RT-RETAIN: how long terminal item rows survive. 0 keeps the whole history;
+    # the hub used to have no way to say that and started deleting it after 7 days.
+    cfg.setdefault("retention_days", 7)
     cfg.setdefault("widepipe", {
         "enabled": False,
         "python": "python",
@@ -422,7 +425,18 @@ def boot_server(config_path: Path, cfg: dict, explicit_port: Optional[int] = Non
     swept = disk.sweep_orphan_parts(keep, retain)
     if swept["deleted"]:
         print(f"[hub] swept {len(swept['deleted'])} orphan .part file(s) from {cfg['root_dir']}")
-    db.prune_terminal()
+    retention_days = HubDB.retention_days(cfg.get("retention_days"))
+    pruned = db.prune_terminal(days=retention_days)
+    # Printed at boot because the policy was otherwise invisible until the day it
+    # ate the history: this runs ONLY here, so a long-lived hub never prunes.
+    if retention_days <= 0:
+        print("[hub] retention: item rows kept (retention_days 0); "
+              f"ledger trimmed to {pruned.get('ledgerKept', 1000)} events")
+    else:
+        print(f"[hub] retention: pruned {pruned.get('itemsPruned', 0)} item row(s) "
+              f"and {pruned.get('jobsPruned', 0)} job(s) older than {retention_days}d"
+              if pruned.get("itemsPruned") else
+              f"[hub] retention: nothing older than {retention_days}d to prune")
     telemetry = Telemetry(db)
     auth = AuthManager(cfg["token"], cfg.get("paired_origin"), cfg.get("nonce"),
                        paired_origins=cfg.get("paired_origins"),

@@ -593,12 +593,26 @@
                 document.getElementById('healthUptime').textContent = formatUptime(health.uptime);
                 document.getElementById('healthPort').textContent = String(health.port || 'Unknown');
                 document.getElementById('healthLegacyTokens').textContent = String(health.deprecatedEventTokenUses || 0);
+                const retentionEl = document.getElementById('healthRetention');
+                if (retentionEl) retentionEl.textContent = retentionText(health.retention);
                 const egressEl = document.getElementById('healthEgress');
                 if (egressEl) egressEl.textContent = egressText(health.egress);
                 document.getElementById('healthUpdated').textContent = 'Health details refreshed with the queue.';
             } catch (error) {
                 // SSE owns the live/offline pill; health details keep their last good value.
             }
+        }
+
+        function retentionText(retention) {
+            // RT-RETAIN: "older than 7 days, at boot" is the whole warning. A hub
+            // that stays up for a month prunes nothing for that month, then prunes
+            // everything, and the operator's only clue was the table getting short.
+            if (!retention || typeof retention !== 'object') return 'Not reported (restart the hub)';
+            // The failed-part keepage is a separate promise from the row prune, so it
+            // has to survive the "nothing is pruned" branch too.
+            const kept = retention.keepFailedParts ? ' \u00b7 failed parts kept' : '';
+            if (!retention.days) return 'Kept (retention_days 0)' + kept;
+            return `${retention.days} days \u00b7 pruned at boot` + kept;
         }
 
         function egressText(egress) {

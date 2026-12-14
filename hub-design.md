@@ -258,6 +258,15 @@ worker dies — so the panel shows a retryable failure instead of a job that nev
 the startup sweep: pruned by default, kept for exactly one restart window under
 `keep_failed_parts = true` so a retry can resume rather than start from byte 0.
 
+Terminal rows (`complete` / `failed` / `expired` / `cancelled`) age out on
+`retention_days`, default 7, and the prune runs **only at boot** — a hub that stays up for
+a month prunes nothing for that month and then prunes everything in one cut. `0` keeps
+every terminal row forever, which is the right setting for a download library, and the
+ledger trim still runs under `0` because ledger rows are queue-pressure samples, not
+history. The resolved policy is printed at boot, reported on `/health.retention`, shown in
+the console's **History** row and printed by `hub status`
+(`history  terminal rows older than 7d pruned at boot`).
+
 ### 3f — Ledger events (extension → hub)
 One `POST /ledger-events` per funnel stage the extension observes — the extension's
 reporting channel into the shared ledger (H7). The hub persists these into its `ledger`

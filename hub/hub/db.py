@@ -1881,25 +1881,64 @@ class HubDB:
             self.conn.commit()
         return stats
 
+    @staticmethod
+    def retention_days(value, default: int = 7) -> int:
+
+        """One resolver for the knob, because three readers had appeared.
+
+        RT-RETAIN: absent means the default, not "keep forever" — only an explicit
+        0 keeps every terminal row. An unparseable value falls back to the default
+        rather than to 0, so a typo in config.json cannot silently stop rotating
+        while the operator believes the history is pruning.
+        """
+
+        if value is None or isinstance(value, bool):
+
+            return int(default)
+
+        try:
+
+            return int(str(value).strip())
+
+        except (TypeError, ValueError):
+
+            return int(default)
+
+
+
     def prune_terminal(self, days: int = 7, keep_events: int = 1000) -> dict:
 
-        """Prune terminal item rows older than `days`; keep last N ledger events."""
+        """Prune terminal item rows older than `days`; keep last N ledger events.
+
+        RT-RETAIN: the caller passed nothing and `days` was the default 7, so a
+        week after the first download the hub began deleting the operator's history
+        at boot with no knob, no log line and nothing in the console saying so.
+        `days <= 0` now means keep every item row — this table is a download
+        library, not a scratch buffer — while the ledger trim still runs, because
+        the ledger is queue-pressure samples and grows whether or not rows are kept.
+        """
+
+        keep_rows = bool(days) and days > 0
 
         cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - days * 86400)) + "Z"
 
-        cur = self.conn.execute(
+        ids = []
 
-            "SELECT itemId FROM items WHERE status IN ('complete','failed','expired','cancelled') AND updated_at < ?",
+        if keep_rows:
 
-            (cutoff,),
+            cur = self.conn.execute(
 
-        )
+                "SELECT itemId FROM items WHERE status IN ('complete','failed','expired','cancelled') AND updated_at < ?",
 
-        ids = [r[0] for r in cur.fetchall()]
+                (cutoff,),
 
-        for iid in ids:
+            )
 
-            self.conn.execute("DELETE FROM items WHERE itemId=?", (iid,))
+            ids = [r[0] for r in cur.fetchall()]
+
+            for iid in ids:
+
+                self.conn.execute("DELETE FROM items WHERE itemId=?", (iid,))
 
         cur = self.conn.execute(
 
@@ -1921,21 +1960,28 @@ class HubDB:
         # events of jobs whose item rows were already gone. Prune the jobs in
         # lockstep: a job with no item rows left is history.
 
-        cur = self.conn.execute(
+        if keep_rows:
 
-            "DELETE FROM jobs WHERE created_at < ? AND NOT EXISTS "
+            cur = self.conn.execute(
 
-            "(SELECT 1 FROM items WHERE items.jobId = jobs.jobId)",
+                "DELETE FROM jobs WHERE created_at < ? AND NOT EXISTS "
 
-            (cutoff,),
+                "(SELECT 1 FROM items WHERE items.jobId = jobs.jobId)",
 
-        )
+                (cutoff,),
 
-        jobs_pruned = cur.rowcount or 0
+            )
+
+            jobs_pruned = cur.rowcount or 0
+
+        else:
+
+            jobs_pruned = 0
 
         self.conn.commit()
 
-        return {"itemsPruned": len(ids), "jobsPruned": jobs_pruned}
+        return {"itemsPruned": len(ids), "jobsPruned": jobs_pruned,
+                "days": days, "keepRows": keep_rows, "ledgerKept": len(keep)}
 
 
 

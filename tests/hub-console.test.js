@@ -415,6 +415,50 @@ test('a hub that does not report egress says so rather than guessing', async () 
   expect(elements.get('healthEgress').textContent).toBe('Not reported (restart the hub)');
 });
 
+test('the health panel says how long finished rows survive', async () => {
+  // RT-RETAIN: the prune runs at boot only, so a hub that stays up for a month
+  // prunes nothing for that month and then prunes everything in one cut. The
+  // number is worth showing next to the reason it moves only on restart.
+  const log = [];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (String(url).endsWith('/health')) {
+      return { ok: true, status: 200, json: async () => ({
+        version: '2.5.10', uptime: 10, port: 18790, deprecatedEventTokenUses: 0,
+        retention: { days: 7, prunedOnlyAtBoot: true, keepFailedParts: false }
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(ROWS, log, fetcher);
+  await context.refreshJobs();
+  expect(elements.get('healthRetention').textContent).toBe('7 days · pruned at boot');
+
+  // days 0 is the operator's "keep my whole library" setting, and it has to read
+  // as a decision, not as a missing value.
+  const keepAll = async (url, options) => {
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (String(url).endsWith('/health')) {
+      return { ok: true, status: 200, json: async () => ({
+        version: '2.5.10', retention: { days: 0, keepFailedParts: true }
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const kept = loadConsole(ROWS, log, keepAll);
+  await kept.context.refreshJobs();
+  expect(kept.elements.get('healthRetention').textContent)
+    .toBe('Kept (retention_days 0) · failed parts kept');
+
+  // The migration window again: an older hub says nothing, so the panel must not
+  // invent a number the hub never reported.
+  const older = loadConsole(ROWS, log);
+  await older.context.refreshJobs();
+  expect(older.elements.get('healthRetention').textContent)
+    .toBe('Not reported (restart the hub)');
+});
+
 // The text-size controls: the popup's mechanism (body zoom, clamped 0.8-1.5)
 // with the console's persistence. The harness document has no body, so these
 // pin the preference path and the clamp, not the zoom write itself.

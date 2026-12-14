@@ -185,6 +185,16 @@ def make_app(
     """Builds the FastAPI app. config is the loaded config.json dict;
     auth/db/disk/telemetry are constructed by the caller."""
 
+    # RT-RETAIN: the retention policy the operator can actually set, reported on
+    # /health. Built per request through the same resolver boot_server uses — the
+    # number is read from config, never hard-coded, and a test that changes
+    # config["retention_days"] changes what the hub says without a restart.
+    def retention_policy():
+        cfg = config or {}
+        return {"days": HubDB.retention_days(cfg.get("retention_days")),
+                "prunedOnlyAtBoot": True,
+                "keepFailedParts": bool(cfg.get("keep_failed_parts", False))}
+
     # Created before the app so the lifespan handler can stop the worker pool
     # cleanly. Without this the daemon thread keeps touching a closed DB during
     # test teardown and the interpreter dies with an access violation.
@@ -407,6 +417,7 @@ def make_app(
                 # This is the hub's DEFAULT for the next item; a sender that names
                 # a proxy on the item still overrides it (lane2 `_proxies_for`).
                 "egress": egress.posture(),
+                "retention": retention_policy(),
             },
         )
 

@@ -97,11 +97,13 @@ describe('native host protocol', () => {
   // sender in the tree ever reached — the extension probes in-page and decrypts
   // CENC with WebCrypto — so they came out with their handlers, same verdict as
   // the nine dispatcher handlers the README calls dead weight. A confined
-  // handler with no owner is exposure, not feature.
-  test('host switch implements exactly the documented twenty-six actions', () => {
+  // handler with no owner is exposure, not feature. Twenty-six became twenty-
+  // seven with `sicryLinks`, which the listing crawl uses as its second link
+  // source (a Tor fetch that answers when Cloudflare refuses the worker).
+  test('host switch implements exactly the documented twenty-seven actions', () => {
     expect(hostActions).toEqual(
       new Set(['ping', 'download', 'remux', 'convertGif', 'convert', 'extractAudio',
-        'mux', 'cancel', 'fetchArticle', 'widevine', 'widepipe-acquire',
+        'mux', 'cancel', 'fetchArticle', 'sicryLinks', 'widevine', 'widepipe-acquire',
         'widepipe-targets', 'moveFile', 'libraryTarget', 'laneStats', 'logEvent',
         'statFile', 'verifyFile', 'mergeStart', 'mergeAppend', 'mergeFinish',
         'mergeCommit', 'mergeAbort', 'openFolder', 'writeMetadata', 'rootsInfo'])

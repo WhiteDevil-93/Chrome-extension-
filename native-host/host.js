@@ -2494,6 +2494,96 @@ async function handleFetchArticle(message) {
   }
 }
 
+// SICRY is the second link source for a listing the worker cannot read itself.
+// It is a Python fetch that runs over the Tor SOCKS endpoint and returns the
+// page's parsed links, so it answers from a different exit IP than the browser
+// and without the extension's own headers. The ration matters: it is one child
+// process on the same machine, no service, no card.
+//
+// Two environment values decide whether it works at all. sicry.py reads
+// TOR_SOCKS_PORT at import time and defaults to 9050, which is DEAD on this
+// install (measured 2026-12-14: netstat shows 127.0.0.1:9055 LISTENING, nothing
+// on 9050), so the port is taken from the resolved proxy rather than the default.
+// The directory is configurable because SICRY lives outside the repo.
+const SICRY_DIR = String(process.env.ABLIERATED_SICRY_DIR || 'A:/GoonVault/tools/skills/Sicry').trim();
+const SICRY_SNIPPET = [
+  'import sys,json,os',
+  'sys.path.insert(0, os.environ["ABL_SICRY_DIR"])',
+  'import sicry',
+  'r = sicry.fetch(sys.argv[1], _use_cache=False)',
+  'links=[{"href":(l.get("href") or ""),"text":(l.get("text") or "")[:80]} ' +
+    'for l in (r.get("links") or []) if (l.get("href") or "")]',
+  'print(json.dumps({"status":r.get("status"),"error":r.get("error"),' +
+    '"isOnion":bool(r.get("is_onion")),"links":links[:500]}))'
+].join('; ');
+
+async function handleSicryLinks(message) {
+  const linkUrl = String(message.url || '');
+  if (!/^https?:\/\//i.test(linkUrl)) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: 'sicryLinks requires an http(s) url'
+    });
+    return;
+  }
+  if (!fs.existsSync(SICRY_DIR)) {
+    // Absent SICRY degrades, it does not fail the crawl: the caller treats an
+    // unsuccessful answer as "no extra links" and keeps the route it had.
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: `sicryLinks: no SICRY directory at ${SICRY_DIR}`,
+      sicryMissing: true
+    });
+    return;
+  }
+  const socksUrl = await resolveProxy(message);
+  const env = { ...process.env, ABL_SICRY_DIR: SICRY_DIR };
+  if (socksUrl) {
+    const port = (String(socksUrl).match(/:(\d+)\/?$/) || [])[1];
+    const proxyHost = (String(socksUrl).match(/^socks5h?:\/\/([^:/]+)/) || [])[1];
+    if (port) {
+      env.TOR_SOCKS_PORT = port;
+    }
+    if (proxyHost) {
+      env.TOR_SOCKS_HOST = proxyHost;
+    }
+  }
+  const { code, stdout, stderr } = await runProcess(
+    PYTHON_PATH,
+    ['-c', SICRY_SNIPPET, linkUrl],
+    null,
+    env,
+    undefined,
+    message.requestId
+  );
+  if (code !== 0) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: (String(stderr || '').split('\n')[0] || 'sicry failed').trim().slice(0, 200)
+    });
+    return;
+  }
+  try {
+    const payload = JSON.parse(stdout);
+    sendMessage({
+      requestId: message.requestId,
+      success: true,
+      viaTor: Boolean(socksUrl),
+      socks: socksUrl || null,
+      ...payload
+    });
+  } catch (error) {
+    sendMessage({
+      requestId: message.requestId,
+      success: false,
+      error: 'sicry returned unreadable output'
+    });
+  }
+}
+
 // Widevine L3: the .wvd + PSSH + licence URL go to the widepipe pipeline, which
 // owns the allowlist check, redirect confinement, the device-signed exchange
 // and the key handoff accounting. The extension does the CENC decryption
@@ -2997,6 +3087,8 @@ function handleMessage(message) {
       return handleWidepipeTargets(message);
     case 'fetchArticle':
       return handleFetchArticle(message);
+    case 'sicryLinks':
+      return handleSicryLinks(message);
     case 'cancel':
       return handleCancel(message);
     case 'openFolder':

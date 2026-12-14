@@ -143,10 +143,13 @@ class CommandPayload(BaseModel):
     """Commands — H3 §3e. `complete` is a hub-side completion signal
     (deviation, flagged — not in the design's list)."""
 
-    # M-115: the five verbs are the contract; a free string reached the 400 at
+    # M-115: the verbs are the contract; a free string reached the 400 at
     # app.py only after parsing. The Literal is the same refusal one layer
     # earlier, with the schema naming what it accepts.
-    type: Literal["pause", "resume", "cancel", "reprioritize", "complete"]
+    # `retry` joins the five because there was no way to re-arm a terminal row:
+    # 79 of 148 `failed` rows in the live DB were `hub-offline` — a live URL
+    # behind a dead hub — and `resume` answers 409 item-terminal for them.
+    type: Literal["pause", "resume", "cancel", "reprioritize", "complete", "retry"]
     jobId: Optional[str] = None
     itemId: Optional[str] = None
     priority: Optional[int] = None

@@ -230,6 +230,52 @@ document.addEventListener('DOMContentLoaded', async () => {
       await refreshSentinelStreams();
     });
   }
+  // The tab sweep, and the one line that answers "which tabs got scrapped and how
+  // many payloads came out of them" without opening DevTools or reading a log.
+  const scrapeTabsButton = document.getElementById('scrapeTabsButton');
+  const crawlNote = document.getElementById('crawlNote');
+  const fillCrawlLedger = async () => {
+    if (!crawlNote || crawlNote.textContent) {
+      return;
+    }
+    const ledger = await chrome.runtime.sendMessage({ action: 'crawlCardsLedger', limit: 200 })
+      .catch(() => null);
+    const done = ((ledger && ledger.ledger) || [])
+      .filter((entry) => entry.verdict === 'QUEUED' || entry.verdict === 'NO MEDIA');
+    if (done.length > 0) {
+      const last = done[done.length - 1];
+      crawlNote.textContent = `Scrapped ${done.length} tab(s), ${ledger.payloads} payload(s); ` +
+        `last ${last.pageUrl} → ${last.queued} queued`;
+    }
+  };
+  if (scrapeTabsButton) {
+    scrapeTabsButton.addEventListener('click', async () => {
+      const label = scrapeTabsButton.textContent;
+      scrapeTabsButton.disabled = true;
+      scrapeTabsButton.textContent = 'Scraping…';
+      const response = await chrome.runtime.sendMessage({
+        action: 'crawlCardsAcrossTabs', staggerMs: 4000
+      }).catch((error) => ({ success: false, error: String((error && error.message) || error) }));
+      scrapeTabsButton.disabled = false;
+      scrapeTabsButton.textContent = label;
+      if (crawlNote) {
+        const totals = response && response.totals;
+        if (response && response.success && totals && totals.tabs > 0) {
+          crawlNote.textContent = `Scraped ${totals.tabs} tab(s): ${totals.done}/${totals.total} cards ` +
+            `of ${totals.pageLinks} link(s) on those pages` +
+            (totals.capped ? ` (cap bit on ${totals.capped})` : '') + `, ` +
+            `${totals.queued} payload(s), ${totals.moved} moved to “${response.groupTitle}”` +
+            (totals.failed ? `, ${totals.failed} failed` : '');
+        } else if (response && response.success) {
+          crawlNote.textContent = 'Nothing to scrape — every open tab is already in the ledger.';
+        } else {
+          crawlNote.textContent = `Scrape failed: ${(response && response.error) || 'unknown'}`;
+        }
+      }
+      await refreshDetectedMedia().catch(() => {});
+    });
+  }
+  fillCrawlLedger().catch(() => {});
   if (optionsButton) {
     optionsButton.addEventListener('click', openOptions);
   }
@@ -672,6 +718,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Sites that need a click to render leave the static fetch with zero links,
   // so a root or niche URL only becomes a crawl once anchors prove otherwise.
   const LISTING_DOM_FLOOR = 6;
+  // "Download this page" means the page, so the anchor list is not cut at 60 any more —
+  // that cap silently turned a 178-video listing into a 60-video one. 500 is the same
+  // ceiling the background crawl accepts (CARD_CRAWL_MAX_LIMIT); the crawl's deadline is
+  // sized from the card count (cardCrawlBudgetMs), so a long page no longer runs out of
+  // time and still reports success.
+  const LISTING_DOM_LIMIT = 500;
+  // Mirrors CARD_CRAWL_MAX_ALL in background.js: the popup and the worker are separate
+  // scripts, so the sentinel is duplicated here rather than imported.
+  const CARD_CRAWL_MAX_ALL = -1;
 
   // The ticked rows, queued in list order. A selection is explicit intent, so it
   // outranks the scope: the scope only decides where an unticked click looks.
@@ -753,7 +808,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         // become a crawl.
         const probe = await askTab(tab.id, { action: 'collectMediaLinks' }, { topFrame: true });
         if (probe && !probe.own && Array.isArray(probe.links) && probe.links.length >= LISTING_DOM_FLOOR) {
-          domLinks = probe.links.slice(0, 60);
+          // Every anchor the page committed to, not the first 60: a 178-video listing
+          // asked to download "this page" means 178, and a silent 60 is what made a
+          // finished tab look like it had downloaded nothing.
+          domLinks = probe.links.slice(0, LISTING_DOM_LIMIT);
         }
       }
       const crawlListing = scope !== 'single' && (listing || domLinks.length > 0);
@@ -761,7 +819,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         const result = await chrome.runtime.sendMessage({
           action: 'crawlCardsInTabs',
           url: tab.url,
-          max: 60,
+          // Every card the page holds. A ceiling here silently redefines "this page".
+          max: CARD_CRAWL_MAX_ALL,
           links: domLinks
         });
         if (!result || !result.success) {
@@ -819,9 +878,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         // dedup drop the overlap. The crawl also covers plain gallery pages.
         if (kind === 'video' || kind === 'auto') {
           if (!torBuild) {
+            // Still fire-and-forget — it runs alongside the crawl, not before
+            // it — but no longer silent. The discarded .catch(() => null) threw
+            // away this lane's own answer ("No related video pages found on
+            // this page"), which on 2026-12-14 was the only explanation
+            // available for a listing that looked like it did nothing.
             chrome.runtime.sendMessage({
               action: 'downloadRelatedWithYtDlp',
               url: tab.url
+            }).then((r) => {
+              if (r && r.success === false && r.error) {
+                showStatus(`Related videos: ${r.error}`, true);
+              }
             }).catch(() => null);
           }
         }

@@ -309,7 +309,7 @@ class Lane3Widepipe:
         if not engine:
             presaved = bool((item.get("metadata") or {}).get("encryptedInput")
                             or (item.get("metadata") or {}).get("inputPath"))
-            if looks_like_manifest(url) and not presaved:
+            if (looks_like_manifest(url) or item.get("manifestByContent")) and not presaved:
                 # Phase 3: a manifest is stream units, not a file — the segment
                 # lane owns it with or without a CENC engine. Plaintext TS
                 # remuxes with ffmpeg; an encrypted manifest (or a pre-saved

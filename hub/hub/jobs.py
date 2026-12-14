@@ -294,6 +294,58 @@ class JobManager:
         self._ledger(item, "hub-failed", {"errorClass": errorClass, "errorCode": errorCode})
         return event
 
+    def retry_item(self, itemId: str) -> dict:
+        """Re-arm a `failed`/`expired` row so the worker pool picks it up again.
+
+        There was no retry. `POST /command` accepted exactly
+        `complete | pause | resume | reprioritize`, and `resume` answers
+        `409 item-terminal` for a failed row, so a hub-offline death — the hub
+        simply not listening when the lane tried to work — was permanent even
+        though the URL was alive. Measured 2026-12-14 in the live DB:
+        `failed 148`, of which 79 were `hub-offline`
+        (ConnectionError 25 / ProxyError 24 / http-403 16 / interrupted 8 /
+        http-400 6) and only re-runnable by enqueuing the same URL again as a
+        new job, which left the dead row unattributed and the count unmovable.
+
+        Only `failed` and `expired` are re-armable. `cancelled` is an operator's
+        deliberate stop, `complete` has bytes on disk, and anything non-terminal
+        is already in the pool — re-queueing it would double-run an in-flight
+        item. The ack record and byte counter go with the `.part` (`fail_item`
+        already dropped both); leaving `bytesDone` non-zero would make
+        `complete_item` guard a retry against a byte total it never fetched.
+        """
+        item = self.db.get_item(itemId)
+        if not item:
+            return {}
+        status = item["status"]
+        if status not in (ItemState.FAILED.value, ItemState.EXPIRED.value):
+            raise ValueError(f"not-retryable: {status}")
+        finalName = item["finalName"]
+        # fail_item released the reservation and deleted the part; re-arm both
+        # the reservation and a fresh part path so the run writes to its own file.
+        self.reserved.add(finalName)
+        self.db.update_item(
+            itemId,
+            status="queued",
+            errorClass=None,
+            errorCode=None,
+            bytesDone=0,
+            ackedChunks=[],
+            partPath=None,
+            engine=None,
+            executed=0,
+            segmentsFetched=0,
+            segmentsSource=None,
+            output=None,
+            checksum=None,
+            retryAttempt=int(item.get("retryAttempt") or 0) + 1,
+        )
+        item = self.db.get_item(itemId)
+        event = self._status_event(item, ItemState.QUEUED)
+        self.telemetry.emit(event)
+        self._ledger(item, "hub-retry", {"from": status})
+        return event
+
     # ------------------------------------------------------------ ledger
 
     def verify_receipt(self, item: dict) -> bool:

@@ -76,6 +76,54 @@ def guess_extension(url: str) -> str:
     return ""
 
 
+def sniff_container(path) -> str:
+    """Container extension from the first bytes of a finished body, or "" when
+    the signature is not one this hub delivers.
+
+    Why this exists: guess_extension() reads the URL, and a signed CDN link can
+    carry no suffix at all (measured 2026-12-14: cdn.gff.network/p/<86-char
+    token>). Those downloads completed as extensionless files — correct bytes,
+    and Windows opens none of them. Sniffing at rename time is the last point
+    where the file is known to be final and the cost is one 16-byte read.
+    """
+    try:
+        with open(path, "rb") as probe:
+            head = probe.read(16)
+    except OSError:
+        return ""
+    if len(head) < 4:
+        return ""
+    if head[4:8] == b"ftyp":
+        return ".mp4"
+    if head[:4] == b"\x1a\x45\xdf\xa3":
+        return ".mkv"                      # Matroska / WebM
+    if head[:4] == b"RIFF" and head[8:12] == b"AVI ":
+        return ".avi"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return ".webp"
+    if head[:4] == b"OggS":
+        return ".ogg"
+    if head[:4] == b"fLaC":
+        return ".flac"
+    if head[:3] == b"ID3":
+        return ".mp3"
+    if head[:2] == b"\xff\xfb" or head[:2] == b"\xff\xf3" or head[:2] == b"\xff\xf2":
+        return ".mp3"
+    if head[:4] == b"GIF8":
+        return ".gif"
+    if head[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if head[:5] in (b"#EXTM", b"#EXT-"):
+        return ".m3u8"
+    if head[:4] == b"%PDF":
+        return ".pdf"
+    if head[:4] == b"\x00\x00\x01\xba" or head[:4] == b"\x00\x00\x01\xb3":
+        return ".mpg"
+    return ""
+
+
 class DiskManager:
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -231,6 +279,13 @@ class DiskManager:
                 with open(part, "r+b") as f:
                     f.truncate(bytes_total)
         final = self.final_path(finalName, subdir)
+        if not final.suffix:
+            # An extensionless URL produced an extensionless file. Give it the
+            # container its own bytes prove, so the result is openable; an
+            # unknown signature stays extensionless rather than guessing.
+            sniffed = sniff_container(part)
+            if sniffed:
+                final = final.with_name(final.name + sniffed)
         if final.exists():
             final = self._next_free(final.stem, final.suffix, subdir)
         part.rename(final)

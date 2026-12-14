@@ -155,7 +155,16 @@ const IS_MAIN = Boolean(process.argv[1]) &&
 export { MODULES };
 
 if (IS_MAIN) {
+// --check: run every contract check and compare the result with the file on disk
+// without writing. This is the gate that the rest of the toolchain lacked: the
+// packaging tests digest dist against BUILD_INFO, which the same build produces,
+// so a lib/ edit that never got re-inlined was invisible to `npx jest` — the
+// service worker then ran a build without that day's fixes while every test
+// stayed green (measured 2026-12-14: a 178-link listing queued 0 on the live
+// worker and queued films on the rebuilt one).
+const CHECK = process.argv.includes('--check');
 let base = await readFile(BASE, 'utf8');
+const onDisk = base;
 
 for (const { file, guard } of MODULES) {
   const source = await readFile(path.join(root, file), 'utf8');
@@ -239,6 +248,26 @@ for (const line of base.split('\n')) {
   }
 }
 
-await writeFile(BASE, base, 'utf8');
-console.log(`inlined ${MODULES.length} module file(s) into background.js (${base.length} bytes)`);
+if (CHECK) {
+  if (onDisk === base) {
+    console.log(`background.js carries all ${MODULES.length} lib/ module file(s) (${base.length} bytes)`);
+  } else {
+    const stale = [];
+    for (const { file } of MODULES) {
+      const { start, end } = sentinels(file);
+      const pattern = new RegExp(`${escape(start)}[\\s\\S]*?${escape(end)}`);
+      const carried = (pattern.exec(onDisk) || [''])[0];
+      const current = (pattern.exec(base) || [''])[0];
+      if (carried !== current) {
+        stale.push(file.replace(/^lib\//, '').replace(/\.js$/, ''));
+      }
+    }
+    console.error(`background.js is STALE${stale.length ? `: re-inline ${stale.join(', ')}` : ' (hand edit outside the sentinels)'}`);
+    console.error('run: node scripts/build-background.mjs && node tor/build.mjs');
+    process.exitCode = 1;
+  }
+} else {
+  await writeFile(BASE, base, 'utf8');
+  console.log(`inlined ${MODULES.length} module file(s) into background.js (${base.length} bytes)`);
+}
 }

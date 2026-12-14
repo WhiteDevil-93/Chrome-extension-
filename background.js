@@ -86,6 +86,10 @@ const DEFAULT_SETTINGS = {
   // Filename template; empty means the built-in "Title [id]" form. Tokens: {title} {id}
   // {site} {ext} {date} {quality} {page}
   namingTemplate: '',
+  // VDH smartnaming.toml equivalent: a JSON array of
+  // {url, template, max_length, directory, selector}; first match wins and an
+  // empty list keeps the built-in naming path untouched.
+  smartNamingRules: [],
   useYtDlp: true,
   // Empty means "let the native host resolve the OS Downloads folder". Hardcoding a
   // machine-specific path made every other install write nowhere useful.
@@ -1316,6 +1320,15 @@ async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
     } else if (previous.path) {
       entry.path = previous.path;
     }
+    // One-escalation marker for a claim that was vetoed for what it could not prove
+    // (see indexEntryIsStale). It has to survive the re-queue's own writes, or the
+    // marker is lost the moment the fresh download marks the key pending and the
+    // claim starts escalating on every visit.
+    if (meta && meta.escalate) {
+      entry.escalatedAt = Date.now();
+    } else if (previous.escalatedAt) {
+      entry.escalatedAt = previous.escalatedAt;
+    }
     // A receipt that cannot say whether the bytes used Tor is a receipt that
     // invites a false claim later; carry the provenance with the entry.
     if (meta && meta.direct === true) {
@@ -1398,6 +1411,13 @@ const STALE_INDEX_ENTRY_MS = 30 * 60 * 1000;
 // forever, a single wrong byte-floor judgement retires an asset for the life of the
 // index and every later sweep says "already in the library" about a file nobody has.
 const SKIPPED_CLAIM_TTL_MS = 60 * 60 * 1000;
+// The floor a library file has to clear before it counts as the film rather than the
+// poster. Measured on this host's card pages: previews arrived at 52,377 / 61,653 /
+// 103,518 bytes and one saved "film" was a 39,534-byte non-file (extensionless page
+// bytes), while the smallest genuine film in the same library was 2,232,883 bytes.
+// 1 MB sits clear of both bands, so the flag catches the preview era without
+// challenging real short clips.
+const LIBRARY_PREVIEW_FLOOR_BYTES = 1024 * 1024;
 
 async function indexEntryIsStale(entry) {
   if (!entry) {
@@ -1416,9 +1436,27 @@ async function indexEntryIsStale(entry) {
   }
 
   if (!entry.path) {
-    // Written before the artifact was recorded. Trust it: re-downloading a library
-    // the index cannot describe is worse than one stale claim.
-    return false;
+    // Written before the artifact was recorded, or queued by a path whose receipt
+    // never came back. Measured 2026-12-14 on the live index: 700 of 2288 entries
+    // carried neither a path nor a size, and each one answered "already in library"
+    // for a card with nothing on disk — the crawl's `deduped:index` with no file was
+    // the "nothing happened" the operator kept hitting. A claim that cannot name its
+    // artifact now gets exactly ONE escalation (the caller re-marks the entry rather
+    // than deleting it), so a claim that stays undescribable cannot re-download the
+    // library on every visit.
+    if (entry.escalatedAt) {
+      return false;
+    }
+    const unbacked = entry.status === 'complete' &&
+      (Date.now() - (entry.at || 0)) > STALE_INDEX_ENTRY_MS;
+    if (unbacked) {
+      logNativeEvent('dedupe-stale', {
+        status: entry.status, path: null, size: entry.size === undefined ? null : entry.size,
+        reason: 'unbacked'
+      });
+      entry.unbackedClaim = true;
+    }
+    return unbacked;
   }
 
   try {
@@ -1429,6 +1467,22 @@ async function indexEntryIsStale(entry) {
       return false;
     }
     if (stat.exists && (stat.size === null || stat.size > 0)) {
+      // A file by that name is not the same claim as the film. The preview era left
+      // complete entries standing on 39 KB-190 KB artifacts, which vetoed the 40-250 MB
+      // asset for the life of the index. Same one-escalation rule as an unbacked claim.
+      const bytes = stat.size === null ? entry.size : stat.size;
+      if (bytes !== null && bytes !== undefined && bytes < LIBRARY_PREVIEW_FLOOR_BYTES &&
+        !entry.escalatedAt) {
+        logNativeEvent('dedupe-stale', {
+          status: entry.status,
+          path: entry.path,
+          exists: true,
+          size: bytes,
+          reason: 'under-floor'
+        });
+        entry.unbackedClaim = true;
+        return true;
+      }
       return false;
     }
     // exists:false or size 0 means the library does not hold this asset, whatever
@@ -2197,6 +2251,127 @@ function resolveItemTitle(sources, index) {
 // silently removed, so a typo in the template is obvious instead of quietly producing a
 // blank name. Every substituted value is sanitised, so a title containing ".." or a slash
 // cannot escape the download folder.
+// ---------------------------------------------------------------------------
+// Smart naming rules — stolen from Video DownloadHelper's smartnaming.toml.
+// VDH lets the operator declare, per host, a template, a length cap and an
+// output directory, with an optional CSS selector pulled out of the page:
+//   [[rule]] url='foo.com' template='foobar-{title}' directory='foo/bar'
+//            selector='h2.title' max_length=99
+// We had the template engine (expandFilenameTemplate) but only ever one global
+// template, no per-host table, no length cap and no per-rule directory. This is
+// the table; the engine stays where it is so nothing that names files today
+// changes name unless a rule actually matches.
+const SMART_NAMING_DEFAULT_RULE = Object.freeze({ id: 'default', template: null, max_length: 0, directory: null, selector: null });
+
+function smartRulesFromConfig(raw) {
+  // Accept the stored JSON array, a JSON string, or nothing. A rule with no
+  // `url` is the default rule and matches anything.
+  let value = raw;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch (error) {
+      return [];
+    }
+  }
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .filter(rule => rule && typeof rule === 'object')
+    .map((rule, index) => ({
+      id: String(rule.id || `rule-${index}`),
+      url: rule.url ? String(rule.url) : null,
+      template: rule.template ? String(rule.template) : null,
+      // VDH writes max_length; tolerate camelCase so the two spellings cannot
+      // silently disable each other.
+      max_length: Number(rule.max_length || rule.maxLength || 0) || 0,
+      directory: rule.directory ? String(rule.directory) : null,
+      selector: rule.selector ? String(rule.selector) : null
+    }));
+}
+
+function smartRuleMatchesUrl(rule, url) {
+  if (!rule || !rule.url) {
+    return true;
+  }
+  const needle = String(rule.url).toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  if (!needle) {
+    return true;
+  }
+  let host = '';
+  let href = String(url || '').toLowerCase();
+  try {
+    host = new URL(href).hostname;
+  } catch (error) {
+    href = '';
+  }
+  // VDH matches the host; a rule may also name a path prefix ("foo.com/bar"),
+  // so fall back to substring matching on the whole URL.
+  if (host === needle || host.endsWith(`.${needle}`)) {
+    return true;
+  }
+  if (host.includes(needle)) {
+    return true;
+  }
+  return Boolean(href && href.includes(needle));
+}
+
+function matchSmartRule(rules, url) {
+  const list = Array.isArray(rules) ? rules : [];
+  for (const rule of list) {
+    if (smartRuleMatchesUrl(rule, url)) {
+      return rule;
+    }
+  }
+  return null;
+}
+
+function applySmartMaxLength(name, maxLength) {
+  // 0/absent means "no opinion": every name that is legal today stays legal.
+  const cap = Number(maxLength) || 0;
+  const raw = String(name || '');
+  if (!cap || raw.length <= cap) {
+    return raw;
+  }
+  const match = /^(.*?)(\.[A-Za-z0-9]{1,5})$/.exec(raw);
+  if (!match) {
+    return raw.slice(0, cap).replace(/[ .]+$/, '');
+  }
+  const ext = match[2];
+  const keep = Math.max(1, cap - ext.length);
+  return `${match[1].slice(0, keep).replace(/[ .]+$/, '')}${ext}`;
+}
+
+function smartDirectoryFor(rules, fields) {
+  // Directory expansion is deliberately coarse: {site}, {date} and {title} are
+  // the only tokens a directory can be trusted with, and separators are
+  // normalised so a title cannot escape the download root.
+  const rule = matchSmartRule(rules, (fields && (fields.pageUrl || fields.url)) || '');
+  if (!rule || !rule.directory) {
+    return null;
+  }
+  const values = {
+    site: (fields && fields.site) || deriveSiteName((fields && (fields.pageUrl || fields.url)) || ''),
+    date: new Date().toISOString().slice(0, 7),
+    title: (fields && fields.title) || ''
+  };
+  const expanded = String(rule.directory)
+    .replace(/\{([a-z]+)\}/gi, (whole, key) => {
+      const value = values[String(key).toLowerCase()];
+      return value ? sanitizeFilename(String(value)) : '';
+    })
+    // Split-and-refilter, not just a leading trim: '../../../etc' is a rule
+    // that would walk out of the download root, and '..' is the only form of
+    // traversal a relative path can take.
+    .split(/[\\/]+/)
+    .map(segment => segment.trim())
+    .filter(segment => segment && segment !== '.' && segment !== '..')
+    .join('/')
+    .trim();
+  return expanded || null;
+}
+
 function expandFilenameTemplate(template, fields) {
   const raw = String(template || '').trim();
   if (!raw) {
@@ -2207,12 +2382,20 @@ function expandFilenameTemplate(template, fields) {
     title: fields.title || '',
     id: fields.id || '',
     site: fields.site || '',
+    // VDH's smartnaming.toml spells the hostname %hostname; our field is `site`.
+    hostname: fields.site || '',
+    // VDH's %selector: the content script hands back the text of the rule's
+    // CSS selector and the name can use it (eporner-style "h2.title").
+    selector: fields.selector || '',
     ext: fields.ext || 'mp4',
     date: today,
     quality: fields.quality || '',
     page: fields.page || ''
   };
-  const expanded = raw.replace(/\{([a-z]+)\}/gi, (whole, name) => {
+  // VDH writes %title / %hostname / %selector; our engine reads {title}. Normalise
+  // the leading-% form so a smartnaming.toml template drops in unchanged.
+  const normalized = raw.replace(/%([A-Za-z_]+)(?![A-Za-z0-9_])/g, '{$1}');
+  let expanded = normalized.replace(/\{([a-z]+)\}/gi, (whole, name) => {
     const key = String(name).toLowerCase();
     if (!(key in values)) {
       return whole;
@@ -2248,6 +2431,18 @@ function pathParts(url) {
 }
 // Builds the name to save under, honouring the user's template when one is set.
 function buildDownloadFilename(fields) {
+  // Smart naming (VDH's model): one rule per host may supply a template, a
+  // length cap and a directory. With no matching rule, the name is byte-for-byte
+  // what it was before this existed — the cap defaults to 0 = no opinion.
+  const rules = Array.isArray(fields.smartRules) ? fields.smartRules : null;
+  const rule = rules ? matchSmartRule(rules, fields.pageUrl || fields.url) : null;
+  const base = buildDownloadFilenameBase(
+    rule ? { ...fields, template: rule.template || fields.template } : fields
+  );
+  return applySmartMaxLength(base, (rule && rule.max_length) || fields.maxLength);
+}
+
+function buildDownloadFilenameBase(fields) {
   // The enriched entry feeds one name: when sources are present, the cascade
   // decides the base title before anything else reads it — the active tab title
   // survives only as the indexed shared fallback, and the sequential counter
@@ -2864,6 +3059,14 @@ function isVideoPageUrl(url) {
   if (/^\/watch\b/i.test(path)) {
     return true;
   }
+  // /watch/<slug> nested under a listing path, not just at the root. Measured
+  // 2026-12-14 on justthegays.tv: the playlist page committed 60 anchors of the
+  // shape /playlists/2512-173/watch/<slug>, every one of them failed the root
+  // test above, the crawl reported `total: 0`, and the operator's click ended
+  // as "Queued 0 items from 0 cards" — nothing reached the hub at all.
+  if (/\/watch\/[^/]/i.test(path)) {
+    return true;
+  }
   // RedGIFs gif pages are /gifs/<slug> (its categories live under /niches/ and
   // /users/), so a card listing's anchors only crawl if this shape is a page.
   if (/^\/gifs\/[^/]+\/?$/i.test(path)) {
@@ -3198,6 +3401,12 @@ if (typeof module !== 'undefined' && module.exports) {
     deriveExtension,
     expandFilenameTemplate,
     buildDownloadFilename,
+    smartRulesFromConfig,
+    matchSmartRule,
+    smartRuleMatchesUrl,
+    applySmartMaxLength,
+    smartDirectoryFor,
+    SMART_NAMING_DEFAULT_RULE,
     stripSiteSuffix,
     filenameFromUrl,
     slugTitleFromUrl,
@@ -6072,12 +6281,30 @@ class DownloadEngine {
         // The index claimed the asset; the file or the work disagreed. Drop the
         // claim so the fresh download can rewrite it with a real path and size.
         console.log('Queue dedup: index claim is stale, re-queueing', shortKey(canonicalKey), indexHit.status);
-        await forgetDownloadKey(canonicalKey);
-        if (assetKey) {
-          await forgetDownloadKey(assetKey);
+        if (indexHit.unbackedClaim) {
+          // The claim was rejected for what it could not prove (no artifact named, or
+          // an artifact too small to be the film), not for a fact about the library.
+          // Re-mark it with its own status/path plus escalatedAt so a second sighting
+          // is trusted: one re-queue per claim, not one per visit.
+          await rememberDownloadKey(canonicalKey, indexHit.status || 'complete', {
+            size: indexHit.size,
+            path: indexHit.path,
+            escalate: true
+          });
+          if (assetKey && assetKey !== canonicalKey) {
+            await forgetDownloadKey(assetKey);
+          }
+        } else {
+          await forgetDownloadKey(canonicalKey);
+          if (assetKey) {
+            await forgetDownloadKey(assetKey);
+          }
         }
         if (report) {
           report.stale = indexHit.status;
+          if (indexHit.unbackedClaim) {
+            report.escalated = true;
+          }
         }
       } else {
         console.log('Queue dedup: already downloaded', shortKey(canonicalKey));
@@ -6140,7 +6367,11 @@ class DownloadEngine {
     const downloadId = await this.storage.createDownload();
     // Compose the title once so downstream filename builders get the final name.
     // The user's template takes priority; auto-feed duplicates can add an asset suffix.
-    const naming = await chrome.storage.local.get(['namingTemplate']);
+    const naming = await chrome.storage.local.get(['namingTemplate', 'smartNamingRules']);
+    // VDH's smartnaming.toml, in our store: a JSON array of
+    // {url, template, max_length, directory, selector}. Unset means no rules,
+    // which is byte-for-byte the old naming path.
+    naming.smartRules = smartRulesFromConfig(naming.smartNamingRules);
     // A gallery hands 100 assets the page's one title and no per-item id, so a
     // title-only name makes every one of them the same filename and the browser
     // resolves the collision with "(1)".."(100)". The asset registry key already
@@ -6171,12 +6402,17 @@ class DownloadEngine {
     const urlExt = deriveExtension(downloadOptions.filename || primaryUrl) || 'mp4';
     const composed = buildDownloadFilename({
       template: naming.namingTemplate,
+      smartRules: naming.smartRules || null,
+      selector: downloadOptions.selectorText || null,
       title: downloadOptions.title,
       id: videoId,
       // The URL is what the shared-directory check reads: without it an id
       // that names a directory two levels up (a JustFor.Fans album postkey)
       // is invisible, and every photo in the album collapses onto one name.
       url: primaryUrl,
+      // Rule matching is by the page's host, not the CDN host: the operator
+      // writes a rule for justthegays.tv, not for cdn.gff.network.
+      pageUrl: downloadOptions.pageUrl || null,
       uniqueSuffix: needsAssetSuffix,
       site: deriveSiteName(downloadOptions.pageUrl || primaryUrl),
       ext: observedExt || urlExt,
@@ -9390,7 +9626,10 @@ function scheduleDetectedMediaPersist() {
     for (const [tabId, tabMedia] of detectedMediaByTab) {
       serialised[tabId] = Array.from(tabMedia.values());
     }
-    sessionArea().set({ detectedMediaByTab: serialised }).catch(() => {
+    // Promise.resolve wraps it because a storage area that answers without a
+    // promise (older Chrome, a test double) used to throw from inside the persist
+    // timer and take the timer queue with it.
+    Promise.resolve(sessionArea().set({ detectedMediaByTab: serialised })).catch(() => {
       // Session storage is a cache; losing it only costs a re-scan.
     });
   }, 500);
@@ -9619,7 +9858,19 @@ async function harvestTabHistory(tabId) {
     // can fetch; turning those into files is the MSE hook's job, not this one's.
     if (!/^https?:/i.test(url)) continue;
     if (tabMedia.has(url)) continue;
-    if (tabMedia.size >= MAX_MEDIA_PER_TAB) break;
+    // The cap drops the OLDEST entries, matching the sniffer's own prune in
+    // recordDetectedMedia, instead of refusing the new URL. A crawl that reuses
+    // one tab (CARD_CRAWL_REUSE_TAB) visits every card of the listing in it, so
+    // the old `break` meant the 101st entry of a 178-card pass was never
+    // recorded and the rest of the listing had nothing to sniff.
+    if (tabMedia.size >= MAX_MEDIA_PER_TAB) {
+      const oldest = Array.from(tabMedia.entries())
+        .sort((a, b) => (a[1].timestamp || 0) - (b[1].timestamp || 0))
+        .slice(0, tabMedia.size - MAX_MEDIA_PER_TAB + 1);
+      for (const [stale] of oldest) {
+        tabMedia.delete(stale);
+      }
+    }
     tabMedia.set(url, {
       url,
       mimeType: 'unknown',
@@ -11234,23 +11485,215 @@ async function queueBestForTab(tabId, mediaInfo) {
   });
 }
 
-// Two background tabs get players running without creating a large burst of
-// media requests or making the user manage a window full of cards.
-const CARD_CRAWL_POOL_SIZE = 2;
+// Three background tabs get players running without creating a large burst of
+// media requests or making the user manage a window full of cards. Raised from 2
+// to 3 on the operator's "3 at a time"; with CARD_CRAWL_REUSE_TAB the pool is a
+// fixed set of tabs, not one tab per card.
+const CARD_CRAWL_POOL_SIZE = 3;
+// The operator's complaint is measured, not imagined: one crawl of a 178-card
+// listing created 178 tabs, because crawlCardInTab opened a tab per card and
+// closed it in its finally block. With reuse on, a pool slot keeps ONE tab and
+// navigates it (chrome.tabs.update) for every card, so the ceiling on crawl tabs
+// is CARD_CRAWL_POOL_SIZE for the whole job. The cost is state carry-over, which
+// is why a reused tab gets its sniffer store cleared and a navigation floor
+// (resetTabMedia + tabState.navStartedAt) before the next card is sniffed.
+const CARD_CRAWL_REUSE_TAB = true;
+// A reused tab is already status==='complete' from the previous card, so the
+// load wait needs something other than the status flag to prove the new page is
+// up. The URL moving off preUrl is the proof; this is the fallback grace for a
+// card that navigates to a URL Chrome reports unchanged (redirect to itself).
+const CARD_TAB_REUSE_SETTLE_MS = 2500;
+// Clock slack allowed between navigation and the first sniffed entry, so a media
+// request stamped a few ms before the nav decision survives the freshness floor.
+const CARD_MEDIA_TS_SKEW_MS = 500;
+// "Every video on this tab" is the promise the operator is owed. A 178-link listing
+// capped at 60 leaves 118 videos nobody ever opened while the tab still says Completed,
+// so callers can ask for the whole page: -1 (CARD_CRAWL_MAX_ALL) means no cap, and 0
+// keeps meaning "none" for callers that switch the crawl off.
+const CARD_CRAWL_MAX_ALL = -1;
+const CARD_CRAWL_MAX_LIMIT = 500;
 // Slow scripts get twenty seconds to load and six to expose media; polling at
 // 300 ms catches lazy players promptly without constantly waking the worker.
 const CARD_TAB_LOAD_TIMEOUT_MS = 20000;
 const CARD_MEDIA_POLL_INTERVAL_MS = 300;
 const CARD_MEDIA_POLL_TIMEOUT_MS = 6000;
+// How long to keep waiting when the page has exposed a media URL that is
+// obviously not the film. Measured on justthegays.tv with a real navigation and
+// the page's own resource timeline (tmp/multi-from-one-tab.mjs): the manifest
+// (`/p/<token>`, no extension, `application/vnd.apple.mpegurl`) arrived 2-10 s
+// after load — 4 of 4 cards, worst 10 s — while the card's preview mp4 was
+// already sniffed inside the first second. A 6 s wait therefore returned the
+// preview on the slow cards, and the crawl queued a 52-103 KB clip as the film.
+const CARD_MANIFEST_POLL_TIMEOUT_MS = 12000;
+// A candidate the wire itself called video or audio is the strongest evidence
+// there is that a page has a film. It still gets a short hold rather than an
+// instant answer, because on this host the film URL is stamped
+// `mimeType: "video/mp4"` (measured 2026-12-14 on cdn.gff.network/p/<token>) and
+// a real HLS manifest would arrive within this window and outrank it. 3 s turns
+// the 178-card cost of the unknown-size rule from 178 x 12 s into 178 x 3 s.
+const CARD_MEDIA_CLAIM_MIN_WAIT_MS = 3000;
+// A progressive asset at least this big is the film, not a teaser, so the wait
+// may end without a manifest. Every preview measured on this host was 52,377 /
+// 61,653 / 103,518 bytes; a 2-minute 720p progressive is ~15 MB, so 8 MB sits
+// two orders of magnitude above the teasers and below any real short. A missing
+// Content-Length is treated as final: holding an unknown-size direct mp4 for 12
+// s every card costs 13 rounds x 12 s of crawl for no information.
+const PROGRESSIVE_FINAL_MIN_BYTES = 8 * 1024 * 1024;
 // A little slack beyond load + poll covers the HTML fallback and queue writes.
-// Load (20 s) + poll (6 s) + queue writes, with headroom for slow pages.
-const CARD_TAB_TIMEOUT_MS = 35000;
-// Twenty cards share two tabs; four minutes bounds a pass while allowing normal
+// Load (20 s) + manifest poll (12 s) + queue writes, with headroom for slow pages.
+const CARD_TAB_TIMEOUT_MS = 40000;
+// Twenty cards share two tabs; five minutes bounds a pass while allowing normal
 // per-card retries. Expiry cancels the job instead of leaving workers running.
-const CARD_CRAWL_OVERALL_TIMEOUT_MS = 240000;
+// Raised from 240 s with the manifest poll: 13 rounds x (20 s load + 12 s poll)
+// is already over the old ceiling on the worst-case listing.
+const CARD_CRAWL_OVERALL_TIMEOUT_MS = 300000;
+// The listing read gets its own bound: the fetch behind it has a timeout, but a page
+// that hangs the parser must not keep the job alive forever now that the crawl's own
+// deadline is sized from the card count (which is only known after this read).
+const CARD_CRAWL_COLLECTION_TIMEOUT_MS = 45000;
 const CARD_TAB_LOAD_POLL_MS = 100;
 
 const activeCardCrawls = new Map();
+
+// One listing tab gets one scraper, and the scrapers are released with a gap
+// between them. Releasing nine listing tabs at once means nine card pools and a
+// hub that spends its entire worker budget inside the same second; the operator
+// asked for slower-and-staggered over fast-and-colliding, so concurrency is 1 by
+// default and the stagger is what stops the resulting downloads starting on the
+// same tick. Both are per-request parameters, not constants, because the right
+// number depends on how many listing tabs are open.
+const LISTING_CRAWL_STAGGER_MS = 4000;
+const LISTING_CRAWL_CONCURRENCY = 1;
+const LISTING_CRAWL_TAB_LIMIT = 40;
+// Twenty-five seconds of listing work per tab at the default ceiling; sized to
+// the existing per-listing deadline (300 s) times a small sweep of tabs.
+const LISTING_CRAWL_OVERALL_TIMEOUT_MS = 1500000;
+const COMPLETED_TAB_GROUP_TITLE = 'Completed';
+// The per-tab answers have to outlive the popup that asked for them: the worker
+// sleeps between sweeps and "which tabs got scrapped, and how many payloads" is
+// always asked after the fact.
+const CRAWL_LEDGER_LIMIT = 120;
+const crawlLedger = [];
+
+// Numeric request parameters arrive from a popup, a harness, or a hand-typed
+// DevTools call, so every one of them gets the same treatment: a fallback when
+// absent or NaN, and a clamp. An unclamped concurrency of 400 is forty tabs
+// opening at once, which is the exact behaviour this sweep exists to prevent.
+function crawlIntParam(value, fallback, min, max) {
+  const numeric = Number(value);
+  const chosen = Number.isFinite(numeric) ? Math.floor(numeric) : fallback;
+  return Math.max(min, Math.min(max, chosen));
+}
+
+// A fixed crawl deadline is a silent truncation: the page decides how long the crawl
+// needs. Sized per card at 25 s — the measured worst case here is a 20 s load plus a
+// 12 s manifest wait at pool 2, so two cards per 25 s of budget is generous but not
+// unbounded — floored at the old 300 s constant and capped at four hours so a runaway
+// listing still dies rather than owning the worker forever.
+function cardCrawlBudgetMs(cardCount) {
+  const n = Number.isFinite(cardCount) ? Math.max(0, Math.floor(cardCount)) : 0;
+  return Math.min(4 * 3600 * 1000, Math.max(CARD_CRAWL_OVERALL_TIMEOUT_MS, n * 25000));
+}
+
+// Same argument one level up: one scraper per listing tab, each entitled to its own
+// half hour, floored at the old sweep ceiling and capped at four hours.
+function listingCrawlBudgetMs(tabCount) {
+  const n = Number.isFinite(tabCount) ? Math.max(0, Math.floor(tabCount)) : 0;
+  return Math.min(4 * 3600 * 1000, Math.max(LISTING_CRAWL_OVERALL_TIMEOUT_MS, n * 1800000));
+}
+
+function makeCardCrawlJob(id) {
+  const job = {
+    id: id || `cards-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    cancelled: false,
+    openTabs: new Map(),
+    done: 0,
+    total: 0,
+    queued: 0,
+    cards: [],
+    // Hub itemIds in queue order. A card's payload is only verifiable at the hub
+    // by its itemId, and the hub has no lookup-by-URL route, so the ids have to
+    // be carried out of the queue call or the read-back is impossible.
+    cardQueueIds: [],
+    finished: null
+  };
+  job.cancellation = new Promise(resolve => { job.resolveCancellation = resolve; });
+  return job;
+}
+
+function noteCrawlLedger(row) {
+  crawlLedger.push({ ...row, at: new Date().toISOString() });
+  while (crawlLedger.length > CRAWL_LEDGER_LIMIT) {
+    crawlLedger.shift();
+  }
+  // Session storage, not local: the ledger is this browser session's answer to
+  // "what has already been scraped", and a browser restart retires the tabs it
+  // refers to anyway. A tab id is only meaningful inside one Chrome process.
+  try {
+    sessionArea().set({ crawlLedger: crawlLedger.slice(-CRAWL_LEDGER_LIMIT) }).catch(() => {});
+  } catch (error) {
+    logFailure('noteCrawlLedger', error, { tabId: row.tabId });
+  }
+  return row;
+}
+
+let crawlLedgerHydrated = null;
+function hydrateCrawlLedger() {
+  if (!crawlLedgerHydrated) {
+    crawlLedgerHydrated = sessionArea().get('crawlLedger')
+      .then(stored => {
+        const saved = stored && stored.crawlLedger;
+        if (Array.isArray(saved) && crawlLedger.length === 0) {
+          crawlLedger.push(...saved.slice(-CRAWL_LEDGER_LIMIT));
+        }
+        return crawlLedger.length;
+      })
+      .catch(() => crawlLedger.length);
+  }
+  return crawlLedgerHydrated;
+}
+
+function listingTabKey(tab) {
+  const url = (tab && tab.url) || '';
+  return `${(tab && tab.id) || 0}|${normalizeMediaUrl(url) || url}`;
+}
+
+function listingAlreadyScraped(tab) {
+  const key = listingTabKey(tab);
+  // FAILED is retryable, and so is CAPPED: a tab whose page held more videos than the
+  // run opened was not scraped, it was sampled. Filing it as done is how "Completed"
+  // came to mean "a crawler visited" instead of "its videos are on disk".
+  return crawlLedger.some(row => row.key === key && row.verdict !== 'FAILED' && row.verdict !== 'CAPPED');
+}
+
+// chrome.tabGroups does not exist on every runtime this extension runs on, and
+// its permission is separate from `tabs`, so every call is guarded: a missing
+// group API is a missing convenience, never a failed sweep.
+async function moveTabToCompleted(tabId, title) {
+  const name = title || COMPLETED_TAB_GROUP_TITLE;
+  if (!chrome.tabs || typeof chrome.tabs.group !== 'function' ||
+      tabId === null || tabId === undefined) {
+    return false;
+  }
+  try {
+    let groupId = null;
+    if (chrome.tabGroups && typeof chrome.tabGroups.query === 'function') {
+      const groups = await chrome.tabGroups.query({ title: name });
+      if (Array.isArray(groups) && groups.length > 0) {
+        groupId = groups[0].id;
+      }
+    }
+    const grouped = await chrome.tabs.group(
+      groupId === null || groupId === undefined ? { tabIds: [tabId] } : { tabIds: [tabId], groupId });
+    if (chrome.tabGroups && typeof chrome.tabGroups.update === 'function') {
+      await chrome.tabGroups.update(grouped, { title: name });
+    }
+    return true;
+  } catch (error) {
+    logFailure('moveTabToCompleted', error, { tabId, title: name });
+    return false;
+  }
+}
 
 function cardCrawlDelay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -11282,13 +11725,19 @@ function ensureCardCrawlActive(job, tabState) {
   }
 }
 
-async function closeCardCrawlTab(job, tabState) {
+// `force` is the teardown path (closeCardCrawlTabs) and the failed-card path.
+// A pooled tab with keepAlive set survives an individual card, which is exactly
+// what CARD_CRAWL_REUSE_TAB promises; without the force flag the pool would
+// dissolve after its first card and the crawl would be back to a tab per card.
+async function closeCardCrawlTab(job, tabState, force) {
   if (!tabState || tabState.tabId == null) {
     return;
   }
-  tabState.stopped = true;
+  if (!force && tabState.keepAlive) {
+    return;
+  }
+  const tabId = tabState.tabId;
   if (!tabState.removal) {
-    const tabId = tabState.tabId;
     tabState.removal = Promise.resolve()
       .then(() => chrome.tabs.remove(tabId))
       .catch(() => {})
@@ -11298,18 +11747,57 @@ async function closeCardCrawlTab(job, tabState) {
 }
 
 async function closeCardCrawlTabs(job) {
-  await Promise.all(Array.from(job.openTabs.values(), tabState => closeCardCrawlTab(job, tabState)));
+  // Teardown always forces: keepAlive is a per-card promise, not a job-lifetime
+  // one, and a finished crawl must not leave its pool tabs open.
+  await Promise.all(Array.from(job.openTabs.values(), tabState => {
+    tabState.stopped = true;
+    return closeCardCrawlTab(job, tabState, true);
+  }));
+}
+
+const SICRY_LINK_LIMIT = 500;
+
+// The listing's second link source: SICRY's Tor fetch, through the native host.
+// It answers when the worker's own fetch is refused — Cloudflare serves the
+// service worker a 403 challenge that the browser passes (measured on
+// justthegays.tv) — and when the fetch is accepted but the page draws its cards
+// by script. Absent host, absent SICRY, or a Tor timeout all degrade to "no
+// extra links"; none of them fails the crawl. In the Tor build the native host
+// is disabled by design, so this lane answers empty and the hub is the place
+// that would have to run SICRY instead.
+async function sicryLinksFor(pageUrl) {
+  try {
+    const answer = await nativeRequest({ action: 'sicryLinks', url: pageUrl }, 30000);
+    const links = (answer && answer.success === true && Array.isArray(answer.links)) ? answer.links : [];
+    return links
+      .map(link => String(typeof link === 'string' ? link : ((link && link.href) || '')))
+      .filter(Boolean)
+      .slice(0, SICRY_LINK_LIMIT);
+  } catch (error) {
+    logNativeEvent('sicry-unavailable', {
+      pageUrl: redactUrl(pageUrl),
+      error: String((error && error.message) || error).slice(0, 120)
+    });
+    return [];
+  }
 }
 
 // Anchors the popup already read from the rendered page beat a static fetch:
 // sites that need a click to draw their cards answer the fetch with a script
 // shell and no hrefs at all. Empty supplied links fall back to the fetch, so
 // the log keeps one event name and only the via field says which route ran.
-async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
+// `stats` is an optional out-param the multi-tab sweep uses. The cap has always been
+// applied while collecting, which made the reported link count mean "how many we chose
+// to open" instead of "how many the page had" — an operator comparing a listing of 178
+// against a row that said links=2 could not tell whether the page was thin or the cap
+// was tight. stats.seen is every unique link found, stats.capped says the cap bit.
+async function collectCardCrawlLinks(pageUrl, max, suppliedLinks, stats) {
   if (max === 0) {
     return [];
   }
+  const cap = (!Number.isFinite(max) || max < 0) ? Infinity : max;
   let rawLinks;
+  let viaSicry = false;
   const useDom = Array.isArray(suppliedLinks) && suppliedLinks.length > 0;
   if (useDom) {
     rawLinks = suppliedLinks;
@@ -11320,9 +11808,24 @@ async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
       credentials: 'include'
     });
     if (!response.ok) {
-      throw new Error(`Could not read listing (HTTP ${response.status})`);
+      // A refused fetch is not a page with no links. SICRY asks the same URL from
+      // a Tor exit, which is a different principal to the WAF than the worker.
+      const rescued = await sicryLinksFor(pageUrl);
+      if (rescued.length === 0) {
+        throw new Error(`Could not read listing (HTTP ${response.status})`);
+      }
+      rawLinks = rescued;
+      viaSicry = true;
+    } else {
+      rawLinks = extractVideoPageLinks(await response.text(), pageUrl).map(link => link.url);
+      if (rawLinks.length === 0) {
+        const rescued = await sicryLinksFor(pageUrl);
+        if (rescued.length > 0) {
+          rawLinks = rescued;
+          viaSicry = true;
+        }
+      }
     }
-    rawLinks = extractVideoPageLinks(await response.text(), pageUrl).map(link => link.url);
   }
   let page = null;
   try {
@@ -11332,6 +11835,7 @@ async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
   }
   const pageKey = normalizeMediaUrl(pageUrl) || pageUrl;
   const unique = new Map();
+  const seenKeys = new Set();
   for (const raw of rawLinks) {
     let url = raw;
     if (useDom) {
@@ -11353,29 +11857,124 @@ async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
     if (!key || key === pageKey) {
       continue;
     }
-    if (!unique.has(key)) {
-      unique.set(key, url);
+    if (seenKeys.has(key)) {
+      continue;
     }
-    if (unique.size >= max) {
-      break;
+    seenKeys.add(key);
+    if (unique.size < cap) {
+      unique.set(key, url);
     }
   }
   const selected = Array.from(unique.values());
-  logNativeEvent('card-links', { pageUrl: redactUrl(pageUrl), via: useDom ? 'dom' : 'fetch', links: rawLinks.length, ...boundedSample(selected) });
+  if (stats && typeof stats === 'object') {
+    stats.seen = seenKeys.size;
+    stats.raw = rawLinks.length;
+    stats.capped = selected.length < seenKeys.size;
+  }
+  if (stats && typeof stats === 'object') {
+    stats.sicry = viaSicry;
+  }
+  logNativeEvent('card-links', { pageUrl: redactUrl(pageUrl), via: useDom ? 'dom' : (viaSicry ? 'sicry' : 'fetch'), links: rawLinks.length, unique: seenKeys.size, cap, ...boundedSample(selected) });
   return selected;
 }
 
-async function waitForCardTabComplete(job, tabState) {
+async function waitForCardTabComplete(job, tabState, nav) {
   const started = Date.now();
   while (Date.now() - started < CARD_TAB_LOAD_TIMEOUT_MS) {
     ensureCardCrawlActive(job, tabState);
     const tab = await chrome.tabs.get(tabState.tabId);
     if (tab && tab.status === 'complete') {
-      return tab;
+      // On a fresh tab 'complete' is the whole answer. On a reused tab it is not:
+      // the tab has been 'complete' since the previous card, so the same flag
+      // returns the OLD page the instant navigation is requested. Proof of the
+      // new page is the URL having moved off preUrl; the settle grace covers a
+      // card that redirects to its own URL, where the URL never differs.
+      if (!nav || !nav.reused) {
+        return tab;
+      }
+      const moved = tab.url && nav.preUrl && tab.url !== nav.preUrl;
+      if (moved || (Date.now() - started) >= nav.settleMs) {
+        return tab;
+      }
     }
     await cardCrawlDelay(CARD_TAB_LOAD_POLL_MS);
   }
   throw new Error('Card tab load timed out');
+}
+
+// The wait decision for one poll of a card tab, factored out so testing the
+// budget does not need twelve seconds of wall clock. A manifest ends the wait;
+// otherwise a progressive is only the answer if it is big enough to be the film.
+// An UNKNOWN size is deliberately not an answer any more. The old rule
+// (`size === null` → final) was written for a direct mp4 whose Content-Length is
+// missing, and it is what produced 178/178 NO PAYLOAD on justthegays.tv: that
+// host sniffs its card preview inside the first second with `size: null`, so the
+// wait ended at ~300 ms on every card (`manifests=0`, `sizes=["?"]` in the
+// ledger), the preview was handed to the queue, isPageShapedCandidate vetoed the
+// extension-less preview URL, and nothing downloaded. Holding those cards for
+// the manifest window is the whole point of the budget.
+function cardMediaPollVerdict(media, elapsedMs) {
+  const real = (media || []).filter((item) =>
+    item && item.url && (isManifestMedia(item) ||
+      (!isImageMedia(item) && !PREVIEW_URL_PATTERN.test(item.url))));
+  if (real.some(item => isManifestMedia(item))) {
+    return 'manifest';
+  }
+  if (real.length > 0) {
+    const sized = real.some(item =>
+      item.size !== null && item.size !== undefined &&
+      item.size >= PROGRESSIVE_FINAL_MIN_BYTES);
+    if (sized) {
+      return 'final';
+    }
+    // Nothing but unknown-size candidates. A wire claim of video/* or audio/*
+    // settles after the short hold; anything vaguer holds to the manifest
+    // budget, which detectCardMedia enforces by returning the last list it saw.
+    const claimed = real.some(item =>
+      /^(?:video|audio)\//i.test(String(item.mimeType || '')));
+    return (claimed && elapsedMs >= CARD_MEDIA_CLAIM_MIN_WAIT_MS) ? 'final' : 'wait';
+  }
+  return elapsedMs >= CARD_MEDIA_POLL_TIMEOUT_MS ? 'nothing' : 'wait';
+}
+
+// Clear one tab's sniffer store. The reused-tab path does NOT clear on
+// navigation: freshness is a read-time decision (freshSince), harvest stamps at
+// harvest time, the page's own resource timeline resets with the document, and
+// the per-tab store is bounded by MAX_MEDIA_PER_TAB. This is the explicit reset
+// for a caller that needs one, and it is what a tab's store looks like again when
+// the crawl force-closes a failed lane's tab (chrome.tabs.onRemoved).
+function resetTabMedia(tabId) {
+  if (tabId == null) {
+    return false;
+  }
+  detectedMediaByTab.set(tabId, new Map());
+  // No scheduleDetectedMediaPersist() here on purpose: the session blob is a
+  // cache that the next real media write on that tab rewrites anyway, and a
+  // cleared-but-not-yet-persisted tab is a smaller risk than a persist call
+  // inside the navigation path (a stubbed or non-promise storage.set used to
+  // throw from inside the fake-timer queue in tests).
+  return true;
+}
+
+// Freshness floor for a tab's sniffed media. On a reused crawl tab the store can
+// still hold the previous card's entries (clearing is best-effort; harvest stamps
+// at harvest time), and an entry stamped before THIS card's navigation is not
+// evidence about this card. tabState.navStartedAt is set where the navigation is
+// issued, so the floor needs no clock other than the worker's own.
+function freshSince(list, tabState) {
+  const floor = (tabState && tabState.navStartedAt) ?
+    tabState.navStartedAt - CARD_MEDIA_TS_SKEW_MS : 0;
+  const all = list || [];
+  if (!floor) {
+    return all;
+  }
+  const fresh = all.filter(item =>
+    !item || !item.timestamp || item.timestamp >= floor);
+  // The floor must never empty the list. An entry with no timestamp, or a store
+  // whose clock predates this worker (media restored from session storage after
+  // a worker restart), is better queued than thrown away — and a card that loses
+  // its only candidate downloads nothing.
+  return fresh.length > 0 ? fresh : all;
 }
 
 async function detectCardMedia(job, tabState) {
@@ -11384,15 +11983,22 @@ async function detectCardMedia(job, tabState) {
   // sniffed within the first second, so the manifest arriving a moment later was
   // never seen and the preview got queued instead. Wait for a manifest or a
   // non-preview video; keep the previews only as the fallback.
+  // The second half of that bug is the preview itself: this host's preview is
+  // `/media/<2>/<64-hex>.mp4`, which matches neither PREVIEW_URL_PATTERN nor
+  // isManifestMedia, so it counted as a real asset and ended the wait at ~300 ms.
+  // Size is the only signal that separates it from a film, so the wait now ends
+  // on a manifest, or on a progressive big enough to be the film, and otherwise
+  // keeps polling to the manifest budget.
+  // Freshness floor: on a reused tab, an entry stamped before this card's
+  // navigation belongs to the card that had the tab before it.
   let previews = [];
-  while (Date.now() - started < CARD_MEDIA_POLL_TIMEOUT_MS) {
+  while (Date.now() - started < CARD_MANIFEST_POLL_TIMEOUT_MS) {
     ensureCardCrawlActive(job, tabState);
-    const media = sniffMedia(tabState.tabId);
+    const media = freshSince(sniffMedia(tabState.tabId), tabState);
     if (media.length > 0) {
-      const real = media.filter((item) =>
-        item && item.url && (isManifestMedia(item) ||
-          (!isImageMedia(item) && !PREVIEW_URL_PATTERN.test(item.url))));
-      if (real.length > 0) {
+      // 'manifest' / 'final' end the wait with this list, 'nothing' ends it once
+      // the short budget is spent, 'wait' keeps polling for the manifest.
+      if (cardMediaPollVerdict(media, Date.now() - started) !== 'wait') {
         return media;
       }
       previews = media;
@@ -11402,12 +12008,53 @@ async function detectCardMedia(job, tabState) {
   return previews;
 }
 
-async function queueCardMedia(job, tabState, media, pageUrl) {
+// The hub's own refusal, moved forward into the queue. A page-shaped URL that
+// nothing claims as media — no container in the name, no video/audio MIME type,
+// no manifest, no segment list — is a page the sniffer or the scrape walked past.
+// Quoting the failure this prevents, from the live hub on 2026-12-14:
+// url https://justthegays.tv/embed/blain-summers-...-duazm came back
+// errorClass=hub-internal errorCode="not-a-file: markup body under a media URL
+// (session-gated host? retry from the page tab)" with bytesDone 0 and a .part
+// file left on disk. The hub was right; the queue should not have asked.
+function isPageShapedCandidate(item, mediaUrl, segmentUrls) {
+  if (!looksLikePageUrl(mediaUrl)) {
+    return false;
+  }
+  if (isManifestMedia(item || {})) {
+    return false;
+  }
+  if (Array.isArray(segmentUrls) && segmentUrls.length > 1) {
+    return false;
+  }
+  const mime = String((item && item.mimeType) || '').toLowerCase();
+  if (/^(video|audio)\//.test(mime)) {
+    return false;
+  }
+  const stream = String((item && item.streamType) || '').toLowerCase();
+  return stream !== 'hls' && stream !== 'dash';
+}
+
+async function queueCardMedia(job, tabState, media, pageUrl, idSink, reportSink) {
   const videos = (media || []).filter(item => item && item.url && !isImageMedia(item));
   const hasRealVideo = videos.some(item => !PREVIEW_URL_PATTERN.test(item.url));
-  const selected = hasRealVideo
+  let selected = hasRealVideo
     ? videos.filter(item => !PREVIEW_URL_PATTERN.test(item.url))
     : videos;
+  // One film, two candidates: with the player up, the crawl saw the manifest and
+  // the preview together and queued both — quoted at 10:26:30 as
+  // `"candidates":2,"queued":2` for a single card — so the library gained a
+  // 61 KB duplicate beside the real asset. When a manifest is present, a sibling
+  // progressive under the teaser cutoff is that card's preview, not a second
+  // asset, so it is dropped here rather than at the queue. A progressive large
+  // enough to be a distinct video survives.
+  if (selected.some(isManifestMedia)) {
+    const withoutTeasers = selected.filter(item => isManifestMedia(item) ||
+      (item.size !== null && item.size !== undefined &&
+        item.size >= PROGRESSIVE_FINAL_MIN_BYTES));
+    if (withoutTeasers.length > 0) {
+      selected = withoutTeasers;
+    }
+  }
   let queued = 0;
   const ids = [];
   // Every card on the site shares one <title>, so the page title alone names
@@ -11415,6 +12062,12 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
   // page's own slug is the per-asset identity; the page title stays only as
   // the last resort and then always takes the id suffix.
   const pageSlug = slugTitleFromUrl(pageUrl);
+  // A card that queues nothing is the common complaint on this site and it used
+  // to be undiagnosable: addToQueue returns null for six different reasons and
+  // the crawl only logged the count. `report` is the reason slot the engine
+  // already supports (junk / previewSuperseded / signatureExpired / stale /
+  // deduped); collecting one per candidate is what puts the reason in the log.
+  const reports = [];
   for (const item of selected) {
     ensureCardCrawlActive(job, tabState);
     // A urls list whose only entry is a page is not a segments job: the card
@@ -11429,7 +12082,14 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
       }
       segmentUrls = null;
     }
+    if (isPageShapedCandidate(item, mediaUrl, segmentUrls)) {
+      // Counted as rejected, so the card's own log line still balances: this is
+      // a page the crawl passed, not a file it failed to fetch.
+      reports.push({ url: mediaUrl.slice(0, 120), why: 'pageOnly' });
+      continue;
+    }
     const ownTitle = item.itemTitle || item.title || null;
+    const report = {};
     const id = await downloadEngine.addToQueue({
       url: mediaUrl,
       urls: segmentUrls,
@@ -11442,10 +12102,12 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
       tags: item.tags || null,
       pageUrl,
       scan: true
-    });
+    }, report);
     if (id) {
       ids.push(id);
       queued += 1;
+    } else {
+      reports.push({ url: mediaUrl.slice(0, 120), why: Object.keys(report).length ? report : 'none' });
     }
   }
   logNativeEvent('card-queued', {
@@ -11455,8 +12117,28 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
     queued,
     rejected: selected.length - queued,
     ids,
+    reasons: reports.slice(0, 6),
     ...boundedSample(selected.map(item => item.url))
   });
+  // Carry the ids up to the job as well as out to the log: the sweep's caller
+  // cannot ask the hub "what became of this payload" without the itemId, and the
+  // crawl response is the only thing that survives back at the caller. The flat
+  // job list is the tab's total; per-card attribution needs idSink, because two
+  // cards sharing the pool append to the same list and a slice of it is theirs
+  // both (measured: one card reported the other card's id).
+  if (job && Array.isArray(job.cardQueueIds)) {
+    job.cardQueueIds.push(...ids);
+  }
+  if (Array.isArray(idSink)) {
+    idSink.push(...ids);
+  }
+  // The reason each refused candidate was refused is the difference between
+  // "this page has no video" and "we found it and the queue said no" — and
+  // logNativeEvent only reaches the optional native host. reportSink carries it
+  // back to the caller (the sweep's PER_CARD line) without the host.
+  if (Array.isArray(reportSink)) {
+    reportSink.push(...reports);
+  }
   return queued;
 }
 
@@ -11496,31 +12178,64 @@ async function suppressPageDialogs(tabId) {
   }
 }
 
-async function crawlCardInTab(job, url) {
-  const tabState = { tabId: null, stopped: false, removal: null };
+// `lane` is the pool slot's persistent tab (runCardCrawl). With
+// CARD_CRAWL_REUSE_TAB the lane's tab is navigated instead of recreated, so a
+// 178-card pass leaves three tabs open instead of touching 178. Without a lane
+// (or with reuse off) the old one-tab-per-card path runs unchanged.
+async function crawlCardInTab(job, url, lane) {
+  const reuse = CARD_CRAWL_REUSE_TAB && !!lane;
+  const tabState = reuse ? lane : { tabId: null, stopped: false, removal: null };
+  // The lane outlives the card: reset the per-card flags the timeout and close
+  // paths set, or the second card on a lane is born already stopped.
+  tabState.stopped = false;
+  tabState.removal = null;
+  tabState.keepAlive = reuse;
   const work = (async () => {
     ensureCardCrawlActive(job, tabState);
-    const tab = await chrome.tabs.create({ url, active: false });
-    tabState.tabId = tab.id;
-    job.openTabs.set(tab.id, tabState);
+    let tabId = null;
+    let nav = null;
+    const alive = (tabState.tabId != null) ?
+      await chrome.tabs.get(tabState.tabId).catch(() => null) : null;
+    if (alive) {
+      tabId = tabState.tabId;
+      const preUrl = alive.url || '';
+      tabState.navStartedAt = Date.now();
+      // A reused tab must not sniff the previous card: detectedMediaByTab is
+      // keyed by tabId, so the store is cleared at navigation and the freshness
+      // floor (freshSince) stays as the belt for entries the clear cannot see.
+      resetTabMedia(tabId);
+      await chrome.tabs.update(tabId, { url, active: false });
+      nav = { reused: true, preUrl, settleMs: CARD_TAB_REUSE_SETTLE_MS };
+    } else {
+      const tab = await chrome.tabs.create({ url, active: false });
+      tabId = tab.id;
+      tabState.tabId = tabId;
+      tabState.navStartedAt = Date.now();
+      job.openTabs.set(tabId, tabState);
+    }
     ensureCardCrawlActive(job, tabState);
 
-    const loaded = await waitForCardTabComplete(job, tabState);
+    const loaded = await waitForCardTabComplete(job, tabState, nav);
     ensureCardCrawlActive(job, tabState);
     const pageUrl = (loaded && loaded.url) || url;
-    logNativeEvent('card-page', { pageUrl: redactUrl(pageUrl), requested: redactUrl(url), tab: tab.id });
+    logNativeEvent('card-page', {
+      pageUrl: redactUrl(pageUrl),
+      requested: redactUrl(url),
+      tab: tabId,
+      reused: nav ? nav.reused : false
+    });
     // Install the page-world alert stub before the wake message, not after: the
     // site's dialog is raised by the click inside wakeForSniff, so by the time
     // that round trip returns the tab is already parked on the dialog.
-    const dialogs = await suppressPageDialogs(tab.id);
+    const dialogs = await suppressPageDialogs(tabId);
     ensureCardCrawlActive(job, tabState);
     // A content script that was never injected rejects sendMessage, which this
     // round trip used to discard; without the answer there is no way to tell a
     // page with no player from a page whose player nobody asked to start.
-    const wake = await chrome.tabs.sendMessage(tab.id, { action: 'wakeForSniff' }).catch(() => null);
+    const wake = await chrome.tabs.sendMessage(tabId, { action: 'wakeForSniff' }).catch(() => null);
     logNativeEvent('card-wake', {
       pageUrl,
-      tab: tab.id,
+      tab: tabId,
       answered: wake !== null && wake !== undefined,
       started: (wake && wake.started) || 0,
       dialogs
@@ -11531,7 +12246,7 @@ async function crawlCardInTab(job, url) {
     // say what each one does. The native host is skipped (the crawl stays in-
     // extension), and the scrape is conditional on nothing downloadable being
     // seen.
-    const plan = planScraping({ tabId: tab.id, pageUrl, exclude: ['native'] });
+    const plan = planScraping({ tabId, pageUrl, exclude: ['native'] });
     let media = [];
     let downloadable = [];
     let scrapedFrom = false;
@@ -11549,7 +12264,7 @@ async function crawlCardInTab(job, url) {
         // The page's own resource timeline also lists requests made before this
         // worker attached — the player's fetch is exactly that when the click
         // landed a moment after the tab was created. Re-read the sniff after it.
-        media = await sniffMedia(method.tabId);
+        media = freshSince(sniffMedia(method.tabId), tabState);
         downloadable = captureGateAndConsolidate(
           media.filter(item => item && item.url && !isImageMedia(item)), pageUrl);
         scrapedFrom = downloadable.length === 0;
@@ -11570,22 +12285,55 @@ async function crawlCardInTab(job, url) {
         continue;
       }
     }
-    logNativeEvent('card-media', {
+    const mediaDetail = {
       pageUrl,
-      tab: tab.id,
+      tab: tabId,
+      reused: nav ? nav.reused : false,
       sniffed,
       downloadable: downloadable.length,
+      // The two numbers that were missing when the crawl queued a 52 KB teaser as
+      // a 35-minute film: whether a manifest was seen at all, and how big the
+      // candidates are. `downloadable:1` alone could not tell a teaser from a
+      // feature, which is why every "nothing happened" needed a new probe.
+      manifests: downloadable.filter(item => isManifestMedia(item)).length,
+      sizes: downloadable.slice(0, 6).map(item =>
+        (item.size === null || item.size === undefined ? '?' : item.size)),
       scraped: scrapedFrom ? downloadable.length : 0,
       ...boundedSample(downloadable.map(item => item.url))
-    });
+    };
+    logNativeEvent('card-media', mediaDetail);
     ensureCardCrawlActive(job, tabState);
     if (downloadable.length === 0) {
       // A tab that was visited, held open for the sniff window, and produced nothing
       // gets its own line: without it a crawl that found no video and a crawl that
       // never started look the same in the log.
-      logNativeEvent('card-empty', { pageUrl: redactUrl(pageUrl), tab: tab.id, sniffed });
+      logNativeEvent('card-empty', { pageUrl: redactUrl(pageUrl), tab: tabId, sniffed });
     }
-    return queueCardMedia(job, tabState, downloadable, pageUrl);
+    const cardIds = [];
+    const cardReports = [];
+    const queuedCount = await queueCardMedia(job, tabState, downloadable, pageUrl, cardIds, cardReports);
+    // The same numbers leave through the ledger as through the native port,
+    // because the native port is optional here and "how many payloads did this
+    // tab produce" has to be answerable from the extension alone.
+    if (Array.isArray(job.cards) && job.cards.length < 80) {
+      job.cards.push({
+        pageUrl: redactUrl(pageUrl),
+        sniffed,
+        downloadable: downloadable.length,
+        manifests: mediaDetail.manifests,
+        sizes: mediaDetail.sizes,
+        // Why a card that found something still queued nothing: addToQueue's own
+        // refusal key (junk / previewSuperseded / signatureExpired / stale /
+        // deduped) or 'pageOnly' from the queue-side veto. Without this the only
+        // way to answer "did the page have a video?" was another probe run.
+        reasons: cardReports.slice(0, 4).map(item => (
+          typeof item.why === 'string' ? item.why : JSON.stringify(item.why)
+        )),
+        queued: queuedCount,
+        ids: cardIds
+      });
+    }
+    return queuedCount;
   })();
 
   const timed = cardCrawlTimeout(work, CARD_TAB_TIMEOUT_MS, 'Card tab timed out', () => {
@@ -11594,11 +12342,20 @@ async function crawlCardInTab(job, url) {
   const cancelled = job.cancellation.then(() => {
     throw new Error('Card crawl cancelled');
   });
+  let failed = false;
   try {
     return await Promise.race([timed, cancelled]);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
+    // A card that threw — load timeout, wedged navigation, a tab that died —
+    // forfeits its lane's tab: the next card on that slot gets a fresh one
+    // instead of inheriting a page that just failed to finish. A healthy card
+    // keeps the tab, which is the whole no-178-windows promise.
     tabState.stopped = true;
-    await closeCardCrawlTab(job, tabState);
+    await closeCardCrawlTab(job, tabState,
+      !tabState.keepAlive || failed || job.cancelled);
   }
 }
 
@@ -11615,6 +12372,12 @@ function reportCardCrawlProgress(job) {
 async function runCardCrawl(job, links) {
   let next = 0;
   const worker = async () => {
+    // One lane object per worker: with reuse on, that object owns exactly one tab
+    // for the whole job, so the number of tabs the crawl ever touches equals the
+    // pool size (CARD_CRAWL_POOL_SIZE), not the card count.
+    const lane = CARD_CRAWL_REUSE_TAB ?
+      { tabId: null, stopped: false, removal: null, keepAlive: true } :
+      null;
     while (!job.cancelled) {
       const index = next;
       next += 1;
@@ -11622,7 +12385,7 @@ async function runCardCrawl(job, links) {
         return;
       }
       try {
-        const count = await crawlCardInTab(job, links[index]);
+        const count = await crawlCardInTab(job, links[index], lane);
         job.queued += count;
       } catch (error) {
         if (!job.cancelled) {
@@ -11814,6 +12577,8 @@ const MESSAGE_HANDLERS = {
   'getFailureLog': handleMsgGetFailureLog,
   'clearFailureLog': handleMsgClearFailureLog,
   'crawlCardsInTabs': handleMsgCrawlCardsInTabs,
+  'crawlCardsAcrossTabs': handleMsgCrawlCardsAcrossTabs,
+  'crawlCardsLedger': handleMsgCrawlCardsLedger,
   'cancelCrawlCardsInTabs': handleMsgCancelCrawlCardsInTabs,
   'scanLinks': handleMsgScanLinks,
   'enqueuePagesToHub': handleMsgEnqueuePagesToHub,
@@ -15870,37 +16635,47 @@ async function handleMsgCrawlCardsInTabs(request, respond, _sender) {
     respond({ success: false, error: 'crawlCardsInTabs requires an HTTP(S) url' });
     return;
   }
-  const numericMax = Number(request.max === undefined ? 60 : request.max);
+  const numericMax = Number(request.max === undefined ? CARD_CRAWL_MAX_ALL : request.max);
+  // Negative asks for the whole page (CARD_CRAWL_MAX_ALL); 0 still means "none", which
+  // is what the crawl-off switch relies on. The old ceiling of 60 silently truncated a
+  // 178-video listing, so the cap moved up to CARD_CRAWL_MAX_LIMIT and "all" became a
+  // value a caller can actually ask for.
   const max = Number.isFinite(numericMax)
-    ? Math.max(0, Math.min(60, Math.floor(numericMax)))
-    : 60;
-  const job = {
-    id: request.jobId || `cards-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    cancelled: false,
-    openTabs: new Map(),
-    done: 0,
-    total: 0,
-    queued: 0,
-    finished: null
-  };
-  job.cancellation = new Promise(resolve => { job.resolveCancellation = resolve; });
+    ? (numericMax < 0 ? CARD_CRAWL_MAX_ALL : Math.min(CARD_CRAWL_MAX_LIMIT, Math.floor(numericMax)))
+    : CARD_CRAWL_MAX_ALL;
+  const job = makeCardCrawlJob(request.jobId);
   activeCardCrawls.set(job.id, job);
   const operation = (async () => {
-    const links = await collectCardCrawlLinks(request.url, max, Array.isArray(request.links) ? request.links : null);
+    // Bounded on its own because the crawl's deadline is sized from the card count, and
+    // the card count is only known once this read comes back.
+    const links = await cardCrawlTimeout(
+      collectCardCrawlLinks(request.url, max, Array.isArray(request.links) ? request.links : null),
+      CARD_CRAWL_COLLECTION_TIMEOUT_MS, 'Card crawl overall timeout (listing read)',
+      () => stopCardCrawl(job));
     ensureCardCrawlActive(job);
     job.total = links.length;
+    // The deadline follows the page instead of the page being cut to the deadline. With
+    // a fixed 300 s ceiling and a 2-wide pool, a 60-card listing ran out of budget mid
+    // page and still answered success — the crawl died after its first few cards, which
+    // is what "I scraped the tab and nothing downloaded" actually was.
+    job.budgetMs = cardCrawlBudgetMs(links.length);
     reportCardCrawlProgress(job);
-    await runCardCrawl(job, links);
+    await cardCrawlTimeout(Promise.race([runCardCrawl(job, links), job.cancellation]), job.budgetMs,
+      'Card crawl overall timeout', () => stopCardCrawl(job));
   })();
-  job.finished = cardCrawlTimeout(Promise.race([operation, job.cancellation]), CARD_CRAWL_OVERALL_TIMEOUT_MS,
-    'Card crawl overall timeout', () => stopCardCrawl(job))
+  job.finished = operation
     .then(() => ({
       success: true,
       jobId: job.id,
+      // Attribution: a caller driving several tabs has to know which listing this
+      // answer belongs to, and which cards inside it produced what.
+      pageUrl: redactUrl(request.url),
       cancelled: job.cancelled,
       done: job.done,
       total: job.total,
-      queued: job.queued
+      queued: job.queued,
+      budgetMs: job.budgetMs,
+      cards: job.cards
     }))
     .finally(async () => {
       stopCardCrawl(job);
@@ -15911,7 +16686,9 @@ async function handleMsgCrawlCardsInTabs(request, respond, _sender) {
     respond(await job.finished);
   } catch (error) {
     logNativeEvent('card-failed', { pageUrl: redactUrl(request.url), stage: 'listing', jobId: job.id, error: error.message });
-    respond({ success: false, jobId: job.id, error: error.message });
+    // A crawl that ran out of budget is not a crawl that did nothing: the cards it
+    // already queued stay queued, so the answer has to carry the count even on failure.
+    respond({ success: false, jobId: job.id, error: error.message, done: job.done, total: job.total, queued: job.queued });
   }
   return;
 }
@@ -16494,6 +17271,274 @@ async function handleMsgEnqueuePagesToHub(request, respond, _sender) {
   }
   logNativeEvent('enqueue-pages-to-hub', { enqueued, skipped });
   respond({ success: true, enqueued, skipped });
+  return;
+}
+}
+
+// One scraper per listing tab, released one at a time with a gap between
+// releases, and a tab only joins the Completed group once its scraper has
+// finished. This is the operator's design, stated after a run where every
+// listing was scraped at once: the downloads all started on the same tick,
+// nothing could say which tab produced what, and no tab was ever marked done.
+//
+// Two rules that are load-bearing and easy to lose in a later edit:
+//   * the release gate waits on a schedule, not on the previous tab finishing,
+//     so raising concurrency keeps the stagger instead of collapsing it;
+//   * a tab whose listing yielded no card links stays where it is. "Unscrapped"
+//     is what the user reads; filing a tab that produced nothing under Completed
+//     hides the work that did not happen.
+async function handleMsgCrawlCardsAcrossTabs(request, respond, _sender) {
+{
+  // Default is the whole page: a tab scrape that quietly takes the first 60 videos of a
+  // 178-video listing is not a tab scrape, it is a sample. Callers that want a smaller
+  // bite pass max explicitly.
+  const max = crawlIntParam(request.max, CARD_CRAWL_MAX_ALL, -1, CARD_CRAWL_MAX_LIMIT);
+  const staggerMs = crawlIntParam(request.staggerMs, LISTING_CRAWL_STAGGER_MS, 0, 120000);
+  const concurrency = crawlIntParam(request.concurrency, LISTING_CRAWL_CONCURRENCY, 1, 6);
+  const tabLimit = crawlIntParam(request.tabLimit, LISTING_CRAWL_TAB_LIMIT, 1, 200);
+  const groupTitle = (typeof request.groupTitle === 'string' && request.groupTitle.trim())
+    ? request.groupTitle.trim().slice(0, 40)
+    : COMPLETED_TAB_GROUP_TITLE;
+  const moveOnCompletion = request.moveOnCompletion !== false;
+
+  await hydrateCrawlLedger();
+
+  let tabs;
+  if (Array.isArray(request.tabIds) && request.tabIds.length > 0) {
+    const wanted = new Set(request.tabIds.map(Number));
+    tabs = (await chrome.tabs.query({})).filter(tab => wanted.has(Number(tab && tab.id)));
+  } else {
+    tabs = await chrome.tabs.query({});
+  }
+  const candidates = (tabs || []).filter(tab => tab && tab.id &&
+    typeof tab.url === 'string' && /^https?:/i.test(tab.url));
+  const fresh = request.rescrape ? candidates : candidates.filter(tab => !listingAlreadyScraped(tab));
+  const pending = fresh.slice(0, tabLimit);
+
+  if (pending.length === 0) {
+    respond({
+      success: true,
+      skipped: 'no unscrapped tabs',
+      seen: candidates.length,
+      tabs: [],
+      totals: { tabs: 0, links: 0, pageLinks: 0, capped: 0, incomplete: 0, done: 0, total: 0, queued: 0, moved: 0, failed: 0 },
+      ledger: crawlLedger.slice(-12)
+    });
+    return;
+  }
+
+  const sweepId = request.jobId || `sweep-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const sweepJobs = [];
+  const rows = [];
+  let next = 0;
+  let nextStartAt = 0;
+
+  // The gate is a schedule, not a queue: each release is promised a slot
+  // staggerMs after the last one, whatever the previous tab's scrape did.
+  const releaseGate = async () => {
+    const now = Date.now();
+    const at = Math.max(now, nextStartAt);
+    nextStartAt = at + staggerMs;
+    const wait = at - now;
+    if (wait > 0) {
+      await cardCrawlDelay(wait);
+    }
+  };
+
+  const scrapeOne = async (tab) => {
+    const row = {
+      sweepId,
+      tabId: tab.id,
+      pageUrl: redactUrl(tab.url),
+      links: 0,
+      pageLinks: 0,
+      capped: false,
+      truncated: false,
+      incomplete: false,
+      budgetMs: 0,
+      done: 0,
+      total: 0,
+      queued: 0,
+      itemIds: [],
+      moved: false,
+      verdict: null,
+      error: null,
+      ms: 0
+    };
+    const started = Date.now();
+    let job = null;
+    try {
+      const linkStats = {};
+      const links = await collectCardCrawlLinks(tab.url, max, null, linkStats);
+      row.links = links.length;
+      // What the page actually held, alongside what the cap allowed us to open. Without
+      // this a 178-link listing and a 2-link listing both report links=2 under max=2.
+      row.pageLinks = typeof linkStats.seen === 'number' ? linkStats.seen : links.length;
+      row.capped = !!linkStats.capped;
+      if (links.length === 0) {
+        // No card links is not a completed scrape: leave the tab in place so the
+        // operator can see it was reached and retry it.
+        row.verdict = 'NO LINKS';
+        return row;
+      }
+      job = makeCardCrawlJob(`${sweepId}-t${tab.id}`);
+      job.total = links.length;
+      sweepJobs.push(job);
+      activeCardCrawls.set(job.id, job);
+      // One scraper per tab, and the tab gets the time its page needs: 178 videos at a
+      // 2-wide pool cannot fit a fixed five-minute ceiling, and a crawl truncated mid
+      // page while still answering success is exactly what made a big listing look like
+      // "nothing downloaded".
+      job.budgetMs = cardCrawlBudgetMs(links.length);
+      row.budgetMs = job.budgetMs;
+      try {
+        await cardCrawlTimeout(Promise.race([runCardCrawl(job, links), job.cancellation]), job.budgetMs,
+          'Listing crawl budget', () => stopCardCrawl(job));
+      } catch (budgetError) {
+        // A budget that fired mid-page is a partial answer, not a failed tab: whatever
+        // the cards already queued stays queued, and the row admits the page was not
+        // covered instead of reporting a clean sweep.
+        row.truncated = true;
+        row.error = String((budgetError && budgetError.message) || budgetError);
+      }
+      row.done = job.done;
+      row.total = job.total;
+      row.queued = job.queued;
+      row.cards = job.cards.slice(-20);
+      // Every itemId this tab produced, not just the cards in the bounded sample:
+      // the hub read-back has to cover each payload the tab queued.
+      row.itemIds = job.cardQueueIds.slice();
+      // CAPPED is the verdict the operator can hold this to: the page held more videos
+      // than the run opened (cap) or than its budget allowed (truncation), so the tab is
+      // not done and does not get filed under Completed.
+      row.incomplete = row.capped || row.truncated;
+      row.verdict = row.incomplete ? 'CAPPED' : (job.queued > 0 ? 'QUEUED' : 'NO MEDIA');
+      if (moveOnCompletion && !row.incomplete) {
+        row.moved = await moveTabToCompleted(tab.id, groupTitle);
+      }
+    } catch (error) {
+      row.verdict = 'FAILED';
+      row.error = String((error && error.message) || error);
+    } finally {
+      if (job) {
+        stopCardCrawl(job);
+        await closeCardCrawlTabs(job).catch(() => {});
+        activeCardCrawls.delete(job.id);
+      }
+      row.ms = Date.now() - started;
+    }
+    return row;
+  };
+
+  const worker = async () => {
+    while (true) {
+      const index = next;
+      next += 1;
+      if (index >= pending.length) {
+        return;
+      }
+      await releaseGate();
+      const tab = pending[index];
+      const row = await scrapeOne(tab);
+      rows.push(row);
+      noteCrawlLedger({
+        key: listingTabKey(tab),
+        sweepId,
+        tabId: row.tabId,
+        pageUrl: row.pageUrl,
+        links: row.links,
+        pageLinks: row.pageLinks,
+        capped: row.capped,
+        truncated: row.truncated,
+        incomplete: row.incomplete,
+        budgetMs: row.budgetMs,
+        done: row.done,
+        total: row.total,
+        queued: row.queued,
+        verdict: row.verdict,
+        moved: row.moved,
+        ms: row.ms
+      });
+      logNativeEvent('listing-crawl-summary', {
+        sweepId, tabId: row.tabId, pageUrl: row.pageUrl, links: row.links,
+        pageLinks: row.pageLinks, capped: row.capped, truncated: row.truncated,
+        incomplete: row.incomplete, budgetMs: row.budgetMs,
+        done: row.done, total: row.total, queued: row.queued,
+        verdict: row.verdict, moved: row.moved, ms: row.ms
+      });
+      safeSendMessage({
+        action: 'crawlCardsProgress',
+        jobId: sweepId,
+        listing: row.pageUrl,
+        done: rows.length,
+        total: pending.length,
+        queued: rows.reduce((sum, item) => sum + item.queued, 0)
+      });
+    }
+  };
+
+  try {
+    await cardCrawlTimeout(
+      Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, () => worker())),
+      listingCrawlBudgetMs(pending.length),
+      'Listing crawl overall timeout',
+      () => sweepJobs.forEach(job => stopCardCrawl(job))
+    );
+    const totals = rows.reduce((acc, row) => ({
+      tabs: acc.tabs + 1,
+      links: acc.links + row.links,
+      pageLinks: acc.pageLinks + (row.pageLinks || 0),
+      capped: acc.capped + (row.capped ? 1 : 0),
+      incomplete: acc.incomplete + (row.incomplete ? 1 : 0),
+      done: acc.done + row.done,
+      total: acc.total + row.total,
+      queued: acc.queued + row.queued,
+      moved: acc.moved + (row.moved ? 1 : 0),
+      failed: acc.failed + (row.verdict === 'FAILED' ? 1 : 0)
+    }), { tabs: 0, links: 0, pageLinks: 0, capped: 0, incomplete: 0, done: 0, total: 0, queued: 0, moved: 0, failed: 0 });
+    respond({
+      success: true,
+      sweepId,
+      concurrency,
+      staggerMs,
+      groupTitle,
+      seen: candidates.length,
+      skipped: candidates.length - fresh.length,
+      tabs: rows,
+      totals,
+      ledger: crawlLedger.slice(-12)
+    });
+  } catch (error) {
+    logNativeEvent('card-failed', {
+      pageUrl: sweepId, stage: 'sweep', sweepId, error: String((error && error.message) || error)
+    });
+    respond({
+      success: false,
+      sweepId,
+      error: String((error && error.message) || error),
+      tabs: rows,
+      skipped: candidates.length - fresh.length
+    });
+  }
+  return;
+}
+}
+
+// "Which tabs got scrapped, and how many payloads came out of them?" — answered
+// from the worker, so the popup can say it after the sweep and after the worker
+// has gone back to sleep.
+async function handleMsgCrawlCardsLedger(request, respond, _sender) {
+{
+  await hydrateCrawlLedger();
+  const limit = crawlIntParam(request.limit, 40, 1, CRAWL_LEDGER_LIMIT);
+  const ledger = crawlLedger.slice(-limit);
+  respond({
+    success: true,
+    ledger,
+    scrapedTabs: new Set(ledger.filter(row => row.verdict !== 'FAILED' && row.verdict !== 'NO LINKS')
+      .map(row => row.key)).size,
+    payloads: ledger.reduce((sum, row) => sum + (row.queued || 0), 0)
+  });
   return;
 }
 }

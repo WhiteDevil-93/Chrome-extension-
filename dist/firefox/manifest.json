@@ -20,7 +20,8 @@
     "nativeMessaging",
     "declarativeNetRequest",
     "contextMenus",
-    "notifications"
+    "notifications",
+    "tabGroups"
   ],
   "host_permissions": [
     "<all_urls>"

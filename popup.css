@@ -1529,3 +1529,16 @@ body.sidepanel-body {
 .sentinel-item .action-btn {
   flex-shrink: 0;
 }
+
+/* The tab sweep: four buttons in one row have to wrap rather than clip, and the
+   ledger line under them is one or two short sentences, not a paragraph. */
+.top-actions {
+  flex-wrap: wrap;
+}
+
+.crawl-note {
+  margin: -4px 0 8px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}

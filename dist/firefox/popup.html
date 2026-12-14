@@ -31,7 +31,15 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
       Refresh
     </button>
+    <button id="scrapeTabsButton" type="button" class="footer-button" title="Scrape each open listing tab with one scraper per tab, staggered, and move a tab into a Completed group when its scraper finishes">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h11M4 17h7"/></svg>
+      Scrape tabs
+    </button>
   </div>
+
+  <!-- The answer to "which tabs got scrapped and how many payloads came out of
+       them", filled from the worker's ledger before anything is clicked. -->
+  <p id="crawlNote" class="crawl-note" role="status" aria-live="polite"></p>
 
   <div class="status-row">
     <p class="status-line"><span class="status-indicator running"></span><span class="status-text">Active</span></p>

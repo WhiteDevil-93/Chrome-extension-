@@ -30,6 +30,7 @@ from .disk import DiskManager
 from .hostnames import host_of, normalize_host
 from .jobs import JobManager
 from .lanes import Lane1Page, Lane2Direct, Lane3Advanced, Lane3Widepipe
+from .lanes.lane2_direct import ESCALATE_MANIFEST
 from .lanes.widepipe_segments import looks_like_manifest
 from .protocol import (
     ChunkResumeRequest,
@@ -918,6 +919,23 @@ def make_app(
             jobs.db.update_item(payload.itemId, priority=payload.priority)
             return JSONResponse(status_code=200, content={"itemId": payload.itemId, "priority": payload.priority})
 
+        if payload.type == "retry":
+            if not payload.itemId:
+                return _error_response(400, "bad-request", "retry-missing-item")
+            try:
+                event = jobs.retry_item(payload.itemId)
+            except ValueError as exc:
+                # A row that exists but is not in a re-armable state is a
+                # conflict, not a 404 and not a silent 200. `code` stays a stable
+                # token for the popup to switch on; the state it refused is in
+                # the exception message and the ledger, not in the code slot
+                # (`_error_response` has exactly two string fields: error, code).
+                print(f"hub: retry refused for {payload.itemId}: {exc}")
+                return _error_response(409, "not-retryable", "item-state")
+            if not event:
+                return _error_response(404, "not-found", "item-unknown")
+            return JSONResponse(status_code=200, content=event)
+
         return _error_response(400, "bad-request", "unknown-command")
 
     # ---------------------------------------------------------------- ledger-events
@@ -1040,6 +1058,20 @@ def make_app(
             host = host_of(item.get("url"))
             lane_name = type(lane).__name__
             result = lane.fetch_item(item, on_progress=on_progress)
+            if (result.get("escalate") == ESCALATE_MANIFEST
+                    and lane_name != Lane3Widepipe.__name__):
+                # The plain lane fetched a playlist body from a URL with no
+                # manifest suffix (measured: 41 signed cdn.gff.network/p/<token>
+                # crawl items completed as extensionless 9 KB–130 KB playlist
+                # text). Dispatch is URL-shaped and could not know; only the
+                # bytes could. One hop to the segment lane — if it fails, that
+                # failure is the item's answer and the item does not loop.
+                print(f"Worker: manifest escalation for {item_id} "
+                      f"({result.get('code')})")
+                lane_name = Lane3Widepipe.__name__
+                lane = lane3_widepipe
+                item = dict(item, manifestByContent=True)
+                result = lane.fetch_item(item, on_progress=on_progress)
             if result.get("degraded") and lane_name != "Lane2Direct":
                 # The degraded lane already failed this host's item once; the
                 # retry below is the plain lane's outcome, recorded under its

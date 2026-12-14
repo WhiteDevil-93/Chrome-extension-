@@ -101,6 +101,7 @@ const EXPORT_NAMES = [
   'hubDownloadRoot',
   'SCRAPE_ALL_TABS_BUDGET_MS',
   'STALE_INDEX_ENTRY_MS',
+  'LIBRARY_PREVIEW_FLOOR_BYTES',
   'rememberDownloadKey',
   'getRecentDownloadKeys',
   'indexEntryIsStale',
@@ -116,6 +117,17 @@ const EXPORT_NAMES = [
   'maybeSelfReload',
   'siteArtKeyword',
   'queueCardMedia',
+  'cardMediaPollVerdict',
+  'PROGRESSIVE_FINAL_MIN_BYTES',
+  'CARD_MANIFEST_POLL_TIMEOUT_MS',
+  'CARD_MEDIA_POLL_TIMEOUT_MS',
+  'CARD_MEDIA_CLAIM_MIN_WAIT_MS',
+  'CARD_CRAWL_REUSE_TAB',
+  'CARD_TAB_REUSE_SETTLE_MS',
+  'freshSince',
+  'resetTabMedia',
+  'sicryLinksFor',
+  'collectCardCrawlLinks',
   'SITE_ART_PATTERN',
   'MIN_SCANNED_IMAGE_BYTES',
   'shortKey',
@@ -3455,6 +3467,25 @@ describe('listing page recognition and card crawl', () => {
     expect(bg.isVideoPageUrl(new URL(url))).toBe(false);
   });
 
+  // Same defect, second site shape. justthegays namespaces its watch pages under
+  // the listing (/playlists/2512-173/watch/<slug>); only a root /watch was
+  // accepted, so crawlCardsInTabs reported total:0 on 60 committed anchors and
+  // "Download this page" put nothing on the hub (live run 2026-12-14).
+  test.each([
+    'https://justthegays.tv/playlists/2512-173/watch/braxton-stone-gets-fucked-3xqaw',
+    'https://justthegays.tv/playlists/2512-173/watch/playall',
+    'https://site.test/any/depth/watch/a-card'
+  ])('treats a nested /watch/<slug> card %s as a video page', (url) => {
+    expect(bg.isVideoPageUrl(new URL(url))).toBe(true);
+  });
+
+  test.each([
+    'https://site.test/playlists/2512-173',
+    'https://site.test/watching'
+  ])('does not treat the listing-like page %s as a video page', (url) => {
+    expect(bg.isVideoPageUrl(new URL(url))).toBe(false);
+  });
+
   test('a service-worker crawl follows at most 20 same-origin card links', async () => {
     const listingUrl = 'https://site.test/videos/vr';
     const cards = Array.from({ length: 22 }, (_, index) =>
@@ -4013,6 +4044,17 @@ describe('v2.2.8 root-cause fix 2: the dedup index is a receipt, not a promise',
     expect(store['key:bell'].status).toBe('skipped');
     expect(store['key:bell'].path).toBe('L:\\Downloads\\Babe Blonde Boobs.m4s.mp4');
     expect(store['key:bell'].size).toBe(4963561);
+
+    // The one-escalation marker has to survive the re-queue's own status writes, or it
+    // is gone by the time the claim is looked at again and the key escalates forever.
+    await tBg.rememberDownloadKey('key:esc', 'complete', {
+      size: 39534, path: 'L:\\Downloads\\preview-era.mp4', escalate: true
+    });
+    const escalatedAt = store['key:esc'].escalatedAt;
+    expect(Number.isFinite(escalatedAt)).toBe(true);
+    await tBg.rememberDownloadKey('key:esc', 'pending');
+    expect(store['key:esc'].escalatedAt).toBe(escalatedAt);
+    expect(store['key:esc'].path).toBe('L:\\Downloads\\preview-era.mp4');
   });
 
   test('work that stopped advancing expires instead of holding the queue open', async () => {
@@ -4023,10 +4065,48 @@ describe('v2.2.8 root-cause fix 2: the dedup index is a receipt, not a promise',
     expect(bg.STALE_INDEX_ENTRY_MS).toBe(30 * 60 * 1000);
   });
 
-  test('a legacy entry with no path is trusted rather than guessed away', async () => {
-    // Entries written before the artifact was recorded cannot be verified at all.
-    // Re-downloading a library the index cannot describe is worse than one stale claim.
-    expect(await bg.indexEntryIsStale({ status: 'complete', at: Date.now() - 90 * 24 * 3600 * 1000 })).toBe(false);
+  test('an unbacked complete claim escalates once instead of vetoing forever', async () => {
+    // Quoted from the live index on 2026-12-14: 700 of 2288 entries carried neither a
+    // path nor a size. Each one answered "already in library" for a card with nothing
+    // on disk, which is the crawl's `deduped:index` with no file — the operator's
+    // "nothing happened". Trusting those forever was the old stance; one escalation is
+    // the new one: the claim gets a single chance to produce an artifact.
+    const claim = { status: 'complete', at: Date.now() - 90 * 24 * 3600 * 1000 };
+    expect(await bg.indexEntryIsStale(claim)).toBe(true);
+    expect(claim.unbackedClaim).toBe(true);
+    // Inside the work window the receipt may still be on its way, so nothing is stale.
+    expect(await bg.indexEntryIsStale({ status: 'complete', at: Date.now() })).toBe(false);
+    // After the escalation the same undescribable claim is trusted again: one re-queue
+    // per claim, not one per visit, or a Tor budget dies re-asking the same 700 keys.
+    expect(await bg.indexEntryIsStale({
+      status: 'complete', at: Date.now() - 90 * 24 * 3600 * 1000, escalatedAt: Date.now() - 60 * 60 * 1000
+    })).toBe(false);
+  });
+
+  test('a complete entry standing on a preview-sized file re-queues once', async () => {
+    // The preview era left complete entries on 39 KB-190 KB artifacts, which vetoed a
+    // 40-250 MB asset for the life of the index. The floor is set from measurements on
+    // this host: previews 52,377 / 61,653 / 103,518 B and a 39,534 B non-file, against
+    // the smallest genuine film at 2,232,883 B.
+    expect(bg.LIBRARY_PREVIEW_FLOOR_BYTES).toBe(1024 * 1024);
+    const tiny = loadBackground();
+    tiny.chrome.runtime.connectNative = () => hostPort([], { success: true, exists: true, size: 39534 });
+    const claim = { status: 'complete', at: Date.now(), path: 'L:\\Downloads\\Mr Big Peach And Master Ikarus playlists-10' };
+    expect(await tiny.indexEntryIsStale(claim)).toBe(true);
+    expect(claim.unbackedClaim).toBe(true);
+
+    const escalated = loadBackground();
+    escalated.chrome.runtime.connectNative = () => hostPort([], { success: true, exists: true, size: 39534 });
+    expect(await escalated.indexEntryIsStale({
+      status: 'complete', at: Date.now(), path: 'L:\\Downloads\\Mr Big Peach playlists-10', escalatedAt: Date.now() - 1000
+    })).toBe(false);
+
+    // A real film clears the floor and is not re-asked, escalated or not.
+    const film = loadBackground();
+    film.chrome.runtime.connectNative = () => hostPort([], { success: true, exists: true, size: 2232883 });
+    expect(await film.indexEntryIsStale({
+      status: 'complete', at: Date.now(), path: 'L:\\Downloads\\Video Player.mp4'
+    })).toBe(false);
   });
 
   test('the host saying the file is gone outranks the index claiming it is there', async () => {
@@ -4551,8 +4631,167 @@ describe('scanned page art is waved off instead of saved', () => {
     expect(queued.every(q => q.uniqueSuffix === true)).toBe(true);
   });
 
-  test('a title-less card page falls back to the page title plus the id suffix', async () => {
+  // Quoted against the real crawl: 10:00:37-10:00:45 six cards each logged
+  // `"sniffed":2,"downloadable":1` with only a 52-103 KB hash-path mp4, and
+  // 12:44:01 logged `"done":4,"total":4,"queued":0` — the teaser was already in
+  // the index, so the film was never fetched. Meanwhile the page's own resource
+  // timeline proved the manifest does arrive, 2-10 s later (4 of 4 cards).
+  const TEASER_MP4 = 'https://publisher-media.gff.media/01a1581a-8002-730c-9a62-dd7f1d5da251/media/33/339172dd48ad6b4cbd6f7835f1a486301f252658a2cb3d761e007f3a849c92ae.mp4';
+  const TOKEN_MANIFEST = 'https://cdn.gff.network/p/bFuoWDO4hMCF5UpbZincpD0NyXRo6HYAGEFeA7bt7vmmBt6N9hzv';
+
+  test('a preview-sized mp4 does not end the card wait; the manifest does', () => {
     const bg = loadBackground();
+    const teaser = { url: TEASER_MP4, size: 61653, mimeType: 'video/mp4' };
+    const manifest = { url: TOKEN_MANIFEST, size: null, mimeType: 'application/vnd.apple.mpegurl' };
+    // 300 ms in, the only candidate is a teaser: keep polling for the manifest.
+    expect(bg.cardMediaPollVerdict([teaser], 300)).toBe('wait');
+    // A 61 KB teaser and a 35-minute film are not the same asset.
+    expect(bg.cardMediaPollVerdict([teaser, manifest], 2400)).toBe('manifest');
+    expect(bg.cardMediaPollVerdict([manifest], 300)).toBe('manifest');
+  });
+
+  test('a large progressive ends the card wait without a manifest', () => {
+    const bg = loadBackground();
+    const feature = { url: 'https://cdn.test/film.mp4', size: 330012003, mimeType: 'video/mp4' };
+    const unknown = { url: 'https://cdn.test/film.mp4', size: null, mimeType: 'video/mp4' };
+    expect(bg.cardMediaPollVerdict([feature], 300)).toBe('final');
+    // The old rule trusted a missing Content-Length and ended the wait at ~300 ms.
+    // That is what produced 178/178 NO PAYLOAD on justthegays.tv: the card's
+    // preview is sniffed inside the first second with size null, so the wait ended
+    // before anything else could arrive (measured 2026-12-14, tmp/probe-card-timing2.mjs:
+    // film entry {url: https://cdn.gff.network/p/<token>, mimeType: 'video/mp4',
+    // size: null} present at -844 ms to +901 ms around the wake). An unknown size
+    // is now held for the claim window, not answered instantly.
+    expect(bg.cardMediaPollVerdict([unknown], 300)).toBe('wait');
+    expect(bg.cardMediaPollVerdict([unknown], bg.CARD_MEDIA_CLAIM_MIN_WAIT_MS)).toBe('final');
+    // Below the cutoff it is a teaser and the wait continues.
+    expect(bg.cardMediaPollVerdict(
+      [{ url: 'https://cdn.test/film.mp4', size: bg.PROGRESSIVE_FINAL_MIN_BYTES - 1 }], 300))
+      .toBe('wait');
+    // With no wire claim at all the candidate is not evidence of a film: hold for
+    // the whole manifest budget rather than the claim window.
+    expect(bg.cardMediaPollVerdict(
+      [{ url: 'https://cdn.test/blobby', size: null }], bg.CARD_MEDIA_CLAIM_MIN_WAIT_MS + 5000))
+      .toBe('wait');
+    expect(bg.CARD_MEDIA_CLAIM_MIN_WAIT_MS).toBeLessThan(bg.CARD_MANIFEST_POLL_TIMEOUT_MS);
+  });
+
+  // The live shape on justthegays.tv, quoted from tmp/probe-card-timing2.mjs on
+  // 2026-12-14: {url: 'https://cdn.gff.network/p/<66-char-token>', mimeType:
+  // 'video/mp4', size: null} — an extension-less URL the page-shaped veto used to
+  // refuse (it is what turned dl=1 into queued=0). The mime claim is what saves it.
+  test('an extension-less film URL with a video mime claim is queued, not vetoed', async () => {
+    const bg = loadBackground();
+    const queued = [];
+    bg.downloadEngine.addToQueue = async (options) => { queued.push(options); return `q-${queued.length}`; };
+    const reports = [];
+    const token = 'https://cdn.gff.network/p/bFuoWHxvnLb5uig6RqnOxhL0kS0m5FVZ0uL0gqCLTq5FVGkS0m5FVZ0uL0gqCLTq';
+    const n = await bg.queueCardMedia(
+      { cancelled: false, openTabs: new Map() },
+      { tabId: 7, stopped: false },
+      [{ url: token, mimeType: 'video/mp4', size: null }],
+      'https://justthegays.tv/video/some-card-i3pl3',
+      [],
+      reports
+    );
+    expect(n).toBe(1);
+    expect(queued.map(q => q.url)).toEqual([token]);
+    expect(reports).toHaveLength(0);
+  });
+
+  // SICRY is the listing's second link source (native host → python sicry.fetch
+  // over Tor). The host is optional, and the Tor build ships without one at all,
+  // so every failure mode has to answer "no links" rather than throw: losing the
+  // second source must never cost the crawl the first.
+  test('the SICRY link lane answers, degrades, and never throws', async () => {
+    // One fresh worker per host behaviour. getNativePort() memoises the port on
+    // first use and only clears it on disconnect, so reassigning connectNative on
+    // an already-spoken worker installs a host that is never asked — the second
+    // and third lanes would silently re-answer with the first host.
+    const lane = (reply) => {
+      const bg = loadBackground();
+      const posted = [];
+      bg.chrome.runtime.connectNative = () => hostPort(posted, reply);
+      return { bg, posted };
+    };
+    const answered = lane({
+      success: true,
+      links: [{ href: 'https://cdn.test/a' }, { href: 'https://cdn.test/b' }, { href: '' }]
+    });
+    await expect(answered.bg.sicryLinksFor('https://site.test/videos')).resolves
+      .toEqual(['https://cdn.test/a', 'https://cdn.test/b']);
+    // nativeRequest resolves the Tor SOCKS endpoint before it posts, and that probe
+    // is a `ping` on the same port (hostAcceptsTorSocks). The lane's own request is
+    // therefore allowed to be preceded by the probe, but it must be this page URL
+    // asked of the host and it must be asked exactly once.
+    const asked = answered.posted.filter(message => message.action === 'sicryLinks');
+    expect(asked).toHaveLength(1);
+    expect(asked[0].url).toBe('https://site.test/videos');
+    // A host that answers but has no SICRY installed is an empty list, not an error.
+    const noSicry = lane({ success: false, error: 'no SICRY directory' });
+    await expect(noSicry.bg.sicryLinksFor('https://site.test/videos')).resolves.toEqual([]);
+    // A host that cannot be reached at all (no native manifest, Tor build) is the
+    // same: Chrome hands back a port that dies on the first write.
+    const dead = lane(() => {
+      throw new Error('Attempt to postMessage on disconnected port');
+    });
+    await expect(dead.bg.sicryLinksFor('https://site.test/videos')).resolves.toEqual([]);
+  });
+
+  test('a reused crawl tab keeps its tab and a stale candidate cannot answer for it', () => {
+    const bg = loadBackground();
+    expect(bg.CARD_CRAWL_REUSE_TAB).toBe(true);
+    // An entry stamped before this card's navigation is the previous card's.
+    const now = Date.now();
+    const list = [
+      { url: 'https://cdn.test/previous.mp4', timestamp: now - 60000 },
+      { url: 'https://cdn.test/current.mp4', timestamp: now }
+    ];
+    expect(bg.freshSince(list, { navStartedAt: now - 100 }).map(m => m.url))
+      .toEqual(['https://cdn.test/current.mp4']);
+    // The floor never empties the list: a store whose clock predates the worker,
+    // or entries with no timestamp at all, survive.
+    expect(bg.freshSince([{ url: 'https://cdn.test/old.mp4', timestamp: 1 }], { navStartedAt: now }))
+      .toHaveLength(1);
+    expect(bg.freshSince([{ url: 'https://cdn.test/no-ts.mp4' }], { navStartedAt: now }))
+      .toHaveLength(1);
+  });
+
+  test('a page with no player is bounded by the short budget, not the manifest one', () => {
+    const bg = loadBackground();
+    const poster = { url: 'https://cdn.test/preview.jpg', size: 9000, mimeType: 'image/jpeg' };
+    expect(bg.cardMediaPollVerdict([poster], 1000)).toBe('wait');
+    expect(bg.cardMediaPollVerdict([poster], bg.CARD_MEDIA_POLL_TIMEOUT_MS)).toBe('nothing');
+    // And it never outranks the manifest budget it is nested inside.
+    expect(bg.CARD_MEDIA_POLL_TIMEOUT_MS).toBeLessThan(bg.CARD_MANIFEST_POLL_TIMEOUT_MS);
+  });
+
+  test('a manifest present on a card suppresses that card\'s teaser duplicate', async () => {
+    const bg = loadBackground();
+    const queued = [];
+    bg.downloadEngine.addToQueue = async (options) => { queued.push(options); return `q-${queued.length}`; };
+    const job = { cancelled: false, openTabs: new Map() };
+    await bg.queueCardMedia(job, { tabId: 7, stopped: false }, [
+      { url: TOKEN_MANIFEST, mimeType: 'application/vnd.apple.mpegurl', size: null },
+      { url: TEASER_MP4, mimeType: 'video/mp4', size: 61653 }
+    ], 'https://justthegays.tv/playlists/2512-173/watch/braxton-stone-3xqaw-6');
+    // Quoted from the live crawl: `"candidates":2,"queued":2` for one film.
+    expect(queued.map(q => q.url)).toEqual([TOKEN_MANIFEST]);
+  });
+
+  test('a large second video survives manifest suppression', async () => {
+    const bg = loadBackground();
+    const queued = [];
+    bg.downloadEngine.addToQueue = async (options) => { queued.push(options); return `q-${queued.length}`; };
+    const job = { cancelled: false, openTabs: new Map() };
+    await bg.queueCardMedia(job, { tabId: 7, stopped: false }, [
+      { url: TOKEN_MANIFEST, mimeType: 'application/vnd.apple.mpegurl', size: null },
+      { url: 'https://cdn.test/feature.mp4', mimeType: 'video/mp4', size: 88 * 1024 * 1024 }
+    ], 'https://justthegays.tv/playlists/2512-173/watch/braxton-stone-3xqaw-6');
+    expect(queued.map(q => q.url)).toEqual([TOKEN_MANIFEST, 'https://cdn.test/feature.mp4']);
+  });
+
+  test('a title-less card page falls back to the page title plus the id suffix', async () => {    const bg = loadBackground();
     const queued = [];
     bg.downloadEngine.addToQueue = async (options) => { queued.push(options); return `q-${queued.length}`; };
     const job = { cancelled: false, openTabs: new Map() };

@@ -412,3 +412,97 @@ def test_plaintext_manifest_lands_on_disk_without_an_engine(tmp_hub, tmp_path):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_a_playlist_under_an_extensionless_url_escalates_and_lands_as_mp4(
+        tmp_hub, tmp_path):
+    """The 2026-12-14 crawl failure, end to end.
+
+    justthegays' CDN answers with https://cdn.gff.network/p/<token> — no
+    suffix anywhere, so looks_like_manifest() never fires and dispatch hands
+    the URL to the plain lane. That lane wrote the 9 KB–130 KB playlist body
+    as the finished film: status "complete", no extension, nothing playable,
+    and 41 of these per page. The signed link then expires (curl replay on the
+    same token answered 410 "playlist link expired"), so nothing could be
+    recovered afterwards.
+
+    The chain this proves: the plain lane sniffs the playlist out of the body,
+    escalates instead of completing, the segment lane accepts the item on the
+    strength of that sniff (no URL suffix in sight, manifest or segment), and
+    the rename gives the finished file the container its own bytes prove.
+    """
+    ts_packet = bytes([0x47]) + bytes(187)
+    segment = ts_packet * 2
+    # The remux output this stand-in ffmpeg "writes": an MP4, which is what the
+    # sniff at rename time must recognise.
+    fixture = tmp_path / "remuxed.mp4"
+    fixture.write_bytes(b"\x00\x00\x00 ftypisom" + bytes(2040))
+    fake = tmp_path / "fake-ffmpeg.cmd"
+    fake.write_text(
+        "@echo off\r\n"
+        "set \"OUT=\"\r\n"
+        ":loop\r\n"
+        "if \"%~1\"==\"\" goto done\r\n"
+        "set \"OUT=%~1\"\r\n"
+        "shift\r\n"
+        "goto loop\r\n"
+        ":done\r\n"
+        f"copy /y \"{fixture}\" \"%OUT%\" >nul\r\n",
+        encoding="utf-8")
+
+    class ExtensionlessOrigin(BaseHTTPRequestHandler):
+        """Everything here is a signed token: no .m3u8, no .ts, and the server
+        calls the playlist application/octet-stream — a host that does not
+        volunteer the answer."""
+
+        def _send(self, body: bytes, ctype: str, status: int = 200):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/p/token":
+                return self._send(b"#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:4,\nseg0\n"
+                                  b"#EXTINF:4,\nseg1\n#EXT-X-ENDLIST\n",
+                                  "application/octet-stream")
+            if path in ("/p/seg0", "/p/seg1"):
+                return self._send(segment, "application/octet-stream")
+            return self._send(b"{}", "application/json", 404)
+
+        def log_message(self, *_args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), ExtensionlessOrigin)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        tmp_hub.config["widepipe"]["engines"] = {}
+        tmp_hub.config["widepipe"]["tools"] = {"ffmpeg": str(fake)}
+        item_id = f"item-ext-{time.time_ns()}"
+        response = tmp_hub.client.post("/enqueue", json={
+            "jobId": f"job-ext-{time.time_ns()}",
+            "items": [{
+                "itemId": item_id,
+                "url": f"http://127.0.0.1:{httpd.server_address[1]}/p/token",
+                "namingHint": "extensionless-demo",
+                "metadata": {},
+                "laneTag": "server-safe",
+            }],
+            "downloadRoot": "Downloads",
+            "source": "extension",
+        })
+        assert response.status_code == 200, response.text
+        item = _wait(tmp_hub, item_id, timeout=40)
+        assert item["status"] == "complete", item
+        # Not the playlist text: the remux output, under a name that says what
+        # the bytes are.
+        assert item["finalName"] == "extensionless-demo.mp4", item["finalName"]
+        final = tmp_hub.disk.final_path(item["finalName"], subdir="Downloads")
+        assert final.is_file()
+        assert final.read_bytes() == fixture.read_bytes()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

@@ -190,6 +190,79 @@ def test_tiny_markup_under_a_media_url_fails_instead_of_completing(tmp_hub, pair
     assert "not-a-file" in result["code"]
 
 
+class BigMarkupUnderMediaName(BaseHTTPRequestHandler):
+    """The 2026-12-14 shape: a whole HTML page under a media URL, past the old
+    16 KB ceiling, and the server says so in Content-Type."""
+
+    body = (b"<!doctype html><html lang=\"en\"><head><title>Playlists</title></head>"
+            b"<body>" + b"x" * 40000 + b"</body></html>")
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=UTF-8")
+        self.send_header("Content-Length", str(len(self.body)))
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_large_markup_body_fails_when_the_server_declares_html(tmp_hub, pair_token, origin_server):
+    """The ceiling WAS the defect. justthegays answered a media-shaped URL with
+    479,972 bytes of HTML and the hub filed it as `complete`, writing an
+    extensionless item-1797239581856 the operator read as "nothing happened".
+    A body the server calls text/html is markup at any size."""
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+
+    assert len(BigMarkupUnderMediaName.body) > 16 * 1024, "must clear the old ceiling"
+    url = origin_server(BigMarkupUnderMediaName, BigMarkupUnderMediaName.body)
+    _enqueue_lane2(tmp_hub, url)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
+
+    assert result.get("error") == "hub-internal"
+    assert "not-a-file" in result["code"]
+
+
+class BigOctetStreamStartingWithLt(BaseHTTPRequestHandler):
+    """Counter-control: a big body that opens with '<' but is NOT declared as
+    markup still completes — the guard cannot eat every byte that starts with
+    a less-than sign (SVG art, or a server that lies the other way)."""
+
+    body = b"<binary-ish container" + b"y" * 40000
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(self.body)))
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_large_body_not_declared_markup_still_completes(tmp_hub, pair_token, origin_server):
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+
+    url = origin_server(BigOctetStreamStartingWithLt, BigOctetStreamStartingWithLt.body)
+    _enqueue_lane2(tmp_hub, url)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
+
+    assert "error" not in result
+    assert result["bytesDone"] == len(BigOctetStreamStartingWithLt.body)
+
+
 def test_a_real_small_video_still_completes(tmp_hub, pair_token, origin_server):
     """The guard must not eat small real files: binary bodies pass through."""
     from hub.jobs import JobManager
@@ -415,3 +488,114 @@ def test_progress_events_carry_the_declared_total(tmp_hub, pair_token, origin_se
                 if e.get("type") == "progress" and e.get("itemId") == item_id]
     assert progress, f"no progress events for {item_id}: {[e.get('type') for e in events]}"
     assert all(e.get("bytesTotal") == len(body) for e in progress)
+
+
+class PlaylistUnderExtensionlessUrl(BaseHTTPRequestHandler):
+    """The 2026-12-14 crawl shape: a signed CDN link with no suffix at all
+    (https://cdn.gff.network/p/<86-char token>) serving an HLS playlist.
+    looks_like_manifest() is URL-suffix-only, so dispatch sent 41 of these to
+    the plain lane, which filed the playlist as the film: complete,
+    extensionless, 9 KB-130 KB, and unopenable."""
+
+    body = (b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n"
+            b"#EXTINF:10.000,\nseg-0.ts\n#EXT-X-ENDLIST\n")
+
+    def do_GET(self):
+        self.send_response(200)
+        if getattr(self, "declare", True):
+            self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+        else:
+            self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(self.body)))
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, *args):
+        pass
+
+
+def _extensionless(url):
+    """The field URL carries no suffix; the test origin's /video.mp4 must shed
+    its own or the test proves nothing about the shape that broke."""
+    return url.rsplit(".", 1)[0]
+
+
+def test_a_playlist_under_an_extensionless_url_escalates_to_the_segment_lane(
+        tmp_hub, pair_token, origin_server):
+    """Positive control for the escalation: the plain lane must refuse to call
+    a playlist body a file, and must say who owns it."""
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+    from hub.lanes.lane2_direct import ESCALATE_MANIFEST
+
+    url = _extensionless(origin_server(PlaylistUnderExtensionlessUrl,
+                                       PlaylistUnderExtensionlessUrl.body))
+    _enqueue_lane2(tmp_hub, url)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+    item = tmp_hub.db.get_item("item-lane2")
+
+    result = lane2.fetch_item(item)
+
+    assert result.get("escalate") == ESCALATE_MANIFEST, result
+    assert "playlist body" in result["code"]
+    # The playlist bytes were never the deliverable; the segment lane starts
+    # from an empty .part, not a body it would have to disbelieve.
+    assert not tmp_hub.disk.part_path(item["finalName"], "Downloads").exists()
+
+
+def test_a_playlist_is_recognised_by_its_first_line_when_the_server_lies(
+        tmp_hub, pair_token, origin_server):
+    """Counter-control: declared content-type is one signal, not the only one.
+    A host that calls the playlist octet-stream still must not complete as a
+    file, or the fix only holds for honest servers."""
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+    from hub.lanes.lane2_direct import ESCALATE_MANIFEST
+
+    class UndeclaredPlaylist(PlaylistUnderExtensionlessUrl):
+        declare = False
+
+    url = _extensionless(origin_server(UndeclaredPlaylist,
+                                       PlaylistUnderExtensionlessUrl.body))
+    _enqueue_lane2(tmp_hub, url)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
+
+    assert result.get("escalate") == ESCALATE_MANIFEST, result
+
+
+def test_a_small_mp4_under_an_extensionless_url_still_completes(
+        tmp_hub, pair_token, origin_server):
+    """The escalation must not eat real media that happens to sit on a suffix
+    -less URL: an ftyp body completes on the plain lane."""
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+
+    body = b"\x00\x00\x00 ftypisom" + b"\x00" * 4096
+
+    class SmallMp4(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    url = _extensionless(origin_server(SmallMp4, body))
+    _enqueue_lane2(tmp_hub, url)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
+
+    assert "escalate" not in result, result
+    assert result["bytesDone"] == len(body)

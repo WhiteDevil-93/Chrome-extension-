@@ -27,6 +27,20 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 # Statuses an exit node earns and a home line does not.
 BLOCKED_BY_EXIT = (403, 429, 503)
 
+# Hotlink protection is per-host and it reads Referer, not the path (measured
+# 2026-12-14, media.redgifs.com, three separate clips):
+#   no Referer                              -> 200
+#   Referer: https://www.redgifs.com/        -> 200
+#   Referer: https://gooned.app/u/EvaBragg   -> 403
+# The hub dresses a server-side fetch in the Referer of the page that found the
+# URL, so every RedGifs clip discovered off-site was born failing: 3 rows died
+# as `hub-offline/http-403` while a bare GET of the same URL returned 200.
+# These are the statuses that can mean "your Referer, not my URL".
+REFERER_REJECTED_STATUSES = (400, 403, 429)
+# Hosts observed to reject a foreign Referer. In-process, like a scraper's
+# cookie jar: a restart relearns it, one wasted request per host.
+REFERER_HOSTILE: set = set()
+
 
 class HeaderEncodeError(Exception):
     """A header value the wire cannot carry.
@@ -50,6 +64,91 @@ SCRAPE_HTML_CAP_BYTES = 2 * 1024 * 1024
 # operator a 44-byte "video" that plays nowhere, so a tiny body that opens
 # with '<' fails the item instead — loudly, with the reason named.
 SESSION_WALL_MAX_BYTES = 16 * 1024
+
+# Measured 2026-12-14: the size ceiling WAS the defect. A justthegays playlist
+# page answered a media-shaped URL with 479,972 bytes of HTML and completed as
+# item-1797239581856 — no extension, no media, status "complete" — while a
+# 1.3 KB example.com under the same URL failed correctly. Size is not the
+# signal; what the server declared is. A body the server itself calls markup
+# is markup at any size; the size ceiling stays as the fallback for servers
+# that lie about content-type, and image/svg+xml keeps its '<' and its pass.
+MARKUP_CONTENT_TYPES = frozenset((
+    "text/html", "application/xhtml+xml", "text/xml", "application/xml",
+))
+
+# The name the operator sees, and what lane_memory.classify_lane_error turns into
+# "entitlement" — one string, so the classifier and the tests cannot drift.
+NOT_A_FILE_CODE = ("not-a-file: markup body under a media URL "
+                   "(session-gated host? retry from the page tab)")
+
+
+def _markup_body(part_path, size, content_type):
+    """True when the bytes that landed are markup, not media.
+
+    Two shapes, one answer: the original session wall (a small body, whatever
+    it claims to be) and any body the server declared as markup. Returns False
+    when there is nothing to read — an absent body is not a markup verdict.
+    """
+    declared = (content_type or "").split(";", 1)[0].strip().lower()
+    if size > SESSION_WALL_MAX_BYTES and declared not in MARKUP_CONTENT_TYPES:
+        return False
+    try:
+        with open(part_path, "rb") as probe:
+            head = probe.read(512).lstrip()
+    except OSError:
+        return False
+    return head[:1] == b"<"
+
+
+# Measured 2026-12-14: a justthegays playlist crawl queued 41 signed
+# https://cdn.gff.network/p/<token> URLs — no suffix at all. looks_like_manifest()
+# is URL-suffix-only, so dispatch sent every one to this lane, which wrote the
+# 9 KB–130 KB playlist body as if it were the film: "complete", extensionless,
+# and unopenable. The signed link then died (curl replay on the same URL now
+# answers 410 "playlist link expired"), so the manifest could not be resolved
+# afterwards either. Only a body sniff can see this shape, and only before the
+# link expires, so the lane that has the bytes hands it to the lane that can
+# segment it. One hop, guarded in the worker, so a widepipe failure is terminal.
+MANIFEST_ESCALATE_MAX_BYTES = 4 * 1024 * 1024
+ESCALATE_MANIFEST = "hls-manifest"
+MANIFEST_ESCALATION_CODE = ("playlist body under a non-manifest URL "
+                            "(segment lane owns it)")
+
+
+def _manifest_body(part_path, size, content_type):
+    """True when the bytes that landed are an HLS playlist, not a media file.
+
+    Fires on the declaration (application/vnd.apple.mpegurl,
+    application/x-mpegurl, application/x-mpegURL) or on the first line
+    (#EXTM3U / #EXT-X- / #EXTINF). Bounded by size: a 3 GB body is not a
+    manifest however it starts.
+    """
+    if size <= 0 or size > MANIFEST_ESCALATE_MAX_BYTES:
+        return False
+    declared = (content_type or "").split(";", 1)[0].strip().lower()
+    if declared in ("application/vnd.apple.mpegurl", "application/x-mpegurl"):
+        return True
+    try:
+        with open(part_path, "rb") as probe:
+            head = probe.read(64).lstrip()
+    except OSError:
+        return False
+    return head.startswith((b"#EXTM3U", b"#EXT-X-", b"#EXTINF"))
+
+
+def _escalate_manifest(part_path):
+    """Result the worker reads as 'hand this to the segment lane'.
+
+    The manifest bytes are dropped: they are not the deliverable, and leaving
+    a playlist body in the .part invites the segment lane's remux output to be
+    compared against the wrong size.
+    """
+    try:
+        os.remove(part_path)
+    except OSError:
+        pass
+    return {"escalate": ESCALATE_MANIFEST, "code": MANIFEST_ESCALATION_CODE}
+
 
 # The 2026-12-06 hub log is the evidence: a 305 MB ahcdn body died at 48 MB
 # with IncompleteRead, the exception escaped fetch_item, the worker failed the
@@ -212,13 +311,12 @@ class Lane2Direct:
                 # The disk holds every byte the ack claims and the server
                 # confirms nothing lives past the offset: the download
                 # completed before the record died. Finalize what is there.
-                if part_size <= SESSION_WALL_MAX_BYTES:
-                    with open(part_path, "rb") as probe:
-                        head = probe.read(512).lstrip()
-                    if head[:1] == b"<":
-                        return {"error": "hub-internal",
-                                "code": "not-a-file: markup body under a media URL "
-                                        "(session-gated host? retry from the page tab)"}
+                if _markup_body(part_path, part_size,
+                                resp.headers.get("Content-Type") if resp else None):
+                    return {"error": "hub-internal", "code": NOT_A_FILE_CODE}
+                if _manifest_body(part_path, part_size,
+                                  resp.headers.get("Content-Type") if resp else None):
+                    return _escalate_manifest(part_path)
                 acked_full = _acked_from_bytes(part_size)
                 self.jobs.db.update_item(item_id, ackedChunks=acked_full, bytesDone=part_size)
                 elapsed = max(time.time() - started, 1e-6)
@@ -234,9 +332,15 @@ class Lane2Direct:
                 resp.close()
                 return {"error": "hub-offline", "code": code}
         elif resp.status_code >= 400:
-            code = f"http-{resp.status_code}"
-            resp.close()
-            return {"error": "hub-offline", "code": code}
+            # A 4xx on a media URL is not always a dead URL: a foreign Referer
+            # is enough for a hotlink-protecting CDN (see _referer_retry). One
+            # retry without it before the row is filed.
+            healed = _referer_retry(url, attempt_headers, used_proxies, resp)
+            if healed is None:
+                code = f"http-{resp.status_code}"
+                resp.close()
+                return {"error": "hub-offline", "code": code}
+            resp = healed
 
         range_rejected = resp.status_code == 200 and resume_offset > 0
         part2 = part_path.with_suffix(part_path.suffix + "2")
@@ -319,13 +423,14 @@ class Lane2Direct:
                 range_rejected = fresh_rejected
 
         total_now = part_path.stat().st_size
-        if total_now <= SESSION_WALL_MAX_BYTES:
-            with open(part_path, "rb") as probe:
-                head = probe.read(512).lstrip()
-            if head[:1] == b"<":
-                return {"error": "hub-internal",
-                        "code": "not-a-file: markup body under a media URL "
-                                "(session-gated host? retry from the page tab)"}
+        if _markup_body(part_path, total_now,
+                        resp.headers.get("Content-Type") if resp else None):
+            return {"error": "hub-internal", "code": NOT_A_FILE_CODE}
+        if _manifest_body(part_path, total_now,
+                          resp.headers.get("Content-Type") if resp else None):
+            # A manifest under an extensionless URL: this lane can only deliver
+            # the playlist text, which is not what the operator asked for.
+            return _escalate_manifest(part_path)
         # Record the full acked set from what actually landed
         acked_full = _acked_from_bytes(total_now)
         self.jobs.db.update_item(item_id, ackedChunks=acked_full, bytesDone=total_now)
@@ -430,11 +535,18 @@ def _confined_get(url: str, headers: dict, proxies, timeout: int):
     return resp
 
 
-def _browser_headers(item):
-    """Dress a server-side fetch as the browser that found the URL."""
+def _browser_headers(item, url=None):
+    """Dress a server-side fetch as the browser that found the URL.
+
+    `url` is the URL about to be fetched, which is not always ``item["url"]`` —
+    lane 2 scrapes a page first and may have swapped in a stream URL. It decides
+    only whether a host that already refused a foreign Referer (REFERER_HOSTILE)
+    should be asked again.
+    """
     headers = {"User-Agent": BROWSER_UA}
     referer = item.get("referer")
-    if referer:
+    host = (urlsplit(url or item.get("url") or "").netloc or "").lower()
+    if referer and host not in REFERER_HOSTILE:
         headers["Referer"] = referer
     cookie = _cookie_header(item)
     if cookie:
@@ -458,6 +570,41 @@ def _browser_headers(item):
                 f'header "{name}" carries a value outside latin-1; '
                 "the wire encodes headers as latin-1") from None
     return headers
+
+
+def _referer_retry(url, headers, proxies, resp, get=None):
+    """One retry with the Referer dropped, on a 4xx that may be hotlink
+    protection rather than a dead URL.
+
+    Called only after a failure, so it can never regress a request that already
+    worked, and never runs twice for the same attempt. A .onion name is skipped:
+    hotlink protection is a CDN feature and the .onion failure mode that matters
+    here (DNS, dead service, circuit) is not Referer-shaped. On success the host
+    joins REFERER_HOSTILE so the next clip to that host never sends the Referer
+    at all. Returns the replacement response (the caller owns it, the original
+    is closed here) or None when no retry applies or the retry also failed.
+    """
+    status = getattr(resp, "status_code", None)
+    referer_sent = any(k.lower() == "referer" for k in headers)
+    host = (urlsplit(url).netloc or "").lower()
+    if (status not in REFERER_REJECTED_STATUSES or not referer_sent
+            or ".onion" in host):
+        return None
+    thinner = {k: v for k, v in headers.items() if k.lower() != "referer"}
+    try:
+        fresh = (get or _confined_get)(url, thinner, proxies, 60)
+    except Exception:  # noqa: BLE001 - the original failure stands
+        return None
+    if fresh.status_code < 400:
+        REFERER_HOSTILE.add(host)
+        split = urlsplit(url)
+        print(f"lane2: {status} with the page Referer, {fresh.status_code} "
+              f"without it — {host}{split.path[:60]} (Referer dropped for "
+              f"this host)")
+        resp.close()
+        return fresh
+    fresh.close()
+    return None
 
 
 def _proxies_for(item):

@@ -299,6 +299,23 @@ describe('build freshness', () => {
     expect(hash.digest('hex')).toBe(info.sourceDigest);
     expect(info.version).toBe(pkg.version);
   });
+
+  test('background.js actually carries the lib/ sources it was built from', () => {
+    // The digest above proves dist was STAMPED from the current inputs, not that
+    // background.js CARRIES them: tor/build.mjs records the digest whether or not
+    // the inline step ran, so editing lib/ + background.js by hand and rebuilding
+    // only the dist left a worker without that day's lib work and a green suite.
+    // Observed 2026-12-14: the live worker queued 0 films on a 178-link listing;
+    // the rebuilt worker queued them.
+    const checked = spawnSync(process.execPath,
+      [path.join(ROOT, 'scripts', 'build-background.mjs'), '--check'],
+      { cwd: ROOT, encoding: 'utf8' });
+    // Jest ignores a second expect() argument, so the build's own wording goes in
+    // via the assertion value: a failure prints "STALE: <modules>" rather than 1.
+    expect(`${checked.stdout}${checked.stderr}`.trim()).toEqual(
+      expect.stringMatching(/carries all \d+ lib\/ module file/));
+    expect(checked.status).toBe(0);
+  });
 });
 
 describe('installable packages', () => {

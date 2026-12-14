@@ -129,6 +129,74 @@ def test_pause_and_resume_are_idempotent_on_their_own_state(tmp_hub, pair_token)
     assert tmp_hub.client.post("/command", json={"type": "resume", "itemId": "item-idem"}).status_code == 200
 
 
+def test_retry_of_a_failed_item_requeues_and_clears_the_error(tmp_hub, pair_token):
+    """The gap this closes: `failed 148` in the live DB, 79 of them `hub-offline`
+    — the hub not listening when the lane tried to work, with a live URL behind
+    it — and no verb that could re-arm the row. `resume` answered
+    `409 item-terminal`, so the only route was a second job for the same URL."""
+    _enqueue(tmp_hub, item_id="item-retry")
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    jobs.fail_item("item-retry", "hub-offline", "ConnectionError")
+    assert tmp_hub.db.get_item("item-retry")["status"] == "failed"
+
+    response = tmp_hub.client.post("/command", json={"type": "retry", "itemId": "item-retry"})
+    assert response.status_code == 200, response.text
+    item = tmp_hub.db.get_item("item-retry")
+    # Back in the pool: the worker pump submits status == "queued" only.
+    assert item["status"] == "queued"
+    assert item["errorClass"] is None and item["errorCode"] is None
+    assert item["bytesDone"] == 0 and item["ackedChunks"] == []
+    # Stale receipts must not survive into the second run.
+    assert item["engine"] is None and item["segmentsFetched"] == 0
+    assert item["segmentsSource"] is None and not item["output"]
+    assert item["retryAttempt"] == 1
+
+
+def test_retry_is_404_for_a_missing_item_and_409_for_the_wrong_state(tmp_hub, pair_token):
+    """Same discipline as RT-010 for pause/resume: a typo is 404, a row that
+    exists in the wrong state is 409, and nothing silently answers 200."""
+    r = tmp_hub.client.post("/command", json={"type": "retry", "itemId": "no-such-item"})
+    assert r.status_code == 404
+    assert r.json()["code"] == "item-unknown"
+
+    _enqueue(tmp_hub, item_id="item-done")
+    tmp_hub.db.update_item("item-done", status="complete")
+    r = tmp_hub.client.post("/command", json={"type": "retry", "itemId": "item-done"})
+    assert r.status_code == 409
+    assert r.json()["error"] == "not-retryable"
+    assert r.json()["code"] == "item-state"
+    # A live row is already in the pool: re-queueing it would double-run it.
+    _enqueue(tmp_hub, item_id="item-live")
+    tmp_hub.db.update_item("item-live", status="downloading")
+    r = tmp_hub.client.post("/command", json={"type": "retry", "itemId": "item-live"})
+    assert r.status_code == 409
+    assert r.json()["error"] == "not-retryable"
+    # cancelled is an operator's deliberate stop, not a failure to undo.
+    _enqueue(tmp_hub, item_id="item-cancelled")
+    tmp_hub.db.update_item("item-cancelled", status="cancelled")
+    r = tmp_hub.client.post("/command", json={"type": "retry", "itemId": "item-cancelled"})
+    assert r.status_code == 409
+
+
+def test_retry_of_an_expired_row_is_allowed_and_names_the_transition(tmp_hub, pair_token):
+    """`expired` is re-armable: a TTL death during an outage is exactly the case
+    an operator wants to re-run, and the ledger must say where it came from."""
+    _enqueue(tmp_hub, item_id="item-expired")
+    tmp_hub.db.update_item("item-expired", status="expired", errorClass="expired-url")
+    events = []
+    original = tmp_hub.telemetry.emit
+    tmp_hub.telemetry.emit = lambda event: events.append(event) or original(event)
+
+    response = tmp_hub.client.post("/command", json={"type": "retry", "itemId": "item-expired"})
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "queued"
+    assert tmp_hub.db.get_item("item-expired")["status"] == "queued"
+    assert events and events[-1]["errorClass"] is None
+    # A second retry on the now-queued row is a conflict, not a re-arm.
+    again = tmp_hub.client.post("/command", json={"type": "retry", "itemId": "item-expired"})
+    assert again.status_code == 409
+
+
 def test_fail_item_releases_the_name_and_drops_the_part(tmp_hub, pair_token):
     _enqueue(tmp_hub, item_id="item-fail")
     jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)

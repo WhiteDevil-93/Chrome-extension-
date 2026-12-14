@@ -25,7 +25,8 @@
     "offscreen",
     "contextMenus",
     "notifications",
-    "sidePanel"
+    "sidePanel",
+    "tabGroups"
   ],
   "oauth2": {
     "client_id": "962596027591-vsod2e6fd4attjnvj6uqlk7r772jaqu3.apps.googleusercontent.com",

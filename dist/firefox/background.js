@@ -86,6 +86,10 @@ const DEFAULT_SETTINGS = {
 
 
   namingTemplate: '',
+
+
+
+  smartNamingRules: [],
   useYtDlp: true,
 
 
@@ -1318,6 +1322,15 @@ async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
     }
 
 
+
+
+    if (meta && meta.escalate) {
+      entry.escalatedAt = Date.now();
+    } else if (previous.escalatedAt) {
+      entry.escalatedAt = previous.escalatedAt;
+    }
+
+
     if (meta && meta.direct === true) {
       entry.direct = true;
     }
@@ -1399,6 +1412,13 @@ const STALE_INDEX_ENTRY_MS = 30 * 60 * 1000;
 
 const SKIPPED_CLAIM_TTL_MS = 60 * 60 * 1000;
 
+
+
+
+
+
+const LIBRARY_PREVIEW_FLOOR_BYTES = 1024 * 1024;
+
 async function indexEntryIsStale(entry) {
   if (!entry) {
     return false;
@@ -1418,7 +1438,25 @@ async function indexEntryIsStale(entry) {
   if (!entry.path) {
 
 
-    return false;
+
+
+
+
+
+
+    if (entry.escalatedAt) {
+      return false;
+    }
+    const unbacked = entry.status === 'complete' &&
+      (Date.now() - (entry.at || 0)) > STALE_INDEX_ENTRY_MS;
+    if (unbacked) {
+      logNativeEvent('dedupe-stale', {
+        status: entry.status, path: null, size: entry.size === undefined ? null : entry.size,
+        reason: 'unbacked'
+      });
+      entry.unbackedClaim = true;
+    }
+    return unbacked;
   }
 
   try {
@@ -1429,6 +1467,22 @@ async function indexEntryIsStale(entry) {
       return false;
     }
     if (stat.exists && (stat.size === null || stat.size > 0)) {
+
+
+
+      const bytes = stat.size === null ? entry.size : stat.size;
+      if (bytes !== null && bytes !== undefined && bytes < LIBRARY_PREVIEW_FLOOR_BYTES &&
+        !entry.escalatedAt) {
+        logNativeEvent('dedupe-stale', {
+          status: entry.status,
+          path: entry.path,
+          exists: true,
+          size: bytes,
+          reason: 'under-floor'
+        });
+        entry.unbackedClaim = true;
+        return true;
+      }
       return false;
     }
 
@@ -2197,6 +2251,127 @@ function resolveItemTitle(sources, index) {
 
 
 
+
+
+
+
+
+
+
+
+
+
+const SMART_NAMING_DEFAULT_RULE = Object.freeze({ id: 'default', template: null, max_length: 0, directory: null, selector: null });
+
+function smartRulesFromConfig(raw) {
+
+
+  let value = raw;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch (error) {
+      return [];
+    }
+  }
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .filter(rule => rule && typeof rule === 'object')
+    .map((rule, index) => ({
+      id: String(rule.id || `rule-${index}`),
+      url: rule.url ? String(rule.url) : null,
+      template: rule.template ? String(rule.template) : null,
+
+
+      max_length: Number(rule.max_length || rule.maxLength || 0) || 0,
+      directory: rule.directory ? String(rule.directory) : null,
+      selector: rule.selector ? String(rule.selector) : null
+    }));
+}
+
+function smartRuleMatchesUrl(rule, url) {
+  if (!rule || !rule.url) {
+    return true;
+  }
+  const needle = String(rule.url).toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  if (!needle) {
+    return true;
+  }
+  let host = '';
+  let href = String(url || '').toLowerCase();
+  try {
+    host = new URL(href).hostname;
+  } catch (error) {
+    href = '';
+  }
+
+
+  if (host === needle || host.endsWith(`.${needle}`)) {
+    return true;
+  }
+  if (host.includes(needle)) {
+    return true;
+  }
+  return Boolean(href && href.includes(needle));
+}
+
+function matchSmartRule(rules, url) {
+  const list = Array.isArray(rules) ? rules : [];
+  for (const rule of list) {
+    if (smartRuleMatchesUrl(rule, url)) {
+      return rule;
+    }
+  }
+  return null;
+}
+
+function applySmartMaxLength(name, maxLength) {
+
+  const cap = Number(maxLength) || 0;
+  const raw = String(name || '');
+  if (!cap || raw.length <= cap) {
+    return raw;
+  }
+  const match = /^(.*?)(\.[A-Za-z0-9]{1,5})$/.exec(raw);
+  if (!match) {
+    return raw.slice(0, cap).replace(/[ .]+$/, '');
+  }
+  const ext = match[2];
+  const keep = Math.max(1, cap - ext.length);
+  return `${match[1].slice(0, keep).replace(/[ .]+$/, '')}${ext}`;
+}
+
+function smartDirectoryFor(rules, fields) {
+
+
+
+  const rule = matchSmartRule(rules, (fields && (fields.pageUrl || fields.url)) || '');
+  if (!rule || !rule.directory) {
+    return null;
+  }
+  const values = {
+    site: (fields && fields.site) || deriveSiteName((fields && (fields.pageUrl || fields.url)) || ''),
+    date: new Date().toISOString().slice(0, 7),
+    title: (fields && fields.title) || ''
+  };
+  const expanded = String(rule.directory)
+    .replace(/\{([a-z]+)\}/gi, (whole, key) => {
+      const value = values[String(key).toLowerCase()];
+      return value ? sanitizeFilename(String(value)) : '';
+    })
+
+
+
+    .split(/[\\/]+/)
+    .map(segment => segment.trim())
+    .filter(segment => segment && segment !== '.' && segment !== '..')
+    .join('/')
+    .trim();
+  return expanded || null;
+}
+
 function expandFilenameTemplate(template, fields) {
   const raw = String(template || '').trim();
   if (!raw) {
@@ -2207,12 +2382,20 @@ function expandFilenameTemplate(template, fields) {
     title: fields.title || '',
     id: fields.id || '',
     site: fields.site || '',
+
+    hostname: fields.site || '',
+
+
+    selector: fields.selector || '',
     ext: fields.ext || 'mp4',
     date: today,
     quality: fields.quality || '',
     page: fields.page || ''
   };
-  const expanded = raw.replace(/\{([a-z]+)\}/gi, (whole, name) => {
+
+
+  const normalized = raw.replace(/%([A-Za-z_]+)(?![A-Za-z0-9_])/g, '{$1}');
+  let expanded = normalized.replace(/\{([a-z]+)\}/gi, (whole, name) => {
     const key = String(name).toLowerCase();
     if (!(key in values)) {
       return whole;
@@ -2248,6 +2431,18 @@ function pathParts(url) {
 }
 
 function buildDownloadFilename(fields) {
+
+
+
+  const rules = Array.isArray(fields.smartRules) ? fields.smartRules : null;
+  const rule = rules ? matchSmartRule(rules, fields.pageUrl || fields.url) : null;
+  const base = buildDownloadFilenameBase(
+    rule ? { ...fields, template: rule.template || fields.template } : fields
+  );
+  return applySmartMaxLength(base, (rule && rule.max_length) || fields.maxLength);
+}
+
+function buildDownloadFilenameBase(fields) {
 
 
 
@@ -2866,6 +3061,14 @@ function isVideoPageUrl(url) {
   }
 
 
+
+
+
+  if (/\/watch\/[^/]/i.test(path)) {
+    return true;
+  }
+
+
   if (/^\/gifs\/[^/]+\/?$/i.test(path)) {
     return true;
   }
@@ -3198,6 +3401,12 @@ if (typeof module !== 'undefined' && module.exports) {
     deriveExtension,
     expandFilenameTemplate,
     buildDownloadFilename,
+    smartRulesFromConfig,
+    matchSmartRule,
+    smartRuleMatchesUrl,
+    applySmartMaxLength,
+    smartDirectoryFor,
+    SMART_NAMING_DEFAULT_RULE,
     stripSiteSuffix,
     filenameFromUrl,
     slugTitleFromUrl,
@@ -6072,12 +6281,30 @@ class DownloadEngine {
 
 
         console.log('Queue dedup: index claim is stale, re-queueing', shortKey(canonicalKey), indexHit.status);
-        await forgetDownloadKey(canonicalKey);
-        if (assetKey) {
-          await forgetDownloadKey(assetKey);
+        if (indexHit.unbackedClaim) {
+
+
+
+
+          await rememberDownloadKey(canonicalKey, indexHit.status || 'complete', {
+            size: indexHit.size,
+            path: indexHit.path,
+            escalate: true
+          });
+          if (assetKey && assetKey !== canonicalKey) {
+            await forgetDownloadKey(assetKey);
+          }
+        } else {
+          await forgetDownloadKey(canonicalKey);
+          if (assetKey) {
+            await forgetDownloadKey(assetKey);
+          }
         }
         if (report) {
           report.stale = indexHit.status;
+          if (indexHit.unbackedClaim) {
+            report.escalated = true;
+          }
         }
       } else {
         console.log('Queue dedup: already downloaded', shortKey(canonicalKey));
@@ -6140,7 +6367,11 @@ class DownloadEngine {
     const downloadId = await this.storage.createDownload();
 
 
-    const naming = await chrome.storage.local.get(['namingTemplate']);
+    const naming = await chrome.storage.local.get(['namingTemplate', 'smartNamingRules']);
+
+
+
+    naming.smartRules = smartRulesFromConfig(naming.smartNamingRules);
 
 
 
@@ -6171,12 +6402,17 @@ class DownloadEngine {
     const urlExt = deriveExtension(downloadOptions.filename || primaryUrl) || 'mp4';
     const composed = buildDownloadFilename({
       template: naming.namingTemplate,
+      smartRules: naming.smartRules || null,
+      selector: downloadOptions.selectorText || null,
       title: downloadOptions.title,
       id: videoId,
 
 
 
       url: primaryUrl,
+
+
+      pageUrl: downloadOptions.pageUrl || null,
       uniqueSuffix: needsAssetSuffix,
       site: deriveSiteName(downloadOptions.pageUrl || primaryUrl),
       ext: observedExt || urlExt,
@@ -9390,7 +9626,10 @@ function scheduleDetectedMediaPersist() {
     for (const [tabId, tabMedia] of detectedMediaByTab) {
       serialised[tabId] = Array.from(tabMedia.values());
     }
-    sessionArea().set({ detectedMediaByTab: serialised }).catch(() => {
+
+
+
+    Promise.resolve(sessionArea().set({ detectedMediaByTab: serialised })).catch(() => {
 
     });
   }, 500);
@@ -9619,7 +9858,19 @@ async function harvestTabHistory(tabId) {
 
     if (!/^https?:/i.test(url)) continue;
     if (tabMedia.has(url)) continue;
-    if (tabMedia.size >= MAX_MEDIA_PER_TAB) break;
+
+
+
+
+
+    if (tabMedia.size >= MAX_MEDIA_PER_TAB) {
+      const oldest = Array.from(tabMedia.entries())
+        .sort((a, b) => (a[1].timestamp || 0) - (b[1].timestamp || 0))
+        .slice(0, tabMedia.size - MAX_MEDIA_PER_TAB + 1);
+      for (const [stale] of oldest) {
+        tabMedia.delete(stale);
+      }
+    }
     tabMedia.set(url, {
       url,
       mimeType: 'unknown',
@@ -11236,7 +11487,31 @@ async function queueBestForTab(tabId, mediaInfo) {
 
 
 
-const CARD_CRAWL_POOL_SIZE = 2;
+
+
+const CARD_CRAWL_POOL_SIZE = 3;
+
+
+
+
+
+
+
+const CARD_CRAWL_REUSE_TAB = true;
+
+
+
+
+const CARD_TAB_REUSE_SETTLE_MS = 2500;
+
+
+const CARD_MEDIA_TS_SKEW_MS = 500;
+
+
+
+
+const CARD_CRAWL_MAX_ALL = -1;
+const CARD_CRAWL_MAX_LIMIT = 500;
 
 
 const CARD_TAB_LOAD_TIMEOUT_MS = 20000;
@@ -11244,13 +11519,181 @@ const CARD_MEDIA_POLL_INTERVAL_MS = 300;
 const CARD_MEDIA_POLL_TIMEOUT_MS = 6000;
 
 
-const CARD_TAB_TIMEOUT_MS = 35000;
 
 
-const CARD_CRAWL_OVERALL_TIMEOUT_MS = 240000;
+
+
+
+const CARD_MANIFEST_POLL_TIMEOUT_MS = 12000;
+
+
+
+
+
+
+const CARD_MEDIA_CLAIM_MIN_WAIT_MS = 3000;
+
+
+
+
+
+
+const PROGRESSIVE_FINAL_MIN_BYTES = 8 * 1024 * 1024;
+
+
+const CARD_TAB_TIMEOUT_MS = 40000;
+
+
+
+
+const CARD_CRAWL_OVERALL_TIMEOUT_MS = 300000;
+
+
+
+const CARD_CRAWL_COLLECTION_TIMEOUT_MS = 45000;
 const CARD_TAB_LOAD_POLL_MS = 100;
 
 const activeCardCrawls = new Map();
+
+
+
+
+
+
+
+
+const LISTING_CRAWL_STAGGER_MS = 4000;
+const LISTING_CRAWL_CONCURRENCY = 1;
+const LISTING_CRAWL_TAB_LIMIT = 40;
+
+
+const LISTING_CRAWL_OVERALL_TIMEOUT_MS = 1500000;
+const COMPLETED_TAB_GROUP_TITLE = 'Completed';
+
+
+
+const CRAWL_LEDGER_LIMIT = 120;
+const crawlLedger = [];
+
+
+
+
+
+function crawlIntParam(value, fallback, min, max) {
+  const numeric = Number(value);
+  const chosen = Number.isFinite(numeric) ? Math.floor(numeric) : fallback;
+  return Math.max(min, Math.min(max, chosen));
+}
+
+
+
+
+
+
+function cardCrawlBudgetMs(cardCount) {
+  const n = Number.isFinite(cardCount) ? Math.max(0, Math.floor(cardCount)) : 0;
+  return Math.min(4 * 3600 * 1000, Math.max(CARD_CRAWL_OVERALL_TIMEOUT_MS, n * 25000));
+}
+
+
+
+function listingCrawlBudgetMs(tabCount) {
+  const n = Number.isFinite(tabCount) ? Math.max(0, Math.floor(tabCount)) : 0;
+  return Math.min(4 * 3600 * 1000, Math.max(LISTING_CRAWL_OVERALL_TIMEOUT_MS, n * 1800000));
+}
+
+function makeCardCrawlJob(id) {
+  const job = {
+    id: id || `cards-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    cancelled: false,
+    openTabs: new Map(),
+    done: 0,
+    total: 0,
+    queued: 0,
+    cards: [],
+
+
+
+    cardQueueIds: [],
+    finished: null
+  };
+  job.cancellation = new Promise(resolve => { job.resolveCancellation = resolve; });
+  return job;
+}
+
+function noteCrawlLedger(row) {
+  crawlLedger.push({ ...row, at: new Date().toISOString() });
+  while (crawlLedger.length > CRAWL_LEDGER_LIMIT) {
+    crawlLedger.shift();
+  }
+
+
+
+  try {
+    sessionArea().set({ crawlLedger: crawlLedger.slice(-CRAWL_LEDGER_LIMIT) }).catch(() => {});
+  } catch (error) {
+    logFailure('noteCrawlLedger', error, { tabId: row.tabId });
+  }
+  return row;
+}
+
+let crawlLedgerHydrated = null;
+function hydrateCrawlLedger() {
+  if (!crawlLedgerHydrated) {
+    crawlLedgerHydrated = sessionArea().get('crawlLedger')
+      .then(stored => {
+        const saved = stored && stored.crawlLedger;
+        if (Array.isArray(saved) && crawlLedger.length === 0) {
+          crawlLedger.push(...saved.slice(-CRAWL_LEDGER_LIMIT));
+        }
+        return crawlLedger.length;
+      })
+      .catch(() => crawlLedger.length);
+  }
+  return crawlLedgerHydrated;
+}
+
+function listingTabKey(tab) {
+  const url = (tab && tab.url) || '';
+  return `${(tab && tab.id) || 0}|${normalizeMediaUrl(url) || url}`;
+}
+
+function listingAlreadyScraped(tab) {
+  const key = listingTabKey(tab);
+
+
+
+  return crawlLedger.some(row => row.key === key && row.verdict !== 'FAILED' && row.verdict !== 'CAPPED');
+}
+
+
+
+
+async function moveTabToCompleted(tabId, title) {
+  const name = title || COMPLETED_TAB_GROUP_TITLE;
+  if (!chrome.tabs || typeof chrome.tabs.group !== 'function' ||
+      tabId === null || tabId === undefined) {
+    return false;
+  }
+  try {
+    let groupId = null;
+    if (chrome.tabGroups && typeof chrome.tabGroups.query === 'function') {
+      const groups = await chrome.tabGroups.query({ title: name });
+      if (Array.isArray(groups) && groups.length > 0) {
+        groupId = groups[0].id;
+      }
+    }
+    const grouped = await chrome.tabs.group(
+      groupId === null || groupId === undefined ? { tabIds: [tabId] } : { tabIds: [tabId], groupId });
+    if (chrome.tabGroups && typeof chrome.tabGroups.update === 'function') {
+      await chrome.tabGroups.update(grouped, { title: name });
+    }
+    return true;
+  } catch (error) {
+    logFailure('moveTabToCompleted', error, { tabId, title: name });
+    return false;
+  }
+}
 
 function cardCrawlDelay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -11282,13 +11725,19 @@ function ensureCardCrawlActive(job, tabState) {
   }
 }
 
-async function closeCardCrawlTab(job, tabState) {
+
+
+
+
+async function closeCardCrawlTab(job, tabState, force) {
   if (!tabState || tabState.tabId == null) {
     return;
   }
-  tabState.stopped = true;
+  if (!force && tabState.keepAlive) {
+    return;
+  }
+  const tabId = tabState.tabId;
   if (!tabState.removal) {
-    const tabId = tabState.tabId;
     tabState.removal = Promise.resolve()
       .then(() => chrome.tabs.remove(tabId))
       .catch(() => {})
@@ -11298,18 +11747,57 @@ async function closeCardCrawlTab(job, tabState) {
 }
 
 async function closeCardCrawlTabs(job) {
-  await Promise.all(Array.from(job.openTabs.values(), tabState => closeCardCrawlTab(job, tabState)));
+
+
+  await Promise.all(Array.from(job.openTabs.values(), tabState => {
+    tabState.stopped = true;
+    return closeCardCrawlTab(job, tabState, true);
+  }));
+}
+
+const SICRY_LINK_LIMIT = 500;
+
+
+
+
+
+
+
+
+
+async function sicryLinksFor(pageUrl) {
+  try {
+    const answer = await nativeRequest({ action: 'sicryLinks', url: pageUrl }, 30000);
+    const links = (answer && answer.success === true && Array.isArray(answer.links)) ? answer.links : [];
+    return links
+      .map(link => String(typeof link === 'string' ? link : ((link && link.href) || '')))
+      .filter(Boolean)
+      .slice(0, SICRY_LINK_LIMIT);
+  } catch (error) {
+    logNativeEvent('sicry-unavailable', {
+      pageUrl: redactUrl(pageUrl),
+      error: String((error && error.message) || error).slice(0, 120)
+    });
+    return [];
+  }
 }
 
 
 
 
 
-async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
+
+
+
+
+
+async function collectCardCrawlLinks(pageUrl, max, suppliedLinks, stats) {
   if (max === 0) {
     return [];
   }
+  const cap = (!Number.isFinite(max) || max < 0) ? Infinity : max;
   let rawLinks;
+  let viaSicry = false;
   const useDom = Array.isArray(suppliedLinks) && suppliedLinks.length > 0;
   if (useDom) {
     rawLinks = suppliedLinks;
@@ -11320,9 +11808,24 @@ async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
       credentials: 'include'
     });
     if (!response.ok) {
-      throw new Error(`Could not read listing (HTTP ${response.status})`);
+
+
+      const rescued = await sicryLinksFor(pageUrl);
+      if (rescued.length === 0) {
+        throw new Error(`Could not read listing (HTTP ${response.status})`);
+      }
+      rawLinks = rescued;
+      viaSicry = true;
+    } else {
+      rawLinks = extractVideoPageLinks(await response.text(), pageUrl).map(link => link.url);
+      if (rawLinks.length === 0) {
+        const rescued = await sicryLinksFor(pageUrl);
+        if (rescued.length > 0) {
+          rawLinks = rescued;
+          viaSicry = true;
+        }
+      }
     }
-    rawLinks = extractVideoPageLinks(await response.text(), pageUrl).map(link => link.url);
   }
   let page = null;
   try {
@@ -11332,6 +11835,7 @@ async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
   }
   const pageKey = normalizeMediaUrl(pageUrl) || pageUrl;
   const unique = new Map();
+  const seenKeys = new Set();
   for (const raw of rawLinks) {
     let url = raw;
     if (useDom) {
@@ -11353,29 +11857,124 @@ async function collectCardCrawlLinks(pageUrl, max, suppliedLinks) {
     if (!key || key === pageKey) {
       continue;
     }
-    if (!unique.has(key)) {
-      unique.set(key, url);
+    if (seenKeys.has(key)) {
+      continue;
     }
-    if (unique.size >= max) {
-      break;
+    seenKeys.add(key);
+    if (unique.size < cap) {
+      unique.set(key, url);
     }
   }
   const selected = Array.from(unique.values());
-  logNativeEvent('card-links', { pageUrl: redactUrl(pageUrl), via: useDom ? 'dom' : 'fetch', links: rawLinks.length, ...boundedSample(selected) });
+  if (stats && typeof stats === 'object') {
+    stats.seen = seenKeys.size;
+    stats.raw = rawLinks.length;
+    stats.capped = selected.length < seenKeys.size;
+  }
+  if (stats && typeof stats === 'object') {
+    stats.sicry = viaSicry;
+  }
+  logNativeEvent('card-links', { pageUrl: redactUrl(pageUrl), via: useDom ? 'dom' : (viaSicry ? 'sicry' : 'fetch'), links: rawLinks.length, unique: seenKeys.size, cap, ...boundedSample(selected) });
   return selected;
 }
 
-async function waitForCardTabComplete(job, tabState) {
+async function waitForCardTabComplete(job, tabState, nav) {
   const started = Date.now();
   while (Date.now() - started < CARD_TAB_LOAD_TIMEOUT_MS) {
     ensureCardCrawlActive(job, tabState);
     const tab = await chrome.tabs.get(tabState.tabId);
     if (tab && tab.status === 'complete') {
-      return tab;
+
+
+
+
+
+      if (!nav || !nav.reused) {
+        return tab;
+      }
+      const moved = tab.url && nav.preUrl && tab.url !== nav.preUrl;
+      if (moved || (Date.now() - started) >= nav.settleMs) {
+        return tab;
+      }
     }
     await cardCrawlDelay(CARD_TAB_LOAD_POLL_MS);
   }
   throw new Error('Card tab load timed out');
+}
+
+
+
+
+
+
+
+
+
+
+
+
+function cardMediaPollVerdict(media, elapsedMs) {
+  const real = (media || []).filter((item) =>
+    item && item.url && (isManifestMedia(item) ||
+      (!isImageMedia(item) && !PREVIEW_URL_PATTERN.test(item.url))));
+  if (real.some(item => isManifestMedia(item))) {
+    return 'manifest';
+  }
+  if (real.length > 0) {
+    const sized = real.some(item =>
+      item.size !== null && item.size !== undefined &&
+      item.size >= PROGRESSIVE_FINAL_MIN_BYTES);
+    if (sized) {
+      return 'final';
+    }
+
+
+
+    const claimed = real.some(item =>
+      /^(?:video|audio)\//i.test(String(item.mimeType || '')));
+    return (claimed && elapsedMs >= CARD_MEDIA_CLAIM_MIN_WAIT_MS) ? 'final' : 'wait';
+  }
+  return elapsedMs >= CARD_MEDIA_POLL_TIMEOUT_MS ? 'nothing' : 'wait';
+}
+
+
+
+
+
+
+
+function resetTabMedia(tabId) {
+  if (tabId == null) {
+    return false;
+  }
+  detectedMediaByTab.set(tabId, new Map());
+
+
+
+
+
+  return true;
+}
+
+
+
+
+
+
+function freshSince(list, tabState) {
+  const floor = (tabState && tabState.navStartedAt) ?
+    tabState.navStartedAt - CARD_MEDIA_TS_SKEW_MS : 0;
+  const all = list || [];
+  if (!floor) {
+    return all;
+  }
+  const fresh = all.filter(item =>
+    !item || !item.timestamp || item.timestamp >= floor);
+
+
+
+
+  return fresh.length > 0 ? fresh : all;
 }
 
 async function detectCardMedia(job, tabState) {
@@ -11384,15 +11983,22 @@ async function detectCardMedia(job, tabState) {
 
 
 
+
+
+
+
+
+
+
+
   let previews = [];
-  while (Date.now() - started < CARD_MEDIA_POLL_TIMEOUT_MS) {
+  while (Date.now() - started < CARD_MANIFEST_POLL_TIMEOUT_MS) {
     ensureCardCrawlActive(job, tabState);
-    const media = sniffMedia(tabState.tabId);
+    const media = freshSince(sniffMedia(tabState.tabId), tabState);
     if (media.length > 0) {
-      const real = media.filter((item) =>
-        item && item.url && (isManifestMedia(item) ||
-          (!isImageMedia(item) && !PREVIEW_URL_PATTERN.test(item.url))));
-      if (real.length > 0) {
+
+
+      if (cardMediaPollVerdict(media, Date.now() - started) !== 'wait') {
         return media;
       }
       previews = media;
@@ -11402,12 +12008,53 @@ async function detectCardMedia(job, tabState) {
   return previews;
 }
 
-async function queueCardMedia(job, tabState, media, pageUrl) {
+
+
+
+
+
+
+
+
+function isPageShapedCandidate(item, mediaUrl, segmentUrls) {
+  if (!looksLikePageUrl(mediaUrl)) {
+    return false;
+  }
+  if (isManifestMedia(item || {})) {
+    return false;
+  }
+  if (Array.isArray(segmentUrls) && segmentUrls.length > 1) {
+    return false;
+  }
+  const mime = String((item && item.mimeType) || '').toLowerCase();
+  if (/^(video|audio)\//.test(mime)) {
+    return false;
+  }
+  const stream = String((item && item.streamType) || '').toLowerCase();
+  return stream !== 'hls' && stream !== 'dash';
+}
+
+async function queueCardMedia(job, tabState, media, pageUrl, idSink, reportSink) {
   const videos = (media || []).filter(item => item && item.url && !isImageMedia(item));
   const hasRealVideo = videos.some(item => !PREVIEW_URL_PATTERN.test(item.url));
-  const selected = hasRealVideo
+  let selected = hasRealVideo
     ? videos.filter(item => !PREVIEW_URL_PATTERN.test(item.url))
     : videos;
+
+
+
+
+
+
+
+  if (selected.some(isManifestMedia)) {
+    const withoutTeasers = selected.filter(item => isManifestMedia(item) ||
+      (item.size !== null && item.size !== undefined &&
+        item.size >= PROGRESSIVE_FINAL_MIN_BYTES));
+    if (withoutTeasers.length > 0) {
+      selected = withoutTeasers;
+    }
+  }
   let queued = 0;
   const ids = [];
 
@@ -11415,6 +12062,12 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
 
 
   const pageSlug = slugTitleFromUrl(pageUrl);
+
+
+
+
+
+  const reports = [];
   for (const item of selected) {
     ensureCardCrawlActive(job, tabState);
 
@@ -11429,7 +12082,14 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
       }
       segmentUrls = null;
     }
+    if (isPageShapedCandidate(item, mediaUrl, segmentUrls)) {
+
+
+      reports.push({ url: mediaUrl.slice(0, 120), why: 'pageOnly' });
+      continue;
+    }
     const ownTitle = item.itemTitle || item.title || null;
+    const report = {};
     const id = await downloadEngine.addToQueue({
       url: mediaUrl,
       urls: segmentUrls,
@@ -11442,10 +12102,12 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
       tags: item.tags || null,
       pageUrl,
       scan: true
-    });
+    }, report);
     if (id) {
       ids.push(id);
       queued += 1;
+    } else {
+      reports.push({ url: mediaUrl.slice(0, 120), why: Object.keys(report).length ? report : 'none' });
     }
   }
   logNativeEvent('card-queued', {
@@ -11455,8 +12117,28 @@ async function queueCardMedia(job, tabState, media, pageUrl) {
     queued,
     rejected: selected.length - queued,
     ids,
+    reasons: reports.slice(0, 6),
     ...boundedSample(selected.map(item => item.url))
   });
+
+
+
+
+
+
+  if (job && Array.isArray(job.cardQueueIds)) {
+    job.cardQueueIds.push(...ids);
+  }
+  if (Array.isArray(idSink)) {
+    idSink.push(...ids);
+  }
+
+
+
+
+  if (Array.isArray(reportSink)) {
+    reportSink.push(...reports);
+  }
   return queued;
 }
 
@@ -11496,31 +12178,64 @@ async function suppressPageDialogs(tabId) {
   }
 }
 
-async function crawlCardInTab(job, url) {
-  const tabState = { tabId: null, stopped: false, removal: null };
+
+
+
+
+async function crawlCardInTab(job, url, lane) {
+  const reuse = CARD_CRAWL_REUSE_TAB && !!lane;
+  const tabState = reuse ? lane : { tabId: null, stopped: false, removal: null };
+
+
+  tabState.stopped = false;
+  tabState.removal = null;
+  tabState.keepAlive = reuse;
   const work = (async () => {
     ensureCardCrawlActive(job, tabState);
-    const tab = await chrome.tabs.create({ url, active: false });
-    tabState.tabId = tab.id;
-    job.openTabs.set(tab.id, tabState);
+    let tabId = null;
+    let nav = null;
+    const alive = (tabState.tabId != null) ?
+      await chrome.tabs.get(tabState.tabId).catch(() => null) : null;
+    if (alive) {
+      tabId = tabState.tabId;
+      const preUrl = alive.url || '';
+      tabState.navStartedAt = Date.now();
+
+
+
+      resetTabMedia(tabId);
+      await chrome.tabs.update(tabId, { url, active: false });
+      nav = { reused: true, preUrl, settleMs: CARD_TAB_REUSE_SETTLE_MS };
+    } else {
+      const tab = await chrome.tabs.create({ url, active: false });
+      tabId = tab.id;
+      tabState.tabId = tabId;
+      tabState.navStartedAt = Date.now();
+      job.openTabs.set(tabId, tabState);
+    }
     ensureCardCrawlActive(job, tabState);
 
-    const loaded = await waitForCardTabComplete(job, tabState);
+    const loaded = await waitForCardTabComplete(job, tabState, nav);
     ensureCardCrawlActive(job, tabState);
     const pageUrl = (loaded && loaded.url) || url;
-    logNativeEvent('card-page', { pageUrl: redactUrl(pageUrl), requested: redactUrl(url), tab: tab.id });
+    logNativeEvent('card-page', {
+      pageUrl: redactUrl(pageUrl),
+      requested: redactUrl(url),
+      tab: tabId,
+      reused: nav ? nav.reused : false
+    });
 
 
 
-    const dialogs = await suppressPageDialogs(tab.id);
+    const dialogs = await suppressPageDialogs(tabId);
     ensureCardCrawlActive(job, tabState);
 
 
 
-    const wake = await chrome.tabs.sendMessage(tab.id, { action: 'wakeForSniff' }).catch(() => null);
+    const wake = await chrome.tabs.sendMessage(tabId, { action: 'wakeForSniff' }).catch(() => null);
     logNativeEvent('card-wake', {
       pageUrl,
-      tab: tab.id,
+      tab: tabId,
       answered: wake !== null && wake !== undefined,
       started: (wake && wake.started) || 0,
       dialogs
@@ -11531,7 +12246,7 @@ async function crawlCardInTab(job, url) {
 
 
 
-    const plan = planScraping({ tabId: tab.id, pageUrl, exclude: ['native'] });
+    const plan = planScraping({ tabId, pageUrl, exclude: ['native'] });
     let media = [];
     let downloadable = [];
     let scrapedFrom = false;
@@ -11549,7 +12264,7 @@ async function crawlCardInTab(job, url) {
 
 
 
-        media = await sniffMedia(method.tabId);
+        media = freshSince(sniffMedia(method.tabId), tabState);
         downloadable = captureGateAndConsolidate(
           media.filter(item => item && item.url && !isImageMedia(item)), pageUrl);
         scrapedFrom = downloadable.length === 0;
@@ -11570,22 +12285,55 @@ async function crawlCardInTab(job, url) {
         continue;
       }
     }
-    logNativeEvent('card-media', {
+    const mediaDetail = {
       pageUrl,
-      tab: tab.id,
+      tab: tabId,
+      reused: nav ? nav.reused : false,
       sniffed,
       downloadable: downloadable.length,
+
+
+
+
+      manifests: downloadable.filter(item => isManifestMedia(item)).length,
+      sizes: downloadable.slice(0, 6).map(item =>
+        (item.size === null || item.size === undefined ? '?' : item.size)),
       scraped: scrapedFrom ? downloadable.length : 0,
       ...boundedSample(downloadable.map(item => item.url))
-    });
+    };
+    logNativeEvent('card-media', mediaDetail);
     ensureCardCrawlActive(job, tabState);
     if (downloadable.length === 0) {
 
 
 
-      logNativeEvent('card-empty', { pageUrl: redactUrl(pageUrl), tab: tab.id, sniffed });
+      logNativeEvent('card-empty', { pageUrl: redactUrl(pageUrl), tab: tabId, sniffed });
     }
-    return queueCardMedia(job, tabState, downloadable, pageUrl);
+    const cardIds = [];
+    const cardReports = [];
+    const queuedCount = await queueCardMedia(job, tabState, downloadable, pageUrl, cardIds, cardReports);
+
+
+
+    if (Array.isArray(job.cards) && job.cards.length < 80) {
+      job.cards.push({
+        pageUrl: redactUrl(pageUrl),
+        sniffed,
+        downloadable: downloadable.length,
+        manifests: mediaDetail.manifests,
+        sizes: mediaDetail.sizes,
+
+
+
+
+        reasons: cardReports.slice(0, 4).map(item => (
+          typeof item.why === 'string' ? item.why : JSON.stringify(item.why)
+        )),
+        queued: queuedCount,
+        ids: cardIds
+      });
+    }
+    return queuedCount;
   })();
 
   const timed = cardCrawlTimeout(work, CARD_TAB_TIMEOUT_MS, 'Card tab timed out', () => {
@@ -11594,11 +12342,20 @@ async function crawlCardInTab(job, url) {
   const cancelled = job.cancellation.then(() => {
     throw new Error('Card crawl cancelled');
   });
+  let failed = false;
   try {
     return await Promise.race([timed, cancelled]);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
+
+
+
+
     tabState.stopped = true;
-    await closeCardCrawlTab(job, tabState);
+    await closeCardCrawlTab(job, tabState,
+      !tabState.keepAlive || failed || job.cancelled);
   }
 }
 
@@ -11615,6 +12372,12 @@ function reportCardCrawlProgress(job) {
 async function runCardCrawl(job, links) {
   let next = 0;
   const worker = async () => {
+
+
+
+    const lane = CARD_CRAWL_REUSE_TAB ?
+      { tabId: null, stopped: false, removal: null, keepAlive: true } :
+      null;
     while (!job.cancelled) {
       const index = next;
       next += 1;
@@ -11622,7 +12385,7 @@ async function runCardCrawl(job, links) {
         return;
       }
       try {
-        const count = await crawlCardInTab(job, links[index]);
+        const count = await crawlCardInTab(job, links[index], lane);
         job.queued += count;
       } catch (error) {
         if (!job.cancelled) {
@@ -11814,6 +12577,8 @@ const MESSAGE_HANDLERS = {
   'getFailureLog': handleMsgGetFailureLog,
   'clearFailureLog': handleMsgClearFailureLog,
   'crawlCardsInTabs': handleMsgCrawlCardsInTabs,
+  'crawlCardsAcrossTabs': handleMsgCrawlCardsAcrossTabs,
+  'crawlCardsLedger': handleMsgCrawlCardsLedger,
   'cancelCrawlCardsInTabs': handleMsgCancelCrawlCardsInTabs,
   'scanLinks': handleMsgScanLinks,
   'enqueuePagesToHub': handleMsgEnqueuePagesToHub,
@@ -15866,37 +16631,47 @@ async function handleMsgCrawlCardsInTabs(request, respond, _sender) {
     respond({ success: false, error: 'crawlCardsInTabs requires an HTTP(S) url' });
     return;
   }
-  const numericMax = Number(request.max === undefined ? 60 : request.max);
+  const numericMax = Number(request.max === undefined ? CARD_CRAWL_MAX_ALL : request.max);
+
+
+
+
   const max = Number.isFinite(numericMax)
-    ? Math.max(0, Math.min(60, Math.floor(numericMax)))
-    : 60;
-  const job = {
-    id: request.jobId || `cards-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    cancelled: false,
-    openTabs: new Map(),
-    done: 0,
-    total: 0,
-    queued: 0,
-    finished: null
-  };
-  job.cancellation = new Promise(resolve => { job.resolveCancellation = resolve; });
+    ? (numericMax < 0 ? CARD_CRAWL_MAX_ALL : Math.min(CARD_CRAWL_MAX_LIMIT, Math.floor(numericMax)))
+    : CARD_CRAWL_MAX_ALL;
+  const job = makeCardCrawlJob(request.jobId);
   activeCardCrawls.set(job.id, job);
   const operation = (async () => {
-    const links = await collectCardCrawlLinks(request.url, max, Array.isArray(request.links) ? request.links : null);
+
+
+    const links = await cardCrawlTimeout(
+      collectCardCrawlLinks(request.url, max, Array.isArray(request.links) ? request.links : null),
+      CARD_CRAWL_COLLECTION_TIMEOUT_MS, 'Card crawl overall timeout (listing read)',
+      () => stopCardCrawl(job));
     ensureCardCrawlActive(job);
     job.total = links.length;
+
+
+
+
+    job.budgetMs = cardCrawlBudgetMs(links.length);
     reportCardCrawlProgress(job);
-    await runCardCrawl(job, links);
+    await cardCrawlTimeout(Promise.race([runCardCrawl(job, links), job.cancellation]), job.budgetMs,
+      'Card crawl overall timeout', () => stopCardCrawl(job));
   })();
-  job.finished = cardCrawlTimeout(Promise.race([operation, job.cancellation]), CARD_CRAWL_OVERALL_TIMEOUT_MS,
-    'Card crawl overall timeout', () => stopCardCrawl(job))
+  job.finished = operation
     .then(() => ({
       success: true,
       jobId: job.id,
+
+
+      pageUrl: redactUrl(request.url),
       cancelled: job.cancelled,
       done: job.done,
       total: job.total,
-      queued: job.queued
+      queued: job.queued,
+      budgetMs: job.budgetMs,
+      cards: job.cards
     }))
     .finally(async () => {
       stopCardCrawl(job);
@@ -15907,7 +16682,9 @@ async function handleMsgCrawlCardsInTabs(request, respond, _sender) {
     respond(await job.finished);
   } catch (error) {
     logNativeEvent('card-failed', { pageUrl: redactUrl(request.url), stage: 'listing', jobId: job.id, error: error.message });
-    respond({ success: false, jobId: job.id, error: error.message });
+
+
+    respond({ success: false, jobId: job.id, error: error.message, done: job.done, total: job.total, queued: job.queued });
   }
   return;
 }
@@ -16490,6 +17267,274 @@ async function handleMsgEnqueuePagesToHub(request, respond, _sender) {
   }
   logNativeEvent('enqueue-pages-to-hub', { enqueued, skipped });
   respond({ success: true, enqueued, skipped });
+  return;
+}
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+async function handleMsgCrawlCardsAcrossTabs(request, respond, _sender) {
+{
+
+
+
+  const max = crawlIntParam(request.max, CARD_CRAWL_MAX_ALL, -1, CARD_CRAWL_MAX_LIMIT);
+  const staggerMs = crawlIntParam(request.staggerMs, LISTING_CRAWL_STAGGER_MS, 0, 120000);
+  const concurrency = crawlIntParam(request.concurrency, LISTING_CRAWL_CONCURRENCY, 1, 6);
+  const tabLimit = crawlIntParam(request.tabLimit, LISTING_CRAWL_TAB_LIMIT, 1, 200);
+  const groupTitle = (typeof request.groupTitle === 'string' && request.groupTitle.trim())
+    ? request.groupTitle.trim().slice(0, 40)
+    : COMPLETED_TAB_GROUP_TITLE;
+  const moveOnCompletion = request.moveOnCompletion !== false;
+
+  await hydrateCrawlLedger();
+
+  let tabs;
+  if (Array.isArray(request.tabIds) && request.tabIds.length > 0) {
+    const wanted = new Set(request.tabIds.map(Number));
+    tabs = (await chrome.tabs.query({})).filter(tab => wanted.has(Number(tab && tab.id)));
+  } else {
+    tabs = await chrome.tabs.query({});
+  }
+  const candidates = (tabs || []).filter(tab => tab && tab.id &&
+    typeof tab.url === 'string' && /^https?:/i.test(tab.url));
+  const fresh = request.rescrape ? candidates : candidates.filter(tab => !listingAlreadyScraped(tab));
+  const pending = fresh.slice(0, tabLimit);
+
+  if (pending.length === 0) {
+    respond({
+      success: true,
+      skipped: 'no unscrapped tabs',
+      seen: candidates.length,
+      tabs: [],
+      totals: { tabs: 0, links: 0, pageLinks: 0, capped: 0, incomplete: 0, done: 0, total: 0, queued: 0, moved: 0, failed: 0 },
+      ledger: crawlLedger.slice(-12)
+    });
+    return;
+  }
+
+  const sweepId = request.jobId || `sweep-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const sweepJobs = [];
+  const rows = [];
+  let next = 0;
+  let nextStartAt = 0;
+
+
+
+  const releaseGate = async () => {
+    const now = Date.now();
+    const at = Math.max(now, nextStartAt);
+    nextStartAt = at + staggerMs;
+    const wait = at - now;
+    if (wait > 0) {
+      await cardCrawlDelay(wait);
+    }
+  };
+
+  const scrapeOne = async (tab) => {
+    const row = {
+      sweepId,
+      tabId: tab.id,
+      pageUrl: redactUrl(tab.url),
+      links: 0,
+      pageLinks: 0,
+      capped: false,
+      truncated: false,
+      incomplete: false,
+      budgetMs: 0,
+      done: 0,
+      total: 0,
+      queued: 0,
+      itemIds: [],
+      moved: false,
+      verdict: null,
+      error: null,
+      ms: 0
+    };
+    const started = Date.now();
+    let job = null;
+    try {
+      const linkStats = {};
+      const links = await collectCardCrawlLinks(tab.url, max, null, linkStats);
+      row.links = links.length;
+
+
+      row.pageLinks = typeof linkStats.seen === 'number' ? linkStats.seen : links.length;
+      row.capped = !!linkStats.capped;
+      if (links.length === 0) {
+
+
+        row.verdict = 'NO LINKS';
+        return row;
+      }
+      job = makeCardCrawlJob(`${sweepId}-t${tab.id}`);
+      job.total = links.length;
+      sweepJobs.push(job);
+      activeCardCrawls.set(job.id, job);
+
+
+
+
+      job.budgetMs = cardCrawlBudgetMs(links.length);
+      row.budgetMs = job.budgetMs;
+      try {
+        await cardCrawlTimeout(Promise.race([runCardCrawl(job, links), job.cancellation]), job.budgetMs,
+          'Listing crawl budget', () => stopCardCrawl(job));
+      } catch (budgetError) {
+
+
+
+        row.truncated = true;
+        row.error = String((budgetError && budgetError.message) || budgetError);
+      }
+      row.done = job.done;
+      row.total = job.total;
+      row.queued = job.queued;
+      row.cards = job.cards.slice(-20);
+
+
+      row.itemIds = job.cardQueueIds.slice();
+
+
+
+      row.incomplete = row.capped || row.truncated;
+      row.verdict = row.incomplete ? 'CAPPED' : (job.queued > 0 ? 'QUEUED' : 'NO MEDIA');
+      if (moveOnCompletion && !row.incomplete) {
+        row.moved = await moveTabToCompleted(tab.id, groupTitle);
+      }
+    } catch (error) {
+      row.verdict = 'FAILED';
+      row.error = String((error && error.message) || error);
+    } finally {
+      if (job) {
+        stopCardCrawl(job);
+        await closeCardCrawlTabs(job).catch(() => {});
+        activeCardCrawls.delete(job.id);
+      }
+      row.ms = Date.now() - started;
+    }
+    return row;
+  };
+
+  const worker = async () => {
+    while (true) {
+      const index = next;
+      next += 1;
+      if (index >= pending.length) {
+        return;
+      }
+      await releaseGate();
+      const tab = pending[index];
+      const row = await scrapeOne(tab);
+      rows.push(row);
+      noteCrawlLedger({
+        key: listingTabKey(tab),
+        sweepId,
+        tabId: row.tabId,
+        pageUrl: row.pageUrl,
+        links: row.links,
+        pageLinks: row.pageLinks,
+        capped: row.capped,
+        truncated: row.truncated,
+        incomplete: row.incomplete,
+        budgetMs: row.budgetMs,
+        done: row.done,
+        total: row.total,
+        queued: row.queued,
+        verdict: row.verdict,
+        moved: row.moved,
+        ms: row.ms
+      });
+      logNativeEvent('listing-crawl-summary', {
+        sweepId, tabId: row.tabId, pageUrl: row.pageUrl, links: row.links,
+        pageLinks: row.pageLinks, capped: row.capped, truncated: row.truncated,
+        incomplete: row.incomplete, budgetMs: row.budgetMs,
+        done: row.done, total: row.total, queued: row.queued,
+        verdict: row.verdict, moved: row.moved, ms: row.ms
+      });
+      safeSendMessage({
+        action: 'crawlCardsProgress',
+        jobId: sweepId,
+        listing: row.pageUrl,
+        done: rows.length,
+        total: pending.length,
+        queued: rows.reduce((sum, item) => sum + item.queued, 0)
+      });
+    }
+  };
+
+  try {
+    await cardCrawlTimeout(
+      Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, () => worker())),
+      listingCrawlBudgetMs(pending.length),
+      'Listing crawl overall timeout',
+      () => sweepJobs.forEach(job => stopCardCrawl(job))
+    );
+    const totals = rows.reduce((acc, row) => ({
+      tabs: acc.tabs + 1,
+      links: acc.links + row.links,
+      pageLinks: acc.pageLinks + (row.pageLinks || 0),
+      capped: acc.capped + (row.capped ? 1 : 0),
+      incomplete: acc.incomplete + (row.incomplete ? 1 : 0),
+      done: acc.done + row.done,
+      total: acc.total + row.total,
+      queued: acc.queued + row.queued,
+      moved: acc.moved + (row.moved ? 1 : 0),
+      failed: acc.failed + (row.verdict === 'FAILED' ? 1 : 0)
+    }), { tabs: 0, links: 0, pageLinks: 0, capped: 0, incomplete: 0, done: 0, total: 0, queued: 0, moved: 0, failed: 0 });
+    respond({
+      success: true,
+      sweepId,
+      concurrency,
+      staggerMs,
+      groupTitle,
+      seen: candidates.length,
+      skipped: candidates.length - fresh.length,
+      tabs: rows,
+      totals,
+      ledger: crawlLedger.slice(-12)
+    });
+  } catch (error) {
+    logNativeEvent('card-failed', {
+      pageUrl: sweepId, stage: 'sweep', sweepId, error: String((error && error.message) || error)
+    });
+    respond({
+      success: false,
+      sweepId,
+      error: String((error && error.message) || error),
+      tabs: rows,
+      skipped: candidates.length - fresh.length
+    });
+  }
+  return;
+}
+}
+
+
+
+
+async function handleMsgCrawlCardsLedger(request, respond, _sender) {
+{
+  await hydrateCrawlLedger();
+  const limit = crawlIntParam(request.limit, 40, 1, CRAWL_LEDGER_LIMIT);
+  const ledger = crawlLedger.slice(-limit);
+  respond({
+    success: true,
+    ledger,
+    scrapedTabs: new Set(ledger.filter(row => row.verdict !== 'FAILED' && row.verdict !== 'NO LINKS')
+      .map(row => row.key)).size,
+    payloads: ledger.reduce((sum, row) => sum + (row.queued || 0), 0)
+  });
   return;
 }
 }

@@ -72,7 +72,8 @@ async function send(wsUrl, method, params = {}) {
 }
 
 const profile = mkdtempSync(path.join(tmpdir(), 'abl-browser-'));
-const exe = (await import('node:fs')).existsSync(EDGE) ? EDGE : CHROME;
+// Chrome first: Edge also auto-launches at logon, so an Edge run is ambiguous.
+const exe = (await import('node:fs')).existsSync(CHROME) ? CHROME : EDGE;
 
 // Chrome derives the extension id from manifest.key; the path-derived id that
 // the service worker target reports does not serve pages (measured).

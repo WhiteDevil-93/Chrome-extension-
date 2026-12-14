@@ -1526,7 +1526,10 @@ class HubDB:
     def mark_presented(self, item_ids, when=None) -> int:
         """Stamp the hand-off. Only a queued URL that has never been presented is
         marked, so a re-enqueue of a failed item is not silently skipped and a
-        double-dispense cannot un-present an in-flight one. Returns rows marked."""
+        double-dispense cannot un-present an in-flight one. Returns rows marked.
+
+        The stamp is a lease, not a claim: reclaim_presented() below returns a
+        batch to the queue when the browser that was handed it never opened it."""
         stamp = when or _utcnow_iso()
         marked = 0
         for iid in (item_ids or []):
@@ -1537,6 +1540,33 @@ class HubDB:
             marked += int(cur.rowcount or 0)
         self.conn.commit()
         return marked
+
+    def reclaim_presented(self, lease_minutes: int = 30) -> int:
+        """Hand a stale presentation back to the queue. Returns rows reclaimed.
+
+        RT-LEASE: presentedAt used to be permanent, which turned the dispense into
+        a one-way door. A batch handed to a browser that then died, was closed, or
+        simply never opened its tabs left those URLs out of the waiting tally and
+        out of list_unpresented forever -- invisible in the queue and never
+        dispensed again, which is the same end state as "nothing downloaded" that
+        the operator keeps hitting. The console's tally cannot recover either, so
+        this runs at the head of /next: asking for work is also the moment stale
+        work becomes available again.
+
+        Only a queued row loses the stamp -- an in-flight or terminal row is not a
+        lost hand-off -- and ISO stamps compare chronologically at this width, so
+        no date parsing happens here.
+        """
+        minutes = max(1, int(lease_minutes))
+        cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes * 60))
+        cur = self.conn.execute(
+            "UPDATE items SET presentedAt = NULL "
+            "WHERE presentedAt IS NOT NULL AND presentedAt < ? AND status = 'queued'",
+            (cutoff,))
+        reclaimed = int(cur.rowcount or 0)
+        if reclaimed:
+            self.conn.commit()
+        return reclaimed
 
     def update_item(self, itemId: str, **fields) -> None:
 

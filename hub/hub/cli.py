@@ -362,13 +362,18 @@ def verb_next(base: str, token: Optional[str], out, browser=None, limit: int = 3
     items = reply.get("items") or []
     waiting = reply.get("waiting")
     who = reply.get("browser") or "any"
+    reclaimed = reply.get("reclaimed") or 0
     if not items:
         # Nothing waiting for this browser is a different sentence from a dead
-        # hub or a filtered-out batch: the queue is empty for the ask.
-        out(f"next: nothing waiting for {who}")
+        # hub or a filtered-out batch: the queue is empty for the ask. The lease
+        # count still prints, because "nothing waiting" next to "2 leases
+        # expired" means the expiry went to the other browser.
+        out(f"next: nothing waiting for {who}"
+            + (f"  |  {reclaimed} lease expired" if reclaimed else ""))
         return EXIT_OK
     out(f"next   {who} x{len(items)} marked {reply.get('marked', len(items))}"
-        + (f"  |  {waiting} still waiting" if waiting is not None else ""))
+        + (f"  |  {waiting} still waiting" if waiting is not None else "")
+        + (f"  |  {reclaimed} lease expired" if reclaimed else ""))
     for item in items:
         bits = [str(item.get("itemId") or "?"), str(item.get("url") or "?")[:72]]
         if item.get("lane"):

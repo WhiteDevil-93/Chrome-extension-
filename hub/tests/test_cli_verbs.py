@@ -252,3 +252,16 @@ def test_next_calls_a_dead_hub_dead(tmp_hub, hub_base):
                    token=tmp_hub.config["token"], out=out.append)
     assert code == cli.EXIT_NO_HUB
     assert _lines(out) == ["next: hub not listening"]
+
+
+def test_next_says_when_a_stale_lease_came_back(tmp_hub, hub_base):
+    """RT-LEASE: the row was handed to a browser that never opened it. The line has
+    to say the queue emptied because a lease expired, not because work finished."""
+    _enqueue(tmp_hub, "nx-lease")
+    tmp_hub.db.mark_presented(["nx-lease"], when="2026-12-14T10:00:00Z")
+    out = []
+    assert cli.run(["next"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append) == cli.EXIT_OK
+    text = "\n".join(_lines(out))
+    assert "nx-lease" in text, text
+    assert "1 lease expired" in text, text

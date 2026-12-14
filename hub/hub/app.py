@@ -940,6 +940,12 @@ def make_app(
                        if raw and raw.strip() else NextPayload())
         except Exception:
             return _error_response(400, "bad-request", "next-invalid")
+        # RT-LEASE: asking for work is also the moment stale work frees up -- a
+        # batch handed to a browser that never opened its tabs would otherwise sit
+        # out of the queue forever. Reported separately from `waiting` rather than
+        # folded into it: "12 waiting, 1 lease expired" is two actionable facts,
+        # one number is not.
+        reclaimed = jobs.db.reclaim_presented()
         picked = jobs.db.list_unpresented(limit=payload.limit, browser=payload.browser)
         stamp = utc_now_iso()
         marked = jobs.db.mark_presented([it["itemId"] for it in picked], when=stamp)
@@ -948,6 +954,7 @@ def make_app(
             "browser": payload.browser,
             "limit": payload.limit,
             "marked": marked,
+            "reclaimed": reclaimed,
             "waiting": jobs.db.count_unpresented(browser=payload.browser),
             "items": [{"itemId": it["itemId"], "jobId": it.get("jobId"),
                        "url": it.get("url"), "referer": it.get("referer"),

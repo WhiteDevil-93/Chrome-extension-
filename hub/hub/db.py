@@ -1050,26 +1050,22 @@ class HubDB:
 
 
 
-    def get_item(self, itemId: str) -> Optional[dict]:
+    def _item_from_row(self, names, row, *, lean: bool = False) -> dict:
+        """One items row in the dict shape every caller already receives.
 
-        cur = self.conn.execute("SELECT * FROM items WHERE itemId=?", (itemId,))
-
-        row = cur.fetchone()
-
-        if row is None:
-
-            return None
-
-        d = dict(zip((c[0] for c in cur.description), row, strict=True))
+        RT-JOBS: `lean=True` stops the JSON and sealed-blob decoding. The full
+        path unseals the cookie and header blobs per row, which is crypto; the
+        two list callers that only read scalars (/api/jobs) were paying it 730
+        times and discarding the result.
+        """
+        d = dict(zip(names, row, strict=True))
+        if lean:
+            return d
 
         if d.get("urls"):
-
             try:
-
                 d["urls"] = json.loads(d["urls"])
-
             except Exception:
-
                 pass
 
         if d.get("metadata"):
@@ -1099,22 +1095,107 @@ class HubDB:
                     d["headers"] = None
 
         if d.get("ackedChunks"):
-
             try:
-
                 d["ackedChunks"] = json.loads(d["ackedChunks"])
-
             except Exception:
-
                 d["ackedChunks"] = []
-
         else:
-
             d["ackedChunks"] = []
 
         return d
 
+    def get_item(self, itemId: str) -> Optional[dict]:
+        cur = self.conn.execute("SELECT * FROM items WHERE itemId=?", (itemId,))
+        row = cur.fetchone()
+        if row is None:
+            return None
+        return self._item_from_row([c[0] for c in cur.description], row)
 
+    def list_items(self, jobId: Optional[str] = None, latest: Optional[int] = None,
+                   *, lean: bool = False) -> list[dict]:
+        """Items oldest-first, in ONE statement.
+
+        RT-JOBS: this used to be `SELECT itemId` followed by get_item() per row.
+        Measured on the live hub with 730 rows, that is 731 statements and a
+        cookie/header unseal each, and /api/jobs answered in 1.5-2.1 s while the
+        console polls every 5 s. `latest=n` keeps the contract (oldest first)
+        while returning only the newest n, so a caller can ask for a page
+        without getting the history.
+        """
+        sql = "SELECT * FROM items"
+        params: list = []
+        if jobId:
+            sql += " WHERE jobId=?"
+            params.append(jobId)
+        # created_at is second-resolution and enqueues arrive in bursts (12 rows
+        # share one second on the live hub), so the timestamp alone cannot say
+        # which of them is newest. rowid is insertion order and makes both the
+        # page and the full listing deterministic.
+        if latest:
+            sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
+            params.append(max(1, int(latest)))
+        else:
+            sql += " ORDER BY created_at ASC, rowid ASC"
+        cur = self.conn.execute(sql, tuple(params))
+        names = [c[0] for c in cur.description]
+        rows = [self._item_from_row(names, row, lean=lean) for row in cur.fetchall()]
+        if latest:
+            rows.reverse()
+        return rows
+
+    def queue_summary(self, reason_limit: int = 12) -> dict:
+        """Table-wide queue shape, for the cards — no row leaves the database.
+
+        RT-SUMMARY: the console renders twenty rows and seven totals. The totals
+        were being derived from whatever /api/jobs happened to hand over, so a
+        page and a table disagreed about what "Failed" meant the moment the
+        table outgrew one response. These are SQL aggregates: they are the whole
+        table by construction.
+        """
+        status_counts = {row[0]: row[1] for row in self.conn.execute(
+            "SELECT status, COUNT(*) FROM items GROUP BY status").fetchall()}
+        total = sum(status_counts.values())
+        # LockedConnection hands back a CursorProxy, which is not iterable: every
+        # read here goes through fetchall()/fetchone() on purpose.
+        waiting = self.conn.execute(
+            "SELECT SUM(CASE WHEN presentedAt IS NULL THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN presentedAt IS NOT NULL THEN 1 ELSE 0 END), "
+            "CAST(strftime('%s','now') - strftime('%s', MIN(created_at)) AS INTEGER) "
+            "FROM items WHERE status='queued'"
+        ).fetchone()
+        # reason_limit is per status: one flat top-N would let a wall of 155
+        # http-410 failures crowd every expired reason out of the list.
+        reasons = []
+        class_counts = {}
+        for status in ("failed", "expired"):
+            for row in self.conn.execute(
+                "SELECT status, errorClass, errorCode, COUNT(*) FROM items "
+                "WHERE status = ? AND IFNULL(errorClass,'') <> '' "
+                "GROUP BY status, errorClass, errorCode ORDER BY COUNT(*) DESC LIMIT ?",
+                (status, max(1, int(reason_limit)))).fetchall():
+                reasons.append({"status": row[0], "errorClass": row[1],
+                                "errorCode": row[2], "count": row[3]})
+            # The codes do not always aggregate (67 library-cleanup rows each
+            # name their own file), so the class roll-up travels alongside and
+            # the caller drops to it when no single code repeats.
+            class_counts[status] = [
+                {"errorClass": row[0] or "no reason recorded", "count": row[1]}
+                for row in self.conn.execute(
+                    "SELECT errorClass, COUNT(*) FROM items WHERE status = ? "
+                    "GROUP BY errorClass ORDER BY COUNT(*) DESC LIMIT 3",
+                    (status,)).fetchall()
+            ]
+        return {
+            "total": total,
+            "statusCounts": status_counts,
+            "toPresent": int(waiting[0] or 0),
+            "atBrowser": int(waiting[1] or 0),
+            "oldestUnpresentedAgeSec": (int(waiting[2]) if waiting[2] is not None else None),
+            "bytesDone": int(self.conn.execute(
+                "SELECT COALESCE(SUM(bytesDone), 0) FROM items").fetchone()[0] or 0),
+            "reasons": reasons,
+            "classCounts": class_counts,
+        }
 
     def list_active_items(self) -> list[dict]:
         """Rows that still hold their final name: everything not terminal."""
@@ -1127,30 +1208,6 @@ class HubDB:
             if it:
                 out.append(it)
         return out
-
-    def list_items(self, jobId: Optional[str] = None) -> list[dict]:
-
-        if jobId:
-
-            rows = self.conn.execute("SELECT itemId FROM items WHERE jobId=? ORDER BY created_at ASC", (jobId,)).fetchall()
-
-        else:
-
-            rows = self.conn.execute("SELECT itemId FROM items ORDER BY created_at ASC").fetchall()
-
-        out = []
-
-        for (iid,) in rows:
-
-            it = self.get_item(iid)
-
-            if it:
-
-                out.append(it)
-
-        return out
-
-
 
     # ------------------------------------------------------ presentation
 

@@ -1061,7 +1061,10 @@ def make_app(
         open_event_streams += 1
 
         jobs_list = jobs.db.list_jobs()
-        items = jobs.db.list_items()
+        # RT-JOBS: the snapshot renders scalars only (_item_view), and a full
+        # list_items() at 742 rows spent ~0.8 s decoding cookie/header blobs it
+        # never showed. Every SSE connect and reconnect paid that.
+        items = jobs.db.list_items(lean=True)
         snapshot = telemetry.snapshot(jobs_list, items)
 
         async def _bounded_stream():
@@ -1292,6 +1295,26 @@ def make_app(
         return PlainTextResponse("", status_code=404)
 
     # Jobs API for UI
+    @app.get("/api/summary")
+    async def api_summary(request: Request):
+        """Table-wide queue shape: counts, the oldest waiter, top failure reasons.
+
+        RT-SUMMARY: the console's seven cards are aggregates, and deriving them
+        from a row page makes the card a page-level claim. This answers from the
+        table with SQL GROUP BY — measured 0.009 s against 1.5-2.1 s for
+        /api/jobs on the same 742-row database — so the cards stay truthful as
+        the table grows and the 5 s poll stops re-shipping 546 KB to render
+        twenty rows.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            reason_limit = max(1, min(50, int(request.query_params.get("reasons", 12))))
+        except (TypeError, ValueError):
+            reason_limit = 12
+        return JSONResponse(status_code=200, content=jobs.db.queue_summary(reason_limit))
+
     @app.get("/api/jobs")
     async def api_jobs(request: Request):
         # The shell at "/" is static and public; the rows are not. Anything that
@@ -1303,7 +1326,13 @@ def make_app(
         # ascending list showed the twenty oldest and hid everything an
         # operator just enqueued — the list answered "what is old" when it
         # should answer "what is happening".
-        items = list(reversed(jobs.db.list_items()))
+        # RT-JOBS: lean=True — this response never carries cookies, headers,
+        # urls or metadata, and decoding them cost 0.80 s of the 1.5-2.1 s the
+        # call was taking at 742 rows (measured: 0.820 s full vs 0.018 s lean).
+        # ?limit=n asks for the newest n rows instead of the whole history.
+        limit = request.query_params.get("limit")
+        items = list(reversed(jobs.db.list_items(latest=int(limit)) if limit else
+                              jobs.db.list_items(lean=True)))
         result = []
         for item in items:
             result.append({

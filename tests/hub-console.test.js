@@ -560,3 +560,70 @@ test('the To present card says how long the oldest waiting URL has been waiting'
   expect(elements.get('statAtBrowser').textContent).toBe('1');
   expect(elements.get('noteToPresent').textContent).toBe('oldest 3h 0m');
 });
+
+// RT-SUMMARY: the cards are table-wide. /api/jobs can be seconds and a page;
+// /api/summary is milliseconds and the table. These pin which one wins, and
+// the note rule that keeps a per-file errorCode from reading as a statistic.
+test('the cards take the table-wide summary over the loaded rows', async () => {
+  const log = [];
+  const rows = [
+    { itemId: 'p-1', url: 'https://cdn.test/1.mp4', status: 'failed', errorClass: 'hub-offline', errorCode: 'http-410' },
+    { itemId: 'p-2', url: 'https://cdn.test/2.mp4', status: 'expired', errorClass: 'missing-file', errorCode: 'library cleanup: a.mp4 absent' },
+    { itemId: 'p-3', url: 'https://cdn.test/3.mp4', status: 'expired', errorClass: 'missing-file', errorCode: 'library cleanup: b.mp4 absent' }
+  ];
+  const summary = {
+    total: 742,
+    statusCounts: { queued: 15, downloading: 4, complete: 401, failed: 188, expired: 67, cancelled: 67 },
+    toPresent: 15, atBrowser: 0, oldestUnpresentedAgeSec: 3723, bytesDone: 22182157045,
+    reasons: [
+      { status: 'failed', errorClass: 'hub-offline', errorCode: 'http-410', count: 155 },
+      { status: 'expired', errorClass: 'missing-file', errorCode: 'library cleanup: a.mp4 absent', count: 1 }
+    ],
+    classCounts: { failed: [{ errorClass: 'hub-offline', count: 168 }], expired: [{ errorClass: 'missing-file', count: 67 }] }
+  };
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    if (String(url).endsWith('/api/summary')) return { ok: true, status: 200, json: async () => summary };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(rows, log, fetcher);
+  expect(await context.refreshSummary()).toBe(true);
+  await context.refreshJobs();
+  // The row poll runs every 5 s; it must not overwrite the table numbers.
+  expect(elements.get('statFailed').textContent).toBe('188');
+  expect(elements.get('statExpired').textContent).toBe('67');
+  expect(elements.get('statQueued').textContent).toBe('15');
+  expect(elements.get('statStopped').textContent).toBe('67');
+  expect(elements.get('statBytes').textContent).toBe('20.7 GB');
+  // a repeating code wins...
+  expect(elements.get('noteFailed').textContent).toBe('hub-offline: http-410 ×155');
+  // ...and when none repeats, the class carries the note
+  expect(elements.get('noteExpired').textContent).toBe('missing-file ×67');
+  expect(elements.get('noteToPresent').textContent).toBe('oldest 1h 2m');
+  const summaryCall = log.find(entry => String(entry.url).endsWith('/api/summary'));
+  expect(summaryCall.options.headers.authorization).toBe('Bearer tok');
+  // Honest about the window: three rows are loaded, the table holds 742.
+  expect(elements.get('queueCount').textContent).toBe('3 of 3 loaded, 742 in the table');
+});
+
+test('a hub without /api/summary keeps honest row numbers', async () => {
+  const log = [];
+  const rows = [
+    { itemId: 'q-1', url: 'https://cdn.test/1.mp4', status: 'failed', errorClass: 'engine-failed' }
+  ];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    // an older hub: 404 on a route it has never heard of
+    if (String(url).endsWith('/api/summary')) return { ok: false, status: 404, json: async () => ({ error: 'not-found' }) };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(rows, log, fetcher);
+  await context.refreshJobs();
+  expect(await context.refreshSummary()).toBe(false);
+  expect(elements.get('statFailed').textContent).toBe('1');
+  expect(elements.get('noteFailed').textContent).toBe('engine-failed ×1');
+  // no summary, no window claim: the plain sentence stays
+  expect(elements.get('queueCount').textContent).toBe('1 of 1 item');
+});

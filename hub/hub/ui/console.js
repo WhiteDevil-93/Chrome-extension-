@@ -22,6 +22,7 @@
             localStorage.setItem('hubToken', value);
             document.getElementById('tokenBar').hidden = true;
             connectEvents();
+            refreshSummary();
             refreshJobs();
             loadSites();
         }
@@ -103,9 +104,9 @@
             // RT-CARDS: the number alone is what made "why is failures skyrocketing"
             // a database query. Each note answers it from rows already in hand, so
             // no extra request and no second place to look.
-            setNote('noteFailed', topReason(data.failedRows || []));
-            setNote('noteExpired', topReason(data.expiredRows || []));
-            setNote('noteToPresent', oldestWait(data.waitingRows || []));
+            setNote('noteFailed', data.noteFailed ?? topReason(data.failedRows || []));
+            setNote('noteExpired', data.noteExpired ?? topReason(data.expiredRows || []));
+            setNote('noteToPresent', data.noteToPresent ?? oldestWait(data.waitingRows || []));
         }
 
         // The statuses a settled row can be in: nothing left to cancel.
@@ -203,6 +204,87 @@
             return oldestMs > 0 ? `oldest ${formatUptime(oldestMs / 1000)}` : '';
         }
 
+        // RT-SUMMARY: the seven cards are table-wide facts, not page facts.
+        // /api/summary answers them with SQL aggregates in ~9 ms while /api/jobs
+        // spends seconds shipping every row; the cards use the aggregate and the
+        // list keeps the rows. If the hub has no such route the flag drops and
+        // the numbers fall back to what the loaded rows can honestly say.
+        let summaryLive = false;
+        let summaryTotal = 0;
+
+        function clip(text) {
+            const value = String(text || '');
+            return value.length > 42 ? `${value.slice(0, 41)}…` : value;
+        }
+
+        function topReasonFrom(reasons, status) {
+            for (const reason of reasons || []) {
+                if (reason && reason.status === status && reason.count > 0) {
+                    const label = [reason.errorClass, reason.errorCode].filter(Boolean).join(': ');
+                    if (!label) continue;
+                    return { label, count: reason.count };
+                }
+            }
+            return null;
+        }
+
+        // The most specific reason that still means something. "missing-file:
+        // library cleanup: 720p (13).mp4 absent ×1" is a true sentence and a
+        // useless note — 67 expired rows each name their own file, so the top
+        // code appears once. When no code repeats, name the class instead:
+        // missing-file ×67 is the fact the card is standing for.
+        function noteFor(summary, status) {
+            const code = topReasonFrom(summary.reasons, status);
+            if (code && code.count > 1) return `${clip(code.label)} ×${code.count}`;
+            const top = ((summary.classCounts || {})[status] || [])[0];
+            if (top && top.count > 0) return `${clip(top.errorClass)} ×${top.count}`;
+            return code ? `${clip(code.label)} ×${code.count}` : '';
+        }
+
+        function applySummary(summary) {
+            const counts = summary.statusCounts || {};
+            const waiting = Number(summary.oldestUnpresentedAgeSec);
+            summaryTotal = Number(summary.total) || 0;
+            updateStats({
+                queued: summary.toPresent || 0,
+                toPresent: summary.toPresent || 0,
+                atBrowser: summary.atBrowser || 0,
+                downloading: counts.downloading || 0,
+                complete: counts.complete || 0,
+                failed: counts.failed || 0,
+                expired: counts.expired || 0,
+                stopped: ['cancelled', 'skipped', 'paused']
+                    .reduce((sum, name) => sum + (counts[name] || 0), 0),
+                received: summary.bytesDone || 0,
+                noteFailed: noteFor(summary, 'failed'),
+                noteExpired: noteFor(summary, 'expired'),
+                noteToPresent: Number.isFinite(waiting) && waiting > 0
+                    ? `oldest ${formatUptime(waiting)}` : ''
+            });
+        }
+
+        async function refreshSummary() {
+            try {
+                const response = await fetch(`${HUB_URL}/api/summary`, {
+                    headers: token ? { authorization: `Bearer ${token}` } : {}
+                });
+                if (!response.ok) { summaryLive = false; return false; }
+                const summary = await response.json();
+                // An older hub answers 200 with something else entirely; only a
+                // real summary is allowed to take the cards over.
+                if (!summary || typeof summary.total !== 'number' || !summary.statusCounts) {
+                    summaryLive = false;
+                    return false;
+                }
+                summaryLive = true;
+                applySummary(summary);
+                return true;
+            } catch (error) {
+                summaryLive = false;
+                return false;
+            }
+        }
+
         function formatUptime(seconds) {
             const total = Math.max(0, Math.round(Number(seconds) || 0));
             const hours = Math.floor(total / 3600);
@@ -279,8 +361,13 @@
             const filtered = allJobs.filter(job => statusMatches(job, filter) && (!query ||
                 [job.finalName, job.url, hostOf(job.url), job.errorClass, job.errorCode]
                     .some(value => String(value || '').toLowerCase().includes(query))));
-            document.getElementById('queueCount').textContent =
-                `${filtered.length} of ${allJobs.length} item${allJobs.length === 1 ? '' : 's'}`;
+            // RT-SUMMARY: honest about the window. While the loaded rows are the
+            // whole table the sentence is plain; once the table outgrows them it
+            // says so instead of implying the list is everything.
+            const windowed = summaryLive && summaryTotal > allJobs.length;
+            document.getElementById('queueCount').textContent = windowed
+                ? `${filtered.length} of ${allJobs.length} loaded, ${summaryTotal} in the table`
+                : `${filtered.length} of ${allJobs.length} item${allJobs.length === 1 ? '' : 's'}`;
             if (!filtered.length) {
                 list.innerHTML = `<div class="empty">${allJobs.length ? 'No downloads match these filters' : 'No downloads'}</div>`;
                 return;
@@ -469,9 +556,11 @@
                                 break;
                         }
                     }
-                    updateStats({ queued, toPresent, atBrowser, downloading, complete,
-                                  failed, expired, stopped, received,
-                                  failedRows, expiredRows, waitingRows });
+                    if (!summaryLive) {
+                        updateStats({ queued, toPresent, atBrowser, downloading, complete,
+                                      failed, expired, stopped, received,
+                                      failedRows, expiredRows, waitingRows });
+                    }
                     document.getElementById('lastUpdated').textContent =
                         `Updated ${new Date().toLocaleTimeString()}`;
                     await Promise.allSettled([refreshHealth(), refreshLaneLearning(jobs)]);
@@ -893,15 +982,18 @@
                 renderJobs(allJobs);
             });
         }
-        document.getElementById('refreshNow').addEventListener('click', () => { refreshJobs(); refreshPlans(); });
+        document.getElementById('refreshNow').addEventListener('click', () => {
+            refreshSummary(); refreshJobs(); refreshPlans();
+        });
 
         if (!token) showTokenBar('paste the token to see the queue');
 
         // Initial load
         connectEvents();
+        refreshSummary();
         refreshJobs();
         refreshPlans();
         loadSites();
 
         // Periodic refresh
-        setInterval(() => { refreshJobs(); refreshPlans(); }, 5000);
+        setInterval(() => { refreshSummary(); refreshJobs(); refreshPlans(); }, 5000);

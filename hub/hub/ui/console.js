@@ -376,10 +376,22 @@
         // missing-file ×67 is the fact the card is standing for.
         function noteFor(summary, status) {
             const code = topReasonFrom(summary.reasons, status);
-            if (code && code.count > 1) return `${clip(code.label)} ×${code.count}`;
-            const top = ((summary.classCounts || {})[status] || [])[0];
-            if (top && top.count > 0) return `${clip(top.errorClass)} ×${top.count}`;
-            return code ? `${clip(code.label)} ×${code.count}` : '';
+            let note = '';
+            if (code && code.count > 1) note = `${clip(code.label)} ×${code.count}`;
+            else {
+                const top = ((summary.classCounts || {})[status] || [])[0];
+                if (top && top.count > 0) note = `${clip(top.errorClass)} ×${top.count}`;
+                else if (code) note = `${clip(code.label)} ×${code.count}`;
+            }
+            // RT-HOSTS: the reason says what happened, the host says where, and
+            // only one of them is actionable. A hub older than the field sends
+            // no `hosts`, so an old hub loses the extra word and not the card.
+            const top = ((summary.hosts || {})[status] || [])[0];
+            if (top && top.host && top.count > 0) {
+                const name = top.host.length > 30 ? `${top.host.slice(0, 29)}…` : top.host;
+                note = note ? `${note} · ${name}` : name;
+            }
+            return note;
         }
 
         function applySummary(summary) {

@@ -215,6 +215,21 @@ def verb_status(base: str, token: Optional[str], out) -> int:
             if unstamped:
                 line += f"  |  {unstamped} unstamped"
             out(line)
+        hosts = summary.get("hosts") or {}
+        parts = []
+        for name in ("failed", "expired"):
+            rows = hosts.get(name)
+            top = rows[0] if isinstance(rows, list) and rows else None
+            if isinstance(top, dict) and top.get("host"):
+                parts.append(f"{name} {top['host']} x{top.get('count')}")
+        if parts:
+            # RT-HOSTS: the name the failure census never gave the operator. The
+            # window is printed because the count is per-status over the newest
+            # `hostWindow` rows, not the table: "last 1500 per status" keeps the
+            # line honest on a 100k-row database.
+            window = summary.get("hostWindow")
+            out("hosts  " + ", ".join(parts)
+                + (f"  |  last {window} per status" if window else ""))
         reasons = summary.get("reasons") or []
         for row in reasons[:3]:
             out(f"  {row.get('status')} {row.get('errorClass')}"

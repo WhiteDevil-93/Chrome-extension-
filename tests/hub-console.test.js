@@ -1205,3 +1205,60 @@ test('a clone with no page and no hop sends nothing rather than an empty string'
   expect('pageUrl' in item).toBe(false);
   expect('proxy' in item).toBe(false);
 });
+// RT-HOSTS: the reason says what happened, the host says where. The card note
+// carries both when the hub answers `hosts`, and stays the bare reason when an
+// older hub does not -- losing a word, not the card.
+
+function summaryWithHosts() {
+  return {
+    total: 742,
+    statusCounts: { queued: 15, downloading: 4, complete: 401, failed: 188, expired: 67 },
+    toPresent: 15, atBrowser: 0, oldestUnpresentedAgeSec: 3723, bytesDone: 22182157045,
+    reasons: [{ status: 'failed', errorClass: 'hub-offline', errorCode: 'http-410', count: 155 },
+      { status: 'expired', errorClass: 'expired-url', errorCode: 'http-410', count: 67 }],
+    classCounts: { failed: [{ errorClass: 'hub-offline', count: 168 }], expired: [{ errorClass: 'expired-url', count: 67 }] },
+    hosts: { failed: [{ host: 'publisher-media.gff.media', count: 121 }, { host: 'cdn.gff.network', count: 40 }],
+      expired: [{ host: 'cdn.gff.network', count: 61 }] },
+    hostWindow: 1500
+  };
+}
+
+test('the Failed card names the host behind the reason', async () => {
+  const log = [];
+  const rows = [{ itemId: 'h-1', url: 'https://publisher-media.gff.media/a.mp4', status: 'failed',
+    errorClass: 'hub-offline', errorCode: 'http-410' }];
+  const summary = summaryWithHosts();
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    if (String(url).endsWith('/api/summary')) return { ok: true, status: 200, json: async () => summary };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(rows, log, fetcher);
+  expect(await context.refreshSummary()).toBe(true);
+  await context.refreshJobs();
+  expect(elements.get('noteFailed').textContent)
+    .toBe('hub-offline: http-410 ×155 · publisher-media.gff.media');
+  expect(elements.get('noteExpired').textContent)
+    .toBe('expired-url: http-410 ×67 · cdn.gff.network');
+});
+
+test('a hub that answers no hosts keeps the reason-only note', async () => {
+  const log = [];
+  const rows = [{ itemId: 'h-2', url: 'https://cdn.test/b.mp4', status: 'failed',
+    errorClass: 'hub-offline', errorCode: 'http-410' }];
+  const summary = summaryWithHosts();
+  delete summary.hosts;
+  delete summary.hostWindow;
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    if (String(url).endsWith('/api/summary')) return { ok: true, status: 200, json: async () => summary };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(rows, log, fetcher);
+  expect(await context.refreshSummary()).toBe(true);
+  await context.refreshJobs();
+  // The control for the test above: no trailing separator, no invented host.
+  expect(elements.get('noteFailed').textContent).toBe('hub-offline: http-410 ×155');
+});

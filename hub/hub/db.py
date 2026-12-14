@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .hostnames import normalize_host
+from .hostnames import host_of, normalize_host
 from .secret_box import seal_cookies, unseal_cookies
 
 
@@ -1368,7 +1368,7 @@ class HubDB:
             rows.reverse()
         return rows
 
-    def queue_summary(self, reason_limit: int = 12) -> dict:
+    def queue_summary(self, reason_limit: int = 12, host_window: int = 1500) -> dict:
         """Table-wide queue shape, for the cards — no row leaves the database.
 
         RT-SUMMARY: the console renders twenty rows and seven totals. The totals
@@ -1410,6 +1410,27 @@ class HubDB:
                     "GROUP BY errorClass ORDER BY COUNT(*) DESC LIMIT 3",
                     (status,)).fetchall()
             ]
+        # RT-HOSTS: "failures are skyrocketing" is not actionable until a host has
+        # a name on it, and the reason list cannot answer it -- 155 http-410 rows
+        # say nothing about which host stopped honouring its signed links. sqlite
+        # has no urlsplit, so this reads a bounded window per status (newest
+        # first) and normalizes in the hub's own host_of, which is pinned to the
+        # cross-runtime corpus: the card and the hotlink table speak one host
+        # spelling, not two. Ties break on the host name so the card does not
+        # shuffle on every poll.
+        hosts = {}
+        for status in ("failed", "expired"):
+            counts = {}
+            for row in self.conn.execute(
+                "SELECT url FROM items WHERE status = ? "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (status, max(1, int(host_window)))).fetchall():
+                host = host_of(row[0]) or "(no host)"
+                counts[host] = counts.get(host, 0) + 1
+            hosts[status] = [
+                {"host": host, "count": count}
+                for host, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
+            ]
         return {
             "total": total,
             "statusCounts": status_counts,
@@ -1432,6 +1453,14 @@ class HubDB:
                 "GROUP BY hop ORDER BY COUNT(*) DESC LIMIT 8").fetchall()},
             "reasons": reasons,
             "classCounts": class_counts,
+            # RT-HOSTS: "failures are skyrocketing" is not actionable until a
+            # host has a name on it. sqlite has no urlsplit, so this reads a
+            # bounded window of the status's own rows (newest first) and splits
+            # the URL in Python. hostWindow says how far back the claim reaches:
+            # a card that says "publisher-media.gff.media ×212" without that is a
+            # number the operator will read as table-wide.
+            "hosts": hosts,
+            "hostWindow": int(host_window),
         }
 
     def list_active_items(self) -> list[dict]:

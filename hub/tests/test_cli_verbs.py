@@ -146,6 +146,25 @@ def test_status_prints_the_hop_tally_and_keeps_unstamped_separate(tmp_hub, hub_b
     assert "1 unstamped" in hop_line[0], hop_line[0]
 
 
+def test_status_names_the_host_behind_the_failures(tmp_hub, hub_base):
+    """RT-HOSTS: the census counted failures by reason across four commits and
+    never named a host, so "why is it skyrocketing" had no answer at the terminal
+    either. The line prints the window because the count is not table-wide."""
+    _enqueue(tmp_hub, "cli-host-1")
+    _enqueue(tmp_hub, "cli-host-2")
+    tmp_hub.db.update_item("cli-host-1", status="failed", errorClass="hub-offline")
+    tmp_hub.db.update_item("cli-host-2", status="failed", errorClass="hub-offline")
+    out = []
+    code = cli.run(["status"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK
+    host_lines = [line for line in _lines(out) if line.startswith("hosts")]
+    assert host_lines, "\n".join(_lines(out))
+    assert "failed cdn.test x2" in host_lines[0], host_lines[0]
+    assert "last 1500 per status" in host_lines[0], host_lines[0]
+    # Expired has no rows, so it must not appear rather than appear as zero.
+    assert "expired" not in host_lines[0], host_lines[0]
+
+
 @pytest.mark.parametrize("value,expected", [
     ("socks5h://127.0.0.1:9150", "tor:9150"),
     ("socks5://127.0.0.1:9050", "tor:9050"),

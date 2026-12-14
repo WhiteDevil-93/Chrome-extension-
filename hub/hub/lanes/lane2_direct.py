@@ -16,6 +16,7 @@ from urllib.parse import urljoin, urlsplit
 import requests
 
 from ..disk import CHUNK_SIZE
+from ..protocol import http_error_class
 
 # A bare "Mozilla/5.0" is a scanner's calling card: the Aylo stack (Pornhub,
 # RedTube, YouPorn, Tube8) cuts bare TLS clients at the door regardless of UA
@@ -42,16 +43,17 @@ DEAD_LINK_ERROR = "expired-url"
 
 
 def _http_error(status):
-    """Lane result for an HTTP 4xx the origin actually answered.
+    """Lane result for an HTTP status the origin actually answered.
 
-    One helper so both 4xx return sites (the pre-stream response and a
-    stream-retry re-GET) classify 410 the same way; the two sites had already
-    drifted once.
+    One helper so all three return sites (the pre-stream response, the 416
+    re-GET and the stream-retry re-GET) classify one status the same way; the
+    sites had already drifted once. RT-4XX: the class is read from
+    protocol.http_error_class rather than guessed here, so the plain lane, the
+    segment lane and the ledger cannot disagree about what a 403 means — this
+    function used to answer hub-offline ("the hub could not reach the origin")
+    for every 4xx including a 404 the origin answered in 40 ms.
     """
-    code = f"http-{status}"
-    if status in DEAD_LINK_STATUSES:
-        return {"error": DEAD_LINK_ERROR, "code": code}
-    return {"error": "hub-offline", "code": code}
+    return {"error": http_error_class(status), "code": f"http-{status}"}
 
 
 # "bytes 700-999/1552" -> 1552, and a 416's "bytes */1552" names 1552 as well

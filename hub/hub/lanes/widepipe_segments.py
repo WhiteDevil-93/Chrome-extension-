@@ -22,6 +22,7 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 
+from ..protocol import ErrorClass, http_error_class
 from .lane2_direct import (
     DEAD_LINK_STATUSES,
     HeaderEncodeError,
@@ -44,7 +45,15 @@ def _http_failure(status) -> str:
     (measured: 8 `manifest http-410` rows against config.widepipe.enabled=false,
     where the engine was switched off entirely).
     """
-    return "signing-expired" if status in DEAD_LINK_STATUSES else "engine-failed"
+    if status in DEAD_LINK_STATUSES:
+        return "signing-expired"
+    # RT-4XX: the same table the plain lane reads, so a 404 manifest or a 429
+    # segment is named for the answer rather than blamed on the engine. What the
+    # table calls hub-offline (5xx: unable to serve right now) stays
+    # engine-failed here, which is where a 500 has always been filed and where
+    # the retry path is built to meet it.
+    named = http_error_class(status)
+    return "engine-failed" if named == ErrorClass.HUB_OFFLINE.value else named
 
 
 class SegmentError(Exception):

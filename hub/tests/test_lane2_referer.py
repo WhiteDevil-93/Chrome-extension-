@@ -171,7 +171,9 @@ def test_a_genuinely_refusing_url_still_files_its_status(tmp_hub, pair_token,
 
     result = _lane(tmp_hub).fetch_item(item)
 
-    assert result == {"error": "hub-offline", "code": "http-403"}
+    # RT-4XX: the code is the status it always named; the CLASS changed. A 403
+    # the origin answered is not "the hub could not reach the origin".
+    assert result == {"error": "auth-wall", "code": "http-403"}
     # exactly one retry, and it is the Referer-less shape; the verdict is the
     # status the item first earned, not whatever the retry answered
     assert SEEN == ["https://gooned.app/u/EvaBragg", None]
@@ -186,5 +188,5 @@ def test_no_referer_means_no_retry(tmp_hub, pair_token, origin_server):
 
     result = _lane(tmp_hub).fetch_item(item)
 
-    assert result == {"error": "hub-offline", "code": "http-403"}
+    assert result == {"error": "auth-wall", "code": "http-403"}
     assert SEEN == [None]

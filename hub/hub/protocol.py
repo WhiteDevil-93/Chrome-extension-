@@ -35,12 +35,67 @@ class ErrorClass(str, Enum):
     BLOCKED_CORS = "blocked-cors"
     RATE_LIMITED = "rate-limited"
     HUB_OFFLINE = "hub-offline"
+    # RT-4XX: two words that did not exist because nothing in this list fits
+    # them, and reusing a wrong one is what produced the 14 rows measured below.
+    NOT_FOUND = "not-found"
+    BAD_REQUEST = "bad-request"
     ENGINE_FAILED = "engine-failed"
     ENGINE_MISSING = "engine-missing"
     SIGNING_EXPIRED = "signing-expired"
     HUB_INTERNAL = "hub-internal"
     DISK_FULL = "disk-full"
     TAB_CLOSED = "tab-closed"
+
+
+# RT-4XX (measured 2026-12-14 on the live db): 14 rows carried
+# errorClass='hub-offline' - "the hub could not reach the origin" - while their
+# own errorCode was a plain HTTP status: http-403 x5, http-410 x4, http-400 x3,
+# http-404 x2. A status is an ANSWER; the origin reached us and said something
+# specific, and the two words send the operator in opposite directions - one
+# needs Tor or the hub back up, the other needs a new link or a page that is
+# gone. 410 was already fixed by name (RT-EXPIRED, 634 rows); this is the rest
+# of that table. It lives here, not in a lane, because each of the two media
+# lanes had grown its own 4xx classifier and they had already drifted once -
+# widepipe was filing a 410 manifest as `engine-failed`, which sent the
+# operator hunting for a missing mp4decrypt on a host whose engine is switched
+# off in config. Only statuses with a row behind them are listed; an unmapped
+# 4xx falls through to bad-request rather than to a guessed name.
+HTTP_ERROR_CLASSES = {
+    400: ErrorClass.BAD_REQUEST,
+    401: ErrorClass.AUTH_WALL,
+    403: ErrorClass.AUTH_WALL,
+    404: ErrorClass.NOT_FOUND,
+    407: ErrorClass.AUTH_WALL,
+    409: ErrorClass.BAD_REQUEST,
+    410: ErrorClass.EXPIRED_URL,
+    412: ErrorClass.BAD_REQUEST,
+    415: ErrorClass.BAD_REQUEST,
+    416: ErrorClass.BAD_REQUEST,
+    429: ErrorClass.RATE_LIMITED,
+    451: ErrorClass.AUTH_WALL,
+}
+
+
+def http_error_class(status):
+    """The ErrorClass for an HTTP status a lane actually received.
+
+    Order is deliberate: a mapped status keeps its named class; anything else
+    in 4xx is the origin refusing our request shape (bad-request), not a
+    missing network; 5xx is the origin or its CDN unable to serve right now,
+    which IS hub-offline and stays there because it is retryable; and a status
+    that is not a number at all means no response arrived, the only case where
+    the word hub-offline is actually true.
+    """
+    try:
+        code = int(status)
+    except (TypeError, ValueError):
+        return ErrorClass.HUB_OFFLINE.value
+    named = HTTP_ERROR_CLASSES.get(code)
+    if named is not None:
+        return named.value
+    if 400 <= code < 500:
+        return ErrorClass.BAD_REQUEST.value
+    return ErrorClass.HUB_OFFLINE.value
 
 
 class Lane(str, Enum):

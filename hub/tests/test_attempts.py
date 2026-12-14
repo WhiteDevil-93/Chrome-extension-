@@ -284,10 +284,15 @@ def test_hub_attempts_prints_the_trail(tmp_hub, pair_token):
                    token=tmp_hub.config["token"], out=out.append)
     assert code == cli.EXIT_OK
     text = "\n".join(out)
-    assert "try 0" in text and "Lane2Direct" in text and "812 ms" in text
+    # RT-TRYWORD changed this expectation deliberately: the card used to print the
+    # raw 0-based column ("try 0") while `hub replay` printed retryAttempt + 1
+    # ("try 1") for the same row. Human surfaces are 1-based now; /attempts still
+    # answers the column, which is what the two API tests above assert. The clock
+    # and the UTC label are pinned in tests/test_cli_attempts.py.
+    assert "try 1" in text and "Lane2Direct" in text and "812 ms" in text
     assert "hub-offline/no-route" in text
     assert "via socks5h://127.0.0.1:9150" in text
-    assert f"(1 recorded attempt(s) for {item_id})" in text
+    assert f"(1 recorded attempt(s) for {item_id}, times UTC)" in text
 
 
 def test_hub_attempts_says_so_when_nothing_was_recorded(tmp_hub, pair_token):

@@ -281,6 +281,19 @@ an empty list would have meant nothing. Worker prints stay outside the ring by d
 they are volume, and an unfrozen ring scrolls the policy lines away within a download
 or two.
 
+Every recorded try for one item lives in the `attempts` table (RT-ATTEMPT) and reaches the
+operator through `hub attempts <itemId>`. That card and `hub replay` had drifted on the same
+row: replay printed `retryAttempt + 1` while the card printed the raw 0-based column, so one
+download answered **"try 1"** to one verb and **"try 0"** to the other — measured on
+`item-rtam-1797288709`, the 967.8 KB file enqueued to prove the trail writes at all
+(complete, `sha256:77145c94…`, `route socks5h://127.0.0.1:9055`, `durationMs 7311`, one
+attempt row carrying the same bytes). Human surfaces are 1-based now and
+`tests/test_cli_attempts.py` pins the two verbs against each other; `/attempts` still answers
+the column. The card also prints `attempts.finishedAt` as HH:MM:SS UTC — that column is the
+bare epoch float `time.time()` wrote (the live row read `1797288718.1176167`) while
+`items.startedAt` is an ISO-8601 Z string, and spacing is what the trail exists for: four
+tries in eight seconds is a lane, four tries over two hours is an operator pushing Retry.
+
 ### 3f — Ledger events (extension → hub)
 One `POST /ledger-events` per funnel stage the extension observes — the extension's
 reporting channel into the shared ledger (H7). The hub persists these into its `ledger`

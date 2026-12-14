@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -68,6 +69,24 @@ def _human_ms(ms) -> str:
     if n < 1000:
         return f"{int(n)} ms"
     return _human_uptime(n / 1000.0)
+
+
+def _human_clock(value) -> str:
+    """Wall time for one recorded try as HH:MM:SS UTC, "" when there is no time.
+
+    attempts.finishedAt is the bare epoch float time.time() wrote, while the item
+    row's startedAt is an ISO-8601 Z string — two dialects in two adjacent tables,
+    and the attempts card printed neither. Spacing is the reason to print it: "why
+    did that take four tries" is answered by whether the tries ran back to back or
+    an hour apart, which is the difference between an automatic retry and a
+    re-queue somebody pushed. Empty rather than "?" — the column is one field on a
+    line, and "?" on every row of a hub whose rows predate the column is noise.
+    """
+    try:
+        stamp = float(value)
+    except (TypeError, ValueError):
+        return ""
+    return time.strftime("%H:%M:%S", time.gmtime(stamp))
 
 
 def _hop_word(route) -> str:
@@ -580,6 +599,14 @@ def verb_replay(base: str, token: Optional[str], out, item_id: str) -> int:
 
 
 def verb_attempts(base: str, token: Optional[str], out, item_id: str) -> int:
+    """`hub attempts <itemId>` — every recorded try for one item, oldest first.
+
+    Two human surfaces name the same thing and had drifted: `hub replay` printed
+    `try 1` for a first try (retryAttempt + 1) while this card printed `try 0`
+    (the raw column), so one item answered two different try numbers depending on
+    which verb was asked, and nothing tested the rendering. Human surfaces are
+    1-based here; the API keeps the 0-based column, which is what it is.
+    """
     status, body = get(base, token, f"/attempts?itemId={urllib.parse.quote(item_id)}")
     if status == 0:
         out("attempts: hub not listening")
@@ -597,10 +624,14 @@ def verb_attempts(base: str, token: Optional[str], out, item_id: str) -> int:
         out(f"{item_id}: no try recorded yet (the hub records a try only from the "
             f"build that added /attempts)")
         return EXIT_OK
+    saw_clock = False
     for row in rows:
-        bits = [f"try {row.get('attempt', 0)}",
+        clock = _human_clock(row.get("finishedAt"))
+        saw_clock = saw_clock or bool(clock)
+        bits = [f"try {int(row.get('attempt') or 0) + 1}",
+                f"{clock:>8}",
                 f"{row.get('lane') or 'no-lane':<16}",
-                f"{row.get('outcome'):<10}",
+                f"{str(row.get('outcome') or '?'):<10}",
                 f"{_human_ms(row.get('ms')):>9}"]
         if row.get("bytesDone"):
             bits.append(f"{_human_bytes(row['bytesDone']):>10}")
@@ -609,7 +640,11 @@ def verb_attempts(base: str, token: Optional[str], out, item_id: str) -> int:
         if row.get("proxy"):
             bits.append(f"via {row['proxy']}")
         out("  ".join(str(bit) for bit in bits))
-    out(f"({len(rows)} recorded attempt(s) for {item_id})")
+    # Named once rather than per row: the epoch is stored raw, so the reader has
+    # to know which clock these times are on before comparing them to a row's
+    # ISO startedAt, which is UTC too.
+    out(f"({len(rows)} recorded attempt(s) for {item_id}"
+        f"{', times UTC' if saw_clock else ''})")
     return EXIT_OK
 
 

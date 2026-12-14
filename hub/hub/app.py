@@ -267,6 +267,10 @@ def make_app(
     # of waiting out the TTL. Not used by the routes.
     app.state.event_tickets = _tickets
     jobs = JobManager(db, disk, telemetry)
+    # RT-ATTEMPT test seam: the same JobManager the routes use, so a test can ask
+    # the hub where a row's file lives (item_subdir) instead of re-deriving the
+    # proxy→subdir rule and drifting from it.
+    app.state.jobs = jobs
     port = config.get("port", 18789)
 
     # RT-014: the hub only ever answers a loopback name. Loopback binding stops
@@ -454,6 +458,26 @@ def make_app(
         memory = lane_memory.fresh_memory(jobs.db.lane_outcomes(host))
         return JSONResponse(status_code=200,
                             content={"host": host, "lanes": memory})
+
+    @app.get("/attempts")
+    async def attempts(request: Request):
+        """Read-only: every recorded try for one item, oldest first (RT-ATTEMPT).
+
+        The item row keeps a retryAttempt counter and no other trace of its own
+        past, which is why this exists. No itemId is a 400; an itemId the hub has
+        never tried returns an empty list — "no try recorded yet" is a fact, not
+        an error, and a hub upgraded mid-queue legitimately has zero rows for the
+        items it enqueued before the upgrade.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        item_id = request.query_params.get("itemId")
+        if not item_id:
+            return _error_response(400, "bad-request", "itemId required")
+        return JSONResponse(status_code=200,
+                            content={"itemId": item_id,
+                                     "attempts": jobs.db.list_attempts(item_id)})
 
     # ---------------------------------------------------------------- enqueue
 
@@ -1110,6 +1134,14 @@ def make_app(
         whole = jobs.db.get_item(item_id)
         if whole:
             item = whole
+        # RT-ATTEMPT: one row per finished try, written in the finally below.
+        # The counter on the item says how many tries happened; this says what
+        # each one was. `lane` stays None until a lane is actually chosen, so a
+        # failure before dispatch is recorded as "no lane", not as the lane that
+        # never ran.
+        started = time.monotonic()
+        attempt_fact = {"lane": None, "outcome": "exception",
+                        "errorClass": ErrorClass.HUB_INTERNAL, "errorCode": "aborted"}
         try:
             # M-64: worker stdout is a log surface; a signed query in it is
             # a credential at rest.
@@ -1181,12 +1213,19 @@ def make_app(
             if dead_link:
                 print(f"Worker: expired link for {item_id}: {_redact_url(result.get('code'))}")
                 jobs.expire_item(item_id, error, result.get("code"))
+                attempt_fact.update(outcome="expired", errorClass=error,
+                                    errorCode=result.get("code"), lane=lane_name)
             elif error:
                 print(f"Worker: error for {item_id}: {_redact_url(error)}")
                 jobs.fail_item(item_id, error or ErrorClass.HUB_OFFLINE, result.get("code"))
+                attempt_fact.update(outcome="failed",
+                                    errorClass=error or ErrorClass.HUB_OFFLINE,
+                                    errorCode=result.get("code"), lane=lane_name)
             else:
                 print(f"Worker: completed {item_id}")
                 jobs.complete_item(item_id)
+                attempt_fact.update(outcome="complete", errorClass=None,
+                                    errorCode=result.get("code"), lane=lane_name)
         except Exception as e:
             if isinstance(e, OSError):
                 detail = _disk_error_code(e)
@@ -1194,12 +1233,29 @@ def make_app(
             else:
                 detail = f"{type(e).__name__}: {e}"
                 print(f"Worker: exception for {item_id}: {e}")
+            attempt_fact.update(outcome="exception",
+                                errorClass=ErrorClass.HUB_INTERNAL, errorCode=detail)
             try:
                 jobs.fail_item(item_id, ErrorClass.HUB_INTERNAL, detail)
             except Exception as fail_error:
                 # The item is already known-broken; a failure to record it must not
                 # take the worker with it, but it must not be silent either.
                 print(f"Worker: fail_item({item_id}) also failed: {fail_error}")
+        finally:
+            # Recording the try must never be the thing that kills a worker, and
+            # it must never be silent when it fails - same rule as fail_item above.
+            try:
+                jobs.db.record_attempt(
+                    item_id,
+                    attempt=int(item.get("retryAttempt") or 0),
+                    lane=attempt_fact.get("lane"),
+                    outcome=attempt_fact.get("outcome"),
+                    errorClass=attempt_fact.get("errorClass"),
+                    errorCode=attempt_fact.get("errorCode"),
+                    ms=int((time.monotonic() - started) * 1000),
+                    proxy=item.get("proxy"))
+            except Exception as record_error:
+                print(f"Worker: record_attempt({item_id}) failed: {record_error}")
     
     # RT-PUMP: the pool's two read contracts — pick from a lean table, work on a
     # whole row — are the kind of thing that silently reverts to one read for

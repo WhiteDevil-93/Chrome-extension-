@@ -1,4 +1,4 @@
-"""RT-CLI: `hub status|lanes|tail` must work from a bare shell.
+"""RT-CLI: `hub status|lanes|tail|attempts` must work from a bare shell.
 
 The reason these verbs exist is that every hub route except the shell is
 bearer-gated and the token is not in config.json — it is in the OS credential
@@ -78,7 +78,7 @@ def test_tail_prints_the_newest_rows_and_says_how_many(tmp_hub, hub_base):
 def test_tail_refuses_a_non_numeric_count(tmp_hub, hub_base):
     out = []
     code = cli.run(["tail", "lots"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
-    assert code == cli.EXIT_NO_TOKEN
+    assert code == cli.EXIT_BAD_ARGS
     assert "not a number" in " ".join(out)
 
 
@@ -125,5 +125,5 @@ def test_lanes_calls_a_dead_hub_dead(tmp_hub, hub_base):
 def test_an_unknown_verb_does_not_start_a_server(tmp_hub, hub_base):
     out = []
     code = cli.run(["up"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
-    assert code == cli.EXIT_NO_TOKEN
+    assert code == cli.EXIT_BAD_ARGS
     assert "unknown verb" in " ".join(out)

@@ -256,6 +256,28 @@ SCHEMA_V13 = """CREATE TABLE IF NOT EXISTS plans (
 SCHEMA_V14 = """ALTER TABLE items ADD COLUMN presentedAt TEXT;
 """
 
+# v15: per-attempt history (RT-ATTEMPT). items.retryAttempt is a counter, and
+# since RT-RETRY made Retry re-arm the row in place, the counter is the ONLY
+# trace a row has of its own past: attempt 3 says two earlier tries happened and
+# not what they were, where they ran, how long they took or what they said. One
+# row per finished try, keyed by (itemId, attempt, lane) so a lane that retried
+# the same attempt leaves its own fact and a re-run overwrites its own stale
+# answer rather than accreting.
+SCHEMA_V15 = """CREATE TABLE IF NOT EXISTS attempts (
+  itemId TEXT NOT NULL,
+  attempt INTEGER NOT NULL DEFAULT 0,
+  lane TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL,
+  errorClass TEXT,
+  errorCode TEXT,
+  ms INTEGER,
+  bytesDone INTEGER,
+  proxy TEXT,
+  finishedAt REAL NOT NULL,
+  PRIMARY KEY (itemId, attempt, lane)
+);
+"""
+
 SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
 ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
 ALTER TABLE items ADD COLUMN keyCount INTEGER DEFAULT 0;
@@ -784,6 +806,74 @@ class HubDB:
                 (_utcnow_iso(),),
             )
             self.conn.commit()
+        if current < 15:
+            for stmt in SCHEMA_V15.split(";"):
+                stmt = stmt.strip()
+                if stmt:
+                    try:
+                        cur.execute(stmt)
+                    except sqlite3.OperationalError:
+                        pass  # table already present on a hand-migrated DB
+            cur.execute(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (15, ?)",
+                (_utcnow_iso(),),
+            )
+            self.conn.commit()
+
+    # ---------------------------------------------------------------- attempts
+
+    def record_attempt(self, itemId: str, *, attempt: int = 0, lane: str = "",
+                       outcome: str, errorClass=None, errorCode=None,
+                       ms=None, bytesDone=None, proxy=None,
+                       finishedAt: float | None = None) -> dict:
+        """One finished try, written once by the worker.
+
+        This is the row that answers "why did that take four tries", which
+        items.retryAttempt cannot: it is a counter, and since RT-RETRY made
+        Retry re-arm the row in place, nothing else survives about the earlier
+        tries. `lane` is part of the key because one try can legitimately be
+        recorded by two lanes (the degraded fallback and the manifest escalation
+        both re-dispatch); INSERT OR REPLACE means a re-run of the same
+        attempt+lane replaces its own stale answer instead of accreting.
+        """
+        import time as _time
+        if bytesDone is None:
+            row = self.conn.execute(
+                "SELECT bytesDone FROM items WHERE itemId = ?", (itemId,)).fetchone()
+            bytesDone = int(row[0]) if row and row[0] is not None else None
+        finished_at = float(finishedAt if finishedAt is not None else _time.time())
+        record = {
+            "itemId": itemId,
+            "attempt": int(attempt or 0),
+            "lane": lane or "",
+            "outcome": outcome,
+            "errorClass": errorClass,
+            "errorCode": errorCode,
+            "ms": int(ms) if ms is not None else None,
+            "bytesDone": int(bytesDone) if bytesDone is not None else None,
+            "proxy": proxy,
+            "finishedAt": finished_at,
+        }
+        self.conn.execute(
+            "INSERT OR REPLACE INTO attempts(itemId, attempt, lane, outcome, errorClass, "
+            "errorCode, ms, bytesDone, proxy, finishedAt) "
+            "VALUES (:itemId, :attempt, :lane, :outcome, :errorClass, :errorCode, :ms, "
+            ":bytesDone, :proxy, :finishedAt)", record)
+        self.conn.commit()
+        return record
+
+    def list_attempts(self, itemId: str) -> list[dict]:
+        """Every recorded try for one item, oldest first."""
+        names = ("itemId", "attempt", "lane", "outcome", "errorClass", "errorCode",
+                 "ms", "bytesDone", "proxy", "finishedAt")
+        rows = self.conn.execute(
+            f"SELECT {', '.join(names)} FROM attempts WHERE itemId = ? "
+            "ORDER BY finishedAt ASC", (itemId,)).fetchall()
+        return [dict(zip(names, row, strict=True)) for row in rows]
+
+    def attempt_count(self) -> int:
+        """Rows in attempts — 0 on a hub that has not finished a try since upgrading."""
+        return int(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] or 0)
 
     # ------------------------------------------------------------- lane memory
 

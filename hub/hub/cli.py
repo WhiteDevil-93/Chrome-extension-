@@ -7,18 +7,19 @@ client was the extension or the console tab. The token is not in config.json
 either — it lives in the OS credential store — so "just curl it" is not a
 sentence that survives contact with this hub.
 
-Three verbs, all read-only, all resolving the token themselves:
+Four verbs, all read-only, all resolving the token themselves:
 
-    hub status            health + the table-wide shape in one screen
-    hub lanes [host ...]  which lanes the hub currently trusts, for the hosts it
-                          just worked (the host list comes from the newest rows)
-    hub tail [N]          the newest N rows, one per line
+    hub status              health + the table-wide shape in one screen
+    hub lanes [host ...]    which lanes the hub currently trusts, for the hosts it
+                            just worked (the host list comes from the newest rows)
+    hub tail [N]            the newest N rows, one per line
+    hub attempts <itemId>   every try this item had, oldest first, with ms and reason
 
 They deliberately do NOT go through the browser or the extension: the point is
 to ask the running hub a question when the browser is the thing you are trying
-not to touch. Exit codes are stable — 0 answered, 2 no token to ask with, 4 the
-hub is not listening — because a verb you cannot test from a script is a
-print statement.
+not to touch. Exit codes are stable — 0 answered, 2 the hub refused or there was
+no token to ask with, 4 nothing is listening, 6 the arguments were wrong —
+because a verb you cannot test from a script is a print statement.
 """
 from __future__ import annotations
 
@@ -31,11 +32,12 @@ from typing import Iterable, List, Optional, Tuple
 from hub.__main__ import HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, _keychain_get, load_config
 
 DEFAULT_PORT = 18790
-VERBS = ("status", "lanes", "tail")
+VERBS = ("status", "lanes", "tail", "attempts")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
 EXIT_NO_HUB = 4
+EXIT_BAD_ARGS = 6
 
 
 def _human_bytes(value) -> str:
@@ -48,6 +50,17 @@ def _human_bytes(value) -> str:
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
     return "?"
+
+
+def _human_ms(ms) -> str:
+    """Milliseconds the way an operator reads them: 350 ms, 4s, 12m, 1h3m."""
+    try:
+        n = float(ms)
+    except (TypeError, ValueError):
+        return "?"
+    if n < 1000:
+        return f"{int(n)} ms"
+    return _human_uptime(n / 1000.0)
 
 
 def _human_uptime(seconds) -> str:
@@ -235,13 +248,47 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
     return EXIT_OK
 
 
+def verb_attempts(base: str, token: Optional[str], out, item_id: str) -> int:
+    status, body = get(base, token, f"/attempts?itemId={urllib.parse.quote(item_id)}")
+    if status == 0:
+        out("attempts: hub not listening")
+        return EXIT_NO_HUB
+    if status in (401, 403):
+        out(f"attempts: refused ({body.get('code') or status}) - is this the hub's token?")
+        return EXIT_NO_TOKEN
+    if status != 200:
+        # A hub older than the attempts table answers 404/405 for this route.
+        out(f"attempts: hub answered {status} - it predates /attempts, restart it "
+            f"onto the current build")
+        return EXIT_OK
+    rows = body.get("attempts") or []
+    if not rows:
+        out(f"{item_id}: no try recorded yet (the hub records a try only from the "
+            f"build that added /attempts)")
+        return EXIT_OK
+    for row in rows:
+        bits = [f"try {row.get('attempt', 0)}",
+                f"{row.get('lane') or 'no-lane':<16}",
+                f"{row.get('outcome'):<10}",
+                f"{_human_ms(row.get('ms')):>9}"]
+        if row.get("bytesDone"):
+            bits.append(f"{_human_bytes(row['bytesDone']):>10}")
+        if row.get("errorClass") or row.get("errorCode"):
+            bits.append(f"{row.get('errorClass') or '-'}/{row.get('errorCode') or '-'}")
+        if row.get("proxy"):
+            bits.append(f"via {row['proxy']}")
+        out("  ".join(str(bit) for bit in bits))
+    out(f"({len(rows)} recorded attempt(s) for {item_id})")
+    return EXIT_OK
+
+
 def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None,
         out=print) -> int:
-    """Entry point for `hub status|lanes|tail`. Returns an exit code."""
+    """Entry point for `hub status|lanes|tail|attempts`. Returns an exit code."""
     verb = argv[0] if argv else "status"
     if verb not in VERBS:
         out(f"hub: unknown verb {verb!r} (expected one of {', '.join(VERBS)})")
-        return EXIT_NO_TOKEN
+        return EXIT_BAD_ARGS
     base = base or resolve_base()
     if token is None:
         token = _keychain_get()
@@ -254,11 +301,16 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
     if verb == "lanes":
         hosts = argv[1:] or None
         return verb_lanes(base, token, out, hosts=hosts)
+    if verb == "attempts":
+        if len(argv) < 2:
+            out("usage: hub attempts <itemId>   (the id is in the console row or `hub tail`)")
+            return EXIT_BAD_ARGS
+        return verb_attempts(base, token, out, argv[1])
     count = 15
     if len(argv) > 1:
         try:
             count = max(1, int(argv[1]))
         except ValueError:
             out(f"hub tail: {argv[1]!r} is not a number")
-            return EXIT_NO_TOKEN
+            return EXIT_BAD_ARGS
     return verb_tail(base, token, out, count=count)

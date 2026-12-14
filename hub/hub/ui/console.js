@@ -593,10 +593,22 @@
                 document.getElementById('healthUptime').textContent = formatUptime(health.uptime);
                 document.getElementById('healthPort').textContent = String(health.port || 'Unknown');
                 document.getElementById('healthLegacyTokens').textContent = String(health.deprecatedEventTokenUses || 0);
+                const egressEl = document.getElementById('healthEgress');
+                if (egressEl) egressEl.textContent = egressText(health.egress);
                 document.getElementById('healthUpdated').textContent = 'Health details refreshed with the queue.';
             } catch (error) {
                 // SSE owns the live/offline pill; health details keep their last good value.
             }
+        }
+
+        function egressText(egress) {
+            // RT-POSTURE: the operator's rule is that the hub stays hidden, and the
+            // knobs are only visible in config.json and in boot output nobody reads.
+            // "Not reported" is the migration window, not a claim about the network.
+            if (!egress || typeof egress !== 'object') return 'Not reported (restart the hub)';
+            const socks = egress.socksProxy || 'no SOCKS set';
+            return `clearnet ${egress.clearnet || '?'} \u00b7 onion ${egress.onion || '?'}`
+                + ` \u00b7 ${socks} \u00b7 ${egress.ipExposed ? 'IP visible' : 'hidden'}`;
         }
 
         async function refreshLaneLearning(jobs) {

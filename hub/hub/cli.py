@@ -180,6 +180,25 @@ def newest_hosts(base: str, token: Optional[str], limit: int = 6) -> Optional[Li
     return hosts
 
 
+def egress_line(health):
+    """One line for what the hub will do with the next fetch's IP (RT-POSTURE).
+
+    None when the hub did not report it — which is the migration window, not an
+    error: the console and the CLI are live from disk while the running hub keeps
+    its old build, and a status line that invented "home line" here would make a
+    privacy claim the hub never made."""
+    body = (health or {}).get("egress")
+    if not isinstance(body, dict):
+        return None
+    socks = body.get("socksProxy") or "no SOCKS set"
+    clearnet = body.get("clearnet") or "?"
+    onion = body.get("onion") or "?"
+    tail = "IP visible to the site" if body.get("ipExposed") else "hidden"
+    leak = "  direct-fallback on" if body.get("directFallback") else ""
+    return (f"egress  clearnet {clearnet}  onion {onion}  {socks}  ({tail})"
+            f"{'  hidden_pull' if body.get('hiddenPull') else ''}{leak}")
+
+
 def verb_status(base: str, token: Optional[str], out) -> int:
     health_status, health = get(base, token, "/health")
     if health_status == 0:
@@ -191,6 +210,12 @@ def verb_status(base: str, token: Optional[str], out) -> int:
     out(f"hub {health.get('status', '?')}  v{health.get('version', '?')}  "
         f"port {health.get('port', '?')}  up {_human_uptime(health.get('uptime'))}  "
         f"instance {health.get('instance', '?')}")
+    # Printed before /api/summary and independent of it: the hub running on this
+    # machine has no /api/summary at all, and the hops tally that would otherwise
+    # answer the privacy question lives behind that route.
+    posture = egress_line(health)
+    out(posture if posture
+        else "egress  hub did not report - restart it onto the current build")
     summary_status, summary = get(base, token, "/api/summary")
     if summary_status == 200 and isinstance(summary, dict) and summary:
         counts = summary.get("statusCounts") or {}

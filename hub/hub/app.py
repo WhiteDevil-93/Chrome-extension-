@@ -24,7 +24,7 @@ import fastapi
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import __version__, lane_memory, sites
+from . import __version__, egress, lane_memory, sites
 from .auth import AuthManager
 from .db import HubDB
 from .disk import DiskManager
@@ -401,6 +401,12 @@ def make_app(
                 "port": port,
                 "instance": INSTANCE_ID,
                 "deprecatedEventTokenUses": _deprecated_event_token_count(),
+                # RT-POSTURE: "am I pulling hidden?" was answerable only from
+                # config.json plus trust in the boot path, because boot_server
+                # prints the answer once to whatever console launched the hub.
+                # This is the hub's DEFAULT for the next item; a sender that names
+                # a proxy on the item still overrides it (lane2 `_proxies_for`).
+                "egress": egress.posture(),
             },
         )
 

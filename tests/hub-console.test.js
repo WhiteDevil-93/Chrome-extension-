@@ -371,6 +371,50 @@ test('lane learning and health expose authenticated operational details', async 
   expect(lane.options.headers.authorization).toBe('Bearer tok');
 });
 
+test('the health panel says what the hub will do with its IP', async () => {
+  // RT-POSTURE: the operator's rule is that the hub stays hidden, and until now
+  // the answer lived in config.json plus boot output nobody re-reads.
+  const log = [];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (String(url).endsWith('/health')) {
+      return { ok: true, status: 200, json: async () => ({
+        version: '2.5.10', uptime: 10, port: 18790, deprecatedEventTokenUses: 0,
+        egress: { socksProxy: '127.0.0.1:9055', socksUrl: 'socks5h://127.0.0.1:9055',
+          hiddenPull: true, directFallback: false, clearnet: 'exit', onion: 'exit',
+          ipExposed: false }
+      }) };
+    }
+    if (String(url).includes('/lane-stats?host=')) {
+      return { ok: true, status: 200, json: async () => ({
+        host: 'cdn.test',
+        lanes: { Lane2Direct: { ok: 37, fail: 153, status: 'internal', ts: 1000 } },
+        states: { Lane2Direct: 'demoted' }, demotedOnly: true,
+        rule: { demoteAfter: 3, ttlDays: 7 }
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(ROWS, log, fetcher);
+  await context.refreshJobs();
+  expect(elements.get('healthEgress').textContent)
+    .toBe('clearnet exit · onion exit · 127.0.0.1:9055 · hidden');
+  // RT-LANESTATE on the same fixture: the word comes from the hub, not a second
+  // threshold in the page.
+  expect(elements.get('laneList').innerHTML).toContain('153 failed · demoted');
+});
+
+test('a hub that does not report egress says so rather than guessing', async () => {
+  // The migration window: the console is served from disk and is live on reload
+  // while the running hub keeps its older build. "home line" here would be a
+  // privacy claim the hub never made.
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  expect(elements.get('healthEgress').textContent).toBe('Not reported (restart the hub)');
+});
+
 // The text-size controls: the popup's mechanism (body zoom, clamped 0.8-1.5)
 // with the console's persistence. The harness document has no body, so these
 // pin the preference path and the clamp, not the zoom write itself.

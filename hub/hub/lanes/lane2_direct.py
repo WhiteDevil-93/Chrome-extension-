@@ -131,6 +131,10 @@ MARKUP_CONTENT_TYPES = frozenset((
     "text/html", "application/xhtml+xml", "text/xml", "application/xml",
 ))
 
+# RT-AUTHWALL: the class is auth-wall, not hub-internal. hub-internal means the
+# hub broke; this means the host served a page under a media URL because the
+# pull had no session — the operator's own advice ("retry from the page tab"),
+# and the same class the segment lane already uses for a licence-key wall.
 # The name the operator sees, and what lane_memory.classify_lane_error turns into
 # "entitlement" — one string, so the classifier and the tests cannot drift.
 NOT_A_FILE_CODE = ("not-a-file: markup body under a media URL "
@@ -371,7 +375,7 @@ class Lane2Direct:
                 # completed before the record died. Finalize what is there.
                 if _markup_body(part_path, part_size,
                                 resp.headers.get("Content-Type") if resp else None):
-                    return {"error": "hub-internal", "code": NOT_A_FILE_CODE}
+                    return {"error": "auth-wall", "code": NOT_A_FILE_CODE}
                 if _manifest_body(part_path, part_size,
                                   resp.headers.get("Content-Type") if resp else None):
                     return _escalate_manifest(part_path)
@@ -496,7 +500,7 @@ class Lane2Direct:
         total_now = part_path.stat().st_size
         if _markup_body(part_path, total_now,
                         resp.headers.get("Content-Type") if resp else None):
-            return {"error": "hub-internal", "code": NOT_A_FILE_CODE}
+            return {"error": "auth-wall", "code": NOT_A_FILE_CODE}
         if _manifest_body(part_path, total_now,
                           resp.headers.get("Content-Type") if resp else None):
             # A manifest under an extensionless URL: this lane can only deliver

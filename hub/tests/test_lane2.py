@@ -186,7 +186,7 @@ def test_tiny_markup_under_a_media_url_fails_instead_of_completing(tmp_hub, pair
 
     result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
 
-    assert result.get("error") == "hub-internal"
+    assert result.get("error") == "auth-wall", result
     assert "not-a-file" in result["code"]
 
 
@@ -225,7 +225,7 @@ def test_large_markup_body_fails_when_the_server_declares_html(tmp_hub, pair_tok
 
     result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
 
-    assert result.get("error") == "hub-internal"
+    assert result.get("error") == "auth-wall", result
     assert "not-a-file" in result["code"]
 
 

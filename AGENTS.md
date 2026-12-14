@@ -63,6 +63,14 @@ node tor/build.mjs                  # regenerate dist + BUILD_INFO
 `dist/BUILD_INFO.json` and will fail on a stale tree. Never commit a source
 edit without the rebuild.
 
+**Edit `background.js` only OUTSIDE the `// >>> lib/<x>.js … <<<` regions.** Each
+region is the inlined copy of its `lib/` module and the build rewrites its whole
+span, so a hand edit inside one is silently overwritten on the next
+`build-background.mjs` — the fix belongs in `lib/<x>.js`. The build stamp's
+digest is the check: if the live worker's `ABLIERATED_BUILD.digest` disagrees
+with the stamp in `background.js`, the extension has not been reloaded since the
+last build (`scripts/reload-extension.mjs`, then `scripts/sw-probe.mjs`).
+
 `background.js` is over the `max-lines` ceiling by design-adjacent history; if
 you need a line and the rule fires, raise the override in `.eslintrc.json` by a
 small margin rather than compressing code.

@@ -506,3 +506,71 @@ def test_a_playlist_under_an_extensionless_url_escalates_and_lands_as_mp4(
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_a_quiet_ffmpeg_failure_names_the_exit_code(tmp_hub, tmp_path):
+    """A remux that fails without saying anything must still be diagnosable.
+
+    Live failure this pins: `engine-failed: plaintext remux: unknown`. The lane had
+    run ffmpeg, ffmpeg had failed, and stderr was empty — so the code named nothing
+    and an operator could not tell a nonzero exit from a missing output file. The
+    stand-in ffmpeg below exits 3 and writes nothing, with no stderr at all.
+    """
+    ts_packet = bytes([0x47]) + bytes(187)
+    segment = ts_packet * 2
+    fake = tmp_path / "silent-ffmpeg.cmd"
+    fake.write_text("@echo off\r\nexit /b 3\r\n", encoding="utf-8")
+
+    class PlainHandler(BaseHTTPRequestHandler):
+        def _send(self, body: bytes, ctype: str, status: int = 200):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/master.m3u8":
+                return self._send(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n"
+                                  b"media.m3u8\n", "application/vnd.apple.mpegurl")
+            if path == "/media.m3u8":
+                return self._send(b"#EXTM3U\n#EXTINF:4,\nseg0.ts\n#EXTINF:4,\n"
+                                  b"seg1.ts\n#EXT-X-ENDLIST\n",
+                                  "application/vnd.apple.mpegurl")
+            if path in ("/seg0.ts", "/seg1.ts"):
+                return self._send(segment, "video/mp2t")
+            return self._send(b"{}", "application/json", 404)
+
+        def log_message(self, *_args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), PlainHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        tmp_hub.config["widepipe"]["engines"] = {}
+        tmp_hub.config["widepipe"]["tools"] = {"ffmpeg": str(fake)}
+        item_id = f"item-silent-{time.time_ns()}"
+        response = tmp_hub.client.post("/enqueue", json={
+            "jobId": f"job-silent-{time.time_ns()}",
+            "items": [{
+                "itemId": item_id,
+                "url": f"http://127.0.0.1:{httpd.server_address[1]}/master.m3u8",
+                "namingHint": "silent-remux",
+                "metadata": {},
+                "laneTag": "server-safe",
+            }],
+            "downloadRoot": "Downloads",
+            "source": "extension",
+        })
+        assert response.status_code == 200, response.text
+        item = _wait(tmp_hub, item_id, timeout=30)
+        assert item["status"] == "failed", item
+        code = item.get("errorCode") or ""
+        assert code.startswith("plaintext remux: "), item
+        assert "unknown" not in code, item
+        assert "exit 3" in code, item
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

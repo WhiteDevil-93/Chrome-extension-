@@ -217,7 +217,21 @@ class Lane3Widepipe:
         if proc is None or proc.returncode != 0 or not tmp_out.is_file():
             tmp_out.unlink(missing_ok=True)
             shutil.rmtree(segment_dir, ignore_errors=True)
-            reason = (proc.stderr if proc else "timeout") or "unknown"
+            # This used to read `(proc.stderr if proc else "timeout") or "unknown"`,
+            # which collapsed three different facts into one useless string: ffmpeg
+            # timed out, ffmpeg exited nonzero with quiet stderr, or ffmpeg exited 0
+            # and produced no file. Observed live 2026-12-14 as
+            # "engine-failed: plaintext remux: unknown", which named nothing.
+            if proc is None:
+                reason = "timeout"
+            else:
+                stderr = (proc.stderr or "").strip()
+                if stderr:
+                    reason = stderr
+                elif proc.returncode:
+                    reason = "ffmpeg exit %d, no output file" % proc.returncode
+                else:
+                    reason = "ffmpeg exit 0, produced no output file"
             return {"error": "engine-failed",
                     "code": f"plaintext remux: {str(reason)[-200:]}"}
         os.replace(tmp_out, part_path)

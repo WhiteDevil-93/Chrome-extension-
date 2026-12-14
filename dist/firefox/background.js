@@ -1,8 +1,30 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: 'a94544034dcb6d64', modules: 31 };
+const ABLIERATED_BUILD = { digest: '68ae5fb1ce5cd4fc', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
+
+
+
+
+
+
+
+
+globalThis.ABLIERATED_INTERNALS = () => ({
+  hubQueueBacklog,
+  hubActiveBacklog,
+  hubGateAwaitSlot,
+  descendListingPages,
+  collectCardCrawlLinks,
+  extractVideoPageLinks,
+  extractListingPageLinks,
+  sicryLinksFor,
+  HUB_GATE_MAX_DEPTH,
+  CARD_CRAWL_DESCEND_MAX_PAGES,
+  CARD_CRAWL_CARD_LEDGER_MAX,
+  LIBRARY_PREVIEW_FLOOR_BYTES
+});
 
 const NATIVE_HOST_NAME = 'com.ablierated.media_downloader';
 
@@ -3031,7 +3053,15 @@ function isListingPageUrl(pageUrl) {
     const path = new URL(pageUrl).pathname;
     return /^\/(?:c|best|tag|tags|studios?|pornstars?|channels?)\/[^/]+\/?$/i.test(path) ||
       /^\/search(?:\/|$)/i.test(path) ||
-      /^\/videos?\/[a-z0-9]{1,6}\/?$/i.test(path);
+      /^\/videos?\/[a-z0-9]{1,6}\/?$/i.test(path) ||
+
+
+
+
+
+
+
+      /^\/playlists?\/[^/]+\/?$/i.test(path);
   } catch {
     return false;
   }
@@ -3086,7 +3116,11 @@ function isVideoPageUrl(url) {
   }
   return /\.(?:mp4|webm|m4v|mkv|mov|m3u8|mpd)$/i.test(path);
 }
-function extractVideoPageLinks(rawHtml, pageUrl) {
+
+
+
+
+function extractPageLinksBy(rawHtml, pageUrl, isTarget) {
   const html = decodeEntities(rawHtml);
   const links = [];
   const seen = new Set();
@@ -3118,7 +3152,7 @@ function extractVideoPageLinks(rawHtml, pageUrl) {
     if (url.pathname.replace(/\/+$/, '') === ownPath) {
       continue;
     }
-    if (!isVideoPageUrl(url)) {
+    if (!isTarget(url)) {
       continue;
     }
     url.hash = '';
@@ -3134,6 +3168,17 @@ function extractVideoPageLinks(rawHtml, pageUrl) {
     });
   }
   return links;
+}
+
+function extractVideoPageLinks(rawHtml, pageUrl) {
+  return extractPageLinksBy(rawHtml, pageUrl, isVideoPageUrl);
+}
+
+
+
+
+function extractListingPageLinks(rawHtml, pageUrl) {
+  return extractPageLinksBy(rawHtml, pageUrl, isListingPageUrl);
 }
 
 
@@ -3432,6 +3477,8 @@ if (typeof module !== 'undefined' && module.exports) {
     isVideoPageUrl,
     epornerDirectUrl,
     extractVideoPageLinks,
+    extractListingPageLinks,
+    extractPageLinksBy,
     shortUrlHash,
     normalizeMediaUrl,
     ensureMediaExtension,
@@ -11497,6 +11544,10 @@ const CARD_CRAWL_POOL_SIZE = 3;
 
 
 
+const CARD_CRAWL_CARD_LEDGER_MAX = 200;
+
+
+
 
 
 
@@ -11615,6 +11666,11 @@ function makeCardCrawlJob(id) {
     total: 0,
     queued: 0,
     cards: [],
+
+
+
+
+    gate: hubGateRecord(),
 
 
 
@@ -11795,13 +11851,245 @@ async function sicryLinksFor(pageUrl) {
 
 
 
-async function collectCardCrawlLinks(pageUrl, max, suppliedLinks, stats) {
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+const HUB_GATE_MAX_DEPTH = 4;
+const HUB_GATE_POLL_MS = 15000;
+const HUB_GATE_MAX_WAIT_MS = 20 * 60 * 1000;
+const HUB_GATE_MAX_FAILURES = 3;
+let hubGateFailures = 0;
+
+
+
+
+async function hubGateAwaitSlot(job, pageUrl) {
+  if (hubGateFailures >= HUB_GATE_MAX_FAILURES) {
+    return null;
+  }
+  let settings = null;
+  try {
+    settings = await chrome.storage.local.get(
+      ['useHub', 'hubUrl', 'hubToken', 'hubGateMaxDepth', 'hubGatePollMs']
+    );
+  } catch (error) {
+
+
+    return null;
+  }
+  if (!settings || settings.useHub === false) {
+    return null;
+  }
+
+
+  const knobDepth = Number(settings.hubGateMaxDepth);
+  const maxDepth = Number.isFinite(knobDepth) && knobDepth >= 1
+    ? Math.min(knobDepth, 64) : HUB_GATE_MAX_DEPTH;
+  const knobPoll = Number(settings.hubGatePollMs);
+  const pollMs = Number.isFinite(knobPoll) && knobPoll >= 250
+    ? Math.min(knobPoll, 120000) : HUB_GATE_POLL_MS;
+  const started = Date.now();
+  let depth = null;
+  let polls = 0;
+  let gaveUp = false;
+  for (;;) {
+    let read;
+    try {
+      read = await hubQueueBacklog(settings);
+      hubGateFailures = 0;
+    } catch (error) {
+
+
+      hubGateFailures += 1;
+      logNativeEvent('hub-gate-off', {
+        error: String((error && error.message) || error).slice(0, 120),
+        failures: hubGateFailures
+      });
+      return null;
+    }
+    if (read === null) {
+      return null;
+    }
+    depth = read;
+    polls += 1;
+    const decision = hubGateDecision(depth, maxDepth, Date.now() - started, HUB_GATE_MAX_WAIT_MS);
+    if (decision === 'go') {
+      break;
+    }
+    if (decision === 'gave-up') {
+
+
+      gaveUp = true;
+      break;
+    }
+    await cardCrawlDelay(pollMs);
+    ensureCardCrawlActive(job, null);
+  }
+  const waitedMs = Date.now() - started;
+
+
+
+
+
+
+  const deferred = polls > 1;
+  if (job && job.gate) {
+    job.gate.cap = maxDepth;
+    hubGateAccount(job.gate, { polls, depth, deferred, gaveUp, ms: waitedMs });
+  }
+  if (deferred || gaveUp) {
+    logNativeEvent('hub-gate', { pageUrl: redactUrl(pageUrl), depth, waitedMs, polls, gaveUp });
+  }
+  return { depth, waitedMs, polls, deferred, gaveUp };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+const CARD_CRAWL_DESCEND_MIN_SHELVES = 3;
+const CARD_CRAWL_DESCEND_MAX_PAGES = 40;
+const CARD_CRAWL_DESCEND_BUDGET_MS = 240000;
+
+
+
+
+
+
+async function descendListingPages(shelfUrls, rootUrl, options) {
+  const pageCap = (options && options.descendPages) || CARD_CRAWL_DESCEND_MAX_PAGES;
+  const budgetMs = (options && options.descendBudgetMs) || CARD_CRAWL_DESCEND_BUDGET_MS;
+  const started = Date.now();
+  let headers = {};
+  try {
+    headers = await authHeadersFor(rootUrl) || {};
+  } catch (error) {
+    headers = {};
+  }
+  const links = [];
+  const seen = new Set();
+  let pages = 0;
+  let failed = 0;
+  let viaSicry = 0;
+  let budgetStop = false;
+  for (const shelfUrl of shelfUrls.slice(0, pageCap)) {
+    if (Date.now() - started >= budgetMs) {
+      budgetStop = true;
+      break;
+    }
+    let found = [];
+    try {
+      const response = await fetchWithTimeout(shelfUrl, {
+        timeoutMs: FETCH_PAGE_TIMEOUT_MS,
+        headers,
+        credentials: 'include'
+      });
+      if (response && response.ok) {
+        found = extractVideoPageLinks(await response.text(), shelfUrl)
+          .map(link => link.url);
+      }
+    } catch (error) {
+      found = [];
+    }
+    if (found.length === 0) {
+      if (Date.now() - started >= budgetMs) {
+        budgetStop = true;
+        break;
+      }
+      const rescued = await sicryLinksFor(shelfUrl);
+      let origin = '';
+      try {
+        origin = new URL(shelfUrl).origin;
+      } catch (error) {
+        origin = '';
+      }
+      found = rescued
+        .map(href => {
+          try {
+            const url = new URL(href, shelfUrl);
+            if (origin && url.origin !== origin) {
+              return null;
+            }
+            url.hash = '';
+            return isVideoPageUrl(url) ? url.href : null;
+          } catch (error) {
+            return null;
+          }
+        })
+        .filter(Boolean);
+      if (found.length > 0) {
+        viaSicry += 1;
+      }
+    }
+    if (found.length === 0) {
+      failed += 1;
+      continue;
+    }
+    pages += 1;
+    for (const href of found) {
+      const key = normalizeMediaUrl(href) || href;
+      if (!seen.has(key)) {
+        seen.add(key);
+        links.push(href);
+      }
+    }
+  }
+  const ms = Date.now() - started;
+  logNativeEvent('card-descend', {
+    root: redactUrl(rootUrl),
+    shelves: Math.min(shelfUrls.length, pageCap),
+    pages,
+    pagesFailed: failed,
+    pagesSicry: viaSicry,
+    links: links.length,
+    budgetStop,
+    ms,
+    ...boundedSample(links)
+  });
+  return { links, pages, pagesFailed: failed, viaSicry, budgetStop, ms };
+}
+
+
+
+
+
+
+
+
+
+
+async function collectCardCrawlLinks(pageUrl, max, suppliedLinks, stats, options) {
   if (max === 0) {
     return [];
   }
   const cap = (!Number.isFinite(max) || max < 0) ? Infinity : max;
   let rawLinks;
   let viaSicry = false;
+  let descendPages = 0;
+
+
+
+
+  const descend = !options || options.descend !== false;
+  let listingHtml = null;
   const useDom = Array.isArray(suppliedLinks) && suppliedLinks.length > 0;
   if (useDom) {
     rawLinks = suppliedLinks;
@@ -11821,13 +12109,27 @@ async function collectCardCrawlLinks(pageUrl, max, suppliedLinks, stats) {
       rawLinks = rescued;
       viaSicry = true;
     } else {
-      rawLinks = extractVideoPageLinks(await response.text(), pageUrl).map(link => link.url);
+      listingHtml = await response.text();
+      rawLinks = extractVideoPageLinks(listingHtml, pageUrl).map(link => link.url);
       if (rawLinks.length === 0) {
         const rescued = await sicryLinksFor(pageUrl);
         if (rescued.length > 0) {
           rawLinks = rescued;
           viaSicry = true;
         }
+      }
+    }
+  }
+
+
+
+  if (descend && !useDom && listingHtml !== null) {
+    const shelves = extractListingPageLinks(listingHtml, pageUrl).map(link => link.url);
+    if (shelves.length >= CARD_CRAWL_DESCEND_MIN_SHELVES && rawLinks.length <= shelves.length) {
+      const expanded = await descendListingPages(shelves, pageUrl, options);
+      if (expanded.links.length > 0) {
+        rawLinks = rawLinks.concat(expanded.links);
+        descendPages = expanded.pages;
       }
     }
   }
@@ -11877,8 +12179,9 @@ async function collectCardCrawlLinks(pageUrl, max, suppliedLinks, stats) {
   }
   if (stats && typeof stats === 'object') {
     stats.sicry = viaSicry;
+    stats.descendPages = descendPages;
   }
-  logNativeEvent('card-links', { pageUrl: redactUrl(pageUrl), via: useDom ? 'dom' : (viaSicry ? 'sicry' : 'fetch'), links: rawLinks.length, unique: seenKeys.size, cap, ...boundedSample(selected) });
+  logNativeEvent('card-links', { pageUrl: redactUrl(pageUrl), via: useDom ? 'dom' : (viaSicry ? 'sicry' : 'fetch'), links: rawLinks.length, unique: seenKeys.size, cap, descendPages, ...boundedSample(selected) });
   return selected;
 }
 
@@ -12313,13 +12616,24 @@ async function crawlCardInTab(job, url, lane) {
 
       logNativeEvent('card-empty', { pageUrl: redactUrl(pageUrl), tab: tabId, sniffed });
     }
+
+
+
+    if (downloadable.length > 0) {
+      await hubGateAwaitSlot(job, pageUrl);
+    }
     const cardIds = [];
     const cardReports = [];
     const queuedCount = await queueCardMedia(job, tabState, downloadable, pageUrl, cardIds, cardReports);
 
 
 
-    if (Array.isArray(job.cards) && job.cards.length < 80) {
+
+
+
+
+
+    if (Array.isArray(job.cards) && job.cards.length < CARD_CRAWL_CARD_LEDGER_MAX) {
       job.cards.push({
         pageUrl: redactUrl(pageUrl),
         sniffed,
@@ -16024,6 +16338,117 @@ async function hubEnqueue(downloadTask) {
 
 
 
+
+
+
+
+
+
+const HUB_ACTIVE_STATUSES = new Set(['queued', 'connecting', 'downloading', 'resuming']);
+const HUB_BACKLOG_FETCH_TIMEOUT_MS = 8000;
+
+
+
+
+function hubActiveBacklog(rows) {
+  if (!Array.isArray(rows)) {
+    throw new Error('hub backlog: unexpected body');
+  }
+  let active = 0;
+  for (const row of rows) {
+    if (row && HUB_ACTIVE_STATUSES.has(row.status)) {
+      active += 1;
+    }
+  }
+  return active;
+}
+
+
+
+
+async function hubQueueBacklog(settings) {
+  const cfg = settings || {};
+
+
+
+
+  if (cfg.useHub === false || !cfg.hubToken) {
+    return null;
+  }
+  const session = await hubSession(cfg);
+  if (!session || !session.hubUrl || !session.token) {
+    return null;
+  }
+  const signal = (typeof AbortSignal !== 'undefined' && AbortSignal.timeout)
+    ? AbortSignal.timeout(HUB_BACKLOG_FETCH_TIMEOUT_MS)
+    : undefined;
+  const response = await fetch(`${session.hubUrl}/api/jobs`, {
+    headers: { Authorization: `Bearer ${session.token}` },
+    cache: 'no-store',
+    signal
+  });
+  if (!response.ok) {
+
+
+    if (response.status === 401) {
+      forgetHubSession();
+    }
+    throw new Error(`hub backlog: HTTP ${response.status}`);
+  }
+  return hubActiveBacklog(await response.json());
+}
+
+
+
+
+
+
+
+function hubGateDecision(depth, maxDepth, waitedMs, maxWaitMs) {
+  if (!(depth >= maxDepth)) {
+    return 'go';
+  }
+  if (waitedMs >= maxWaitMs) {
+    return 'gave-up';
+  }
+  return 'wait';
+}
+
+
+function hubGateRecord() {
+  return { checks: 0, polls: 0, waits: 0, ms: 0, peak: 0, gaveUp: 0, lastDepth: null, cap: null };
+}
+
+
+
+
+
+
+
+function hubGateAccount(gate, outcome) {
+  if (!gate || !outcome) {
+    return gate;
+  }
+  const polls = Number(outcome.polls) || 0;
+  const depth = Number.isFinite(outcome.depth) ? outcome.depth : null;
+  gate.checks += 1;
+  gate.polls = (gate.polls || 0) + polls;
+  gate.ms = (gate.ms || 0) + (Number(outcome.ms) || 0);
+  if (outcome.deferred) {
+    gate.waits = (gate.waits || 0) + 1;
+  }
+  if (outcome.gaveUp) {
+    gate.gaveUp = (gate.gaveUp || 0) + 1;
+  }
+  if (depth !== null) {
+    gate.peak = Math.max(gate.peak || 0, depth);
+    gate.lastDepth = depth;
+  }
+  return gate;
+}
+
+
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     hubSession,
@@ -16032,6 +16457,12 @@ if (typeof module !== 'undefined' && module.exports) {
     hubConnectEvents,
     hubCloseEvents,
     hubEnqueue,
+    hubQueueBacklog,
+    hubActiveBacklog,
+    hubGateDecision,
+    hubGateRecord,
+    hubGateAccount,
+    HUB_ACTIVE_STATUSES,
     hubCancelItem,
     hubItemStates,
     hubLinkPeek,
@@ -17301,6 +17732,9 @@ async function handleMsgCrawlCardsAcrossTabs(request, respond, _sender) {
     : COMPLETED_TAB_GROUP_TITLE;
   const moveOnCompletion = request.moveOnCompletion !== false;
 
+
+  const descend = request.descend !== false;
+
   await hydrateCrawlLedger();
 
   let tabs;
@@ -17321,7 +17755,7 @@ async function handleMsgCrawlCardsAcrossTabs(request, respond, _sender) {
       skipped: 'no unscrapped tabs',
       seen: candidates.length,
       tabs: [],
-      totals: { tabs: 0, links: 0, pageLinks: 0, capped: 0, incomplete: 0, done: 0, total: 0, queued: 0, moved: 0, failed: 0 },
+      totals: { tabs: 0, links: 0, pageLinks: 0, capped: 0, incomplete: 0, done: 0, total: 0, queued: 0, moved: 0, failed: 0, descendPages: 0, deduped: 0, gateChecks: 0, gatePolls: 0, gateWaits: 0, gateMs: 0, gatePeak: 0, gateGaveUp: 0 },
       ledger: crawlLedger.slice(-12)
     });
     return;
@@ -17352,6 +17786,7 @@ async function handleMsgCrawlCardsAcrossTabs(request, respond, _sender) {
       pageUrl: redactUrl(tab.url),
       links: 0,
       pageLinks: 0,
+      descendPages: 0,
       capped: false,
       truncated: false,
       incomplete: false,
@@ -17369,8 +17804,9 @@ async function handleMsgCrawlCardsAcrossTabs(request, respond, _sender) {
     let job = null;
     try {
       const linkStats = {};
-      const links = await collectCardCrawlLinks(tab.url, max, null, linkStats);
+      const links = await collectCardCrawlLinks(tab.url, max, null, linkStats, { descend });
       row.links = links.length;
+      row.descendPages = linkStats.descendPages || 0;
 
 
       row.pageLinks = typeof linkStats.seen === 'number' ? linkStats.seen : links.length;
@@ -17404,7 +17840,12 @@ async function handleMsgCrawlCardsAcrossTabs(request, respond, _sender) {
       row.done = job.done;
       row.total = job.total;
       row.queued = job.queued;
-      row.cards = job.cards.slice(-20);
+
+
+      row.gate = job.gate;
+
+
+      row.cards = job.cards.slice();
 
 
       row.itemIds = job.cardQueueIds.slice();
@@ -17412,7 +17853,17 @@ async function handleMsgCrawlCardsAcrossTabs(request, respond, _sender) {
 
 
       row.incomplete = row.capped || row.truncated;
-      row.verdict = row.incomplete ? 'CAPPED' : (job.queued > 0 ? 'QUEUED' : 'NO MEDIA');
+
+
+
+
+
+      row.deduped = job.cards.reduce((n, card) => (
+        !card.queued && (card.reasons || []).some(reason => String(reason).indexOf('deduped') !== -1)
+          ? n + 1 : n
+      ), 0);
+      row.verdict = row.incomplete ? 'CAPPED'
+        : (job.queued > 0 ? 'QUEUED' : (row.deduped > 0 ? 'IN LIBRARY' : 'NO MEDIA'));
       if (moveOnCompletion && !row.incomplete) {
         row.moved = await moveTabToCompleted(tab.id, groupTitle);
       }
@@ -17455,6 +17906,13 @@ async function handleMsgCrawlCardsAcrossTabs(request, respond, _sender) {
         done: row.done,
         total: row.total,
         queued: row.queued,
+        descendPages: row.descendPages,
+        deduped: row.deduped || 0,
+        gateChecks: (row.gate && row.gate.checks) || 0,
+        gatePolls: (row.gate && row.gate.polls) || 0,
+        gateWaits: (row.gate && row.gate.waits) || 0,
+        gateMs: (row.gate && row.gate.ms) || 0,
+        gatePeak: (row.gate && row.gate.peak) || 0,
         verdict: row.verdict,
         moved: row.moved,
         ms: row.ms
@@ -17464,6 +17922,9 @@ async function handleMsgCrawlCardsAcrossTabs(request, respond, _sender) {
         pageLinks: row.pageLinks, capped: row.capped, truncated: row.truncated,
         incomplete: row.incomplete, budgetMs: row.budgetMs,
         done: row.done, total: row.total, queued: row.queued,
+        descendPages: row.descendPages,
+        deduped: row.deduped || 0,
+        gate: row.gate || null,
         verdict: row.verdict, moved: row.moved, ms: row.ms
       });
       safeSendMessage({
@@ -17494,8 +17955,18 @@ async function handleMsgCrawlCardsAcrossTabs(request, respond, _sender) {
       total: acc.total + row.total,
       queued: acc.queued + row.queued,
       moved: acc.moved + (row.moved ? 1 : 0),
-      failed: acc.failed + (row.verdict === 'FAILED' ? 1 : 0)
-    }), { tabs: 0, links: 0, pageLinks: 0, capped: 0, incomplete: 0, done: 0, total: 0, queued: 0, moved: 0, failed: 0 });
+      failed: acc.failed + (row.verdict === 'FAILED' ? 1 : 0),
+
+
+      descendPages: acc.descendPages + (row.descendPages || 0),
+      deduped: acc.deduped + (row.deduped || 0),
+      gateChecks: acc.gateChecks + ((row.gate && row.gate.checks) || 0),
+      gatePolls: acc.gatePolls + ((row.gate && row.gate.polls) || 0),
+      gateWaits: acc.gateWaits + ((row.gate && row.gate.waits) || 0),
+      gateMs: acc.gateMs + ((row.gate && row.gate.ms) || 0),
+      gatePeak: Math.max(acc.gatePeak, (row.gate && row.gate.peak) || 0),
+      gateGaveUp: acc.gateGaveUp + ((row.gate && row.gate.gaveUp) || 0)
+    }), { tabs: 0, links: 0, pageLinks: 0, capped: 0, incomplete: 0, done: 0, total: 0, queued: 0, moved: 0, failed: 0, descendPages: 0, deduped: 0, gateChecks: 0, gatePolls: 0, gateWaits: 0, gateMs: 0, gatePeak: 0, gateGaveUp: 0 });
     respond({
       success: true,
       sweepId,

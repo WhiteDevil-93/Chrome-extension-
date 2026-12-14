@@ -13,6 +13,7 @@
 //   node scripts/proof-single-tab.mjs [--url-match trending-recent] [--max 12]
 //                                     [--stagger 1000] [--job proof-1] [--dry]
 
+import { writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const PORT = Number(process.env.CDP_PORT || 9224);
@@ -26,6 +27,12 @@ function arg(name, fallback) {
 }
 
 const urlMatch = String(arg('url-match', 'trending-recent'));
+// Exact URL selection. `--url-match "/playlists"` cannot name the directory page
+// on a browser that also has /playlists/2512-173/watch/<slug> open, because the
+// filter is a substring test and the first match wins — which is how a descent
+// proof silently became a watch-page proof.
+const urlEquals = String(arg('url-equals', ''));
+const descend = arg('descend', true) !== false && String(arg('descend', true)) !== 'false';
 const max = Number(arg('max', 12));
 const staggerMs = Number(arg('stagger', 1000));
 const jobId = String(arg('job', `proof-${Date.now()}`));
@@ -109,12 +116,14 @@ console.log(`driver page: ${page.url} (${page.id.slice(0, 8)})${openedTabId ? ' 
 // the sweep against exactly that tab. rescrape:true ignores the ledger so a repeat
 // proof run on the same tab is a real run, not a "no unscrapped tabs" no-op.
 const probe = `(async () => {
-  const tabs = (await chrome.tabs.query({})).filter(t => t.url && t.url.includes(${JSON.stringify(urlMatch)}));
+  const tabs = (await chrome.tabs.query({})).filter(t => t.url && ${urlEquals
+    ? `t.url === ${JSON.stringify(urlEquals)}`
+    : `t.url.includes(${JSON.stringify(urlMatch)})`});
   return JSON.stringify(tabs.map(t => ({ id: t.id, url: t.url, groupId: t.groupId })));
 })()`;
 const found = JSON.parse(await evaluate(page.webSocketDebuggerUrl, probe, 20000));
-console.log(`tabs matching "${urlMatch}":`, JSON.stringify(found));
-if (found.length === 0) throw new Error(`no open tab matches ${urlMatch}`);
+console.log(`tabs matching ${urlEquals ? JSON.stringify(urlEquals) : JSON.stringify(urlMatch)}:`, JSON.stringify(found));
+if (found.length === 0) throw new Error(`no open tab matches ${urlEquals || urlMatch}`);
 const target = found[0];
 if (dry) {
   console.log('--dry: nothing sent to the worker.');
@@ -130,11 +139,12 @@ const run = `(async () => {
     max: ${max},
     staggerMs: ${staggerMs},
     rescrape: true,
+    descend: ${descend ? 'true' : 'false'},
     jobId: ${JSON.stringify(jobId)}
   });
   return JSON.stringify({ wallMs: Date.now() - t0, res });
 })()`;
-console.log(`sending crawlCardsAcrossTabs {tabIds:[${target.id}], max:${max}, staggerMs:${staggerMs}, jobId:"${jobId}"}`);
+console.log(`sending crawlCardsAcrossTabs {tabIds:[${target.id}], max:${max}, staggerMs:${staggerMs}, descend:${descend}, jobId:"${jobId}"}`);
 // The driver waits on the worker's reply, so its CDP timeout has to outlast the
 // crawl itself. Budget the same shape the worker uses - a floor plus a per-card
 // allowance - because the 420 s default was sized for a 12-card proof and an
@@ -151,11 +161,38 @@ if (row) {
   console.log('row:', JSON.stringify({
     pageUrl: row.pageUrl, links: row.links, pageLinks: row.pageLinks, capped: row.capped,
     truncated: row.truncated, done: row.done, total: row.total, queued: row.queued,
-    verdict: row.verdict, moved: row.moved, budgetMs: row.budgetMs, ms: row.ms, error: row.error
+    verdict: row.verdict, moved: row.moved, budgetMs: row.budgetMs, ms: row.ms, error: row.error,
+    descendPages: row.descendPages, gate: row.gate
   }));
   console.log('itemIds:', (row.itemIds || []).length);
   if (Array.isArray(row.cards) && row.cards.length) {
     console.log('cards sample:', JSON.stringify(row.cards.slice(-4)));
+  }
+  // Per-card evidence, one JSON object per line. The 4-card sample above cannot
+  // answer the operator's actual question ("how many videos are on this page, and
+  // did each one get queued?"); 178 lines can.
+  const jsonlPath = String(arg('jsonl', ''));
+  if (jsonlPath && Array.isArray(row.cards)) {
+    const lines = row.cards.map((c) => JSON.stringify({
+      job: jobId,
+      pageUrl: row.pageUrl,
+      cardUrl: c.pageUrl,
+      sniffed: c.sniffed,
+      downloadable: c.downloadable,
+      manifests: c.manifests,
+      sizes: c.sizes,
+      reasons: c.reasons,
+      queued: c.queued,
+      ids: c.ids
+    }));
+    writeFileSync(jsonlPath, lines.join('\n') + '\n', 'utf8');
+    const totals = lines.length;
+    const withMedia = row.cards.filter((c) => (c.downloadable || 0) > 0).length;
+    const queuedCards = row.cards.filter((c) => (c.queued || 0) > 0).length;
+    const refused = row.cards.filter((c) => (c.downloadable || 0) > 0 && (c.queued || 0) === 0).length;
+    console.log(`cards written: ${totals} -> ${jsonlPath}`);
+    console.log(`coverage: ${totals} cards | ${withMedia} with downloadable media | ` +
+      `${queuedCards} queued something | ${refused} had media but queued nothing`);
   }
 } else {
   console.log('raw response:', JSON.stringify(payload.res).slice(0, 1200));

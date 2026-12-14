@@ -315,6 +315,15 @@ def _make_icon_image():
 def _start_server(app, port: int, no_tray: bool, icon_state: list):
     """uvicorn in a daemon thread; returns (server_handles, thread) so a quit
     can ask the server to exit instead of killing the process mid-flush."""
+    # pythonw detaches the console: sys.stdout/sys.stderr arrive as None, and
+    # uvicorn's logging writes to stderr — a None there kills the server thread
+    # silently (process alive, port never bound; measured 2026-12-14). Point
+    # both at devnull so the thread survives; the tray/headless console paths
+    # already have real streams and are untouched.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w")
     servers: list = []
 
     def run():

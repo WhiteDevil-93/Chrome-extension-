@@ -68,7 +68,12 @@ describe('diagnostic log hygiene', () => {
   }
 
   function rebase() {
-    offset = fs.existsSync(LOG) ? fs.statSync(LOG).size : 0;
+    // Character offset, not bytes. appended() slices the decoded string, and a
+    // byte offset (statSync().size) overshoots the character position once the
+    // shared log holds any multi-byte UTF-8 — slice() then skips clean past the
+    // event line and reads as "nothing was logged". The log accumulates across
+    // runs, so this bites only after non-ASCII has been written once.
+    offset = fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8').length : 0;
   }
 
   function appended() {

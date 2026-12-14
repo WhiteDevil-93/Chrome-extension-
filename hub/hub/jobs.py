@@ -265,7 +265,9 @@ class JobManager:
         finalName = item["finalName"]
         self.disk.delete_part(finalName, subdir=self.item_subdir(item))
         self.reserved.discard(finalName)  # release reservation on cancel
-        self.db.update_item(itemId, status="cancelled")
+        # Same rule as fail_item: the .part is gone, so the ack record is a
+        # phantom. A later re-queue must start fresh, not Range from it.
+        self.db.update_item(itemId, status="cancelled", ackedChunks=[], bytesDone=0)
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState.CANCELLED)
         self.telemetry.emit(event)
@@ -280,7 +282,12 @@ class JobManager:
         # its .part is wreckage unless keep_failed_parts kept it.
         self.disk.delete_part(item["finalName"], subdir=self.item_subdir(item))
         self.reserved.discard(item["finalName"])
-        self.db.update_item(itemId, status="failed", errorClass=errorClass, errorCode=errorCode)
+        # The ack record must not outlive the .part it describes: a stale
+        # record makes the next retry Range from a phantom offset at a file
+        # that is gone (measured 2026-12-14: 32 items failed http-416 on
+        # exactly this — the server correctly said "nothing past byte N").
+        self.db.update_item(itemId, status="failed", errorClass=errorClass,
+                            errorCode=errorCode, ackedChunks=[], bytesDone=0)
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState.FAILED)
         self.telemetry.emit(event)

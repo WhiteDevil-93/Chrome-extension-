@@ -857,7 +857,11 @@ describe('RT-013: a detail with newlines cannot forge log lines', () => {
     host.logDiag('rt013', `first\nsecond\r\nthird ${marker}`);
     const log = path.join(__dirname, '..', 'native-host', 'host-stderr.log');
     const text = fs.readFileSync(log, 'utf8');
-    const line = text.trimEnd().split('\n').pop();
+    // Find THIS call's line by its marker, not .pop(): the log is
+    // shared and jest runs suites in parallel workers, so another
+    // suite's host can append after us and steal "the last line".
+    const line = text.split('\n').find((l) => l.includes(marker));
+    expect(line).toBeDefined();
     expect(line).toContain('first\\nsecond\\nthird');
     expect(line).toContain(marker);
   });

@@ -162,10 +162,17 @@ class Lane2Direct:
         # recorded so the batch can say which files left the exit. A dead exit
         # is the same shape: the connection error used to fail the item
         # outright, so a SOCKS refusal never gave the home line its turn.
-        attempts = [(proxies, False)] + ([(None, True)] if proxies else [])
+        # Onion is the exception: there is no home line for a .onion name —
+        # the direct hop can only DNSError, and its error used to MASK the
+        # real proxy failure (measured 2026-12-14: bridge-enqueued onion items
+        # recorded DNSError from the fallback while the Tor attempt was the
+        # one that timed out).
+        is_onion = ".onion" in (urlsplit(url).netloc or "").lower()
+        attempts = [(proxies, False)] + ([(None, True)] if (proxies and not is_onion) else [])
         resp = None
         used_proxies = proxies
         attempt_headers = headers
+        last_exc = None
         for attempt_proxies, direct in attempts:
             if direct:
                 # M-31: the direct hop is not the exit the session was captured
@@ -179,7 +186,8 @@ class Lane2Direct:
                 resp = _confined_get(url, attempt_headers, attempt_proxies, 60)
                 used_proxies = attempt_proxies
             except Exception as e:
-                if proxies and not direct:
+                last_exc = e
+                if proxies and not direct and not is_onion:
                     # The exit never answered: the direct hop below gets its turn.
                     continue
                 return {"error": "hub-offline", "code": type(e).__name__}
@@ -189,7 +197,43 @@ class Lane2Direct:
             if direct:
                 self.jobs.db.update_item(item_id, proxyBypassed=1)
             break
-        if resp is not None and resp.status_code >= 400:
+        if resp is None:
+            return {"error": "hub-offline",
+                    "code": type(last_exc).__name__ if last_exc else "no-response"}
+        # 416 on a Range request: the range start is past the end of the
+        # representation. Two shapes, one honest answer each (measured
+        # 2026-12-14: 32 items failed http-416 because fail_item deleted the
+        # .part but left the ack record, so the retry Ranged from a phantom
+        # offset at a file that was already complete).
+        if resp.status_code == 416 and resume_offset > 0:
+            resp.close()
+            part_size = part_path.stat().st_size if part_path.exists() else 0
+            if part_size >= resume_offset and part_size > 0:
+                # The disk holds every byte the ack claims and the server
+                # confirms nothing lives past the offset: the download
+                # completed before the record died. Finalize what is there.
+                if part_size <= SESSION_WALL_MAX_BYTES:
+                    with open(part_path, "rb") as probe:
+                        head = probe.read(512).lstrip()
+                    if head[:1] == b"<":
+                        return {"error": "hub-internal",
+                                "code": "not-a-file: markup body under a media URL "
+                                        "(session-gated host? retry from the page tab)"}
+                acked_full = _acked_from_bytes(part_size)
+                self.jobs.db.update_item(item_id, ackedChunks=acked_full, bytesDone=part_size)
+                elapsed = max(time.time() - started, 1e-6)
+                return {"bytesDone": part_size, "rangeRejected": False,
+                        "speedBps": round(part_size / elapsed)}
+            # Stale ack record (the .part was deleted under it). Reset and
+            # fetch fresh — never Range from a phantom offset again.
+            resume_offset = 0
+            attempt_headers.pop("Range", None)
+            resp = _confined_get(url, attempt_headers, used_proxies, 60)
+            if resp.status_code >= 400:
+                code = f"http-{resp.status_code}"
+                resp.close()
+                return {"error": "hub-offline", "code": code}
+        elif resp.status_code >= 400:
             code = f"http-{resp.status_code}"
             resp.close()
             return {"error": "hub-offline", "code": code}
@@ -258,6 +302,12 @@ class Lane2Direct:
                 except Exception as e2:
                     return {"error": "hub-offline",
                             "code": f"stream-broken:{type(e2).__name__} on re-GET"}
+                if resp.status_code == 416 and landed > 0:
+                    # The range start is past the end: every byte that was
+                    # going to land has landed. The stream completed; only the
+                    # connection died at the last instant. Finalize.
+                    resp.close()
+                    break
                 if resp.status_code >= 400:
                     resp.close()
                     return {"error": "hub-offline", "code": f"http-{resp.status_code}"}

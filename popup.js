@@ -407,6 +407,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Set when the all-tabs scrape ran out of its time budget, so the final status line
   // can say how much of the browser was actually covered.
   let lastScrapeNote = null;
+  // Set when the all-tabs scrape handed linked video pages to the hub, so the
+  // run summary can say how many left for the hub instead of failing silently.
+  let lastPageEnqueueNote = null;
 
   // The sniffer, the DOM and the HTML scan each name the same asset with their own
   // query strings (Pinterest regenerates its parameters on every load), and the
@@ -438,6 +441,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   async function collectCandidates(scope, kind, tab) {
     lastScrapeNote = null;
+    lastPageEnqueueNote = null;
     // Waking a tab is a direct tabs.sendMessage and does not start the service
     // worker, so on a cold worker the player's first requests would pass the
     // sniffer unrecorded. This barrier lands before the wake below.
@@ -518,6 +522,26 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       if (sniffError && !lastScrapeNote) {
         lastScrapeNote = `the sniffed list was unavailable: ${sniffError.message}`;
+      }
+      // Linked video pages the scrape found (kind:'page'): the hub's server-safe
+      // lane scrapes a page URL for its stream, so hand them over instead of the
+      // old drop throwing them away. Fire-and-forget — the hub processes them out
+      // of band; the note feeds the run summary so the count is not silent.
+      const linkedPages = (scraped && scraped.pages) || [];
+      if (linkedPages.length > 0) {
+        const pageResult = await chrome.runtime
+          .sendMessage({ action: 'enqueuePagesToHub', pages: linkedPages })
+          .catch(() => null);
+        if (pageResult && pageResult.enqueued > 0) {
+          lastPageEnqueueNote =
+            `handed ${pageResult.enqueued} linked page${pageResult.enqueued === 1 ? '' : 's'} to the hub`;
+          if (pageResult.skipped > 0) {
+            lastPageEnqueueNote += ` (${pageResult.skipped} skipped)`;
+          }
+        } else if (pageResult && pageResult.skipped === linkedPages.length) {
+          lastPageEnqueueNote =
+            `the hub did not take the ${linkedPages.length} linked page${linkedPages.length === 1 ? '' : 's'} (hub off?)`;
+        }
       }
       return out;
     }
@@ -1156,7 +1180,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       // whose stills all fall under it says so, instead of looking like a miss.
       const belowFloor = (filteredOut || []).filter(entry => entry && entry.reason === DROP_CLASSES.BELOW_FLOOR).length;
       const floorNote = belowFloor > 0 ? ` - ${plural(belowFloor)} below the 25KB floor` : '';
-      const notes = lastScrapeNote ? ` (${lastScrapeNote})` : '';
+      // Both notes ride the same parenthetical: what the scrape could not cover,
+      // and what it handed to the hub for the linked pages.
+      const noteParts = [];
+      if (lastScrapeNote) noteParts.push(lastScrapeNote);
+      if (lastPageEnqueueNote) noteParts.push(lastPageEnqueueNote);
+      const notes = noteParts.length > 0 ? ` (${noteParts.join('; ')})` : '';
       showStatus(queued > 0
         ? (kind === 'auto'
           ? `Queued ${plural(queued)}`

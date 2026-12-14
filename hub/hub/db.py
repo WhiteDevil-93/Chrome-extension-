@@ -1042,6 +1042,36 @@ class HubDB:
         except Exception:
             pass
 
+    def reset_lane_fail(self, host: str, lane: str) -> bool:
+        """Clear one lane's demotion counter for one host, keeping its history.
+
+        RT-PROBE exists because `fail` can only be cleared by a run. The
+        dispatcher demotes on `fail >= DEMOTE_AFTER`, a demoted lane stops
+        running, and only a run resets the count — so a demotion that works is
+        also a demotion that cannot end: the plain lane sits at its punishment
+        count until the whole record ages out at seven days. This is the exit,
+        called by the worker when the lane the demotion handed the item to
+        finishes the item.
+
+        `ok`, `status` and `ts` stay: this expires a punishment, not evidence.
+        Returns False when there is nothing to clear (no record, no host), which
+        is a fact and not an error.
+        """
+        host = normalize_host(host)
+        if not host or not lane:
+            return False
+        try:
+            existing = self.lane_outcomes(host).get(lane)
+            if not existing or not int(existing.get("fail") or 0):
+                return False
+            self.conn.execute(
+                "UPDATE lane_outcomes SET fail = 0 WHERE host = ? AND lane = ?",
+                (host, lane))
+            self.conn.commit()
+            return True
+        except Exception:
+            return False
+
     # ------------------------------------------------------------- jobs
 
 

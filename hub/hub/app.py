@@ -125,9 +125,10 @@ def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe, db=None):
 
     With a db, the host's lane ledger can promote: an untagged item whose host
     has repeatedly failed the plain lane routes to the advanced lane when that
-    lane is available AND has proven itself on this host. The widepipe rule and
-    the explicit advanced tag are structural and stay untouched — the ledger is
-    a hint over the default order, never an override of it.
+    lane is available AND has either proven itself on this host or still has
+    probe items left (RT-PROBE). The widepipe rule and the explicit advanced tag
+    are structural and stay untouched — the ledger is a hint over the default
+    order, never an override of it.
     """
     lane = item.get("lane")
     if lane == "widepipe":
@@ -142,9 +143,25 @@ def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe, db=None):
             memory = lane_memory.fresh_memory(db.lane_outcomes(host))
             direct = memory.get("Lane2Direct") or {}
             advanced = memory.get("Lane3Advanced") or {}
+            # RT-PROBE: the old gate read as "never send an item to the advanced
+            # lane unless the advanced lane has already finished one here", and
+            # the advanced lane only ran when a caller tagged the item or the
+            # demotion fired. Measured 2026-12-14 on the live ledger: 29 rows
+            # over 27 hosts, ZERO of them Lane3Advanced, while yt-dlp is present
+            # on this machine and cdn.gff.network sat at fail=153 >= the
+            # threshold. The rule could not fire, so the learned bypass was
+            # decorative. The gate now reads "proven, or not yet disqualified":
+            # an untried lane gets up to DEMOTE_AFTER items to prove itself, a
+            # lane that spends them without a success goes back to sleep for the
+            # rest of the TTL, and the plain lane's demotion is cleared by the
+            # promoted lane finishing an item (RT-PROBE, worker + reset_lane_fail)
+            # so a demotion can end. Bounded cost: three items per host.
+            advanced_ok, advanced_fail = lane_memory.counts(advanced)
+            advanced_worthwhile = (advanced_ok > 0
+                                   or advanced_fail < lane_memory.DEMOTE_AFTER)
             if (lane_memory.counts(direct)[1] >= lane_memory.DEMOTE_AFTER
                     and lane3_advanced.available()
-                    and lane_memory.counts(advanced)[0] > 0):
+                    and advanced_worthwhile):
                 return lane3_advanced
     if lane == "advanced" and lane3_advanced.available():
         return lane3_advanced
@@ -1288,6 +1305,13 @@ def make_app(
             else:
                 print(f"Worker: completed {item_id}")
                 jobs.complete_item(item_id)
+                # RT-PROBE: the demotion is paid for by this item. Clear the
+                # plain lane's counter only when the advanced lane was chosen BY
+                # the ledger — an item the caller tagged 'advanced' proves the
+                # tag works, not that the plain lane is guilty.
+                if (lane_name == Lane3Advanced.__name__
+                        and str(item.get("lane") or "") != "advanced"):
+                    jobs.db.reset_lane_fail(host, "Lane2Direct")
                 attempt_fact.update(outcome="complete", errorClass=None,
                                     errorCode=result.get("code"), lane=lane_name)
         except Exception as e:

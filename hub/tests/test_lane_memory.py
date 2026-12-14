@@ -262,18 +262,77 @@ def test_choose_lane_promotes_when_direct_is_demoted_and_advanced_proven(tmp_pat
     assert chosen is advanced
 
 
-def test_choose_lane_does_not_promote_without_proof(tmp_path):
+def test_choose_lane_probes_an_untried_advanced_lane(tmp_path):
+    """RT-PROBE: the gate used to demand proof the advanced lane could only get
+    by being chosen, so it was never chosen. Measured 2026-12-14 on the live
+    ledger: 29 rows over 27 hosts and ZERO of them Lane3Advanced, with yt-dlp
+    present on the machine (probe_binaries) and cdn.gff.network sitting at
+    fail=153, fifty times the threshold. An untried lane is now a candidate."""
     from hub.app import choose_lane
     db = HubDB(tmp_path / "hub.db")
-    for _ in range(3):
-        db.note_lane_outcome("example.com", "Lane2Direct", False)
-    # advanced available but never proven on this host: the default stands
+    for _ in range(lane_memory.DEMOTE_AFTER):
+        db.note_lane_outcome("example.com", "Lane2Direct", False, status="internal")
     lane2 = Lane2Direct()
     advanced = Lane3Advanced(available=True)
     chosen = choose_lane(item("https://example.com/a.mp4"),
                          lane2=lane2, lane3_advanced=advanced,
                          lane3_widepipe=Lane3Widepipe(), db=db)
-    assert chosen is lane2
+    assert chosen is advanced
+    db.close()
+
+
+def test_choose_lane_stops_probing_once_the_probes_are_spent(tmp_path):
+    """The probe is bounded: DEMOTE_AFTER advanced failures with no success and
+    the lane goes back to sleep for the rest of the TTL. Without the cap the hub
+    would keep feeding yt-dlp subprocesses to a host it has proved nothing about,
+    on one 16 GB card with four downloads in flight."""
+    from hub.app import choose_lane
+    db = HubDB(tmp_path / "hub.db")
+    for _ in range(lane_memory.DEMOTE_AFTER):
+        db.note_lane_outcome("example.com", "Lane2Direct", False, status="internal")
+        db.note_lane_outcome("example.com", "Lane3Advanced", False, status="internal")
+    chosen = choose_lane(item("https://example.com/a.mp4"),
+                         lane2=Lane2Direct(), lane3_advanced=Lane3Advanced(True),
+                         lane3_widepipe=Lane3Widepipe(), db=db)
+    assert chosen.__class__ is Lane2Direct
+    db.close()
+
+
+def test_a_promoted_success_ends_the_demotion(tmp_path):
+    """RT-PROBE's exit. `fail` can only be reset by a run, and a demoted lane
+    does not run, so a working demotion was also a permanent one -- the plain
+    lane held its punishment count until the whole record aged out at seven
+    days. The worker clears it when the lane the demotion chose finishes the
+    item, so the next item goes back to the plain lane and re-earns the verdict."""
+    from hub.app import choose_lane
+    db = HubDB(tmp_path / "hub.db")
+    for _ in range(lane_memory.DEMOTE_AFTER):
+        db.note_lane_outcome("example.com", "Lane2Direct", False, status="internal")
+    promoted = choose_lane(item("https://example.com/a.mp4"), lane2=Lane2Direct(),
+                           lane3_advanced=Lane3Advanced(True),
+                           lane3_widepipe=Lane3Widepipe(), db=db)
+    assert promoted.__class__ is Lane3Advanced, "the probe never fired"
+    assert db.reset_lane_fail("example.com", "Lane2Direct") is True
+    back = choose_lane(item("https://example.com/a.mp4"), lane2=Lane2Direct(),
+                       lane3_advanced=Lane3Advanced(True),
+                       lane3_widepipe=Lane3Widepipe(), db=db)
+    assert back.__class__ is Lane2Direct, "the demotion did not end"
+    db.close()
+
+
+def test_reset_lane_fail_expires_a_punishment_not_the_evidence(tmp_path):
+    db = HubDB(tmp_path / "hub.db")
+    for _ in range(4):
+        db.note_lane_outcome("example.com", "Lane2Direct", False, status="blocked")
+    assert db.reset_lane_fail("EXAMPLE.COM.:443", "Lane2Direct") is True
+    record = db.lane_outcomes("example.com")["Lane2Direct"]
+    assert record["fail"] == 0, record
+    assert record["ok"] == 0 and record["status"] == "blocked", record
+    # Nothing to clear is a fact, not an error, in three shapes.
+    assert db.reset_lane_fail("example.com", "Lane2Direct") is False
+    assert db.reset_lane_fail("", "Lane2Direct") is False
+    assert db.reset_lane_fail("never.seen", "Lane2Direct") is False
+    db.close()
 
 
 def test_choose_lane_advanced_tag_is_untouched(tmp_path):

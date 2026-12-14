@@ -444,3 +444,22 @@ test('a retry with no name to pass does not invent one', async () => {
   const enqueue = log.find((entry) => String(entry.url).endsWith('/enqueue'));
   expect(JSON.parse(enqueue.options.body).items[0].namingHint).toBeUndefined();
 });
+
+test('a download with no known total says unknown, not zero bytes', async () => {
+  // RT-TOTAL: the server-safe lane recorded no bytesTotal, so a 691 MB pull
+  // rendered "691.9 MB / 0 B" — a denominator that read as an empty file.
+  const log = [];
+  const rows = [
+    { itemId: 't-1', jobId: 'job-t', url: 'https://cdn.test/known.mp4', status: 'downloading',
+      progress: 40, bytesDone: 4 * 1024 * 1024, bytesTotal: 10 * 1024 * 1024 },
+    { itemId: 't-2', jobId: 'job-t', url: 'https://cdn.test/unknown.mp4', status: 'downloading',
+      progress: 0, bytesDone: 691 * 1024 * 1024, bytesTotal: null }
+  ];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('/ unknown');
+  expect(html).not.toContain('/ 0 B');
+  // the known row keeps its real denominator
+  expect(/4\.0 MB \/ 10\.0 MB/.test(html.replace(/&nbsp;/g, ' '))).toBe(true);
+});

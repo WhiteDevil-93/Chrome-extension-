@@ -27,6 +27,11 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 # Statuses an exit node earns and a home line does not.
 BLOCKED_BY_EXIT = (403, 429, 503)
 
+# "bytes 700-999/1552" -> 1552, and a 416's "bytes */1552" names 1552 as well
+# (there the star is the range, not the total). Only "bytes 0-0/*" — a total of
+# star — declares nothing, and that shape is refused by name downstream.
+_CONTENT_RANGE_TOTAL_RE = re.compile(r"/(\d+|\*)\s*$")
+
 # RT-HIDDEN-PULL ("safe even if slow", operator rule 2026-12-14): the hub's own IP
 # must not be exposed, and a slow byte is better than a leaked one. Two flags, read
 # per item so a test can flip them without reloading the module:
@@ -369,6 +374,18 @@ class Lane2Direct:
             resp = healed
 
         range_rejected = resp.status_code == 200 and resume_offset > 0
+        # RT-TOTAL: this lane used to leave bytesTotal NULL, so every pull it ran
+        # rendered "691.9 MB / 0 B" and a 0% bar (measured 2026-12-14: 658 of 710
+        # rows had no total; two 680-700 MB gff movies sat at "/ 0 B" for their
+        # whole life). bytesTotal was only ever a CLIENT declaration — the
+        # extension knows the size for a plain link and nothing at all for a
+        # freshly minted one — plus lane3's end-of-run stamp. The origin does
+        # say: a 1-byte Range probe against a live gff pair returned
+        # "206 + Content-Range: bytes 0-0/103518", so the size is on the wire at
+        # the first response. Read it there, once, before the stream starts.
+        declared_total = _declared_total(resp)
+        if declared_total:
+            self.jobs.db.update_item(item_id, bytesTotal=declared_total)
         part2 = part_path.with_suffix(part_path.suffix + "2")
         landed_before = resume_offset
 
@@ -466,6 +483,32 @@ class Lane2Direct:
         elapsed = max(time.time() - started, 1e-6)
         return {"bytesDone": total_now, "rangeRejected": range_rejected,
                 "speedBps": round(total_now / elapsed)}
+
+
+def _declared_total(resp) -> int:
+    """The whole-file size the origin just declared, or 0 when it declared none.
+
+    Content-Range is authoritative and survives a resume — "bytes 700-999/1552"
+    still names 1552 — so it is tried first on any status. Content-Length is the
+    whole file only on a 200: on a 206 it is the length of the RANGE, and
+    writing that as the total would understate a resumed pull. An origin that
+    rejected the Range answers 200 with the full body, so its Content-Length is
+    correct too. A chunked 200 with no Content-Length declares nothing, and 0
+    keeps the row honest ("unknown") instead of inventing a denominator."""
+    if resp is None:
+        return 0
+    match = _CONTENT_RANGE_TOTAL_RE.search(resp.headers.get("Content-Range") or "")
+    if match and match.group(1) != "*":
+        total = int(match.group(1))
+        if total > 0:
+            return total
+    if resp.status_code == 200:
+        try:
+            total = int(resp.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            return 0
+        return total if total > 0 else 0
+    return 0
 
 
 def _contiguous_bytes(acked):

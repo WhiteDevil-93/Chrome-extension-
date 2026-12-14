@@ -256,7 +256,12 @@
                 const details = [];
                 if (job.lane) details.push(`Lane ${job.lane}`);
                 if (job.bytesTotal || job.bytesDone) {
-                    details.push(`${formatBytes(job.bytesDone)} / ${formatBytes(job.bytesTotal || 0)}`);
+                    // RT-TOTAL: "691.9 MB / 0 B" was a lie of omission — the
+                    // server-safe lane stored no total, so an unknown denominator
+                    // printed as a zero-byte file. Say unknown, which is what it is.
+                    details.push(job.bytesTotal
+                        ? `${formatBytes(job.bytesDone)} / ${formatBytes(job.bytesTotal)}`
+                        : `${formatBytes(job.bytesDone || 0)} / unknown`);
                 }
                 if (job.engine) details.push(String(job.engine));
                 if (job.retryAttempt) details.push(`Retry ${job.retryAttempt}`);

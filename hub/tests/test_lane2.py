@@ -599,3 +599,91 @@ def test_a_small_mp4_under_an_extensionless_url_still_completes(
 
     assert "escalate" not in result, result
     assert result["bytesDone"] == len(body)
+
+
+# --- RT-TOTAL: the lane learns the size from the origin, not from the client ---
+
+class _FakeResponse:
+    """The two attributes _declared_total reads, and nothing else."""
+
+    def __init__(self, status, headers):
+        self.status_code = status
+        self.headers = headers
+
+
+def test_declared_total_reads_the_origin_and_refuses_to_invent_one():
+    from hub.lanes import lane2_direct as lane2
+
+    # Content-Range is authoritative and beats a 206's range-scoped length
+    assert lane2._declared_total(_FakeResponse(
+        206, {"Content-Range": "bytes 700-999/1552", "Content-Length": "300"})) == 1552
+    # a plain 200 declares the whole body
+    assert lane2._declared_total(_FakeResponse(200, {"Content-Length": "1552"})) == 1552
+    # a 206 with no Content-Range must NOT record the range length as the file
+    assert lane2._declared_total(_FakeResponse(206, {"Content-Length": "300"})) == 0
+    # chunked declares nothing
+    assert lane2._declared_total(_FakeResponse(200, {"Transfer-Encoding": "chunked"})) == 0
+    # the 416 shape still names the total — there the star is the range
+    assert lane2._declared_total(_FakeResponse(416, {"Content-Range": "bytes */1552"})) == 1552
+    # a total of star declares nothing
+    assert lane2._declared_total(_FakeResponse(206, {"Content-Range": "bytes 0-0/*"})) == 0
+    # a 410 error page is 22 bytes, not a 22-byte film
+    assert lane2._declared_total(_FakeResponse(
+        410, {"Content-Length": "22", "Content-Type": "text/plain"})) == 0
+    assert lane2._declared_total(None) == 0
+
+
+def test_the_lane_records_the_size_the_origin_declared(tmp_hub, pair_token, origin_server):
+    """No totalBytes came from the client — the minted link had no known size,
+    which is the shape that rendered '691.9 MB / 0 B' for 658 of 710 rows."""
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+
+    body = bytes(range(256)) * 40  # 10 KiB
+    url = origin_server(RangeHonoringOrigin, body)
+    _enqueue_lane2(tmp_hub, url)
+    assert tmp_hub.db.get_item("item-lane2")["bytesTotal"] is None
+
+    lane2 = Lane2Direct(tmp_hub.disk, JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry),
+                        tmp_hub.telemetry)
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
+
+    assert result["bytesDone"] == len(body)
+    assert tmp_hub.db.get_item("item-lane2")["bytesTotal"] == len(body)
+
+
+class ChunkedOriginWithoutLength(BaseHTTPRequestHandler):
+    """The other honest shape: an origin that streams and says nothing about
+    size (no Content-Length, chunked framing)."""
+
+    body = b""
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        for i in range(0, len(self.body), 2048):
+            part = self.body[i:i + 2048]
+            self.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
+        self.wfile.write(b"0\r\n\r\n")
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_silent_origin_leaves_the_total_unknown_rather_than_zero(
+        tmp_hub, pair_token, origin_server):
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+
+    body = b"y" * 5000
+    url = origin_server(ChunkedOriginWithoutLength, body)
+    _enqueue_lane2(tmp_hub, url)
+
+    lane2 = Lane2Direct(tmp_hub.disk, JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry),
+                        tmp_hub.telemetry)
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
+
+    assert result["bytesDone"] == len(body)
+    assert not tmp_hub.db.get_item("item-lane2")["bytesTotal"]

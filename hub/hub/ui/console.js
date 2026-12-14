@@ -213,6 +213,14 @@
         const STOPPED_STATUSES = ['cancelled', 'skipped', 'paused'];
         // Rows the Retry verb applies to — jobs.retry_item's own gate, mirrored.
         const RETRYABLE_STATUSES = ['failed', 'expired', 'skipped'];
+        // RT-CARDS2: the classes where pressing Retry asks for the same answer
+        // again. RT-4XX gave the hub an honest vocabulary - a 404 is `not-found`
+        // and a refused request shape is `bad-request`, not `hub-offline` - and
+        // the row already knows the difference, so the button has no excuse for
+        // offering a verb that cannot work. The errorCode test below stays too:
+        // every one of the 1235 live rows predates the vocabulary and still
+        // carries `hub-offline` beside an `http-410`.
+        const DEAD_LINK_CLASSES = ['expired-url', 'signing-expired', 'not-found', 'bad-request'];
         // RT-CARDS: the cards are the primary filter; #statusFilter stays the
         // single source of truth. Ids instead of querySelectorAll because the
         // card set is fixed, ordered and already in index.html — and the vm test
@@ -740,8 +748,14 @@
                 // literally itemId "retry-retry-retry-item-…", each 410 inside 3 s).
                 // The button stays — re-enqueue is still a legal move — but it says
                 // what actually has to happen: re-open the page and mint a new link.
-                const linkDead = /410|gone/i.test(String(job.errorCode || '')) ||
+                const linkDead = DEAD_LINK_CLASSES.includes(String(job.errorClass || '')) ||
+                    /410|gone/i.test(String(job.errorCode || '')) ||
                     /expired/i.test(String(job.errorClass || ''));
+                // RT-CARDS2: the label has to match the click. With a recorded
+                // page the button navigates there (reopenAttr); without one the
+                // same click re-presents the dead URL, and "Re-open page" was a
+                // promise about a page the row never had.
+                const canReopen = Boolean(linkDead && job.pageUrl);
                 // RT-EXPIRED: `expired` is retryable in exactly the same sense
                 // `failed` is — jobs.retry_item accepts both — and the label
                 // below is what makes the row honest about the verb.
@@ -769,12 +783,13 @@
                       `data-retry-page="${pageAttr}" data-retry-proxy="${proxyAttr}"` +
                       `${reopenAttr} ` +
                       `title="${linkDead
-                          ? (job.pageUrl
-                              ? 'Signed link expired (HTTP 410). Click to open the page it came from and mint a fresh link; re-presenting the stored URL only expires again.'
-                              : 'Signed link expired (HTTP 410) and no page was recorded for this row, so the stored URL can only be re-presented — it will expire again.')
+                          ? (canReopen
+                              ? 'This URL is gone or was refused (HTTP 410, 404, 400). Click to open the page it came from and mint a fresh link; re-presenting the stored URL only gets refused again.'
+                              : 'This URL is gone or was refused (HTTP 410, 404, 400) and no page was recorded for this row, so the stored URL can only be re-presented — it will be refused again.')
                           : 'Re-present this stored URL to the hub'}" ` +
-                      `aria-label="${linkDead ? 'Re-open the page to mint a new link for' : 'Retry'} ${urlAttr}">` +
-                      `${linkDead ? 'Re-open page' : 'Retry'}</button>`
+                      `aria-label="${canReopen ? 'Re-open the page to mint a new link for'
+                          : (linkDead ? 'Re-present the dead link for' : 'Retry')} ${urlAttr}">` +
+                      `${canReopen ? 'Re-open page' : (linkDead ? 'Retry dead link' : 'Retry')}</button>`
                     : '';
                 const ctrlVerb = PAUSABLE_STATUSES.includes(job.status) ? 'pause'
                     : (job.status === 'paused' ? 'resume' : '');

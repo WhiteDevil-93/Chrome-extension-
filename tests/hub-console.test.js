@@ -431,7 +431,12 @@ test('a dead signed link labels its Retry with the move that can actually work',
   const { context, elements } = loadConsole(rows, log);
   await context.refreshJobs();
   const html = elements.get('jobList').innerHTML;
-  expect(html).toContain('Re-open page');
+  // RT-CARDS2: neither row carries a pageUrl, and without a page the click
+  // re-presents the stored URL - so the label says that instead of promising a
+  // page the row never had. The rows with a pageUrl keep "Re-open page" (the
+  // RT-PAGE test pins those).
+  expect(html).toContain('Retry dead link');
+  expect(html).not.toContain('Re-open page');
   expect(html).toContain('retry-dead-link');
   expect((html.match(/>Retry</g) || [])).toHaveLength(1);
   // delegation is untouched: same class, same dataset. RT-RETRY moved the body
@@ -485,7 +490,9 @@ test('a dead signed link gets its own card, its own filter, and no Cancel', asyn
   // for the move that can actually work.
   expect(html).not.toContain('data-item="x-1"');
   expect(html).toContain('data-retry="x-1"');
-  expect(html).toContain('Re-open page');
+  // RT-CARDS2: x-1 is an expired row with no pageUrl, so the honest label is
+  // the re-present one. See the RT-PAGE test for the with-page case.
+  expect(html).toContain('Retry dead link');
   expect(html).toContain('class="job expired"');
   // And the filter can isolate the wall on its own.
   elements.get('statusFilter').value = 'expired';
@@ -1475,4 +1482,84 @@ test('a browser with no window.open refuses without spending a request', async (
   await elements.get('presentNext').listeners.click({});
   expect(elements.get('presentState').textContent).toBe('this browser cannot open tabs');
   expect(log.filter((entry) => String(entry.url).includes('/next')).length).toBe(0);
+});
+
+// --- RT-DURATION -----------------------------------------------------------
+// `took 4.2 s` on a finished row. attempts.ms has held per-try durations since
+// RT-ATTEMPT and the row itself never had a run clock.
+
+test('formatDuration says nothing for nothing, and the right thing for the rest', async () => {
+  const { context } = loadConsole(ROWS, []);
+  expect(context.formatDuration(null)).toBe('');
+  expect(context.formatDuration(undefined)).toBe('');
+  expect(context.formatDuration(0)).toBe('');
+  expect(context.formatDuration('abc')).toBe('');
+  expect(context.formatDuration(350)).toBe('350 ms');
+  expect(context.formatDuration(4200)).toBe('4.2 s');
+  expect(context.formatDuration(125000)).toBe('2m 5s');
+});
+
+test('a finished row says how long the run took', async () => {
+  const rows = [{ itemId: 'item-d1', url: 'https://cdn.test/d1.mp4', status: 'complete',
+                  bytesDone: 1024, durationMs: 4200 }];
+  const { context, elements } = loadConsole(rows, []);
+  await context.refreshJobs();
+  expect(elements.get('jobList').innerHTML).toContain('took 4.2 s');
+});
+
+test('a row still running does not claim a duration it has not earned', async () => {
+  // durationMs on a downloading row is the PREVIOUS try's number; printing it
+  // would say the current run had already finished.
+  const rows = [{ itemId: 'item-d2', url: 'https://cdn.test/d2.mp4', status: 'downloading',
+                  bytesDone: 1024, bytesTotal: 4096, durationMs: 90000 }];
+  const { context, elements } = loadConsole(rows, []);
+  await context.refreshJobs();
+  expect(elements.get('jobList').innerHTML).not.toContain('took 1m 30s');
+});
+
+test('an untimed row prints no duration rather than a false zero', async () => {
+  const rows = [{ itemId: 'item-d3', url: 'https://cdn.test/d3.mp4', status: 'failed',
+                  errorClass: 'not-found', errorCode: 'http-404', durationMs: null }];
+  const { context, elements } = loadConsole(rows, []);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('not-found');
+  expect(html).not.toContain('took ');
+});
+
+// --- RT-CARDS2 -------------------------------------------------------------
+// RT-4XX gave the row an honest errorClass; the button had to stop offering a
+// verb that cannot work for the classes where the URL, not the network, is dead.
+
+test('a 404 or a refused request shape is treated as a dead link, not a hub fault', async () => {
+  const log = [];
+  const rows = [
+    { itemId: 'x-404', jobId: 'job-x', url: 'https://cdn.test/a.mp4', status: 'failed',
+      errorClass: 'not-found', errorCode: 'http-404' },
+    { itemId: 'x-416', jobId: 'job-x', url: 'https://cdn.test/b.mp4', status: 'failed',
+      errorClass: 'bad-request', errorCode: 'http-416' },
+    // The transient shapes keep the plain verb: pressing Retry can actually help.
+    { itemId: 'x-net', jobId: 'job-x', url: 'https://cdn.test/c.mp4', status: 'failed',
+      errorClass: 'hub-offline', errorCode: 'ProxyError' }
+  ];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  // Two dead rows share the label; the ProxyError row is the only plain Retry.
+  expect((html.match(/Retry dead link/g) || [])).toHaveLength(2);
+  expect((html.match(/>Retry</g) || [])).toHaveLength(1);
+  expect((html.match(/retry-dead-link/g) || [])).toHaveLength(2);
+});
+
+test('a dead link that does know its page still offers to open the page', async () => {
+  const log = [];
+  const rows = [{ itemId: 'x-page', jobId: 'job-x', url: 'https://cdn.test/d.mp4',
+                  status: 'expired', errorClass: 'expired-url', errorCode: 'http-410',
+                  pageUrl: 'https://justthegays.tv/p6921/trending-recent' }];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('Re-open page');
+  expect(html).not.toContain('Retry dead link');
+  expect(html).toContain('data-reopen="https://justthegays.tv/p6921/trending-recent"');
 });

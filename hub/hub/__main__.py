@@ -444,6 +444,20 @@ def boot_server(config_path: Path, cfg: dict, explicit_port: Optional[int] = Non
 
 
 def main() -> None:
+    # RT-CLI: `hub status`, `hub lanes [host...]` and `hub tail [N]` are clients
+    # of a running hub, not a server start. Intercepted before argparse so the
+    # server flags (--root, --no-tray, --socks-proxy) stay exactly as they were
+    # and a verb never has to be threaded through the server's parser; a bare
+    # `hub` with no verb still boots the server.
+    #
+    # The guard is "first word is not a flag", not "first word is a known verb":
+    # the server parser takes no positionals, so `hub up` otherwise dies with
+    # argparse's "unrecognized arguments" — which reads like a broken hub, not
+    # like a typo. cli.run() answers with the verb list instead.
+    from hub import cli as hub_cli
+    if len(sys.argv) > 1 and not str(sys.argv[1]).startswith("-"):
+        raise SystemExit(hub_cli.run(sys.argv[1:]))
+
     parser = argparse.ArgumentParser(description="Ablierated download hub")
     parser.add_argument("--config", type=str, default=None,
                         help="Path to hub config.json (default: hub/config.json)")

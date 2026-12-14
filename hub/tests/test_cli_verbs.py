@@ -1,0 +1,129 @@
+"""RT-CLI: `hub status|lanes|tail` must work from a bare shell.
+
+The reason these verbs exist is that every hub route except the shell is
+bearer-gated and the token is not in config.json — it is in the OS credential
+store — so the operator had no way to ask the running hub a question without
+going through the extension or a browser tab. These tests pin the three verbs
+against a live hub process, plus the two failure answers that matter at 2am:
+nothing listening, and the wrong token. They are different exit codes because
+they are different actions.
+"""
+
+import pytest
+
+from hub import cli
+
+
+@pytest.fixture
+def hub_base(tmp_hub):
+    return f"http://127.0.0.1:{tmp_hub.port}"
+
+
+def _lines(collector):
+    return [line for line in collector if line]
+
+
+def _enqueue(tmp_hub, item_id, url=None):
+    response = tmp_hub.client.post("/enqueue", json={
+        "jobId": f"job-{item_id}",
+        "items": [{"itemId": item_id,
+                   "url": url or f"https://cdn.test/{item_id}.mp4"}]})
+    assert response.status_code == 200, response.text
+    assert response.json().get("duplicate") is False
+
+
+def test_status_answers_from_the_running_hub(tmp_hub, hub_base):
+    """Control first: the hub is up and the queue has rows before the verb speaks."""
+    _enqueue(tmp_hub, "cli-1")
+    _enqueue(tmp_hub, "cli-2")
+    out = []
+    code = cli.run(["status"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK
+    text = "\n".join(_lines(out))
+    assert "hub ok" in text
+    assert f"port {tmp_hub.port}" in text
+    assert "table 2:" in text, text
+    assert "2 queued" in text, text
+
+
+def test_status_says_the_hub_is_not_listening(hub_base):
+    """Port 1 is nothing's; a dead hub must not print an empty screen."""
+    out = []
+    code = cli.run(["status"], base="http://127.0.0.1:1", token="tok", out=out.append)
+    assert code == cli.EXIT_NO_HUB
+    assert _lines(out) == ["hub: not listening"]
+
+
+def test_status_distinguishes_the_wrong_token(tmp_hub, hub_base):
+    out = []
+    code = cli.run(["status"], base=hub_base, token="not-the-hub-token", out=out.append)
+    assert code == cli.EXIT_NO_TOKEN
+    assert "refused" in " ".join(out)
+
+
+def test_tail_prints_the_newest_rows_and_says_how_many(tmp_hub, hub_base):
+    for n in range(3):
+        _enqueue(tmp_hub, f"tail-{n}")
+    out = []
+    code = cli.run(["tail", "2"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK
+    lines = _lines(out)
+    # /api/jobs is newest-first, so tail also shows newest-first.
+    assert len([line for line in lines if line.startswith("queued")]) == 2
+    # The count is a table fact, not a response length: tail asks for the newest
+    # N rows, so the footer has to say how much of the table it did NOT show.
+    assert lines[-1] == "(newest 2 of 3 rows in the table)", lines[-1]
+
+
+def test_tail_refuses_a_non_numeric_count(tmp_hub, hub_base):
+    out = []
+    code = cli.run(["tail", "lots"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_NO_TOKEN
+    assert "not a number" in " ".join(out)
+
+
+def test_lanes_finds_the_hosts_it_just_worked(tmp_hub, hub_base):
+    """No host index exists, so the default scope is the newest rows."""
+    _enqueue(tmp_hub, "lane-a", url="https://cdn.gff.network/p/alpha")
+    _enqueue(tmp_hub, "lane-b", url="https://video-nss.xhcdn.com/x/beta")
+    hosts = cli.newest_hosts(hub_base, tmp_hub.config["token"])
+    assert hosts[:2] == ["video-nss.xhcdn.com", "cdn.gff.network"]
+    out = []
+    code = cli.run(["lanes"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK
+    text = " ".join(out)
+    assert "cdn.gff.network" in text and "video-nss.xhcdn.com" in text
+
+
+def test_lanes_answers_for_a_named_host(tmp_hub, hub_base):
+    """A host with no memory is a fact, not an error."""
+    out = []
+    code = cli.run(["lanes", "never.seen"], base=hub_base,
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK
+    assert _lines(out) == ["never.seen: no lane memory yet"]
+
+
+def test_lanes_says_so_when_there_is_nothing_to_ask(tmp_hub, hub_base):
+    """An empty queue is not the same sentence as a dead hub."""
+    out = []
+    code = cli.run(["lanes"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK
+    assert _lines(out) == ["lanes: nothing in the queue to ask about - enqueue something, "
+                           "or name a host: hub lanes <host>"]
+
+
+def test_lanes_calls_a_dead_hub_dead(tmp_hub, hub_base):
+    """The failure the previous test rules out: nothing listening, empty table."""
+    out = []
+    code = cli.run(["lanes"], base="http://127.0.0.1:1",
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_NO_HUB
+    assert _lines(out) == ["lanes: hub not listening"]
+
+
+def test_an_unknown_verb_does_not_start_a_server(tmp_hub, hub_base):
+    out = []
+    code = cli.run(["up"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_NO_TOKEN
+    assert "unknown verb" in " ".join(out)

@@ -277,11 +277,21 @@ def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[st
         # ("Lane2Direct") and the rows name them by role ("server-safe"). An
         # operator reading `hub lanes` next to `hub tail` should not need to know
         # that they are the same thing (RT-LANEFACT).
+        states = body.get("states") or {}
         parts = [f"{name}/{lane_label(name)} {state.get('ok', 0)}ok/"
                  f"{state.get('fail', 0)}fail"
                  f"{'/' + str(state.get('status')) if state.get('status') else ''}"
+                 f"{'=' + states[name] if states.get(name) else ''}"
                  for name, state in lanes.items()]
-        out(f"{host}: " + ";  ".join(parts))
+        line = f"{host}: " + ";  ".join(parts)
+        # RT-LANESTATE: measured cdn.gff.network/Lane2Direct sat at fail=153 with
+        # DEMOTE_AFTER=3 and widepipe disabled. A demotion moves a lane to the
+        # back of the candidate list; with one candidate there is no back, so the
+        # number keeps climbing and nothing follows. Say so, in the same place the
+        # number is read, rather than letting it read as a lane getting worse.
+        if body.get("demotedOnly"):
+            line += "  (all demoted - no other lane recorded for this host)"
+        out(line)
     return EXIT_OK if asked_any else EXIT_NO_TOKEN
 
 

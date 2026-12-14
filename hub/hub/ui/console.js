@@ -620,13 +620,18 @@
                     if (!response.ok) continue;
                     const data = await response.json();
                     const lanes = data.lanes || {};
+                    // RT-LANESTATE: the state word comes from the hub, because the
+                    // threshold that produces it (DEMOTE_AFTER) lives there and a
+                    // second copy here would be a second opinion.
+                    const states = data.states || {};
                     const entries = Object.entries(lanes);
                     sections.push(`<div class="lane-host"><div class="lane-host-name">${escapeHtml(host)}</div>` +
                         (entries.length ? entries.map(([lane, record]) => {
                             const safe = record || {};
                             const reason = safe.status ? `<div class="lane-reason">${escapeHtml(safe.status)} · ${escapeHtml(laneAge(safe.ts))}</div>` : '';
                             return `<div class="lane-row"><span>${escapeHtml(LANE_LABELS[lane] || lane)}</span>` +
-                                `<span class="lane-outcome">${Number(safe.ok) || 0} ok / ${Number(safe.fail) || 0} failed</span></div>${reason}`;
+                                `<span class="lane-outcome">${Number(safe.ok) || 0} ok / ${Number(safe.fail) || 0} failed` +
+                                `${states[lane] ? ` \u00b7 ${escapeHtml(states[lane])}` : ''}</span></div>${reason}`;
                         }).join('') : '<div class="help">No recorded outcomes yet</div>') + '</div>');
                 } catch (error) {
                     // One unreadable host does not blank the other hosts.

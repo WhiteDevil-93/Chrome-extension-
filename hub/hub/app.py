@@ -474,8 +474,19 @@ def make_app(
         if not host:
             return _error_response(400, "bad-request", "host required")
         memory = lane_memory.fresh_memory(jobs.db.lane_outcomes(host))
+        # RT-LANESTATE: `lanes` stays the dispatcher's own shape (the console and
+        # `hub lanes` both read it, and the extension does not touch this route),
+        # so the reading is added beside it rather than folded into it. `rule` is
+        # here because the state word is meaningless without the threshold: 153
+        # fails says nothing until you know three is the demotion mark.
         return JSONResponse(status_code=200,
-                            content={"host": host, "lanes": memory})
+                            content={"host": host,
+                                     "lanes": memory,
+                                     "states": {name: lane_memory.lane_state(record)
+                                                for name, record in memory.items()},
+                                     "demotedOnly": lane_memory.demoted_only(memory),
+                                     "rule": {"demoteAfter": lane_memory.DEMOTE_AFTER,
+                                              "ttlDays": lane_memory.MEMORY_TTL_SEC // 86400}})
 
     @app.get("/attempts")
     async def attempts(request: Request):

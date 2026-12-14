@@ -72,6 +72,36 @@ def counts(record: dict) -> tuple[int, int]:
         return 0, 0
 
 
+# RT-LANESTATE: one word for what the ledger says about one lane on one host.
+# The dispatcher already computes this implicitly inside lane_order, and no
+# surface said it out loud: `hub lanes` printed "37ok/153fail/internal" and left
+# the operator to know that DEMOTE_AFTER is 3 and that a fail count over it is a
+# streak, not a total. demoted is checked FIRST, matching lane_order exactly: a
+# lane with ok=37 and fail=153 is in that function's `back` list and not its
+# `good` one, so a state that read "proven" there would disagree with the order
+# the hub is about to act on.
+def lane_state(record) -> str:
+    """proven | demoted | seen, or "" for something that is not a record."""
+    if not isinstance(record, dict):
+        return ""
+    ok_n, fail_n = counts(record)
+    if fail_n >= DEMOTE_AFTER:
+        return "demoted"
+    if ok_n > 0:
+        return "proven"
+    return "seen"
+
+
+def demoted_only(per_host: dict) -> bool:
+    """True when every lane this host's memory holds is demoted. That is the
+    state where the demotion cannot do any work: lane_order moves a demoted lane
+    to the back of the candidate list, and with one candidate the back is the
+    front. The hub still runs the item there — correct, and worth saying."""
+    states = [lane_state(record) for record in (per_host or {}).values()]
+    states = [state for state in states if state]
+    return bool(states) and all(state == "demoted" for state in states)
+
+
 def lane_order(host: str, lanes: list, per_host: dict, *,
                now: float | None = None) -> list:
     """`lanes` in the order this host's memory says to try them: proven lanes

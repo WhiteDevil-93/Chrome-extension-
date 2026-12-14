@@ -1098,6 +1098,18 @@ def make_app(
     def process_item(item):
         """Process a single download item."""
         item_id = item["itemId"]
+        # RT-PUMP: the pool hands this a LEAN row — the pump picks work out of
+        # list_items(lean=True), which is 0.018 s against 0.820 s at 742 rows.
+        # The lanes are the opposite customer: they read `headers`, `cookies` and
+        # `metadata`, and those are exactly the blobs the lean read leaves as
+        # stored strings (RT-JOBS pinned that difference). So the row is re-read
+        # whole here — one get_item per dispatched item, a few milliseconds —
+        # instead of the whole table being decoded in full on every pump pass.
+        # The pump pass runs unthrottled while anything is in flight, so the old
+        # full read was paid roughly once a second for the length of every burst.
+        whole = jobs.db.get_item(item_id)
+        if whole:
+            item = whole
         try:
             # M-64: worker stdout is a log surface; a signed query in it is
             # a credential at rest.
@@ -1189,6 +1201,13 @@ def make_app(
                 # take the worker with it, but it must not be silent either.
                 print(f"Worker: fail_item({item_id}) also failed: {fail_error}")
     
+    # RT-PUMP: the pool's two read contracts — pick from a lean table, work on a
+    # whole row — are the kind of thing that silently reverts to one read for
+    # both. Exposed so a test can drive process_item with a lane of its own
+    # instead of reading the source to find out.
+    app.state.process_item = process_item
+    app.state.lanes = {"lane2": lane2, "lane3_advanced": lane3, "lane3_widepipe": lane3_widepipe}
+
     def job_worker():
         """Worker pool that processes queued items concurrently."""
         print("Worker: starting concurrent job_worker pool")
@@ -1198,7 +1217,12 @@ def make_app(
         while not worker_stop.is_set():
             try:
                 # Submit new queued items
-                all_items = jobs.db.list_items()
+                # RT-PUMP: lean. This read exists to answer "which ids are
+                # queued and in what order", and the pass is not throttled while
+                # a burst is in flight, so a full read here paid the cookie/header
+                # decode for every row in the table once per pass. process_item
+                # re-reads the one row it actually works on.
+                all_items = jobs.db.list_items(lean=True)
                 # Higher priority first, then oldest: a reprioritize is only real
                 # if the pump honours it, and ties must stay fair.
                 queued = sorted(

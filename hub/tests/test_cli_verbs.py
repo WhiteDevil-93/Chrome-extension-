@@ -69,7 +69,9 @@ def test_tail_prints_the_newest_rows_and_says_how_many(tmp_hub, hub_base):
     assert code == cli.EXIT_OK
     lines = _lines(out)
     # /api/jobs is newest-first, so tail also shows newest-first.
-    assert len([line for line in lines if line.startswith("queued")]) == 2
+    assert len([line for line in lines if " queued " in f" {line} "]) == 2
+    # RT-TAILID: the id leads the line, so a row on a terminal is addressable.
+    assert lines[0].startswith("tail-"), lines[0]
     # The count is a table fact, not a response length: tail asks for the newest
     # N rows, so the footer has to say how much of the table it did NOT show.
     assert lines[-1] == "(newest 2 of 3 rows in the table)", lines[-1]
@@ -334,3 +336,23 @@ def test_replay_calls_a_dead_hub_dead_and_needs_an_id(tmp_hub, hub_base):
                    token=tmp_hub.config["token"], out=out.append)
     assert code == cli.EXIT_BAD_ARGS
     assert "usage: hub replay" in " ".join(out), out
+
+
+def test_the_id_hub_tail_prints_is_the_id_hub_replay_takes(tmp_hub, hub_base):
+    """RT-TAILID: the two verbs have to chain, or an id column is decoration.
+
+    This is the control for the CLI chain: read an id off the terminal, hand it
+    to `replay`, and get a card about the same row. Until this slice `hub tail`
+    printed no id at all while both `attempts` and `replay` named it as the
+    place to find one, so every chain ended in the console.
+    """
+    _enqueue(tmp_hub, "tail-chain", url="https://cdn.gff.network/p/chain.mp4")
+    out = []
+    assert cli.run(["tail"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append) == cli.EXIT_OK
+    first_column = _lines(out)[0].split()[0]
+    assert first_column == "tail-chain", out
+    out = []
+    assert cli.run(["replay", first_column], base=hub_base,
+                   token=tmp_hub.config["token"], out=out.append) == cli.EXIT_OK
+    assert any("replay tail-chain" in line for line in _lines(out)), out

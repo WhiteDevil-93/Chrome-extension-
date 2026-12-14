@@ -295,12 +295,21 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
     if status != 200 or not isinstance(rows, list):
         out(f"tail: refused ({status})")
         return EXIT_NO_TOKEN
+    # RT-TAILID: the id is the first column, not a footnote. `hub tail` has been
+    # the documented source of the id for both `attempts` and `replay` since
+    # RT-CLI, and it never printed one -- measured 2026-12-14, `hub tail 3` on
+    # the live hub answered three rows you could read and not address, so the
+    # chain ended in the console anyway. 41 is the median live id (`item-` plus
+    # a uuid4, 1112 of 1231 rows); longer ids (retry clones run to 101 measured)
+    # widen the line instead of truncating, because a truncated id cannot be
+    # pasted back and a column you cannot re-use is decoration.
     for row in rows[:count]:
-        name = row.get("finalName") or row.get("itemId") or "?"
+        item_id = str(row.get("itemId") or "?")
+        name = row.get("finalName") or item_id
         done, total = row.get("bytesDone") or 0, row.get("bytesTotal")
         size = _human_bytes(done) + (f"/{_human_bytes(total)}" if total else "")
         error = f" {row.get('errorClass')}/{row.get('errorCode')}" if row.get("errorClass") else ""
-        out(f"{str(row.get('status')):<11} {size:>18}  {str(name)[:58]}{error}")
+        out(f"{item_id:<41} {str(row.get('status')):<11} {size:>18}  {str(name)[:44]}{error}")
     summary_status, summary = get(base, token, "/api/summary")
     if summary_status == 200 and isinstance(summary, dict) and "total" in summary:
         out(f"(newest {len(rows)} of {summary['total']} rows in the table)")
@@ -586,13 +595,14 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
         return verb_next(base, token, out, browser=browser, limit=limit)
     if verb == "attempts":
         if len(argv) < 2:
-            out("usage: hub attempts <itemId>   (the id is in the console row or `hub tail`)")
+            out("usage: hub attempts <itemId>   (ids are the first column of `hub tail`)")
             return EXIT_BAD_ARGS
         return verb_attempts(base, token, out, argv[1])
     if verb == "replay":
         if len(argv) < 2:
-            out("usage: hub replay <itemId>   (one card: hop, referer, request stamp, "
-                "and the curl that repeats it)")
+            out("usage: hub replay <itemId>   (ids are the first column of "
+                "`hub tail`; one card: hop, referer, request stamp, and the curl "
+                "that repeats it)")
             return EXIT_BAD_ARGS
         return verb_replay(base, token, out, argv[1])
     count = 15

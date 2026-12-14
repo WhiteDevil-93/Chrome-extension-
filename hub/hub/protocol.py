@@ -50,6 +50,30 @@ class Lane(str, Enum):
     WIDEPIPE = "widepipe"
 
 
+# RT-LANEFACT: the worker classes and the rows speak different dialects —
+# `type(lane).__name__` ("Lane2Direct") versus Lane.SERVER_SAFE ("server-safe").
+# Both are legitimate where they live, and the seam between them had no name, so
+# nothing mapped one to the other. Measured 2026-12-14 on the live db: 60
+# Lane3Widepipe successes for cdn.gff.network in lane_outcomes and ZERO rows on
+# that host carrying lane='widepipe', because the row keeps whatever the
+# dispatcher intended and escalation re-dispatches without telling it.
+LANE_LABELS = {
+    "Lane1Page": Lane.PAGE_TAPPED.value,
+    "Lane2Direct": Lane.SERVER_SAFE.value,
+    "Lane3Advanced": Lane.ADVANCED.value,
+    "Lane3Widepipe": Lane.WIDEPIPE.value,
+}
+
+
+def lane_label(class_name) -> str:
+    """The row-facing name for a worker class; an unknown name passes through.
+
+    Pass-through rather than KeyError, because a lane added to hub/lanes must not
+    crash the worker for want of a table entry — it loses the alias, not the run.
+    """
+    return LANE_LABELS.get(class_name, class_name or "")
+
+
 class LedgerStage(str, Enum):
     SCANNED = "scanned"
     CANDIDATES = "candidates"

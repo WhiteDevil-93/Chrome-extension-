@@ -1382,6 +1382,12 @@ class HubDB:
             "retryAttempt", "partPath", "checksum", "finalName", "ackedChunks",
 
             "proxyBypassed", "priority", "presentedAt",
+            # RT-LANEFACT: `lane` used to be missing from this set, so a
+            # write-back of the lane that actually ran was silently dropped by
+            # the `continue` below — the row kept whatever lane the dispatcher
+            # intended even after the manifest escalation or the degraded
+            # fallback moved the work to a different lane.
+            "lane",
             "engine", "executed", "keyCount", "output", "segmentsFetched", "segmentsSource",
 
             "updated_at",

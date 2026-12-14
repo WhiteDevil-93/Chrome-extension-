@@ -199,6 +199,58 @@ def test_a_retry_records_a_second_row_against_the_same_item(tmp_hub, pair_token)
     assert tmp_hub.db.get_item(item_id)["retryAttempt"] == 1
 
 
+# --------------------------------------------------------------------------- #
+# RT-LANEFACT: the row must name the lane that ran, not the one that was asked.
+# --------------------------------------------------------------------------- #
+
+def test_the_row_lands_on_the_lane_that_actually_ran(tmp_hub, pair_token):
+    """Manifest escalation moves the work; the row used to stay behind.
+
+    The lane is re-dispatched to the segment lane when the bytes turn out to be a
+    playlist body, and the degraded fallback moves it the other way. Neither told
+    the row, and update_item silently dropped the attempt because `lane` was not
+    in its allowlist. Measured on the live db: 60 Lane3Widepipe successes for
+    cdn.gff.network in lane_outcomes, 556 rows on that host all reading
+    lane='server-safe'.
+    """
+    from hub.lanes.lane2_direct import ESCALATE_MANIFEST
+    _park_the_pool(tmp_hub)
+    item_id = _enqueue(tmp_hub, "item-escalate")
+    _stage_part(tmp_hub, item_id)
+    dispatched = tmp_hub.db.get_item(item_id)["lane"]
+    seen = {"count": 0}
+
+    def manifest_stub(item, on_progress=None):
+        seen["count"] += 1
+        if seen["count"] == 1:
+            # first lane: the body says playlist, so the worker re-dispatches
+            return {"error": "not-a-file", "code": "markup-body",
+                    "escalate": ESCALATE_MANIFEST}
+        return {"error": "not-a-file", "code": "markup-body"}
+
+    originals = _stub_lanes(tmp_hub, manifest_stub)
+    try:
+        tmp_hub.app.state.process_item({"itemId": item_id,
+                                        "url": "https://cdn.test/item-escalate.mp4"})
+    finally:
+        _restore(tmp_hub, originals)
+    row = tmp_hub.db.get_item(item_id)
+    assert seen["count"] == 2, "the escalation must have run a second lane"
+    assert row["lane"] == "widepipe", (row["lane"], dispatched)
+    assert row["lane"] != dispatched, "the point: the runner differs from the ask"
+    attempt = tmp_hub.db.list_attempts(item_id)[0]
+    assert attempt["lane"] == "widepipe", attempt
+
+
+def test_an_unknown_lane_name_keeps_its_own_name():
+    """A lane added to hub/lanes must not crash the worker for want of a table."""
+    from hub.protocol import lane_label
+    assert lane_label("Lane2Direct") == "server-safe"
+    assert lane_label("Lane3Widepipe") == "widepipe"
+    assert lane_label("Lane9Future") == "Lane9Future"
+    assert lane_label(None) == ""
+
+
 def test_the_route_needs_the_token(tmp_hub):
     response = tmp_hub.client.get("/attempts?itemId=item-1",
                                   headers={"authorization": "Bearer not-the-token"})

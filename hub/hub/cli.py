@@ -30,6 +30,7 @@ import urllib.request
 from typing import Iterable, List, Optional, Tuple
 
 from hub.__main__ import HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, _keychain_get, load_config
+from hub.protocol import lane_label
 
 DEFAULT_PORT = 18790
 VERBS = ("status", "lanes", "tail", "attempts")
@@ -215,7 +216,12 @@ def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[st
         if not lanes:
             out(f"{host}: no lane memory yet")
             continue
-        parts = [f"{name} {state.get('ok', 0)}ok/{state.get('fail', 0)}fail"
+        # Both dialects on one line: the ledger keys lanes by worker class
+        # ("Lane2Direct") and the rows name them by role ("server-safe"). An
+        # operator reading `hub lanes` next to `hub tail` should not need to know
+        # that they are the same thing (RT-LANEFACT).
+        parts = [f"{name}/{lane_label(name)} {state.get('ok', 0)}ok/"
+                 f"{state.get('fail', 0)}fail"
                  f"{'/' + str(state.get('status')) if state.get('status') else ''}"
                  for name, state in lanes.items()]
         out(f"{host}: " + ";  ".join(parts))

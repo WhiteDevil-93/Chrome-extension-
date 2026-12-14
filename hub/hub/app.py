@@ -43,6 +43,7 @@ from .protocol import (
     ItemState,
     LedgerEvent,
     NextPayload,
+    lane_label,
     utc_now_iso,
 )
 from .telemetry import Telemetry
@@ -1194,6 +1195,13 @@ def make_app(
                     lane_memory.classify_lane_error(result.get("code") or "degraded"))
                 lane_name = "Lane2Direct"
                 result = lane2.fetch_item(item, on_progress=on_progress)
+            # RT-LANEFACT: the row said who was ASKED. After the manifest
+            # escalation or the degraded fallback it must say who RAN, or the
+            # table is a claim about intent and the operator reads it as a fact.
+            # Measured 2026-12-14: lane_outcomes carried 60 Lane3Widepipe
+            # successes for cdn.gff.network while zero rows on that host read
+            # lane='widepipe' — 556 of them read 'server-safe'.
+            jobs.db.update_item(item_id, lane=lane_label(lane_name))
             error = result.get("error")
             # RT-EXPIRED: a dead signed link is not evidence against the lane.
             # Two lanes can say it — the plain lane on 410, the segment lane on
@@ -1248,7 +1256,10 @@ def make_app(
                 jobs.db.record_attempt(
                     item_id,
                     attempt=int(item.get("retryAttempt") or 0),
-                    lane=attempt_fact.get("lane"),
+                    # The attempts table speaks the row's dialect, not the
+                    # worker's: "server-safe", matching items.lane, so one read
+                    # of a row and its trail never needs a translation table.
+                    lane=lane_label(attempt_fact.get("lane")),
                     outcome=attempt_fact.get("outcome"),
                     errorClass=attempt_fact.get("errorClass"),
                     errorCode=attempt_fact.get("errorCode"),

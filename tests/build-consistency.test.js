@@ -316,6 +316,47 @@ describe('build freshness', () => {
       expect.stringMatching(/carries all \d+ lib\/ module file/));
     expect(checked.status).toBe(0);
   });
+
+  test('background.js is stamped with the digest of its own bytes', () => {
+    // Which build is the live worker running? Nothing in this repo could answer
+    // that until the stamp existed: no runtime constant carried a build identity,
+    // so a rebuilt background.js could sit behind an un-reloaded worker and every
+    // "live" measurement described the old code (measured 2026-12-14).
+    // This test is the cheap half: the file on disk must be stamped AT ITS OWN
+    // CONTENT. The live half is globalThis.ABLIERATED_BUILD.digest, read over CDP.
+    const text = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+    const embedded = (/ABLIERATED_BUILD = \{ digest: '([0-9a-f]{16})'/.exec(text) || [])[1];
+    expect(embedded).toBeTruthy(); // no BUILD STAMP: run node scripts/build-background.mjs
+
+    const buildScriptPath = path.join(ROOT, 'scripts', 'build-background.mjs');
+    const probe = spawnSync(process.execPath, ['-e',
+      `const fs = require('fs');
+       (async () => {
+         const { sourceDigest, applyStamp } = await import(${JSON.stringify(pathToFileURL(buildScriptPath).href)});
+         const text = fs.readFileSync(${JSON.stringify(path.join(ROOT, 'background.js'))}, 'utf8');
+         process.stdout.write(JSON.stringify({
+           recomputed: sourceDigest(text),
+           idempotent: applyStamp(text) === text,
+           // Stamping a file that has never been stamped must not change its digest,
+           // or the stamp would move on every rebuild and --check could never settle.
+           roundTrip: sourceDigest(applyStamp('const a = 1;\\n')) === sourceDigest('const a = 1;\\n'),
+           belowUseStrict: applyStamp("'use strict';\\nconst a = 1;\\n")
+             .startsWith("'use strict';\\n// >>> BUILD STAMP")
+         }));
+       })();`
+    ], { cwd: ROOT, encoding: 'utf8' });
+    expect(probe.stderr).toBe('');
+    expect(probe.status).toBe(0);
+    const out = JSON.parse(probe.stdout);
+
+    expect(out.recomputed).toBe(embedded);
+    expect(out.idempotent).toBe(true); // applyStamp must be idempotent on the tree
+    expect(out.roundTrip).toBe(true);
+    // 'use strict' must stay the first statement: the Gecko target loads this file
+    // as a classic script, and a declaration above the directive drops the whole
+    // file back to sloppy mode.
+    expect(out.belowUseStrict).toBe(true);
+  });
 });
 
 describe('installable packages', () => {

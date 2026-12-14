@@ -11,9 +11,10 @@
  *
  * Read-only: Runtime.evaluate on a chrome.storage.get. Nothing is written.
  */
+import { spawnSync } from 'node:child_process';
+
 const PORT = Number(process.env.CDP_PORT || 9224);
 const wantSample = process.argv.includes('--sample');
-
 async function findWorker(port) {
   const res = await fetch(`http://127.0.0.1:${port}/json/list`);
   const targets = JSON.parse(await res.text());
@@ -87,6 +88,7 @@ const expression = `(async () => {
   }
   return JSON.stringify({ entries: vals.length, hist, noPath, noPathComplete, unbacked, escalated,
     underFloor, overFloor, sizeUnknown, youngLast60min: young,
+    build: (typeof globalThis !== 'undefined' && globalThis.ABLIERATED_BUILD) || null,
     floorBytes: ${FLOOR}, samples: ${wantSample ? 'samples' : '[]' } });
 })()`;
 
@@ -95,6 +97,23 @@ const expression = `(async () => {
   const raw = await evaluate(target.webSocketDebuggerUrl, expression);
   const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
   console.log('worker target:', target.url.slice(0, 78));
+
+  // Which bytes is that worker running? Ask it, then ask the file. --check is the
+  // authority on the file because it owns the stamp rule; parsing its own output
+  // beats re-implementing the strip here and drifting from it.
+  const repoRoot = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+  const check = spawnSync(process.execPath, ['scripts/build-background.mjs', '--check'],
+    { cwd: repoRoot, encoding: 'utf8' });
+  const out = `${check.stdout || ''}${check.stderr || ''}`;
+  const diskDigest = (out.match(/digest ([0-9a-f]{16})/) || out.match(/bytes ([0-9a-f]{16})/) || [])[1] || null;
+  const workerDigest = data.build && data.build.digest ? data.build.digest : null;
+  if (!workerDigest) {
+    console.log('build identity   NONE — this worker predates the build stamp. Reload the extension, then ask again.');
+  } else {
+    console.log('build identity   ', workerDigest, 'in worker vs', diskDigest || 'unknown', 'on disk →',
+      diskDigest ? (workerDigest === diskDigest ? 'CURRENT' : 'STALE: reload the extension') : 'UNKNOWN (--check did not answer)');
+  }
+
   console.log('entries           ', data.entries);
   console.log('status histogram  ', JSON.stringify(data.hist, Object.keys(data.hist).sort()));
   console.log('path-less         ', data.noPath, '| of which complete:', data.noPathComplete);

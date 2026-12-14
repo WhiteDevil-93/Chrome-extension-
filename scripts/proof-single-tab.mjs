@@ -135,7 +135,14 @@ const run = `(async () => {
   return JSON.stringify({ wallMs: Date.now() - t0, res });
 })()`;
 console.log(`sending crawlCardsAcrossTabs {tabIds:[${target.id}], max:${max}, staggerMs:${staggerMs}, jobId:"${jobId}"}`);
-const payload = JSON.parse(await evaluate(page.webSocketDebuggerUrl, run, 420000));
+// The driver waits on the worker's reply, so its CDP timeout has to outlast the
+// crawl itself. Budget the same shape the worker uses - a floor plus a per-card
+// allowance - because the 420 s default was sized for a 12-card proof and an
+// uncapped 178-card crawl answers in ~10 min at the measured 3 s/card.
+const evalTimeoutMs = Number(arg('eval-ms', Math.max(420000,
+  (max > 0 ? max : 500) * 15000)));
+console.log(`driver will wait up to ${evalTimeoutMs} ms for the worker's reply`);
+const payload = JSON.parse(await evaluate(page.webSocketDebuggerUrl, run, evalTimeoutMs));
 
 const row = (payload.res && Array.isArray(payload.res.tabs) ? payload.res.tabs[0] : null) || null;
 console.log(`worker answered after ${payload.wallMs} ms`);
@@ -158,3 +165,10 @@ if (openedTabId) {
   await fetch(`http://127.0.0.1:${PORT}/json/close/${openedTabId}`);
   console.log('closed the tab this script opened; nothing else touched.');
 }
+
+// Exit loudly. The CDP WebSocket for the page we just closed does not always get
+// its close handshake - the target is gone, so node keeps an open socket and the
+// process idles forever after printing everything it had to say. Measured: the
+// worker answered a 12-card crawl in 36,339 ms and the driver then sat there for
+// 14 minutes. Any caller piping into tail loses the output to that idle.
+process.exit(0);

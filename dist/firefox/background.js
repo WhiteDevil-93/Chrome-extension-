@@ -1,5 +1,9 @@
 'use strict';
 
+const ABLIERATED_BUILD = { digest: 'a94544034dcb6d64', modules: 31 };
+globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
+
+
 const NATIVE_HOST_NAME = 'com.ablierated.media_downloader';
 
 

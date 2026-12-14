@@ -8,6 +8,18 @@
 //
 //   node scripts/live-sw-source.mjs            # hash the live worker's background.js
 // Read-only: it attaches, reads, and detaches. Nothing is reloaded or restarted.
+//
+// STATUS 2026-12-14: NOT WORKING, kept as the shape of the right answer. On Chrome
+// 159 the CDP `Debugger` domain is not available on the MV3 service_worker target:
+// `Debugger.getScripts` answers "Debugger wasn't found" both on the worker's own
+// webSocketDebuggerUrl and through a flattened `Target.attachToTarget` session. Until
+// that changes, the honest question "which build is the live worker running?" has no
+// direct answer in this codebase at all — no runtime constant carries a build digest
+// (grep for BUILD_INFO/sourceDigest in background.js and lib/ finds nothing; the
+// digest exists only in dist/BUILD_INFO.json, written by tor/build.mjs). Which is how
+// a rebuilt background.js can sit behind a stale worker and every live measurement
+// describes the old code. Use scripts/reload-extension.mjs before trusting a live
+// number, and scripts/live-index-audit.mjs to read state out of the right worker.
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';

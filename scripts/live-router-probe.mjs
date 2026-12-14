@@ -55,19 +55,33 @@ ws.addEventListener('message', (ev) => {
     waiting.delete(msg.id);
   }
 });
-const send = (method, params) => new Promise((res) => {
+const send = (method, params, timeoutMs = 10000) => new Promise((res) => {
   const id = nextId++;
-  waiting.set(id, res);
+  const timer = setTimeout(() => {
+    waiting.delete(id);
+    res({ timeout: true, method, ms: timeoutMs });
+  }, timeoutMs);
+  waiting.set(id, (msg) => { clearTimeout(timer); res(msg); });
   ws.send(JSON.stringify({ id, method, params }));
 });
 
+// Runtime.evaluate on a page target only answers once the Runtime domain is enabled:
+// without it the message is accepted and never answered, which looks exactly like a
+// hung worker. This cost a 40 s timeout to learn.
+await send('Runtime.enable', {});
+
 const out = [];
 for (const action of ACTIONS) {
+  // Decided in node, not in the page: the evaluated expression has no `action` binding.
+  const dryRun = /^crawlCards/.test(action);
   const expression = `(async () => {
     try {
-      const r = await chrome.runtime.sendMessage({ action: ${JSON.stringify(action)}, limit: 1 });
+      const payload = { action: ${JSON.stringify(action)}, limit: 1 };
+      if (${dryRun}) { payload.tabIds = [999999999]; payload.staggerMs = 0; }
+      const r = await chrome.runtime.sendMessage(payload);
       return { ok: true, keys: r && typeof r === 'object' ? Object.keys(r).slice(0, 8) : typeof r,
-               success: r && r.success, error: r && r.error ? String(r.error).slice(0, 120) : null };
+               success: r && r.success, skipped: r && r.skipped ? String(r.skipped).slice(0, 60) : null,
+               error: r && r.error ? String(r.error).slice(0, 120) : null };
     } catch (error) { return { ok: false, error: String((error && error.message) || error).slice(0, 120) }; }
   })()`;
   const reply = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
@@ -79,7 +93,7 @@ const build = await send('Runtime.evaluate', {
   returnByValue: true
 });
 
-if (openedHere) {
+{
   const closed = await send('Target/closeTarget', { targetId: page.id });
   if (!closed?.result?.success) await send('Runtime.evaluate', { expression: 'window.close()', returnByValue: true });
 }

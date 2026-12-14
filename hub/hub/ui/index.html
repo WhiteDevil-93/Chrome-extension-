@@ -138,6 +138,7 @@
                     <div><dt>Listening port</dt><dd id="healthPort">Unknown</dd></div>
                     <div title="Successful legacy /events?token= authentications"><dt>Legacy SSE token uses</dt><dd id="healthLegacyTokens">Unknown</dd></div>
                     <div title="How long finished rows survive before the hub deletes them. The prune runs at boot only, so a hub that never restarts never prunes. Set &quot;retention_days&quot;: 0 in config.json to keep the whole history."><dt>History</dt><dd id="healthRetention">Unknown</dd></div>
+                    <div title="The lines the hub printed at boot. The desktop run has no console, so without this the SOCKS source, the reclaimed rows, the orphan sweep and the retention decision are invisible. `hub bootlog` prints them."><dt>Boot log</dt><dd id="healthBootlog">Unknown</dd></div>
                     <div title="What the hub's next fetch will do with its IP: a SOCKS exit or this machine's home line. This is the hub's default; an item that names its own proxy rides that instead."><dt>Egress</dt><dd id="healthEgress">Unknown</dd></div>
                 </dl>
                 <p id="healthUpdated" class="help">Health details have not loaded.</p>

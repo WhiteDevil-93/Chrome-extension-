@@ -459,6 +459,52 @@ test('the health panel says how long finished rows survive', async () => {
     .toBe('Not reported (restart the hub)');
 });
 
+test('the health panel says whether the boot log was captured', async () => {
+  // RT-BOOTLOG: the desktop hub prints its policy block into a 0-byte redirect,
+  // so the console is where the operator finds out the SOCKS exit was read and
+  // the retention decision was made. The migration arms have to be distinguish-
+  // able from the healthy one — each names a different operator action.
+  const healthWith = (bootlog) => async (url, options) => {
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (String(url).endsWith('/health')) {
+      return { ok: true, status: 200, json: async () => ({
+        version: '2.5.10', uptime: 10, port: 18790, deprecatedEventTokenUses: 0, bootlog
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  const armed = loadConsole(ROWS, [], healthWith(
+    { captured: true, frozen: true, count: 9, limit: 240, dropped: 0 }));
+  await armed.context.refreshJobs();
+  expect(armed.elements.get('healthBootlog').textContent).toBe('9 line(s) · hub bootlog');
+
+  // A noisy boot that overflowed the ring says so; an unfinished boot says so.
+  const noisy = loadConsole(ROWS, [], healthWith(
+    { captured: true, frozen: true, count: 240, limit: 240, dropped: 41 }));
+  await noisy.context.refreshJobs();
+  expect(noisy.elements.get('healthBootlog').textContent)
+    .toBe('240 line(s) · hub bootlog · +41 dropped');
+
+  const booting = loadConsole(ROWS, [], healthWith(
+    { captured: true, frozen: false, count: 2, limit: 240, dropped: 0 }));
+  await booting.context.refreshJobs();
+  expect(booting.elements.get('healthBootlog').textContent)
+    .toBe('2 line(s) · hub bootlog · boot running');
+
+  // captured:false is the answer from today's live hub: the route exists, the
+  // process predates the capture, and a restart is the only fix.
+  const cold = loadConsole(ROWS, [], healthWith(
+    { captured: false, frozen: false, count: 0, limit: 240, dropped: 0 }));
+  await cold.context.refreshJobs();
+  expect(cold.elements.get('healthBootlog').textContent).toBe('Not captured (restart the hub)');
+
+  // An older hub sends no field at all — never invent a count it did not report.
+  const older = loadConsole(ROWS, [], healthWith(undefined));
+  await older.context.refreshJobs();
+  expect(older.elements.get('healthBootlog').textContent).toBe('Not reported (restart the hub)');
+});
+
 // The text-size controls: the popup's mechanism (body zoom, clamped 0.8-1.5)
 // with the console's persistence. The harness document has no body, so these
 // pin the preference path and the clamp, not the zoom write itself.

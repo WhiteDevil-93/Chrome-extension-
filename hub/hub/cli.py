@@ -39,7 +39,7 @@ from hub.__main__ import HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, _keychain_get, lo
 from hub.protocol import lane_label
 
 DEFAULT_PORT = 18790
-VERBS = ("status", "lanes", "tail", "attempts", "next", "replay")
+VERBS = ("status", "lanes", "tail", "attempts", "next", "replay", "bootlog")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
@@ -613,9 +613,47 @@ def verb_attempts(base: str, token: Optional[str], out, item_id: str) -> int:
     return EXIT_OK
 
 
+def verb_bootlog(base: str, token: str, out=print, count: Optional[int] = None) -> int:
+    """`hub bootlog [N]` — the boot lines pythonw threw away.
+
+    The 404 arm is the reason get() never raises: an up hub that predates the
+    route needs a restart, a down hub needs starting, and those are different
+    operator actions. Exit codes match verb_status — 0 only for an answer.
+    """
+    query = f"/api/bootlog?lines={count}" if count else "/api/bootlog"
+    status, body = get(base, token, query)
+    if status == 0:
+        out("hub bootlog: no hub answering "
+            "(start it, or check the port in config.json)")
+        return EXIT_NO_HUB
+    if status == 403:
+        out("hub bootlog: the hub refused this token (bad-token)")
+        return EXIT_NO_TOKEN
+    if status == 404:
+        out("hub bootlog: this hub predates the boot log — restart it to capture one")
+        return EXIT_NO_HUB
+    if not body.get("captured"):
+        out("hub bootlog: nothing captured — this process started before the "
+            "capture existed; restart the hub")
+        return EXIT_OK
+    rows = body.get("lines") or []
+    if not rows:
+        out("hub bootlog: the capture is armed but no boot line was recorded")
+        return EXIT_OK
+    for row in rows:
+        out(f"  {row}")
+    dropped = int(body.get("dropped") or 0)
+    tail = f" +{dropped} dropped" if dropped else ""
+    state = "frozen" if body.get("frozen") else "boot still running"
+    out(f"({len(rows)} shown of {int(body.get('count') or len(rows))} captured, "
+        f"limit {body.get('limit')}{tail}, {state})")
+    return EXIT_OK
+
+
 def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None,
         out=print) -> int:
-    """Entry point for `hub status|lanes|tail|attempts|next|replay`. Returns an exit code."""
+    """Entry point for `hub status|lanes|tail|attempts|next|replay|bootlog`.
+    Returns an exit code."""
     verb = argv[0] if argv else "status"
     if verb not in VERBS:
         out(f"hub: unknown verb {verb!r} (expected one of {', '.join(VERBS)})")
@@ -656,6 +694,14 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
                 "or a batch size (1-8)")
             return EXIT_BAD_ARGS
         return verb_next(base, token, out, browser=browser, limit=limit)
+    if verb == "bootlog":
+        count = None
+        if len(argv) > 1:
+            if not str(argv[1]).isdigit():
+                out(f"hub bootlog: {argv[1]!r} is not a line count (N most recent)")
+                return EXIT_BAD_ARGS
+            count = max(1, int(argv[1]))
+        return verb_bootlog(base, token, out, count=count)
     if verb == "attempts":
         if len(argv) < 2:
             out("usage: hub attempts <itemId>   (ids are the first column of `hub tail`)")

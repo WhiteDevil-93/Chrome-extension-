@@ -33,6 +33,7 @@ from .__main__ import (
     boot_server,
     load_config,
 )
+from . import bootlog
 
 ICON_PATH = REPO_ROOT / "icons" / "icon128.png"
 
@@ -107,6 +108,7 @@ def main(argv: Optional[list] = None) -> int:
         import webbrowser
         print(f"[hub] desktop window unavailable ({error}); opening the browser",
               file=sys.stderr)
+        bootlog.freeze()
         webbrowser.open(url)
         return 0
 
@@ -254,6 +256,11 @@ def main(argv: Optional[list] = None) -> int:
         lambda reason: show_window() if reason in
         (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) else None)
 
+    # RT-BOOTLOG: last line of the boot path. Freezing here is what keeps the
+    # ring a boot log — the Qt web engine and the workers print on afterwards,
+    # and an unfrozen ring would scroll the retention line out of it within a
+    # few downloads.
+    bootlog.freeze()
     return qt.exec()
 
 

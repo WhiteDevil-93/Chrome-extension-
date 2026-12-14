@@ -24,7 +24,7 @@ import fastapi
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import __version__, egress, lane_memory, sites
+from . import __version__, bootlog, egress, lane_memory, sites
 from .auth import AuthManager
 from .db import HubDB
 from .disk import DiskManager
@@ -418,6 +418,10 @@ def make_app(
                 # a proxy on the item still overrides it (lane2 `_proxies_for`).
                 "egress": egress.posture(),
                 "retention": retention_policy(),
+                # RT-BOOTLOG: the shape of the captured boot log, not the lines.
+                # Rebuilt per request from live module state — the falsifier for
+                # hard-coding is bootlog.freeze() flipping this to frozen:true.
+                "bootlog": bootlog.posture(),
             },
         )
 
@@ -1535,6 +1539,26 @@ def make_app(
         except (TypeError, ValueError):
             reason_limit = 12
         return JSONResponse(status_code=200, content=jobs.db.queue_summary(reason_limit))
+
+    @app.get("/api/bootlog")
+    async def api_bootlog(request: Request):
+        """The lines this hub's boot printed (RT-BOOTLOG).
+
+        They exist because pythonw has no console: the desktop run measured
+        0 bytes in both hub-live.log and hub-live.err.log after a full boot,
+        so the policy block — SOCKS source, reclaimed rows, the orphan sweep,
+        the retention decision — was printed into the void. `captured: false`
+        is a real answer, not an empty one: it means this process started before
+        the capture existed, so the operator's action is a restart.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            want = max(1, min(500, int(request.query_params.get("lines", 200))))
+        except (TypeError, ValueError):
+            want = 200
+        return JSONResponse(status_code=200, content=bootlog.snapshot(want))
 
     @app.post("/api/retry")
     async def api_retry(request: Request):

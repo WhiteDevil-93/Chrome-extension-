@@ -21,7 +21,7 @@ from typing import Optional
 
 import uvicorn
 
-from . import __version__
+from . import __version__, bootlog
 from .app import make_app
 from .auth import AuthManager, new_nonce, new_token
 from .db import HubDB
@@ -349,6 +349,13 @@ def boot_server(config_path: Path, cfg: dict, explicit_port: Optional[int] = Non
     db_lock alive for the process's life — it is the single-owner guard on
     hub.db, and a second hub sharing it quits instead of corrupting.
     """
+    # RT-BOOTLOG: the capture starts here rather than in main() because both
+    # entry points — `python -m hub` and `pythonw -m hub.desktop_app` — come
+    # through this function, and every policy line below is printed exactly
+    # once per boot. Under pythonw there is no console and the launcher's
+    # redirect measured 0 bytes, so this ring is the only copy of them.
+    bootlog.attach()
+
     cfg_socks = socks_from_config(cfg)
     if cfg_socks and not os.environ.get("ABL_HUB_SOCKS_PROXY"):
         os.environ["ABL_HUB_SOCKS_PROXY"] = cfg_socks
@@ -510,6 +517,7 @@ def main() -> None:
 
     if args.no_tray:
         print(f"[hub] starting on 127.0.0.1:{port} (headless) — root: {cfg['root_dir']}")
+        bootlog.freeze()      # boot is over; worker prints are volume, not policy
         _start_server(app, port, True, [])
         # keep the process alive
         while True:
@@ -552,11 +560,13 @@ def main() -> None:
 
         print(f"[hub] starting on 127.0.0.1:{port} — root: {cfg['root_dir']}")
         print(f"[hub] nonce: {auth.current_nonce()}")
+        bootlog.freeze()
         icon.run()
         server_thread.join(timeout=5)
 
     except ImportError:
         print("[hub] pystray unavailable — falling back to headless", file=sys.stderr)
+        bootlog.freeze()
         _start_server(app, port, True, [])
         while True:
             time.sleep(1)

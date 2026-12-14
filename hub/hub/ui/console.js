@@ -640,6 +640,8 @@
                 document.getElementById('healthLegacyTokens').textContent = String(health.deprecatedEventTokenUses || 0);
                 const retentionEl = document.getElementById('healthRetention');
                 if (retentionEl) retentionEl.textContent = retentionText(health.retention);
+                const bootlogEl = document.getElementById('healthBootlog');
+                if (bootlogEl) bootlogEl.textContent = bootlogText(health.bootlog);
                 const egressEl = document.getElementById('healthEgress');
                 if (egressEl) egressEl.textContent = egressText(health.egress);
                 document.getElementById('healthUpdated').textContent = 'Health details refreshed with the queue.';
@@ -658,6 +660,21 @@
             const kept = retention.keepFailedParts ? ' \u00b7 failed parts kept' : '';
             if (!retention.days) return 'Kept (retention_days 0)' + kept;
             return `${retention.days} days \u00b7 pruned at boot` + kept;
+        }
+
+        function bootlogText(bootlog) {
+            // RT-BOOTLOG: three answers, three different actions. No field at all
+            // means the hub predates the route; captured:false means the running
+            // process predates it; both read as "restart the hub" because that is
+            // what fixes them. A count means the boot is readable with `hub bootlog`.
+            if (!bootlog || typeof bootlog !== 'object') return 'Not reported (restart the hub)';
+            if (!bootlog.captured) return 'Not captured (restart the hub)';
+            const count = Number(bootlog.count) || 0;
+            const dropped = Number(bootlog.dropped) || 0;
+            let text = count + ' line(s) \u00b7 hub bootlog';
+            if (dropped) text += ` \u00b7 +${dropped} dropped`;
+            if (!bootlog.frozen) text += ' \u00b7 boot running';
+            return text;
         }
 
         function egressText(egress) {

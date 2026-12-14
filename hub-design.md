@@ -267,6 +267,20 @@ history. The resolved policy is printed at boot, reported on `/health.retention`
 the console's **History** row and printed by `hub status`
 (`history  terminal rows older than 7d pruned at boot`).
 
+The desktop hub is `pythonw -m hub.desktop_app`, and pythonw has no console: both
+`hub/hub-live.log` and `hub/hub-live.err.log` measured **0 bytes** after a full boot,
+so every policy line above — the SOCKS source, the reclaimed-row count, the sweep
+count, the retention decision — was printed into the void. `hub/bootlog.py` tees
+stdout and stderr for the length of the boot (attached inside `boot_server()` so both
+entry points get it, frozen by whichever entry point blocks) into a 240-line ring,
+tagging stderr and counting its own overflow. `/health.bootlog` carries the shape
+(`captured` / `frozen` / `count` / `limit` / `dropped`), `GET /api/bootlog?lines=N`
+carries the lines, `hub bootlog [N]` prints them, and the console's **Boot log** row
+keeps "the route is new" apart from "the process is old" — both mean restart, where
+an empty list would have meant nothing. Worker prints stay outside the ring by design:
+they are volume, and an unfrozen ring scrolls the policy lines away within a download
+or two.
+
 ### 3f — Ledger events (extension → hub)
 One `POST /ledger-events` per funnel stage the extension observes — the extension's
 reporting channel into the shared ledger (H7). The hub persists these into its `ledger`

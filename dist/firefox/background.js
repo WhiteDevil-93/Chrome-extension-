@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '68ae5fb1ce5cd4fc', modules: 31 };
+const ABLIERATED_BUILD = { digest: '027239562d3e4479', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -11815,7 +11815,12 @@ async function closeCardCrawlTabs(job) {
   }));
 }
 
-const SICRY_LINK_LIMIT = 500;
+
+
+
+
+
+const SICRY_LINK_LIMIT = 2000;
 
 
 

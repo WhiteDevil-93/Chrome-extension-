@@ -133,3 +133,32 @@ describe('toggle actions are defined on both sides', () => {
     }
   });
 });
+
+// The SICRY lane crosses three ceilings in a row — sicry.fetch's own link cap, the
+// host snippet's slice, and the worker's SICRY_LINK_LIMIT — and the smallest one wins.
+// Upstream sicry capped at 80 anchors in document order, which on a card listing is the
+// navigation: measured 2026-12-14 on justthegays.tv/p6921/trending-recent, 178 /video/
+// links in the server HTML and 7 inside the first 80 anchors. A lane that answers 7 for
+// a 178-card page is a sample wearing a rescue's name, so the sizing is asserted here
+// rather than discovered by a user counting downloads again.
+describe('the SICRY link lane is sized for a whole listing', () => {
+  const hostSource = read('native-host/host.js');
+
+  test('the host lifts sicry own link cap and says so on the wire', () => {
+    expect(hostSource).toMatch(/ABLIERATED_SICRY_LINK_CAP/);
+    expect(hostSource).toMatch(/SICRY_LINK_CAP:\s*SICRY_LINK_CAP/);
+    expect(hostSource).toMatch(/int\(os\.environ\.get\("SICRY_LINK_CAP","80"\)\)/);
+    expect(hostSource).toMatch(/ABL_SICRY_MAX_LINKS/);
+  });
+
+  test('the worker ceiling is not below what the host is allowed to send', () => {
+    const hostMax = Number((/ABLIERATED_SICRY_MAX_LINKS \|\| '(\d+)'/.exec(hostSource) || [])[1]);
+    const workerLimit = Number((/const SICRY_LINK_LIMIT = (\d+);/.exec(bgSource) || [])[1]);
+    expect(Number.isFinite(hostMax)).toBe(true);
+    expect(Number.isFinite(workerLimit)).toBe(true);
+    // 178 is the measured page; 1000 leaves room for a bigger listing without
+    // letting the lane become unbounded.
+    expect(workerLimit).toBeGreaterThanOrEqual(1000);
+    expect(workerLimit).toBeGreaterThanOrEqual(hostMax);
+  });
+});

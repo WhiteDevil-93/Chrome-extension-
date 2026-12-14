@@ -2506,6 +2506,18 @@ async function handleFetchArticle(message) {
 // on 9050), so the port is taken from the resolved proxy rather than the default.
 // The directory is configurable because SICRY lives outside the repo.
 const SICRY_DIR = String(process.env.ABLIERATED_SICRY_DIR || 'A:/GoonVault/tools/skills/Sicry').trim();
+// Upstream sicry.fetch returns the FIRST 80 anchors in document order. On a card
+// listing the first 80 anchors are the navigation, not the cards: measured 2026-12-14
+// on justthegays.tv/p6921/trending-recent — 178 /video/ links in the server HTML (and
+// 178 in the live DOM), of which only 7 fell inside the first 80 anchors. So the
+// rescue source was reporting 4% of the page and the crawl queued 4% of the films.
+// sicry reads SICRY_LINK_CAP at import, hence env on the child rather than a snippet
+// edit; 0 means every anchor (links[:0] is empty — that is the trap). The reply stays
+// bounded by ABLIERATED_SICRY_MAX_LINKS so a pathological page cannot balloon the pipe.
+const SICRY_LINK_CAP = String(
+  process.env.ABLIERATED_SICRY_LINK_CAP === undefined ? '0' : process.env.ABLIERATED_SICRY_LINK_CAP
+);
+const SICRY_MAX_LINKS = String(process.env.ABLIERATED_SICRY_MAX_LINKS || '2000');
 const SICRY_SNIPPET = [
   'import sys,json,os',
   'sys.path.insert(0, os.environ["ABL_SICRY_DIR"])',
@@ -2514,7 +2526,8 @@ const SICRY_SNIPPET = [
   'links=[{"href":(l.get("href") or ""),"text":(l.get("text") or "")[:80]} ' +
     'for l in (r.get("links") or []) if (l.get("href") or "")]',
   'print(json.dumps({"status":r.get("status"),"error":r.get("error"),' +
-    '"isOnion":bool(r.get("is_onion")),"links":links[:500]}))'
+    '"isOnion":bool(r.get("is_onion")),"linkCap":int(os.environ.get("SICRY_LINK_CAP","80")),' +
+    '"links":links[:int(os.environ.get("ABL_SICRY_MAX_LINKS","2000"))]}))'
 ].join('; ');
 
 async function handleSicryLinks(message) {
@@ -2539,7 +2552,12 @@ async function handleSicryLinks(message) {
     return;
   }
   const socksUrl = await resolveProxy(message);
-  const env = { ...process.env, ABL_SICRY_DIR: SICRY_DIR };
+  const env = {
+    ...process.env,
+    ABL_SICRY_DIR: SICRY_DIR,
+    SICRY_LINK_CAP: SICRY_LINK_CAP,
+    ABL_SICRY_MAX_LINKS: SICRY_MAX_LINKS
+  };
   if (socksUrl) {
     const port = (String(socksUrl).match(/:(\d+)\/?$/) || [])[1];
     const proxyHost = (String(socksUrl).match(/^socks5h?:\/\/([^:/]+)/) || [])[1];

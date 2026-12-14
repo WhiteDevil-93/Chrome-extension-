@@ -52,13 +52,17 @@ const waited = setInterval(() => {
   if (hit || Date.now() - started > 150000 || child.exitCode !== null) {
     clearInterval(waited);
     const links = hit && Array.isArray(hit.links) ? hit.links : [];
-    const videoish = links.filter((l) => /justthegays\.tv\/(video|p\d+)/i.test(l.href)).length;
+    // Two different things get confused for each other on this site: the video cards
+// (/video/slug) and the category nav (/pNNN/slug). Count them separately.
+const videoLinks = links.filter((l) => /\/video\//i.test(l.href)).length;
+const pageLinks = links.filter((l) => /\/p\d+\//i.test(l.href)).length;
     console.log(JSON.stringify({
       url, socks, elapsedMs: Date.now() - started,
       exitCode: child.exitCode,
       reply: hit ? {
         success: hit.success, viaTor: hit.viaTor, socks: hit.socks, status: hit.status,
-        error: hit.error, sicryMissing: hit.sicryMissing || null, links: links.length, videoish
+        error: hit.error, sicryMissing: hit.sicryMissing || null,
+        linkCap: hit.linkCap === undefined ? null : hit.linkCap, links: links.length, videoLinks, pageLinks
       } : null,
       otherReplies: replies.filter((r) => r !== hit).map((r) => r.action || r.error || 'unknown').slice(0, 8),
       stderrTail: stderrText.split(/\r?\n/).filter(Boolean).slice(-4)

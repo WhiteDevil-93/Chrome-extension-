@@ -4727,6 +4727,15 @@ describe('scanned page art is waved off instead of saved', () => {
     const asked = answered.posted.filter(message => message.action === 'sicryLinks');
     expect(asked).toHaveLength(1);
     expect(asked[0].url).toBe('https://site.test/videos');
+    // A whole listing has to survive the lane. Measured on the page this number comes
+    // from: 178 /video/ links in the server HTML. With the lane's ceiling below that,
+    // the rescue silently became a sample — which is how "the page is full of videos"
+    // turned into a couple of downloads.
+    const many = lane({
+      success: true,
+      links: Array.from({ length: 178 }, (_unused, i) => ({ href: `https://site.test/video/${i}` }))
+    });
+    await expect(many.bg.sicryLinksFor('https://site.test/videos')).resolves.toHaveLength(178);
     // A host that answers but has no SICRY installed is an empty list, not an error.
     const noSicry = lane({ success: false, error: 'no SICRY directory' });
     await expect(noSicry.bg.sicryLinksFor('https://site.test/videos')).resolves.toEqual([]);

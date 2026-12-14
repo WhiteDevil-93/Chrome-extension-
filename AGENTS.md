@@ -105,6 +105,14 @@ small margin rather than compressing code.
 - Cancel calls `taskkill /T` (Windows) or the process group (POSIX) — a wrapper
   kill leaves yt-dlp's ffmpeg merge child writing. `runProcess` children are
   registered by requestId so a cancel can reach them.
+- `sicryLinks` has a cross-repo ceiling chain: `sicry.py`'s own `SICRY_LINK_CAP`
+  (upstream 80 anchors, document order), then the host snippet's
+  `ABLIERATED_SICRY_MAX_LINKS` (2000), then the worker's `SICRY_LINK_LIMIT` (2000). The
+  smallest wins. Upstream's 80 anchors are the navigation on a card listing — measured
+  178 `/video/` links in the page, 7 inside the first 80 anchors — so the host sets
+  `SICRY_LINK_CAP=0` (all anchors; `links[:0]` is empty, that is the trap) in the child
+  env. It is set there rather than in `sicry.py` because sicry reads it at import.
+  `tools/sicry-probe.mjs` prints `linkCap` so the chain is visible from one command.
 - A download that leaves the Tor exit keeps `direct` and the matched stderr line
   on its retry and terminal records; the popup shows it. Never drop that field
   when editing `finish()`.

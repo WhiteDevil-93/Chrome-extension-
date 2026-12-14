@@ -101,6 +101,13 @@ button.stat-card[aria-pressed="true"] { border-color: var(--active); background:
 .empty { text-align: center; padding: 40px 12px; color: var(--muted); }
 .empty.compact { padding: 12px; }
 .cancel-btn, .retry-btn, .ctrl-btn { background: transparent; border-radius: 5px; cursor: pointer; padding: 4px 10px; font-size: 11px; }
+/* RT-TRIES: deliberately quieter than Retry — opening a trail is a read, not a
+   command, and it is on every row. */
+.history-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 5px; cursor: pointer; padding: 4px 10px; font-size: 11px; }
+.history-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+.job-history { margin-top: 7px; padding: 6px 8px; border-left: 2px solid var(--border); background: var(--surface-2); border-radius: 0 5px 5px 0; }
+.job-history-title { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 3px; }
+.job-history-line { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--text); overflow-wrap: anywhere; padding: 1px 0; }
 .cancel-btn { border: 1px solid var(--danger); color: var(--danger); }
 .retry-btn { border: 1px solid var(--accent); color: var(--accent); }
 /* RT-0410-stop-loss: same control, but the link behind it is already dead. Dashed

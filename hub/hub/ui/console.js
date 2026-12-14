@@ -42,6 +42,73 @@
             }
         }
 
+        // RT-TRIES: the read twin of hubPost. Same token bar on a wrong token,
+        // same null-for-nothing-listening rule.
+        async function hubGet(path) {
+            try {
+                const response = await fetch(`${HUB_URL}${path}`, {
+                    headers: token ? { authorization: `Bearer ${token}` } : {}
+                });
+                if (response.status === 401 || response.status === 403) {
+                    showTokenBar('token required');
+                }
+                return response;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        // RT-TRIES: the attempt trail is opened per row and must survive the 5 s
+        // repaint. renderJobs rewrites the whole list from the row data, so an
+        // open panel held in the DOM would vanish on the next poll; the open set
+        // and the fetched lines live outside it and are re-rendered into the row.
+        const historyOpen = new Set();
+        const historyLines = new Map();     // itemId -> array of display strings
+
+        function formatAttempt(row) {
+            const attempt = Number(row.attempt) || 0;
+            const bits = [`try ${attempt}`, row.lane || 'no lane', row.outcome || '?'];
+            if (row.ms !== null && row.ms !== undefined) bits.push(`${row.ms} ms`);
+            if (row.errorClass || row.errorCode) {
+                bits.push([row.errorClass, row.errorCode].filter(Boolean).join(': '));
+            }
+            if (row.proxy) bits.push(`via ${row.proxy}`);
+            return bits.join(' · ');
+        }
+
+        async function showAttempts(itemId) {
+            if (!itemId) return;
+            if (historyOpen.has(itemId)) {
+                // Second click closes it; the lines stay cached for the next open,
+                // which is the difference between a read and a poll.
+                historyOpen.delete(itemId);
+                renderJobs(allJobs);
+                return;
+            }
+            historyOpen.add(itemId);
+            if (!historyLines.has(itemId)) {
+                historyLines.set(itemId, ['asking the hub…']);
+                const response = await hubGet(`/attempts?itemId=${encodeURIComponent(itemId)}`);
+                if (response === null) {
+                    historyLines.set(itemId, ['hub not listening']);
+                } else if (response.status === 404 || response.status === 405) {
+                    // The running hub predates the attempts table (and an
+                    // unrouted path answers 405 here, not 404 — see RT-BULK).
+                    historyLines.set(itemId, ['this hub predates /attempts - restart it']);
+                } else if (!response.ok) {
+                    historyLines.set(itemId, [`refused (${response.status})`]);
+                } else {
+                    let body = {};
+                    try { body = await response.json(); } catch (e) { body = {}; }
+                    const rows = Array.isArray(body.attempts) ? body.attempts : [];
+                    historyLines.set(itemId, rows.length
+                        ? rows.map(formatAttempt)
+                        : ['no try recorded yet - the hub records a try only from the build that added /attempts']);
+                }
+            }
+            renderJobs(allJobs);
+        }
+
         function saveToken() {
             const value = document.getElementById('tokenInput').value.trim();
             if (!value) return;
@@ -545,6 +612,23 @@
                 if (job.segmentsFetched) details.push(`${job.segmentsFetched} segments${job.segmentsSource ? ` (${job.segmentsSource})` : ''}`);
                 const error = [job.errorClass, job.errorCode].filter(Boolean).join(': ');
                 const output = job.output || '';
+                // RT-TRIES: "Retry 3" on a row says a counter; the trail says what
+                // those tries were. The button is on every row with an id — the
+                // first try's duration and reason are worth as much as the third's
+                // — and it carries no number, because the row cannot know how many
+                // tries the hub recorded without asking it.
+                const historyBtn = job.itemId
+                    ? `<button class="history-btn" type="button" data-history="${itemAttr}" ` +
+                      `aria-expanded="${historyOpen.has(job.itemId) ? 'true' : 'false'}" ` +
+                      `title="Show every try this download had, with time taken and reason" ` +
+                      `aria-label="Show attempts for ${urlAttr}">tries</button>`
+                    : '';
+                const historyPanel = job.itemId && historyOpen.has(job.itemId)
+                    ? `<div class="job-history"><div class="job-history-title">Attempts</div>` +
+                      `${(historyLines.get(job.itemId) || ['asking the hub…'])
+                          .map(line => `<div class="job-history-line">${escapeHtml(line)}</div>`)
+                          .join('')}</div>`
+                    : '';
                 html += `
                     <article class="job ${statusClass}">
                         <div class="job-info">
@@ -554,8 +638,9 @@
                             ${details.length ? `<div class="job-meta">${escapeHtml(details.join(' · '))}</div>` : ''}
                             ${error ? `<div class="job-error">${escapeHtml(error)}</div>` : ''}
                             ${output ? `<div class="job-path">${escapeHtml(output)}</div>` : ''}
+                            ${historyPanel}
                         </div>
-                        <div class="job-actions">${retryBtn}${ctrlBtn}${cancelBtn}</div>
+                        <div class="job-actions">${historyBtn}${retryBtn}${ctrlBtn}${cancelBtn}</div>
                         ${progress > 0 && progress < 100 ? `<div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-fill" style="width: ${progress}%"></div></div>` : ''}
                     </article>
                 `;
@@ -690,6 +775,14 @@
             if (target && target.classList && target.classList.contains('show-more')) {
                 jobLimit += 20;
                 refreshJobs();
+                return;
+            }
+            // RT-TRIES: the trail is a read, so it never disables the row's other
+            // controls and it never re-renders the whole queue except through
+            // showAttempts()'s own repaint.
+            const historyBtn = target && target.closest ? target.closest('.history-btn') : null;
+            if (historyBtn && historyBtn.dataset) {
+                await showAttempts(historyBtn.dataset.history);
                 return;
             }
             const retry = target && target.closest ? target.closest('.retry-btn') : null;

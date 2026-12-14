@@ -854,3 +854,117 @@ test('a hub without /api/summary keeps honest row numbers', async () => {
   // no summary, no window claim: the plain sentence stays
   expect(elements.get('queueCount').textContent).toBe('1 of 1 item');
 });
+
+// RT-TRIES: the row's "Retry 3" counter is a number, not a story. The trail is a
+// read (GET /attempts?itemId=), so it must not disable anything, must survive the
+// 5 s repaint without re-fetching, must say so on a hub that has no such route,
+// and must close on a second click.
+
+const ATTEMPTS = {
+  itemId: 'item-3',
+  attempts: [
+    { attempt: 0, lane: 'Lane2Direct', outcome: 'failed', ms: 812, errorClass: 'hub-offline',
+      errorCode: 'no-route', proxy: 'socks5h://127.0.0.1:9150', finishedAt: 1 },
+    { attempt: 1, lane: 'Lane3Widepipe', outcome: 'complete', ms: 9400, bytesDone: 224,
+      finishedAt: 2 }
+  ]
+};
+
+function attemptFetcher(log, rows, status) {
+  return async (url, options) => {
+    log.push({ url, options });
+    const path = String(url);
+    if (path.endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    if (path.includes('/attempts?itemId=')) {
+      if (status) return { ok: false, status, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => ATTEMPTS };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+}
+
+const triesButton = (itemId) => ({ dataset: { history: itemId } });
+
+test('every row with an id offers the trail, closed by default', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('data-history="item-1"');
+  expect(html).toContain('aria-expanded="false"');
+  expect(html).not.toContain('job-history');
+});
+
+test('clicking tries reads /attempts once with the token and renders the trail', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, attemptFetcher(log, ROWS));
+  await context.refreshJobs();
+  const listener = elements.get('jobList').listeners.click;
+  await listener({ target: { closest: (sel) => (sel === '.history-btn' ? triesButton('item-3') : null) } });
+  const read = log.filter(entry => String(entry.url).includes('/attempts?itemId='));
+  expect(read.length).toBe(1);
+  expect(read[0].url).toContain('itemId=item-3');
+  expect(read[0].options.headers.authorization).toBe('Bearer tok');
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('aria-expanded="true"');
+  expect(html).toContain('try 0');
+  expect(html).toContain('Lane2Direct');
+  expect(html).toContain('812 ms');
+  expect(html).toContain('hub-offline: no-route');
+  expect(html).toContain('via socks5h://127.0.0.1:9150');
+  expect(html).toContain('try 1');
+  expect(html).toContain('Lane3Widepipe');
+});
+
+test('the open trail survives the repaint and is not asked for twice', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, attemptFetcher(log, ROWS));
+  await context.refreshJobs();
+  const listener = elements.get('jobList').listeners.click;
+  await listener({ target: { closest: (sel) => (sel === '.history-btn' ? triesButton('item-3') : null) } });
+  await context.refreshJobs();                     // the 5 s poll repaints the list
+  expect(elements.get('jobList').innerHTML).toContain('try 0');
+  const read = log.filter(entry => String(entry.url).includes('/attempts?itemId='));
+  expect(read.length).toBe(1);
+});
+
+test('a second click closes it without another read', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, attemptFetcher(log, ROWS));
+  await context.refreshJobs();
+  const listener = elements.get('jobList').listeners.click;
+  const event = { target: { closest: (sel) => (sel === '.history-btn' ? triesButton('item-3') : null) } };
+  await listener(event);
+  await listener(event);
+  expect(elements.get('jobList').innerHTML).not.toContain('job-history');
+  expect(log.filter(entry => String(entry.url).includes('/attempts?itemId=')).length).toBe(1);
+});
+
+test('a hub without the route says so instead of printing an empty panel', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, attemptFetcher(log, ROWS, 405));
+  await context.refreshJobs();
+  const listener = elements.get('jobList').listeners.click;
+  await listener({ target: { closest: (sel) => (sel === '.history-btn' ? triesButton('item-1') : null) } });
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('predates /attempts');
+  expect(html).not.toContain('try 0');
+});
+
+test('an item with no recorded try says that, which is not an error', async () => {
+  const log = [];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    const path = String(url);
+    if (path.endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (path.includes('/attempts?itemId=')) {
+      return { ok: true, status: 200, json: async () => ({ itemId: 'item-1', attempts: [] }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(ROWS, log, fetcher);
+  await context.refreshJobs();
+  const listener = elements.get('jobList').listeners.click;
+  await listener({ target: { closest: (sel) => (sel === '.history-btn' ? triesButton('item-1') : null) } });
+  expect(elements.get('jobList').innerHTML).toContain('no try recorded yet');
+});

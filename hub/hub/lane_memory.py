@@ -30,6 +30,15 @@ BLOCKED_HINTS = ("http-401", "http-403", "http-429", "stream-broken",
 # bucket reuses "unavailable" rather than inventing a fifth value — the
 # extension mirror (lib/bypass-advisor.js) only understands the four.
 DEAD_LINK_HINTS = ("http-410", "gone", "expired")
+# RT-PROXYDOWN: a dead exit says nothing about the lane that noticed it either,
+# and its codes must not fall through to "internal" (the default) and read as a
+# lane defect. Phrasings rather than the word "proxy", for the same reason as
+# protocol.PROXY_FAILURE_HINTS - a code that merely names a host containing
+# "proxy" is not a dead exit - and checked next to the hub-offline arm rather
+# than first, so a 403/429 code is still read as a wall before it is read as a
+# hop that died.
+PROXY_HINTS = ("proxy-down", "socks", "proxyerror", "cannot connect to proxy",
+               "proxy scheme", "tunnel connection failed")
 
 
 def classify_lane_error(code) -> str:
@@ -44,6 +53,8 @@ def classify_lane_error(code) -> str:
     if any(hint in low for hint in BLOCKED_HINTS):
         return "blocked"
     if "hub-offline" in low or "http-5" in low:
+        return "unavailable"
+    if any(hint in low for hint in PROXY_HINTS):
         return "unavailable"
     return "internal"
 

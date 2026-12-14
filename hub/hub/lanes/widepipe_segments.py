@@ -22,7 +22,7 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 
-from ..protocol import ErrorClass, http_error_class
+from ..protocol import ErrorClass, http_error_class, names_proxy_failure
 from .lane2_direct import (
     DEAD_LINK_STATUSES,
     HeaderEncodeError,
@@ -642,5 +642,12 @@ class SegmentDownloader:
             # origin — hub-offline — rather than the decrypting engine failing.
             # Only the label and the Failed card move: the ledger word is read
             # from the CODE ("segment fetch: ConnectionError: ..."), unchanged.
-            name = "hub-offline" if _is_transport_error(error) else "engine-failed"
+            # RT-PROXYDOWN first: a dead SOCKS tunnel IS a transport error, so
+            # ordering decides the word - the hop before the origin or not.
+            if names_proxy_failure(error):
+                name = "proxy-down"
+            elif _is_transport_error(error):
+                name = "hub-offline"
+            else:
+                name = "engine-failed"
             raise SegmentError(name, f"segment fetch: {type(error).__name__}: {error}") from error

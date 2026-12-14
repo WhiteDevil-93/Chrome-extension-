@@ -16,7 +16,7 @@ from urllib.parse import urljoin, urlsplit
 import requests
 
 from ..disk import CHUNK_SIZE
-from ..protocol import http_error_class
+from ..protocol import http_error_class, names_proxy_failure
 
 # A bare "Mozilla/5.0" is a scanner's calling card: the Aylo stack (Pornhub,
 # RedTube, YouPorn, Tube8) cuts bare TLS clients at the door regardless of UA
@@ -354,7 +354,12 @@ class Lane2Direct:
                 if proxies and not direct and not is_onion:
                     # The exit never answered: the direct hop below gets its turn.
                     continue
-                return {"error": "hub-offline", "code": type(e).__name__}
+                # RT-PROXYDOWN: name the hop that died. Same word for a dead
+                # circuit and a dead origin sent the operator to the wrong door
+                # seven times over on the live db.
+                return {"error": ("proxy-down" if names_proxy_failure(e)
+                                    else "hub-offline"),
+                        "code": type(e).__name__}
             # RT-ROUTE: stamped as soon as a hop answered, before any status
             # classification, so a row that died on a Cloudflare 403 still says
             # which exit was refused. A later hop overwrites it, which is the
@@ -369,7 +374,11 @@ class Lane2Direct:
                 self.jobs.db.update_item(item_id, proxyBypassed=1)
             break
         if resp is None:
-            return {"error": "hub-offline",
+            # Every hop failed. The exception still gets the last word on which
+            # layer gave up, for the same reason as the arm above.
+            return {"error": ("proxy-down" if last_exc is not None
+                                and names_proxy_failure(last_exc)
+                                else "hub-offline"),
                     "code": type(last_exc).__name__ if last_exc else "no-response"}
         # 416 on a Range request: the range start is past the end of the
         # representation. Two shapes, one honest answer each (measured

@@ -35,6 +35,15 @@ class ErrorClass(str, Enum):
     BLOCKED_CORS = "blocked-cors"
     RATE_LIMITED = "rate-limited"
     HUB_OFFLINE = "hub-offline"
+    # RT-PROXYDOWN: the hop between the hub and the origin died. "hub-offline"
+    # was doing double duty and losing the distinction that changes the fix:
+    # origin-unreachable means the URL or the host, exit-unreachable means Tor.
+    # Measured 2026-12-14/15 on the live db: the row that ended the last 336 MB
+    # pull read errorClass=engine-failed with
+    # errorCode="segment fetch: ConnectionError: SOCKSHTTPSConnectionPool(...)
+    # ... General SOCKS server failure", and its six siblings on the same minute
+    # read hub-offline/ConnectionError - seven rows, no word about the exit.
+    PROXY_DOWN = "proxy-down"
     # RT-4XX: two words that did not exist because nothing in this list fits
     # them, and reusing a wrong one is what produced the 14 rows measured below.
     NOT_FOUND = "not-found"
@@ -45,6 +54,40 @@ class ErrorClass(str, Enum):
     HUB_INTERNAL = "hub-internal"
     DISK_FULL = "disk-full"
     TAB_CLOSED = "tab-closed"
+
+
+# A dead proxy layer arrives wrapped in requests' own ConnectionError, so the
+# only witness is the text PySocks/urllib3 wrote. The hints are deliberately
+# phrasings, not the word "proxy": SOCKS names the library at both ends of the
+# tunnel (SOCKSHTTPSConnectionPool, "General SOCKS server failure"), requests
+# wraps a dead exit as ProxyError("Cannot connect to proxy."), PySocks complains
+# about a "proxy scheme" it does not know, and an HTTP proxy refusing CONNECT
+# says "tunnel connection failed". Bare "proxy" was rejected as a hint because
+# the same string is assembled with the hostname in it - a host called
+# proxy.gff.network that fails to resolve would have been renamed to proxy-down,
+# which is the wrong door to send the operator to. A resolver or origin failure
+# ("[Errno 11004] getaddrinfo failed", "Connection reset by peer") matches none
+# of these and stays hub-offline: fail in the safe direction.
+PROXY_FAILURE_HINTS = ("socks", "proxyerror", "cannot connect to proxy",
+                       "proxy scheme", "proxy refused", "tunnel connection failed")
+
+
+def names_proxy_failure(error) -> bool:
+    """Did the hop between us and the origin die, rather than the origin?
+
+    Takes an exception or an already-built error code, because the two lanes
+    meet the fact at different moments: lane2 has the live exception, the
+    segment lane has only the code string its caller got handed. Substring on
+    the lowercased text - the wrapping classes change between urllib3 versions
+    and the words do not.
+    """
+    if error is None:
+        return False
+    # str() of the exception is the message; an exception that carries no
+    # message is still named by its class, which is what urllib3 leaves behind
+    # for some PySocks failures.
+    low = (str(error) or type(error).__name__).lower()
+    return any(hint in low for hint in PROXY_FAILURE_HINTS)
 
 
 # RT-4XX (measured 2026-12-14 on the live db): 14 rows carried

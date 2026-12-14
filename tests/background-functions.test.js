@@ -6824,7 +6824,12 @@ describe('Hub events land on the download record they belong to', () => {
       type: 'status', jobId: 'job-3', itemId: 'item-d-10', state: 'expired', errorClass: 'expired'
     });
     const record = sent.find((message) => message.action === '__record');
-    expect(record.patch.status).toBe('cancelled');
+    // RT-EXPIRED changed this contract and left this assertion behind. A dead
+    // signed link is not an operator stop: 'cancelled' claims a hand pressed it,
+    // and the popup counts Retry-failed rows only under 'failed'. The reason
+    // rides so the row says what died rather than showing a red X.
+    expect(record.patch.status).toBe('failed');
+    expect(record.patch.error).toBe('expired');
     const failed = sent.find((message) => message.action === 'downloadFailed');
     expect(failed.downloadId).toBe('d-10');
   });

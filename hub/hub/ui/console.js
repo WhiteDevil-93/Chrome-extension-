@@ -15,6 +15,33 @@
             document.getElementById('tokenState').textContent = message || '';
         }
 
+        // RT-RETRY: every verb the console posts is the same shape — JSON body,
+        // bearer token when there is one, and a token bar when the hub says the
+        // token is wrong. Four copies of that block had already drifted once (the
+        // cancel branch forgot to re-enable its button on success). Returning the
+        // Response — not the parsed body — keeps each caller's own status handling,
+        // and null means the fetch itself failed: the hub is not listening, which
+        // is a different fact from "the hub refused", and the caller must not
+        // read it as a refusal.
+        async function hubPost(path, body) {
+            try {
+                const response = await fetch(`${HUB_URL}${path}`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        ...(token ? { authorization: `Bearer ${token}` } : {})
+                    },
+                    body: JSON.stringify(body)
+                });
+                if (response.status === 401 || response.status === 403) {
+                    showTokenBar('token required');
+                }
+                return response;
+            } catch (e) {
+                return null;
+            }
+        }
+
         function saveToken() {
             const value = document.getElementById('tokenInput').value.trim();
             if (!value) return;
@@ -582,51 +609,51 @@
             const retry = target && target.closest ? target.closest('.retry-btn') : null;
             if (retry && retry.dataset && retry.dataset.retryUrl) {
                 retry.disabled = true;
-                try {
-                    const response = await fetch(`${HUB_URL}/enqueue`, {
-                        method: 'POST',
-                        headers: {
-                            'content-type': 'application/json',
-                            ...(token ? { authorization: `Bearer ${token}` } : {})
-                        },
-                        body: JSON.stringify({
-                            jobId: `console-retry-${Date.now()}`,
-                            items: [{
-                                itemId: `retry-${retry.dataset.retry}-${Date.now()}`,
-                                url: retry.dataset.retryUrl,
-                                namingHint: retry.dataset.retryHint || undefined
-                            }],
-                            source: 'console'
-                        })
+                // RT-RETRY: Retry used to POST /enqueue with a cloned itemId, so the
+                // dead row never left the table and the clone inherited its name —
+                // measured 2026-12-14 on the live db: 62 of 752 rows (8.2%) are
+                // `retry-*` clones, one signed URL carries 10 rows, and the worst
+                // itemId — which the naming path copies into finalName, so it is the
+                // FILE NAME on disk too — is
+                //   retry-retry-retry-item-f8c3a694-…-1797268213386-1797268219313-1797269549942.
+                // jobs.retry_item has always re-armed a terminal row in place (same
+                // id, same filename, retryAttempt+1, a `hub-retry` ledger row), and
+                // the running hub proves the verb: POST /command {type:"retry"} for
+                // an unknown id answers 404 item-unknown, not 400 command-invalid. So
+                // ask for the in-place re-arm first. A refusal falls back to the
+                // clone rather than losing the click: 409 not-retryable is `skipped`,
+                // a status the hub's ItemState cannot hold at all, and a hub older
+                // than the verb answers 400 command-invalid. null is NOT a refusal —
+                // the hub is not listening, and a clone would not land either.
+                const rearm = await hubPost('/command', { type: 'retry', itemId: retry.dataset.retry });
+                if (rearm && !rearm.ok && rearm.status !== 401 && rearm.status !== 403) {
+                    await hubPost('/enqueue', {
+                        jobId: `console-retry-${Date.now()}`,
+                        items: [{
+                            itemId: `retry-${retry.dataset.retry}-${Date.now()}`,
+                            url: retry.dataset.retryUrl,
+                            namingHint: retry.dataset.retryHint || undefined
+                        }],
+                        source: 'console'
                     });
-                    if (response.status === 401 || response.status === 403) {
-                        showTokenBar('token required');
-                    }
-                    await refreshJobs();
-                } catch (e) {
+                }
+                if (rearm === null) {
+                    // The hub is down: leave the button live, the row is still there.
                     retry.disabled = false;
                 }
+                await refreshJobs();
                 return;
             }
             const command = target && target.closest ? target.closest('.ctrl-btn') : null;
             if (command && command.dataset && command.dataset.cmd && command.dataset.item) {
                 command.disabled = true;
-                try {
-                    const response = await fetch(`${HUB_URL}/command`, {
-                        method: 'POST',
-                        headers: {
-                            'content-type': 'application/json',
-                            ...(token ? { authorization: `Bearer ${token}` } : {})
-                        },
-                        body: JSON.stringify({ type: command.dataset.cmd, itemId: command.dataset.item })
-                    });
-                    if (response.status === 401 || response.status === 403) {
-                        showTokenBar('token required');
-                    }
-                    await refreshJobs();
-                } catch (e) {
+                const response = await hubPost('/command', {
+                    type: command.dataset.cmd, itemId: command.dataset.item
+                });
+                if (response === null) {
                     command.disabled = false;
                 }
+                await refreshJobs();
                 return;
             }
             const button = target && target.closest ? target.closest('.cancel-btn') : null;
@@ -634,22 +661,11 @@
                 return;
             }
             button.disabled = true;
-            try {
-                const response = await fetch(`${HUB_URL}/cancel`, {
-                    method: 'POST',
-                    headers: {
-                        'content-type': 'application/json',
-                        ...(token ? { authorization: `Bearer ${token}` } : {})
-                    },
-                    body: JSON.stringify({ itemId: button.dataset.item })
-                });
-                if (response.status === 401 || response.status === 403) {
-                    showTokenBar('token required');
-                }
-                await refreshJobs();
-            } catch (e) {
+            const response = await hubPost('/cancel', { itemId: button.dataset.item });
+            if (response === null) {
                 button.disabled = false;
             }
+            await refreshJobs();
         });
 
         // The enqueue box: one URL, one job. The hub owns the lane decision;

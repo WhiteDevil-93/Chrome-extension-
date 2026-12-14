@@ -177,7 +177,13 @@ test('the Stopped card sums cancelled, skipped and paused', async () => {
   expect(elements.get('statFailed').textContent).toBe('1');
 });
 
-test('a failed row carries Retry and re-enqueues its own URL', async () => {
+test('a failed row carries Retry and re-arms itself in place', async () => {
+  // RT-RETRY: the hub has long had a retry verb that re-arms the terminal row
+  // (same itemId, same filename on disk, retryAttempt+1). The console never
+  // called it: it posted /enqueue with a cloned itemId, so the dead row stayed
+  // in the table AND the clone wore its name. Live db 2026-12-14: 62 of 752
+  // rows were `retry-*` clones and one file is named
+  // retry-retry-retry-item-f8c3a694-…-1797269549942.mp4.
   const log = [];
   const { context, elements } = loadConsole(ROWS, log);
   await context.refreshJobs();
@@ -189,12 +195,61 @@ test('a failed row carries Retry and re-enqueues its own URL', async () => {
   const listener = elements.get('jobList').listeners.click;
   const button = { disabled: false, dataset: { retry: 'item-4', retryUrl: 'https://cdn.test/e.mp4' } };
   await listener({ target: { closest: (selector) => (selector === '.retry-btn' ? button : null) } });
+  const command = log.find(entry => String(entry.url).endsWith('/command'));
+  expect(command).toBeTruthy();
+  expect(JSON.parse(command.options.body)).toEqual({ type: 'retry', itemId: 'item-4' });
+  expect(command.options.headers.authorization).toBe('Bearer tok');
+  // The row stays one row: no clone was born.
+  expect(log.find(entry => String(entry.url).endsWith('/enqueue'))).toBeUndefined();
+});
+
+test('a hub that refuses the re-arm falls back to a clone, not a lost click', async () => {
+  // 409 not-retryable is `skipped` — a status the hub's ItemState cannot even
+  // hold — and a hub older than the verb answers 400 command-invalid. Neither
+  // may swallow the operator's click: the clone path is the old behaviour.
+  const log = [];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/command')) {
+      return { ok: false, status: 409, json: async () => ({ error: 'not-retryable' }) };
+    }
+    if (String(url).endsWith('/api/jobs')) {
+      return { ok: true, status: 200, json: async () => ROWS };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(ROWS, log, fetcher);
+  await context.refreshJobs();
+  const listener = elements.get('jobList').listeners.click;
+  const button = { disabled: false, dataset: { retry: 'item-4', retryUrl: 'https://cdn.test/e.mp4', retryHint: 'clip-e' } };
+  await listener({ target: { closest: (selector) => (selector === '.retry-btn' ? button : null) } });
   const enqueue = log.find(entry => String(entry.url).endsWith('/enqueue'));
   expect(enqueue).toBeTruthy();
   const body = JSON.parse(enqueue.options.body);
   expect(body.items[0].url).toBe('https://cdn.test/e.mp4');
+  expect(body.items[0].namingHint).toBe('clip-e');
   expect(body.jobId).toMatch(/^console-retry-/);
   expect(body.source).toBe('console');
+});
+
+test('a hub that is not listening leaves the Retry button live', async () => {
+  // hubPost returns null when fetch itself throws. That is not a refusal, so
+  // posting a clone would only fail the same way — and the button must not sit
+  // there disabled over a row that never moved.
+  const log = [];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/command')) throw new Error('connection refused');
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(ROWS, log, fetcher);
+  await context.refreshJobs();
+  const listener = elements.get('jobList').listeners.click;
+  const button = { disabled: false, dataset: { retry: 'item-4', retryUrl: 'https://cdn.test/e.mp4' } };
+  await listener({ target: { closest: (selector) => (selector === '.retry-btn' ? button : null) } });
+  expect(button.disabled).toBe(false);
+  expect(log.find(entry => String(entry.url).endsWith('/enqueue'))).toBeUndefined();
 });
 
 test('the enqueue box refuses a non-http URL before touching the hub', async () => {
@@ -379,13 +434,15 @@ test('a dead signed link labels its Retry with the move that can actually work',
   expect(html).toContain('Re-open page');
   expect(html).toContain('retry-dead-link');
   expect((html.match(/>Retry</g) || [])).toHaveLength(1);
-  // delegation is untouched: same class, same dataset, same /enqueue body
+  // delegation is untouched: same class, same dataset. RT-RETRY moved the body
+  // from /enqueue to /command — the verb now carries the itemId, and the dead
+  // row is re-armed under its own name instead of cloned.
   const listener = elements.get('jobList').listeners.click;
   const button = { disabled: false, dataset: { retry: 'item-410', retryUrl: 'https://cdn.gff.network/p/abc' } };
   await listener({ target: { closest: (sel) => (sel === '.retry-btn' ? button : null) } });
-  const enqueue = log.find((entry) => String(entry.url).endsWith('/enqueue'));
-  expect(enqueue).toBeTruthy();
-  expect(JSON.parse(enqueue.options.body).items[0].url).toBe('https://cdn.gff.network/p/abc');
+  const command = log.find((entry) => String(entry.url).endsWith('/command'));
+  expect(command).toBeTruthy();
+  expect(JSON.parse(command.options.body)).toEqual({ type: 'retry', itemId: 'item-410' });
 });
 
 test('the queued tally counts URLs waiting to be presented, not downloads in flight', async () => {
@@ -441,6 +498,23 @@ test('a dead signed link gets its own card, its own filter, and no Cancel', asyn
   expect(shell).toContain('value="expired"');
 });
 
+// A hub that refuses the in-place re-arm (409 not-retryable / 400 command-invalid).
+// The clone is the only path left where the console still has to carry a name, so
+// the two naming pins below drive that branch on purpose.
+function refusingConsole(rows, log) {
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/command')) {
+      return { ok: false, status: 409, json: async () => ({ error: 'not-retryable', code: 'item-state' }) };
+    }
+    if (String(url).endsWith('/api/jobs')) {
+      return { ok: true, status: 200, json: async () => rows };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  return loadConsole(rows, log, fetcher);
+}
+
 test('a retry carries the name the row already earned as namingHint', async () => {
   // SMARTNAMING-2: with only {itemId,url} in the body the hub re-named the row
   // from its own itemId — "retry-item-<uuid>-<ts>.mp4", 27 such rows on disk.
@@ -449,7 +523,7 @@ test('a retry carries the name the row already earned as namingHint', async () =
     { itemId: 'item-n', jobId: 'job-n', url: 'https://cdn.test/n.mp4', status: 'failed', progress: 0,
       finalName: 'Zayn Dom Fucks Braden (3).mp4' }
   ];
-  const { context, elements } = loadConsole(rows, log);
+  const { context, elements } = refusingConsole(rows, log);
   await context.refreshJobs();
   const html = elements.get('jobList').innerHTML;
   expect(html).toContain('data-retry-hint="Zayn Dom Fucks Braden (3)"');
@@ -464,6 +538,28 @@ test('a retry carries the name the row already earned as namingHint', async () =
   expect(JSON.parse(enqueue.options.body).items[0].namingHint).toBe('Zayn Dom Fucks Braden (3)');
 });
 
+test('an accepted re-arm sends no name at all, because the row keeps its own', async () => {
+  // RT-RETRY: the namingHint existed to repair damage the clone itself caused.
+  // Re-armed in place, the row keeps finalName, so there is nothing to restate —
+  // the verb carries the id and nothing else.
+  const log = [];
+  const rows = [
+    { itemId: 'item-n2', jobId: 'job-n', url: 'https://cdn.test/n.mp4', status: 'failed', progress: 0,
+      finalName: 'Zayn Dom Fucks Braden (4).mp4' }
+  ];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  expect(elements.get('jobList').innerHTML).toContain('data-retry-hint="Zayn Dom Fucks Braden (4)"');
+  const listener = elements.get('jobList').listeners.click;
+  const button = {
+    disabled: false,
+    dataset: { retry: 'item-n2', retryUrl: 'https://cdn.test/n.mp4', retryHint: 'Zayn Dom Fucks Braden (4)' }
+  };
+  await listener({ target: { closest: (sel) => (sel === '.retry-btn' ? button : null) } });
+  expect(JSON.parse(log.find((entry) => String(entry.url).endsWith('/command')).options.body))
+    .toEqual({ type: 'retry', itemId: 'item-n2' });
+});
+
 test('a retry with no name to pass does not invent one', async () => {
   // No finalName yet (it failed before landing) — the attribute is empty, so the
   // hub falls through to its own naming chain instead of receiving "".
@@ -471,7 +567,7 @@ test('a retry with no name to pass does not invent one', async () => {
   const rows = [
     { itemId: 'item-b', jobId: 'job-b', url: 'https://cdn.test/b.mp4', status: 'failed', progress: 0 }
   ];
-  const { context, elements } = loadConsole(rows, log);
+  const { context, elements } = refusingConsole(rows, log);
   await context.refreshJobs();
   expect(elements.get('jobList').innerHTML).toContain('data-retry-hint=""');
   const listener = elements.get('jobList').listeners.click;

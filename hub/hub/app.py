@@ -1485,7 +1485,19 @@ def make_app(
                 "output": item.get("output"),
                 "engine": item.get("engine"),
                 "segmentsFetched": int(item.get("segmentsFetched") or 0),
-                "segmentsSource": item.get("segmentsSource")
+                "segmentsSource": item.get("segmentsSource"),
+                # RT-API: this whitelist is the console's whole universe, and it
+                # had silently fallen behind the UI. route (RT-ROUTE's pill),
+                # request (RT-STAMP's hover), pageUrl (RT-PAGE's detail line) and
+                # proxy (RT-CLONE's hop) are all read off a row here and none of
+                # them were sent, so the live hub could not fill UI three commits
+                # had shipped -- the jest suites were answering their own rows.
+                "proxy": item.get("proxy"),
+                "route": item.get("route"),
+                # lean path: the request stamp is the stored JSON string, so no
+                # per-row decode happens here; console.js parses it for a hover.
+                "request": item.get("request"),
+                "pageUrl": item.get("pageUrl")
             })
         return result
 

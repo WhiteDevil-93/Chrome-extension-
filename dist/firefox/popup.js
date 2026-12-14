@@ -269,7 +269,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         } else if (response && response.success) {
           crawlNote.textContent = 'Nothing to scrape — every open tab is already in the ledger.';
         } else {
-          crawlNote.textContent = `Scrape failed: ${(response && response.error) || 'unknown'}`;
+          // An unpacked MV3 service worker does not hot-reload, so a fresh popup can
+          // ask the router for an action the running worker has never heard of. That
+          // is a stale worker, not a broken scrape — say so instead of dumping the
+          // router's own string, and do NOT reload anything ourselves.
+          const errText = String((response && response.error) || 'unknown');
+          if (/Unknown action:\s*crawlCards/i.test(errText)) {
+            crawlNote.textContent = 'Scrape failed: the running service worker predates this popup. ' +
+              'Reload “Ablierated Media Downloader” in chrome://extensions (your tabs stay open), then click Scrape again.';
+          } else {
+            crawlNote.textContent = `Scrape failed: ${errText}`;
+          }
         }
       }
       await refreshDetectedMedia().catch(() => {});

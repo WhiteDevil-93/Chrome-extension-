@@ -141,6 +141,21 @@ describe('Chrome manifest stays the superset', () => {
     expect(background).toMatch(/(case 'scrapeAllTabs':|'scrapeAllTabs':\s*handleMsg[A-Za-z0-9_]+,)/);
   });
 
+  // The popup can be reloaded on its own while an unpacked MV3 service worker keeps
+  // running old bytes, so the popup can ask for an action the live router has never
+  // seen and the user reads "Unknown action: crawlCardsAcrossTabs". Guard both ends:
+  // the router must still register the action, and the popup must still translate the
+  // stale-worker error into a reload instruction instead of dumping the raw string.
+  test('the scrape button and the router agree on crawlCardsAcrossTabs', () => {
+    const popup = fs.readFileSync(path.join(ROOT, 'popup.js'), 'utf8');
+    expect(popup).toContain("'crawlCardsAcrossTabs'");
+    expect(popup).toMatch(/Unknown action:\\s\*crawlCards/i);
+    expect(popup).toMatch(/chrome:\/\/extensions/);
+    const background = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+    expect(background).toMatch(/'crawlCardsAcrossTabs':\s*handleMsg[A-Za-z0-9_]+,/);
+    expect(background).toMatch(/'crawlCardsLedger':\s*handleMsg[A-Za-z0-9_]+,/);
+  });
+
   test('feed detection runs inside cross-origin frames', () => {
     expect(chromeManifest.content_scripts[0].all_frames).toBe(true);
   });

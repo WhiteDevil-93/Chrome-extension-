@@ -26,6 +26,7 @@ from ..protocol import ErrorClass, http_error_class
 from .lane2_direct import (
     DEAD_LINK_STATUSES,
     HeaderEncodeError,
+    _CONTENT_RANGE_TOTAL_RE,
     _browser_headers,
     _proxies_for,
     extract_video_url,
@@ -34,6 +35,46 @@ from .lane2_direct import (
 SEGMENT_ATTEMPTS = 3
 SEGMENT_BACKOFF_S = 1.0
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+
+# RT-SEGMENT: what a connection says when it dies mid-body. The whole Failed card
+# on the live hub read these on 2026-12-14: 15 rows filed `engine-failed` with a
+# code of `segment fetch: ChunkedEncodingError: (... IncompleteRead ...)` /
+# `SSLError` / `ConnectionError` against cache-*.gff.network through SOCKS — and
+# this machine has config.widepipe.enabled=false, so there was no engine to fail.
+# Same structural fault RT-4XX fixed one layer up: a layer guessing a class
+# instead of naming the fact. requests' ConnectionError, Timeout and
+# ChunkedEncodingError all descend from RequestException, which is an OSError, so
+# isinstance covers them; urllib3's ProtocolError and IncompleteRead do not, so
+# they are named here.
+TRANSPORT_ERROR_NAMES = ("ProtocolError", "IncompleteRead", "SSL0MallocError",
+                         "ConnectionResetError", "ConnectionAbortedError")
+
+
+def _is_transport_error(error) -> bool:
+    """A connection that died, as opposed to a request that was refused."""
+    return isinstance(error, OSError) or type(error).__name__ in TRANSPORT_ERROR_NAMES
+
+
+def _range_owed_more(response, byte_range, got: int) -> bool:
+    """Did the server owe us the whole span and send less of it?
+
+    Only answerable when the 206 carried Content-Range, which names the object
+    size: a span that ends inside the object owed `span` bytes, and a span that
+    runs past the end owed only what is left (the usual last-segment shape, where
+    a short body is correct and refusing it would fail a working download). With
+    no header — and with a response object that has no headers attribute at all —
+    this says no, which is exactly what the lane did before RT-SEGMENT.
+    """
+    header = (getattr(response, "headers", None) or {}).get("Content-Range")
+    if not header:
+        return False
+    match = _CONTENT_RANGE_TOTAL_RE.search(str(header))
+    if not match or match.group(1) == "*":
+        return False
+    size = int(match.group(1))
+    if byte_range[1] >= size:
+        return False        # the span runs past EOF: the short body is the answer
+    return got < (byte_range[1] - byte_range[0] + 1)
 
 
 def _http_failure(status) -> str:
@@ -409,10 +450,38 @@ class SegmentDownloader:
 
     def _download_one(self, url: str, path: Path, headers, proxies,
                       byte_range=None) -> int:
+        """One segment (or the init), resumed across attempts.
+
+        RT-SEGMENT: the .part used to be deleted by the finally of whichever
+        attempt broke, so a socket dying with 1.4 MB of a 2.1 MB segment on disk
+        threw those bytes away and the next of the three attempts started at zero
+        — measured 2026-12-14 on the live hub with IncompleteRead(1408241 bytes
+        read, 685327 more expected) and two siblings broken at 1.8 MB and 474 KB
+        on the same host, all through SOCKS. Every retry re-requested the whole
+        span, which is how one flaky exit turns three attempts into one long
+        failure. A surviving .part is now resumed with a Range, and a body that
+        ends clean but short of the requested span is NAMED (segment-short-read)
+        instead of concatenated short — the silent version of that produces a
+        playable-looking file with a hole in the middle.
+        """
         part = path.with_name(path.name + ".part")
-        if byte_range is not None:
+        span = (byte_range[1] - byte_range[0] + 1) if byte_range is not None else None
+        have = part.stat().st_size if part.exists() else 0
+        if span is not None and have >= span:
+            # Nothing left to ask for — and a Range at one past the end of a
+            # span is the shape that earns a 416, so start the read again.
+            part.unlink(missing_ok=True)
+            have = 0
+        if have:
+            # Resume from where the disk actually is, not from what the last
+            # attempt asked for: the file is the only witness that survives.
+            range_start = (byte_range[0] + have) if byte_range is not None else have
+            last = byte_range[1] if byte_range is not None else ""
+            headers = {**headers, "Range": f"bytes={range_start}-{last}"}
+        elif byte_range is not None:
             headers = {**headers, "Range": f"bytes={byte_range[0]}-{byte_range[1]}"}
         response = self._get(url, headers, proxies)
+        keep_partial = False
         try:
             if response.status_code == 403:
                 if _cf_block(response):
@@ -427,17 +496,36 @@ class SegmentDownloader:
                 raise SegmentError(
                     "byterange-ignored",
                     f"server answered {response.status_code} to an exact Range: {_redact(url)}")
+            if have and response.status_code == 200:
+                # Only reachable without a declared span: the server ignored the
+                # resume Range and sent the whole body, so appending would
+                # duplicate the bytes already on disk.
+                have = 0
             written = 0
-            with open(part, "wb") as sink:
+            with open(part, "ab" if have else "wb") as sink:
                 for chunk in response.iter_content(64 * 1024):
                     if chunk:
                         sink.write(chunk)
                         written += len(chunk)
+            total = have + written
+            if span is not None and total < span and _range_owed_more(response, byte_range, total):
+                # Clean end of body, short of a span the server itself said was
+                # inside the object. Keep the bytes, name the shortfall, and let
+                # the retry loop fetch the tail.
+                keep_partial = True
+                raise SegmentError("segment-short-read",
+                                   f"{total} of {span} bytes at {_redact(url)}")
             part.replace(path)
-            return written
+            return total
+        except Exception as error:
+            # A break mid-body keeps what landed, because that is the whole point
+            # of the exercise; a failure before any byte landed keeps nothing.
+            if _is_transport_error(error) and part.exists() and part.stat().st_size > 0:
+                keep_partial = True
+            raise
         finally:
             response.close()
-            if part.exists():
+            if not keep_partial and part.exists():
                 part.unlink(missing_ok=True)
 
     def _download_track(self, item, track: Track, name: str, directory: Path,
@@ -473,12 +561,22 @@ class SegmentDownloader:
                                     parsed, item.get("maxHeight"), item.get("preferSd"))
                                 if refreshed_track and index <= len(refreshed_track.segments):
                                     url = refreshed_track.segments[index - 1]
+                                    new_range = (
+                                        refreshed_track.ranges[index - 1]
+                                        if index - 1 < len(refreshed_track.ranges)
+                                        else None)
+                                    if new_range != byte_range:
+                                        # RT-SEGMENT: a resume assumes the bytes
+                                        # already on disk are the FRONT of this
+                                        # exact span. A refreshed manifest that
+                                        # moved the span means they are not, and
+                                        # appending after them splices a hole the
+                                        # concatenation cannot see.
+                                        path.with_name(
+                                            path.name + ".part").unlink(missing_ok=True)
                                     try:
-                                        self._download_one(
-                                            url, path, headers, proxies,
-                                            refreshed_track.ranges[index - 1]
-                                            if index - 1 < len(refreshed_track.ranges)
-                                            else None)
+                                        self._download_one(url, path, headers,
+                                                           proxies, new_range)
                                         break
                                     except SegmentError:
                                         pass
@@ -540,4 +638,9 @@ class SegmentDownloader:
             raise SegmentError("engine-failed", str(error)) from error
         except Exception as error:  # noqa: BLE001 - one item's failure must be named
             shutil.rmtree(temp, ignore_errors=True)
-            raise SegmentError("engine-failed", f"segment fetch: {type(error).__name__}: {error}") from error
+            # RT-SEGMENT: no status was answered, so the hub did not reach the
+            # origin — hub-offline — rather than the decrypting engine failing.
+            # Only the label and the Failed card move: the ledger word is read
+            # from the CODE ("segment fetch: ConnectionError: ..."), unchanged.
+            name = "hub-offline" if _is_transport_error(error) else "engine-failed"
+            raise SegmentError(name, f"segment fetch: {type(error).__name__}: {error}") from error

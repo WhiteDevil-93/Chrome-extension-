@@ -250,6 +250,21 @@
             return `${Math.round(number)} B`;
         }
 
+        // RT-ROUTE: the route badge is the "is my IP hidden?" answer per row.
+        // 'home' means the request left through the residential line — the IP
+        // the site sees is the operator's; 'direct' is a proxy that was skipped;
+        // 'engine' is widepipe's own socket; a socks URL is the Tor exit. NULL
+        // (no route recorded) is shown as nothing, never as a false "home".
+        function routeBadge(route) {
+            if (!route) return '';
+            if (route === 'home') return '<span class="rt rt-home" title="Direct home line — your IP is exposed">home</span>';
+            if (route === 'direct') return '<span class="rt rt-direct" title="Proxy offered but skipped — home line">bypassed</span>';
+            if (route === 'engine') return '<span class="rt rt-engine" title="Widepipe engine opened its own socket">engine</span>';
+            const port = String(route).match(/:(\d+)\/?$/);
+            const label = port ? `tor :${port[1]}` : 'tor';
+            return `<span class="rt rt-tor" title="Routed through ${escapeHtml(route)}">${label}</span>`;
+        }
+
         function hostOf(url) {
             try {
                 return new URL(String(url || '')).hostname.replace(/^www\./i, '').replace(/\.$/, '');
@@ -610,6 +625,9 @@
                 if (job.retryAttempt) details.push(`Retry ${job.retryAttempt}`);
                 if (job.keyCount) details.push(`${job.keyCount} key${job.keyCount === 1 ? '' : 's'}`);
                 if (job.segmentsFetched) details.push(`${job.segmentsFetched} segments${job.segmentsSource ? ` (${job.segmentsSource})` : ''}`);
+                const metaText = escapeHtml(details.join(' · '));
+                const badge = routeBadge(job.route);
+                const metaHtml = [badge, metaText].filter(Boolean).join('');
                 const error = [job.errorClass, job.errorCode].filter(Boolean).join(': ');
                 const output = job.output || '';
                 // RT-TRIES: "Retry 3" on a row says a counter; the trail says what
@@ -635,7 +653,7 @@
                             <div class="job-title" title="${escapeHtml(title).replace(/"/g, '&quot;')}">${escapeHtml(title)}</div>
                             <div class="job-url" title="${urlAttr}">${escapeHtml(url || hostOf(title))}</div>
                             <div class="job-status ${statusClass}">${statusText} ${progress > 0 ? `(${progress}%)` : ''}</div>
-                            ${details.length ? `<div class="job-meta">${escapeHtml(details.join(' · '))}</div>` : ''}
+                            ${metaHtml ? `<div class="job-meta">${metaHtml}</div>` : ''}
                             ${error ? `<div class="job-error">${escapeHtml(error)}</div>` : ''}
                             ${output ? `<div class="job-path">${escapeHtml(output)}</div>` : ''}
                             ${historyPanel}

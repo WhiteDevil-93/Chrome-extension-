@@ -278,6 +278,20 @@ SCHEMA_V15 = """CREATE TABLE IF NOT EXISTS attempts (
 );
 """
 
+# v16: the hop that actually served the item (RT-ROUTE). items.proxy is the
+# request — what the sender asked for — and items.proxyBypassed only says the
+# exit was skipped, never by which route the bytes arrived instead. Measured
+# 2026-12-14: 4 rows in 1035 carried a proxy at all, and the hub could not
+# answer "did this file leave the house through the home line?" for any of the
+# 939 server-safe pulls — the one question the hidden-pull rule exists to make
+# auditable. Three values, one meaning each: the proxy URL when the exit served
+# it, 'direct' when the exit was offered and skipped, 'home' when nothing was
+# ever offered, plus 'engine' for widepipe (its own HTTP, no proxy plumbing at
+# all — widepipe_segments.py had zero proxy references). NULL means the row
+# predates the stamp or its lane never reached the wire; it never means home.
+SCHEMA_V16 = """ALTER TABLE items ADD COLUMN route TEXT;
+"""
+
 SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
 ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
 ALTER TABLE items ADD COLUMN keyCount INTEGER DEFAULT 0;
@@ -819,8 +833,35 @@ class HubDB:
                 (_utcnow_iso(),),
             )
             self.conn.commit()
+        if current < 16:
+            for stmt in SCHEMA_V16.split(";"):
+                stmt = stmt.strip()
+                if stmt:
+                    try:
+                        cur.execute(stmt)
+                    except sqlite3.OperationalError:
+                        pass  # column already present on a hand-migrated DB
+            cur.execute(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (16, ?)",
+                (_utcnow_iso(),),
+            )
+            self.conn.commit()
 
     # ---------------------------------------------------------------- attempts
+
+    def item_route(self, itemId: str) -> Optional[str]:
+        """The hop that served this item's last try (RT-ROUTE).
+
+        Read with one statement instead of get_item(): this runs on the worker's
+        finally path for every item, and the full row costs a cookie/header
+        unseal that this answer does not need. None means nothing was stamped —
+        it does not mean the home line."""
+        try:
+            row = self.conn.execute(
+                "SELECT route FROM items WHERE itemId=?", (itemId,)).fetchone()
+        except sqlite3.OperationalError:
+            return None      # predates V16 on a hub whose migrations have not run
+        return row[0] if row else None
 
     def record_attempt(self, itemId: str, *, attempt: int = 0, lane: str = "",
                        outcome: str, errorClass=None, errorCode=None,
@@ -1294,6 +1335,14 @@ class HubDB:
             # one of them: 546 KB and 1.5-2.1 s to compute a number SQL answers
             # in one COUNT.
             "activeBacklog": sum(status_counts.get(name, 0) for name in ACTIVE_BACKLOG_STATUSES),
+            # RT-ROUTE: the aggregate the hidden-pull rule exists to answer —
+            # how many pulls left the house on the home line versus out the
+            # exit. Rows the stamp never reached group under '(unstamped)' and
+            # are NOT counted as home: on the live table that is 1035 of 1037
+            # rows, and calling them home would be a claim with no evidence.
+            "routes": {str(row[0]): row[1] for row in self.conn.execute(
+                "SELECT IFNULL(route,'(unstamped)') AS hop, COUNT(*) FROM items "
+                "GROUP BY hop ORDER BY COUNT(*) DESC LIMIT 8").fetchall()},
             "reasons": reasons,
             "classCounts": class_counts,
         }
@@ -1382,6 +1431,11 @@ class HubDB:
             "retryAttempt", "partPath", "checksum", "finalName", "ackedChunks",
 
             "proxyBypassed", "priority", "presentedAt",
+            # RT-ROUTE: `proxy` was missing from this set, so an enqueue-time
+            # proxy written after insert was dropped by the `continue` below —
+            # the same silent trap that swallowed `lane` (RT-LANEFACT). `route`
+            # is the new fact column: the hop that actually served the bytes.
+            "proxy", "route",
             # RT-LANEFACT: `lane` used to be missing from this set, so a
             # write-back of the lane that actually ran was silently dropped by
             # the `continue` below — the row kept whatever lane the dispatcher

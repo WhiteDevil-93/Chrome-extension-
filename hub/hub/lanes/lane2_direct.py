@@ -352,6 +352,13 @@ class Lane2Direct:
                     # The exit never answered: the direct hop below gets its turn.
                     continue
                 return {"error": "hub-offline", "code": type(e).__name__}
+            # RT-ROUTE: stamped as soon as a hop answered, before any status
+            # classification, so a row that died on a Cloudflare 403 still says
+            # which exit was refused. A later hop overwrites it, which is the
+            # point — the row keeps the last route that actually ran, not the
+            # one that was asked for.
+            self.jobs.db.update_item(
+                item_id, route=_route_name(attempt_proxies, direct))
             if resp.status_code in BLOCKED_BY_EXIT and not direct:
                 resp.close()
                 continue
@@ -722,6 +729,23 @@ def _attempts_for(proxies, url, hidden_pull=None, allow_direct=None):
         allow_direct = _env_flag("ABL_HUB_DIRECT_FALLBACK", default=not hidden_pull)
     return [(proxies, False)] + (
         [(None, True)] if (proxies and not is_onion and allow_direct) else [])
+
+
+def _route_name(proxies, direct):
+    """One word for the hop that served the request (RT-ROUTE).
+
+    Three answers, no fourth: the proxy URL when the exit served it, 'direct'
+    when an exit was offered and this hop skipped it (the row also carries
+    proxyBypassed=1), and 'home' when nothing was ever offered — which is not
+    the same fact as a bypass. The proxy URL is kept verbatim because two
+    exits on the same machine are distinguishable only by port, and "did this
+    file leave the house?" is the question the hidden-pull rule exists to
+    answer."""
+    if direct:
+        return "direct"
+    if not proxies:
+        return "home"
+    return str(proxies.get("https") or proxies.get("http") or "proxy")
 
 
 def _proxies_for(item):

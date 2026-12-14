@@ -968,3 +968,46 @@ test('an item with no recorded try says that, which is not an error', async () =
   await listener({ target: { closest: (sel) => (sel === '.history-btn' ? triesButton('item-1') : null) } });
   expect(elements.get('jobList').innerHTML).toContain('no try recorded yet');
 });
+
+// --- RT-ROUTE: the route pill -------------------------------------------------
+// The question the row has to answer under hidden pull is "did this file leave
+// the house?" — the residential line the site sees. Measured on the live hub
+// 2026-12-14: 4 rows in 1035 carried a proxy, so the answer was unreadable for
+// 939 of the server-safe pulls.
+
+test('a tor route names the exit by port instead of shipping the URL', async () => {
+  const rows = [{ itemId: 'rt-1', jobId: 'j', url: 'https://cdn.test/r1.mp4',
+    status: 'complete', progress: 100, route: 'socks5h://127.0.0.1:9150' }];
+  const { context, elements } = loadConsole(rows, []);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('rt-tor');
+  expect(html).toContain('tor :9150');
+  // The full hop is not lost, it is demoted to the hover text.
+  expect(html).toContain('Routed through socks5h://127.0.0.1:9150');
+});
+
+test('the home line and a bypassed exit read as two different facts', async () => {
+  const rows = [
+    { itemId: 'rt-2', jobId: 'j', url: 'https://cdn.test/r2.mp4', status: 'complete', progress: 100, route: 'home' },
+    { itemId: 'rt-3', jobId: 'j', url: 'https://cdn.test/r3.mp4', status: 'complete', progress: 100, route: 'direct' },
+    { itemId: 'rt-4', jobId: 'j', url: 'https://cdn.test/r4.mp4', status: 'complete', progress: 100, route: 'engine' }
+  ];
+  const { context, elements } = loadConsole(rows, []);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('rt-home');
+  expect(html).toContain('rt-direct');
+  expect(html).toContain('bypassed');
+  expect(html).toContain('rt-engine');
+});
+
+test('a row with no route carries no pill: absence is not a claim of home line', async () => {
+  const rows = [{ itemId: 'rt-5', jobId: 'j', url: 'https://cdn.test/r5.mp4',
+    status: 'complete', progress: 100 }];
+  const { context, elements } = loadConsole(rows, []);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).not.toContain('class="rt ');
+  expect(html).not.toContain('home line');
+});

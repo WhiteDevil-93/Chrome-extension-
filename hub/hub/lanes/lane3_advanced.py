@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..binaries import probe_binaries
-from .lane2_direct import _acked_from_bytes, _proxies_for
+from .lane2_direct import _acked_from_bytes, _proxies_for, _route_name
 
 LANE3_TIMEOUT_SEC = 3600
 # yt-dlp reports progress on a stream the hub is not reading, so the part file
@@ -132,6 +132,11 @@ class Lane3Advanced:
                     code, output, timed_out = self._run(cmd, part_path, item_id, on_progress)
                 except OSError as e:
                     return {"error": "hub-offline", "code": type(e).__name__}
+                # RT-ROUTE: same stamp as lane 2, placed once the subprocess has
+                # actually run, so a yt-dlp failure still names the hop it
+                # failed through. yt-dlp was handed --proxy for this hop only.
+                self.jobs.db.update_item(
+                    item_id, route=_route_name(attempt_proxies, direct))
                 if timed_out:
                     return {"error": "hub-offline", "code": "yt-dlp-timeout"}
                 if code == 0:

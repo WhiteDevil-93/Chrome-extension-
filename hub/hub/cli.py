@@ -24,6 +24,7 @@ because a verb you cannot test from a script is a print statement.
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -62,6 +63,27 @@ def _human_ms(ms) -> str:
     if n < 1000:
         return f"{int(n)} ms"
     return _human_uptime(n / 1000.0)
+
+
+def _hop_word(route) -> str:
+    """One ASCII word for a route value, for the status tally.
+
+    The stored value is the literal proxy URL, which is two hops of noise on a
+    terminal line; what distinguishes two exits on one machine is the port, so
+    that is what survives. Unknown values pass through rather than becoming
+    'home' by default — a word the CLI invents is a claim the hub did not make.
+    """
+    name = str(route or "").strip()
+    if not name:
+        return "?"
+    if name == "home":
+        return "home"
+    if name == "direct":
+        return "bypassed"
+    if name == "engine":
+        return "engine"
+    port = re.search(r":(\d+)/?$", name)
+    return f"tor:{port.group(1)}" if port else "tor"
 
 
 def _human_uptime(seconds) -> str:
@@ -178,6 +200,21 @@ def verb_status(base: str, token: Optional[str], out) -> int:
             f"at browser {summary.get('atBrowser', '?')}")
         if summary.get("oldestUnpresentedAgeSec") is not None:
             out(f"oldest URL waiting for a browser: {_human_uptime(summary['oldestUnpresentedAgeSec'])}")
+        # RT-ROUTE: the privacy tally in one line. '(unstamped)' is kept as its
+        # own bucket because a missing stamp is not evidence of the home line —
+        # on the live table 1035 of 1037 rows are unstamped, and folding them
+        # into 'home' would print a privacy claim the database cannot support.
+        routes = summary.get("routes") or {}
+        if isinstance(routes, dict) and routes:
+            hops = [(name, count) for name, count in routes.items()
+                    if name != "(unstamped)" and count]
+            hops.sort(key=lambda pair: -pair[1])
+            line = "hops   " + (", ".join(f"{_hop_word(name)} {count}"
+                                          for name, count in hops[:4]) or "none stamped")
+            unstamped = routes.get("(unstamped)")
+            if unstamped:
+                line += f"  |  {unstamped} unstamped"
+            out(line)
         reasons = summary.get("reasons") or []
         for row in reasons[:3]:
             out(f"  {row.get('status')} {row.get('errorClass')}"

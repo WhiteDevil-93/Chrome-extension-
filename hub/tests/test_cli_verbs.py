@@ -127,3 +127,34 @@ def test_an_unknown_verb_does_not_start_a_server(tmp_hub, hub_base):
     code = cli.run(["up"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
     assert code == cli.EXIT_BAD_ARGS
     assert "unknown verb" in " ".join(out)
+
+
+def test_status_prints_the_hop_tally_and_keeps_unstamped_separate(tmp_hub, hub_base):
+    """RT-ROUTE: '(unstamped)' is its own bucket. A missing stamp is not
+    evidence of the home line, and the live table is 1035 unstamped of 1037 —
+    folding them in would print a privacy claim the database cannot support."""
+    _enqueue(tmp_hub, "cli-hop")
+    tmp_hub.db.update_item("cli-hop", route="socks5h://127.0.0.1:9150")
+    _enqueue(tmp_hub, "cli-bare")
+    out = []
+    code = cli.run(["status"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK
+    text = "\n".join(_lines(out))
+    hop_line = [line for line in _lines(out) if line.startswith("hops")]
+    assert hop_line, text
+    assert "tor:9150 1" in hop_line[0], hop_line[0]
+    assert "1 unstamped" in hop_line[0], hop_line[0]
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("socks5h://127.0.0.1:9150", "tor:9150"),
+    ("socks5://127.0.0.1:9050", "tor:9050"),
+    ("home", "home"),
+    ("direct", "bypassed"),
+    ("engine", "engine"),
+    ("http://proxy.test:8080", "tor:8080"),   # port survives, word does not lie about kind
+    ("weird", "tor"),
+    ("", "?"),
+])
+def test_hop_word_says_one_ascii_word(value, expected):
+    assert cli._hop_word(value) == expected

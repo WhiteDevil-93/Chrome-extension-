@@ -319,6 +319,12 @@ class Lane3Widepipe:
         url = item["url"]
         started = time.time()
         host = host_of(url)
+        # RT-ROUTE: stamped before anything touches the wire, so even an
+        # engine-missing row says how it would have been fetched. 'engine' is
+        # not a hop the hub chose — widepipe_segments.py has zero proxy
+        # references, so the segment fetcher and the engine both open their own
+        # sockets and, under hidden pull, that is the home line by default.
+        self.jobs.db.update_item(item_id, route="engine")
         engine = self.engine_for(host)
         if not engine:
             presaved = bool((item.get("metadata") or {}).get("encryptedInput")

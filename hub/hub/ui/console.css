@@ -93,6 +93,15 @@ button.stat-card[aria-pressed="true"] { border-color: var(--active); background:
 .job-status.downloading { color: var(--active); }
 .job-status.queued, .job-status.paused { color: var(--warning); }
 .job-meta { display: flex; flex-wrap: wrap; gap: 5px 10px; margin-top: 6px; color: var(--muted); font-size: 11px; }
+/* RT-ROUTE: the route pill answers "did this leave the house?" at a glance.
+   home/bypassed are the exposed line (warning), tor is the exit (accent),
+   engine is widepipe's own socket (muted). A row with no route carries no
+   pill at all — absence means never stamped, and stamping it 'home' would be
+   a claim about 939 rows the hub has no evidence for. */
+.rt { font-size: 10px; letter-spacing: .02em; padding: 1px 6px; border-radius: 999px; border: 1px solid currentColor; font-family: ui-monospace, Consolas, monospace; }
+.rt-home, .rt-direct { color: var(--warning); }
+.rt-tor { color: var(--accent); }
+.rt-engine { color: var(--muted); }
 .job-error { margin-top: 6px; color: var(--danger); font-size: 11px; overflow-wrap: anywhere; }
 .job-path { margin-top: 5px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; font-size: 10px; overflow-wrap: anywhere; }
 .job-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }

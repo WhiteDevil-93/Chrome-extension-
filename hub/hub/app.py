@@ -1264,7 +1264,12 @@ def make_app(
                     errorClass=attempt_fact.get("errorClass"),
                     errorCode=attempt_fact.get("errorCode"),
                     ms=int((time.monotonic() - started) * 1000),
-                    proxy=item.get("proxy"))
+                    # RT-ROUTE: the trail names the hop that actually ran.
+                    # items.proxy still holds the request, so the attempt row
+                    # loses nothing by being factual instead of a copy of it —
+                    # and a retry that left the house a different way is
+                    # exactly the fact an attempt exists to keep.
+                    proxy=(jobs.db.item_route(item_id) or item.get("proxy")))
             except Exception as record_error:
                 print(f"Worker: record_attempt({item_id}) failed: {record_error}")
     

@@ -249,6 +249,11 @@ def test_missing_engine_is_a_named_skip(tmp_hub, tmp_path):
     row = next(entry for entry in rows if entry["itemId"] == item_id)
     assert row["errorClass"] == "engine-missing"
     assert "no widepipe engine" in row["errorCode"]
+    # RT-ROUTE: the route is stamped before the wire, so a row that never made a
+    # request still says how it would have been fetched. 'engine' is the honest
+    # answer for this lane — widepipe_segments.py has no proxy plumbing, so its
+    # segment fetcher and the engine both open their own sockets.
+    assert row["route"] == "engine"
 
 
 def test_missing_engine_on_a_dead_link_is_signing_expired(tmp_hub, tmp_path):

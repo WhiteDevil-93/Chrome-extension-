@@ -315,7 +315,24 @@ SCHEMA_V17 = """ALTER TABLE items ADD COLUMN request TEXT;
 # rows carry no referer at all, so those links had no recorded route back to a
 # page that could re-mint them, and 145 of the 150 referer-less rows carry no
 # metadata either -- the page identity was thrown away at enqueue.
+# The migration also backfills, because the page was thrown away but not lost: the
+# extension always sent it, it landed in metadata.pageUrl, and there was no column
+# to receive it. Measured 2026-12-15 on a copy of the live hub.db (schema 14, 1252
+# item rows): 1084 rows carry metadata.pageUrl, 1102 carry a referer, and the two
+# NEVER disagree (0 rows), so this UPDATE gives 1105 of 1252 rows -- including 638
+# of the 712 expired ones, the dead signed URLs the operator wants re-minted -- a
+# page to re-open from, instead of lighting up only for rows created after the
+# restart. The CASE guard is load-bearing: _migrate swallows
+# sqlite3.OperationalError per statement, so an unguarded json_extract over a
+# legacy non-JSON metadata blob would raise, be swallowed, and the backfill would
+# silently not have happened.
 SCHEMA_V18 = """ALTER TABLE items ADD COLUMN pageUrl TEXT;
+
+UPDATE items
+   SET pageUrl = COALESCE(
+         CASE WHEN JSON_VALID(metadata) THEN NULLIF(json_extract(metadata, '$.pageUrl'), '') END,
+         NULLIF(referer, ''))
+ WHERE pageUrl IS NULL;
 """
 
 # v19: how long the run took (RT-DURATION). Measured 2026-12-14 on the live db:

@@ -1252,6 +1252,16 @@ def make_app(
         started = time.monotonic()
         attempt_fact = {"lane": None, "outcome": "exception",
                         "errorClass": ErrorClass.HUB_INTERNAL, "errorCode": "aborted"}
+        # RT-ATTEMPTBYTES: the last number a lane reported for THIS try, kept in
+        # the worker's own pocket. jobs._terminate_item zeroes items.bytesDone as
+        # part of releasing the .part - correct for the next retry, which must Range
+        # from 0 because the file is gone - but record_attempt falls back to reading
+        # that column, so an attempt that moved 336 MB and then lost its socket
+        # recorded 0 and looked identical to one that never started. Measured on the
+        # live hub: 47 of 48 failed rows and 645 of 712 expired rows read 0. Bound
+        # before the try, because the finally has to be able to name a value even
+        # when the try died before a lane ran.
+        moved = {"bytes": None}
         try:
             # M-64: worker stdout is a log surface; a signed query in it is
             # a credential at rest.
@@ -1266,6 +1276,8 @@ def make_app(
             
             def on_progress(item_id, bytes_done):
                 """Emit progress event."""
+                if bytes_done is not None:
+                    moved["bytes"] = bytes_done
                 try:
                     jobs.db.update_item(item_id, bytesDone=bytes_done)
                     telemetry.emit({
@@ -1393,6 +1405,11 @@ def make_app(
                     errorClass=attempt_fact.get("errorClass"),
                     errorCode=attempt_fact.get("errorCode"),
                     ms=duration_ms,
+                    # Whose bytes: the last value the lane itself reported, so a
+                    # failure keeps the size of its try after the teardown zero.
+                    # 0/None falls through to the existing item-row read, which is
+                    # the honest answer for a try that never moved.
+                    bytesDone=(moved["bytes"] if moved["bytes"] else None),
                     # RT-ROUTE: the trail names the hop that actually ran.
                     # items.proxy still holds the request, so the attempt row
                     # loses nothing by being factual instead of a copy of it —

@@ -34,7 +34,7 @@ from hub.__main__ import HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, _keychain_get, lo
 from hub.protocol import lane_label
 
 DEFAULT_PORT = 18790
-VERBS = ("status", "lanes", "tail", "attempts")
+VERBS = ("status", "lanes", "tail", "attempts", "next")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
@@ -306,6 +306,79 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
     return EXIT_OK
 
 
+def post(base: str, token: Optional[str], path: str, payload: dict,
+         timeout: float = 8.0) -> Tuple[int, dict]:
+    """One POST with a JSON body. Same never-raises contract as get()."""
+    request = urllib.request.Request(
+        f"{base}{path}",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"content-type": "application/json",
+                 **({"authorization": f"Bearer {token}"} if token else {})},
+        method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw, status = response.read(), response.status
+    except urllib.error.HTTPError as exc:
+        raw, status = exc.read(), exc.code
+    except (urllib.error.URLError, OSError):
+        return 0, {}
+    try:
+        return status, json.loads(raw.decode("utf-8") or "{}")
+    except (ValueError, UnicodeDecodeError):
+        return status, {}
+
+
+# The two browsers the dispense knows how to route to, and the words they answer
+# to. Kept in the CLI because the hub accepts any string and silently treats an
+# unknown browser as "no filter" -- a typo would dispense .onion rows to Chrome.
+BROWSER_WORDS = {"tor": "tor", "onion": "onion", "chrome": "chrome", "clearnet": "clearnet"}
+
+
+def verb_next(base: str, token: Optional[str], out, browser=None, limit: int = 3) -> int:
+    """Ask the hub for the next bounded batch of stored URLs (RT-NEXT).
+
+    /next has answered since RT-PRESENT with exactly zero callers: measured
+    2026-12-14 on the live table, presentedAt is NULL in all 1226 rows, so the
+    console's "At browser" card has never read anything but zero and the
+    dispense's own promise -- that the next ask moves forward instead of handing
+    out the same stale three -- had never been exercised. This verb is the
+    hand-crank that makes it observable from a shell, and it proves the browser
+    routing ("tor takes the .onion names") before any browser is wired to it.
+    """
+    body = {"limit": int(limit), "browser": browser}
+    status, reply = post(base, token, "/next", body)
+    if status == 0:
+        out("next: hub not listening")
+        return EXIT_NO_HUB
+    if status in (401, 403):
+        out(f"next: refused ({status}) - wrong token?")
+        return EXIT_NO_TOKEN
+    if status in (404, 405):
+        out("next: this hub has no /next - restart it onto the current build")
+        return EXIT_NO_HUB
+    if status != 200 or not isinstance(reply, dict):
+        out(f"next: refused ({reply.get('code') or status})")
+        return EXIT_NO_HUB
+    items = reply.get("items") or []
+    waiting = reply.get("waiting")
+    who = reply.get("browser") or "any"
+    if not items:
+        # Nothing waiting for this browser is a different sentence from a dead
+        # hub or a filtered-out batch: the queue is empty for the ask.
+        out(f"next: nothing waiting for {who}")
+        return EXIT_OK
+    out(f"next   {who} x{len(items)} marked {reply.get('marked', len(items))}"
+        + (f"  |  {waiting} still waiting" if waiting is not None else ""))
+    for item in items:
+        bits = [str(item.get("itemId") or "?"), str(item.get("url") or "?")[:72]]
+        if item.get("lane"):
+            bits.append(str(item["lane"]))
+        if item.get("proxy"):
+            bits.append(f"via {item['proxy']}")
+        out("  " + "  ".join(bits))
+    return EXIT_OK
+
+
 def verb_attempts(base: str, token: Optional[str], out, item_id: str) -> int:
     status, body = get(base, token, f"/attempts?itemId={urllib.parse.quote(item_id)}")
     if status == 0:
@@ -342,7 +415,7 @@ def verb_attempts(base: str, token: Optional[str], out, item_id: str) -> int:
 
 def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None,
         out=print) -> int:
-    """Entry point for `hub status|lanes|tail|attempts`. Returns an exit code."""
+    """Entry point for `hub status|lanes|tail|attempts|next`. Returns an exit code."""
     verb = argv[0] if argv else "status"
     if verb not in VERBS:
         out(f"hub: unknown verb {verb!r} (expected one of {', '.join(VERBS)})")
@@ -359,6 +432,30 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
     if verb == "lanes":
         hosts = argv[1:] or None
         return verb_lanes(base, token, out, hosts=hosts)
+    if verb == "next":
+        browser, limit = None, 3
+        for arg in argv[1:]:
+            word = str(arg).strip().lower()
+            if word in BROWSER_WORDS:
+                browser = BROWSER_WORDS[word]
+                continue
+            if word.isdigit():
+                value = int(word)
+                if value < 1:
+                    out("hub next: a batch of 0 asks for nothing")
+                    return EXIT_BAD_ARGS
+                if value > 8:
+                    # The ceiling is the hub's own (NextPayload le=8) and it is the
+                    # 178-windows rule in force: say so rather than clamp quietly.
+                    out("hub next: the hub caps one ask at 8 URLs - that is the "
+                        "178-links-must-not-become-178-windows rule; ask again")
+                    return EXIT_BAD_ARGS
+                limit = value
+                continue
+            out(f"hub next: {arg!r} is not a browser (tor, onion, chrome, clearnet) "
+                "or a batch size (1-8)")
+            return EXIT_BAD_ARGS
+        return verb_next(base, token, out, browser=browser, limit=limit)
     if verb == "attempts":
         if len(argv) < 2:
             out("usage: hub attempts <itemId>   (the id is in the console row or `hub tail`)")

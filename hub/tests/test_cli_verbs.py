@@ -177,3 +177,78 @@ def test_status_names_the_host_behind_the_failures(tmp_hub, hub_base):
 ])
 def test_hop_word_says_one_ascii_word(value, expected):
     assert cli._hop_word(value) == expected
+
+
+# RT-NEXT: /next had answered since RT-PRESENT with zero callers -- presentedAt
+# was NULL in all 1226 live rows, so "At browser" always read zero and the
+# dispense's move-forward promise had never been exercised. These pin the verb
+# that makes it a hand-crank, and the routing the protocol promises.
+
+def test_next_marks_a_bounded_batch_and_moves_forward(tmp_hub, hub_base):
+    """Control first: three queued rows exist, the first ask takes two, and the
+    second ask takes the remaining one rather than the same stale two."""
+    _enqueue(tmp_hub, "nx-1")
+    _enqueue(tmp_hub, "nx-2")
+    _enqueue(tmp_hub, "nx-3")
+    out = []
+    assert cli.run(["next", "2"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append) == cli.EXIT_OK
+    first = "\n".join(_lines(out))
+    assert "marked 2" in first, first
+    assert "1 still waiting" in first, first
+    out = []
+    assert cli.run(["next", "2"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append) == cli.EXIT_OK
+    second = "\n".join(_lines(out))
+    assert "marked 1" in second, second
+    assert "0 still waiting" in second, second
+    # The two asks handed out different rows: no item repeats.
+    first_ids = set(first.split()) & {"nx-1", "nx-2", "nx-3"}
+    second_ids = set(second.split()) & {"nx-1", "nx-2", "nx-3"}
+    assert first_ids and second_ids and not (first_ids & second_ids), (first_ids, second_ids)
+    out = []
+    assert cli.run(["next"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append) == cli.EXIT_OK
+    assert _lines(out) == ["next: nothing waiting for any"]
+
+
+def test_next_routes_the_onion_names_to_tor(tmp_hub, hub_base):
+    """The protocol's sentence: tor takes the .onion names, chrome takes the rest."""
+    _enqueue(tmp_hub, "nx-onion", url="http://bangbt3uzcsoij4ek.onion/video/1")
+    _enqueue(tmp_hub, "nx-clear", url="https://cdn.gff.network/p/x.mp4")
+    out = []
+    assert cli.run(["next", "tor"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append) == cli.EXIT_OK
+    tor_line = "\n".join(_lines(out))
+    assert "nx-onion" in tor_line, tor_line
+    assert "nx-clear" not in tor_line, tor_line
+    out = []
+    assert cli.run(["next", "chrome"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append) == cli.EXIT_OK
+    chrome_line = "\n".join(_lines(out))
+    assert "nx-clear" in chrome_line, chrome_line
+
+
+def test_next_refuses_a_batch_over_the_window_and_an_unknown_word(tmp_hub, hub_base):
+    """The ceiling is the hub's, so the CLI says the rule instead of clamping."""
+    _enqueue(tmp_hub, "nx-9")
+    out = []
+    assert cli.run(["next", "9"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append) == cli.EXIT_BAD_ARGS
+    assert "178" in " ".join(out), out
+    # Nothing was marked: the refusal happens before the request.
+    assert tmp_hub.db.conn.execute(
+        "SELECT COUNT(*) FROM items WHERE presentedAt IS NOT NULL").fetchone()[0] == 0
+    out = []
+    assert cli.run(["next", "crome"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append) == cli.EXIT_BAD_ARGS
+    assert "not a browser" in " ".join(out), out
+
+
+def test_next_calls_a_dead_hub_dead(tmp_hub, hub_base):
+    _enqueue(tmp_hub, "nx-dead")
+    out = []
+    code = cli.run(["next"], base="http://127.0.0.1:1",
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_NO_HUB
+    assert _lines(out) == ["next: hub not listening"]

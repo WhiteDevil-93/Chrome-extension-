@@ -94,6 +94,9 @@ describe('hub backlog counting (crawl-ahead governor)', () => {
         }
         return jsonResponse(200, { status: 'ok', version: '0.1.0' });
       }
+      if (parsed.pathname === '/api/summary') {
+        return jsonResponse(200, { total: 742, activeBacklog: 3 });
+      }
       if (parsed.pathname === '/api/jobs') {
         return jsonResponse(200, [
           { status: 'queued' }, { status: 'queued' }, { status: 'downloading' }, { status: 'complete' }
@@ -104,10 +107,49 @@ describe('hub backlog counting (crawl-ahead governor)', () => {
 
     const { hubQueueBacklog } = loadClient();
     await expect(hubQueueBacklog(PAIRED)).resolves.toBe(3);
-    const jobs = calls.find(call => call.path === '/api/jobs');
-    expect(jobs).toBeTruthy();
-    expect(jobs.init.headers.Authorization).toBe(`Bearer ${TOKEN}`);
-    expect(jobs.init.cache).toBe('no-store');
+    // RT-SUMMARY: the gate reads the aggregate, not the table.
+    const summary = calls.find(call => call.path === '/api/summary');
+    expect(summary).toBeTruthy();
+    expect(summary.init.headers.Authorization).toBe(`Bearer ${TOKEN}`);
+    expect(summary.init.cache).toBe('no-store');
+    expect(calls.some(call => call.path === '/api/jobs')).toBe(false);
+  });
+
+  test('a hub without /api/summary falls back to counting rows', async () => {
+    const calls = [];
+    global.chrome = makeChrome({ ...PAIRED });
+    global.fetch = async (url) => {
+      const parsed = new URL(url);
+      calls.push(parsed.pathname);
+      if (parsed.pathname === '/health') {
+        return jsonResponse(200, { status: 'ok', version: '0.1.0' });
+      }
+      if (parsed.pathname === '/api/summary') {
+        return jsonResponse(404, { detail: 'Not Found' });
+      }
+      if (parsed.pathname === '/api/jobs') {
+        return jsonResponse(200, [
+          { status: 'queued' }, { status: 'downloading' }, { status: 'complete' }, { status: 'expired' }
+        ]);
+      }
+      throw new Error(`unexpected path ${parsed.pathname}`);
+    };
+    const { hubQueueBacklog } = loadClient();
+    await expect(hubQueueBacklog(PAIRED)).resolves.toBe(2);
+    expect(calls).toEqual(['/health', '/api/summary', '/api/jobs']);
+  });
+
+  test('a 200 summary with no activeBacklog is a stranger, not an empty queue', async () => {
+    global.chrome = makeChrome({ ...PAIRED });
+    global.fetch = async (url) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/health') {
+        return jsonResponse(200, { status: 'ok', version: '0.1.0' });
+      }
+      return jsonResponse(200, { status: 'ok' });
+    };
+    const { hubQueueBacklog } = loadClient();
+    await expect(hubQueueBacklog(PAIRED)).rejects.toThrow(/summary without activeBacklog/);
   });
 
   test('a refused read throws instead of reading as an empty queue', async () => {

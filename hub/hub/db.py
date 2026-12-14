@@ -356,6 +356,13 @@ class CursorProxy:
             return self._cursor.lastrowid
 
 
+# The statuses that still occupy a slot, mirrored from the extension's
+# HUB_ACTIVE_STATUSES (lib/hub-client.js) and ItemState in protocol.py. `paused`
+# is deliberately absent: a paused row is holding its name, not a download slot,
+# and the extension's backpressure gate has counted it that way since it shipped.
+ACTIVE_BACKLOG_STATUSES = ("queued", "connecting", "downloading", "resuming")
+
+
 class HubDB:
 
     def __init__(self, path: Path):
@@ -1193,6 +1200,10 @@ class HubDB:
             "oldestUnpresentedAgeSec": (int(waiting[2]) if waiting[2] is not None else None),
             "bytesDone": int(self.conn.execute(
                 "SELECT COALESCE(SUM(bytesDone), 0) FROM items").fetchone()[0] or 0),
+            # The extension's backpressure gate counted rows by pulling every
+            # one of them: 546 KB and 1.5-2.1 s to compute a number SQL answers
+            # in one COUNT.
+            "activeBacklog": sum(status_counts.get(name, 0) for name in ACTIVE_BACKLOG_STATUSES),
             "reasons": reasons,
             "classCounts": class_counts,
         }

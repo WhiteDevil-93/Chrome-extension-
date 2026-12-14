@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '921c123d9252fadf', modules: 31 };
+const ABLIERATED_BUILD = { digest: '6a64384979233ced', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -16402,10 +16402,39 @@ async function hubQueueBacklog(settings) {
   const signal = (typeof AbortSignal !== 'undefined' && AbortSignal.timeout)
     ? AbortSignal.timeout(HUB_BACKLOG_FETCH_TIMEOUT_MS)
     : undefined;
+  const headers = { Authorization: `Bearer ${session.token}` };
+
+
+
+
+
+  let summaryResponse;
+  try {
+    summaryResponse = await fetch(`${session.hubUrl}/api/summary`, {
+      headers, cache: 'no-store', signal
+    });
+  } catch (error) {
+    throw new Error(`hub backlog: ${error && error.message ? error.message : 'summary read failed'}`);
+  }
+  if (summaryResponse.ok) {
+    const summary = await summaryResponse.json();
+    const backlog = summary ? Number(summary.activeBacklog) : Number.NaN;
+    if (!Number.isFinite(backlog)) {
+
+
+      throw new Error('hub backlog: summary without activeBacklog');
+    }
+    return backlog;
+  }
+  if (summaryResponse.status !== 404) {
+    if (summaryResponse.status === 401) {
+      forgetHubSession();
+    }
+    throw new Error(`hub backlog: HTTP ${summaryResponse.status}`);
+  }
+
   const response = await fetch(`${session.hubUrl}/api/jobs`, {
-    headers: { Authorization: `Bearer ${session.token}` },
-    cache: 'no-store',
-    signal
+    headers, cache: 'no-store', signal
   });
   if (!response.ok) {
 

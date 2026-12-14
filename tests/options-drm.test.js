@@ -112,3 +112,15 @@ test('a fingerprint that says the worker restarted asks for a re-import', async 
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(status.textContent).toContain('Re-import the file');
 });
+
+test('the per-site naming rules VDH writes in smartnaming.toml have a field here', () => {
+  // The engine (lib/media-naming.js smartRulesFromConfig) has read
+  // chrome.storage.local.smartNamingRules all along; without a field the only
+  // way to set it was devtools.
+  expect(html).toContain('id="smartNamingRules"');
+  expect(source).toMatch(/TEXT_SETTINGS = \[[\s\S]*?'smartNamingRules'/);
+  expect(source).toMatch(/DEFAULTS = \{[\s\S]*?smartNamingRules: ''/);
+  // The worker reads the same key the page writes.
+  const bg = fs.readFileSync(path.join(__dirname, '../background.js'), 'utf8');
+  expect(bg).toContain("'namingTemplate', 'smartNamingRules'");
+});

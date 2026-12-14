@@ -155,6 +155,24 @@ class CommandPayload(BaseModel):
     priority: Optional[int] = None
 
 
+# ---------------------------------------------------------------- presentation
+
+
+class NextPayload(BaseModel):
+    """NEXT — the presentation dispense (RT-PRESENT).
+
+    A scraper stores page URLs; the hub cannot open them itself, so it hands a
+    bounded batch to whichever browser can mint them and marks them presented.
+    The batch size is the whole point: 178 URLs on a page must not become 178
+    windows, so a browser that finishes three asks for three more. `browser`
+    routes by name — tor takes the .onion names, chrome takes the rest — and
+    the reply carries the remaining wait so the caller can show a backlog."""
+
+    type: str = "NEXT"
+    limit: int = Field(default=3, ge=1, le=8)
+    browser: Optional[str] = None  # "tor"/"onion" or "chrome"/"clearnet"; null = no filter
+
+
 # ---------------------------------------------------------------- ledger
 
 

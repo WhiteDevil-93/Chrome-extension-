@@ -40,6 +40,8 @@ from .protocol import (
     ItemInput,
     ItemState,
     LedgerEvent,
+    NextPayload,
+    utc_now_iso,
 )
 from .telemetry import Telemetry
 
@@ -864,6 +866,40 @@ def make_app(
 
     # ---------------------------------------------------------------- command
 
+    # ---------------------------------------------------------------- presentation
+    # RT-PRESENT: the dispense that keeps a 178-link page from becoming 178
+    # windows. A browser asks for work, gets at most `limit` stored URLs, and the
+    # hub marks them presented so the next ask moves forward instead of handing
+    # out the same stale three. `waiting` is the number the console shows as the
+    # queued tally — URLs still unopened, which is not the same set as downloads
+    # in flight and never was.
+
+    @app.post("/next")
+    async def next_batch(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            raw = await request.body()
+            payload = (NextPayload.model_validate(json.loads(raw))
+                       if raw and raw.strip() else NextPayload())
+        except Exception:
+            return _error_response(400, "bad-request", "next-invalid")
+        picked = jobs.db.list_unpresented(limit=payload.limit, browser=payload.browser)
+        stamp = utc_now_iso()
+        marked = jobs.db.mark_presented([it["itemId"] for it in picked], when=stamp)
+        return JSONResponse(status_code=200, content={
+            "type": "NEXT_ACK",
+            "browser": payload.browser,
+            "limit": payload.limit,
+            "marked": marked,
+            "waiting": jobs.db.count_unpresented(browser=payload.browser),
+            "items": [{"itemId": it["itemId"], "jobId": it.get("jobId"),
+                       "url": it.get("url"), "referer": it.get("referer"),
+                       "lane": it.get("lane"), "proxy": it.get("proxy"),
+                       "presentedAt": stamp} for it in picked],
+        })
+
     @app.post("/command")
     async def command(request: Request):
         err = _check_auth(request)
@@ -1234,6 +1270,9 @@ def make_app(
                 "bytesTotal": int(item["bytesTotal"]) if item.get("bytesTotal") is not None else None,
                 "createdAt": item.get("created_at"),
                 "updatedAt": item.get("updated_at"),
+                # RT-PRESENT: null means "no browser has opened this yet", which is
+                # exactly what the queued tally is allowed to count.
+                "presentedAt": item.get("presentedAt"),
                 "retryAttempt": int(item.get("retryAttempt") or 0),
                 "priority": int(item.get("priority") or 50),
                 "finalName": item.get("finalName"),

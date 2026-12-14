@@ -64,7 +64,8 @@
     </section>
 
     <section class="stats" aria-label="Queue summary">
-        <div class="stat-card"><div id="statQueued" class="value">0</div><div class="label">Queued</div></div>
+        <div class="stat-card" title="Stored URLs no browser has opened yet. The hub cannot mint a signed link itself, so these are waiting for a browser, not for a lane."><div id="statQueued" class="value">0</div><div class="label">To present</div></div>
+        <div class="stat-card" title="Handed to a browser by /next; the mint has not come back yet"><div id="statAtBrowser" class="value">0</div><div class="label">At browser</div></div>
         <div class="stat-card"><div id="statDownloading" class="value active">0</div><div class="label">Downloading</div></div>
         <div class="stat-card"><div id="statComplete" class="value complete">0</div><div class="label">Complete</div></div>
         <div class="stat-card"><div id="statFailed" class="value failed">0</div><div class="label">Failed</div></div>

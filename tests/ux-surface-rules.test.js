@@ -167,11 +167,18 @@ describe('ux surface rules — hub console', () => {
     // Deceptive rows make Retry look like the safe default; it is the one that
     // spends bandwidth again, so its class and label must not collide with
     // pause/resume/cancel.
-    expect(js).toContain('class="retry-btn"');
+    // RT-0410-stop-loss added a second label for a row whose signed link is
+    // already dead ('Re-open page'): Retry re-presents the STORED url, so on a
+    // 410 it can only expire again. Both labels stay pinned here so neither can
+    // be silently folded back into one.
+    expect(js).toMatch(/class="retry-btn/);
+    expect(js).toContain('retry-dead-link');
     for (const other of ['cancel-btn', 'ctrl-btn']) {
       expect(js).not.toMatch(new RegExp(`class="${other}[^"]*retry`));
     }
-    expect(js).toContain('>Retry<');
+    expect(js).toMatch(/'Re-open page' : 'Retry'/);
+    expect(read(path.join('hub', 'hub', 'ui', 'console.css')))
+      .toMatch(/\.retry-btn\.retry-dead-link\s*\{[^}]*border-style:\s*dashed/);
   });
 
   test('keyboard focus stays visible while rows update', () => {

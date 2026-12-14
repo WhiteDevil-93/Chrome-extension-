@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '027239562d3e4479', modules: 31 };
+const ABLIERATED_BUILD = { digest: '80693a0729599ec4', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -2054,10 +2054,20 @@ const WINDOWS_RESERVED_NAME = /^(CON|PRN|AUX|CLOCK\$|NUL|COM[0-9]|LPT[0-9])$/i;
 const JUNK_LITERALS = /^(null|undefined|nan|empty\s*string|alt\s*=|n\/a|none|nil|void|nothing|no\s*title|missing)$/i;
 
 
+
+
+
+
+
+
+
+const JUNK_PHRASES = /(your browser (does not|doesn'?t) support|does not support the video|cannot play (this|the) video|this browser does not support|html5? video is not supported|the video tag)|^(?:retry-)+item-[0-9a-f-]{16,}/i;
+
+
 function isJunkName(value) {
   const raw = String(value == null ? '' : value).trim();
   if (!raw) return true;
-  return JUNK_LITERALS.test(raw);
+  return JUNK_LITERALS.test(raw) || JUNK_PHRASES.test(raw);
 }
 
 

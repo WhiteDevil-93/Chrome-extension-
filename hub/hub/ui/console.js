@@ -76,7 +76,12 @@
         }
 
         function updateStats(data) {
-            document.getElementById('statQueued').textContent = data.queued || 0;
+            // RT-PRESENT: the Queued card answers "how many URLs are still waiting
+            // for a browser?", which is the number the operator actually plans
+            // against. queued = toPresent + atBrowser, so nothing disappeared.
+            document.getElementById('statQueued').textContent = data.toPresent || 0;
+            const atBrowser = document.getElementById('statAtBrowser');
+            if (atBrowser) atBrowser.textContent = data.atBrowser || 0;
             document.getElementById('statDownloading').textContent = data.downloading || 0;
             document.getElementById('statComplete').textContent = data.complete || 0;
             document.getElementById('statFailed').textContent = data.failed || 0;
@@ -218,11 +223,30 @@
                 const url = job.url || '';
                 const urlAttr = escapeHtml(url).replace(/"/g, '&quot;');
                 const itemAttr = escapeHtml(job.itemId || '').replace(/"/g, '&quot;');
+                // SMARTNAMING-2: Retry used to post only {itemId,url}, so the hub had
+                // no title and named the row from its own itemId ("retry-item-…" on
+                // disk, 27 measured rows). Carry the stem of the name it already earned.
+                const hintAttr = escapeHtml(String(job.finalName || '').replace(/\.[A-Za-z0-9]{2,5}$/, '')).replace(/"/g, '&quot;');
                 const cancelBtn = TERMINAL_STATUSES.includes(job.status)
                     ? ''
                     : `<button class="cancel-btn" type="button" data-item="${itemAttr}" aria-label="Cancel ${urlAttr}">Cancel</button>`;
+                // RT-0410-stop-loss: Retry re-presents the URL the hub already
+                // stored, so on a dead signed link it can only expire again
+                // (measured: 158 items died on http-410, and the latest rows were
+                // literally itemId "retry-retry-retry-item-…", each 410 inside 3 s).
+                // The button stays — re-enqueue is still a legal move — but it says
+                // what actually has to happen: re-open the page and mint a new link.
+                const linkDead = /410|gone/i.test(String(job.errorCode || '')) ||
+                    /expired/i.test(String(job.errorClass || ''));
                 const retryBtn = (job.status === 'failed' || job.status === 'skipped')
-                    ? `<button class="retry-btn" type="button" data-retry="${itemAttr}" data-retry-url="${urlAttr}" aria-label="Retry ${urlAttr}">Retry</button>`
+                    ? `<button class="retry-btn${linkDead ? ' retry-dead-link' : ''}" type="button" ` +
+                      `data-retry="${itemAttr}" data-retry-url="${urlAttr}" ` +
+                      `data-retry-hint="${hintAttr}" ` +
+                      `title="${linkDead
+                          ? 'Signed link expired (HTTP 410). Retry re-presents the stored URL and will expire again — re-open the page to mint a fresh one.'
+                          : 'Re-present this stored URL to the hub'}" ` +
+                      `aria-label="${linkDead ? 'Re-open the page to mint a new link for' : 'Retry'} ${urlAttr}">` +
+                      `${linkDead ? 'Re-open page' : 'Retry'}</button>`
                     : '';
                 const ctrlVerb = PAUSABLE_STATUSES.includes(job.status) ? 'pause'
                     : (job.status === 'paused' ? 'resume' : '');
@@ -333,11 +357,18 @@
                     renderJobs(jobs);
 
                     // Calculate stats
-                    let queued = 0, downloading = 0, complete = 0, failed = 0, stopped = 0, received = 0;
+                    let queued = 0, toPresent = 0, atBrowser = 0,
+                        downloading = 0, complete = 0, failed = 0, stopped = 0, received = 0;
                     for (const job of jobs) {
                         received += Math.max(0, Number(job.bytesDone) || 0);
                         switch (job.status) {
-                            case 'queued': queued++; break;
+                            case 'queued':
+                                queued++;
+                                // RT-PRESENT: a queued URL with no presentedAt has
+                                // never been handed to a browser; one with it is out
+                                // there waiting for a mint to come back.
+                                if (job.presentedAt) { atBrowser++; } else { toPresent++; }
+                                break;
                             case 'downloading': downloading++; break;
                             case 'complete': complete++; break;
                             case 'failed': failed++; break;
@@ -348,7 +379,7 @@
                                 break;
                         }
                     }
-                    updateStats({ queued, downloading, complete, failed, stopped, received });
+                    updateStats({ queued, toPresent, atBrowser, downloading, complete, failed, stopped, received });
                     document.getElementById('lastUpdated').textContent =
                         `Updated ${new Date().toLocaleTimeString()}`;
                     await Promise.allSettled([refreshHealth(), refreshLaneLearning(jobs)]);
@@ -381,7 +412,8 @@
                             jobId: `console-retry-${Date.now()}`,
                             items: [{
                                 itemId: `retry-${retry.dataset.retry}-${Date.now()}`,
-                                url: retry.dataset.retryUrl
+                                url: retry.dataset.retryUrl,
+                                namingHint: retry.dataset.retryHint || undefined
                             }],
                             source: 'console'
                         })

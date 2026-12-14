@@ -91,6 +91,12 @@
           <input type="text" id="namingTemplate" class="select" style="max-width: 420px; width: 100%;" placeholder="{site} - {title} [{id}].{ext}">
           <span class="setting-description">Tokens: {title} {id} {site} {ext} {date} {quality}. Leave empty for the built-in "Title [id]".</span>
         </label>
+
+        <label class="setting-item">
+          <span class="setting-label">Per-Site Naming Rules</span>
+          <textarea id="smartNamingRules" class="select" rows="4" style="width: 100%; font-family: monospace;" placeholder='[{"url":"justthegays.tv","template":"{title}","directory":"gays","max_length":64}]'></textarea>
+          <span class="setting-description">Video Download Helper's smartnaming.toml [[rule]] table, as JSON. Keys: url (host match), template ({title} {id} {site} {ext} {date} {quality}), directory (subfolder under the library), selector (CSS for the title's source element), max_length (VDH's own cap is 64). The first matching rule wins; a rule with no url is the default. Leave empty to keep the naming exactly as it is today.</span>
+        </label>
       </div>
     </section>
 

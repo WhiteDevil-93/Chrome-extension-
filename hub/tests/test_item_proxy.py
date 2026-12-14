@@ -4,7 +4,7 @@ persisting the proxy, and the row value reaching lane 2's requests dict."""
 import sqlite3
 
 from hub.db import SCHEMA_V1, HubDB
-from hub.lanes.lane2_direct import _proxies_for
+from hub.lanes.lane2_direct import _attempts_for, _proxies_for
 
 
 def _seed_v1_db(path):
@@ -158,3 +158,52 @@ def test_referer_rides_the_wire_and_survives_the_row(tmp_path):
     from hub.lanes.lane2_direct import _browser_headers
     headers = _browser_headers(row)
     assert headers.get("Referer") == "https://www.pornhub.com/view_video.php?viewkey=x"
+
+
+def test_hidden_pull_puts_clearnet_on_the_exit(monkeypatch):
+    """RT-HIDDEN-PULL: with the flag on, a clearnet item rides the hub-wide exit
+    instead of leaving through the home line. The 6.17 GB already in the library
+    all went direct (699/699 items had proxy NULL, proxyBypassed never set)."""
+    monkeypatch.setenv("ABL_HUB_SOCKS_PROXY", "127.0.0.1:9055")
+    monkeypatch.delenv("ABL_HUB_HIDDEN_PULL", raising=False)
+    assert _proxies_for({"url": "https://cdn.gff.network/p/x"}) is None
+    monkeypatch.setenv("ABL_HUB_HIDDEN_PULL", "1")
+    assert _proxies_for({"url": "https://cdn.gff.network/p/x"}) == {
+        "http": "socks5h://127.0.0.1:9055",
+        "https": "socks5h://127.0.0.1:9055",
+    }
+    # onion behaviour is untouched by the flag
+    assert _proxies_for({"url": "http://abc.onion/a.mp4"})["http"] == "socks5h://127.0.0.1:9055"
+    # and an explicit per-item exit still outranks the hub-wide one
+    assert _proxies_for({
+        "proxy": "socks5h://127.0.0.1:9150",
+        "url": "https://cdn.gff.network/p/x",
+    })["http"] == "socks5h://127.0.0.1:9150"
+
+
+def test_hidden_pull_without_a_socks_config_stays_honest(monkeypatch):
+    """Flag on but no exit configured is a misconfiguration, not a hidden pull."""
+    monkeypatch.delenv("ABL_HUB_SOCKS_PROXY", raising=False)
+    monkeypatch.setenv("ABL_HUB_HIDDEN_PULL", "true")
+    assert _proxies_for({"url": "https://cdn.gff.network/p/x"}) is None
+
+
+def test_attempts_fail_closed_when_the_pull_is_hidden(monkeypatch):
+    """The direct retry used to be unconditional; under hidden pull it is a leak,
+    so it must default off and come back only when named. Onion never gets it."""
+    monkeypatch.delenv("ABL_HUB_DIRECT_FALLBACK", raising=False)
+    proxies = {"http": "socks5h://127.0.0.1:9055", "https": "socks5h://127.0.0.1:9055"}
+    # hidden pull off (deployed behaviour today): exit, then home line
+    monkeypatch.delenv("ABL_HUB_HIDDEN_PULL", raising=False)
+    assert _attempts_for(proxies, "https://cdn.gff.network/p/x") == [(proxies, False), (None, True)]
+    # hidden pull on: one hop only — the item fails visibly instead of leaking
+    monkeypatch.setenv("ABL_HUB_HIDDEN_PULL", "1")
+    assert _attempts_for(proxies, "https://cdn.gff.network/p/x") == [(proxies, False)]
+    # named by the operator, the leak returns on purpose
+    monkeypatch.setenv("ABL_HUB_DIRECT_FALLBACK", "1")
+    assert len(_attempts_for(proxies, "https://cdn.gff.network/p/x")) == 2
+    monkeypatch.setenv("ABL_HUB_DIRECT_FALLBACK", "0")
+    assert _attempts_for(proxies, "https://cdn.gff.network/p/x") == [(proxies, False)]
+    # no proxies at all -> no direct "fallback" to record, and onion is never direct
+    assert _attempts_for(None, "https://cdn.gff.network/p/x") == [(None, False)]
+    assert _attempts_for(proxies, "http://abc.onion/a.mp4") == [(proxies, False)]

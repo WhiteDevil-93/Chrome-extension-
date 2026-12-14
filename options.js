@@ -23,6 +23,10 @@ const TEXT_SETTINGS = [
   'torProxy',
   'customLocationPath',
   'namingTemplate',
+  // VDH's smartnaming.toml [[rule]] table, in our store as a JSON array. The
+  // engine (lib/media-naming.js smartRulesFromConfig) already consumed it from
+  // chrome.storage; this is the surface that lets the operator write it.
+  'smartNamingRules',
   'widevineDevice',
   'widevineLicenseUrl',
   'hubNonce',
@@ -61,6 +65,7 @@ const DEFAULTS = {
   // a fresh install reaches the share without the user editing two fields per machine.
   autoLibraryTarget: true,
   namingTemplate: '',
+  smartNamingRules: '',
   useYtDlp: true,
   useHub: true,
   ytDlpOutputDir: '',

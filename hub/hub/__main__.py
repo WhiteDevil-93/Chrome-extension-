@@ -351,6 +351,19 @@ def boot_server(config_path: Path, cfg: dict, explicit_port: Optional[int] = Non
         os.environ["ABL_HUB_SOCKS_PROXY"] = cfg_socks
         print(f"SOCKS proxy from config: {cfg_socks}")
 
+    # RT-HIDDEN-PULL: config may carry "hidden_pull": true (clearnet bytes ride the
+    # exit too) and "direct_fallback": false (refuse the leak instead of taking it).
+    # Environment wins over config so a shell can override without editing the file.
+    for cfg_key, env_key in (("hidden_pull", "ABL_HUB_HIDDEN_PULL"),
+                             ("direct_fallback", "ABL_HUB_DIRECT_FALLBACK")):
+        if cfg.get(cfg_key) is not None and not os.environ.get(env_key):
+            os.environ[env_key] = "1" if cfg.get(cfg_key) else "0"
+            print(f"{env_key} from config: {os.environ[env_key]}")
+    if os.environ.get("ABL_HUB_HIDDEN_PULL", "").strip().lower() in ("1", "true", "yes", "on") \
+            and not socks_from_config(cfg) and not os.environ.get("ABL_HUB_SOCKS_PROXY"):
+        print("WARNING: hidden_pull is on but no socks_proxy is configured — every "
+              "clearnet fetch still leaves through the home line. Set \"socks_proxy\".")
+
     # port: explicit flag wins; else recorded port; else walk
     if explicit_port:
         # M-85: an explicit port is not exempt from the probe. The walk was the

@@ -14,6 +14,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import unquote, urlsplit
 
 CHUNK_SIZE = 1024 * 1024  # 1 MiB aligned chunks — H3 §3c
 
@@ -47,6 +48,59 @@ def sanitize_filename(name: str, fallback: str = "untitled") -> str:
 
 
 MANIFEST_CONTAINER_EXT = {".m3u8": ".mp4", ".mpd": ".mp4", ".ism": ".mp4", ".mss": ".mp4"}
+
+# SMARTNAMING-1 (hub side, so it helps today's extension build too): the
+# <video> element's own fallback text arrived as the title for 67 of 710 named
+# rows in the deployed library, all off imagecdn.clips4sale.com. SMARTNAMING-2:
+# a console re-enqueue carries no title, so the row was named from its own
+# itemId — "retry-item-<uuid>-<ts>" on disk, 27 rows.
+JUNK_HINT_RE = re.compile(
+    r"^(?:null|undefined|none|n/?a|no title|missing|untitled)$"
+    r"|your browser (?:does not|doesn'?t) support"
+    r"|does not support the video"
+    r"|the video tag"
+    r"|^(?:retry-)+item-[0-9a-f-]{16,}",
+    re.IGNORECASE,
+)
+_SLUG_LETTER_RUN_RE = re.compile(r"[A-Za-z]{3}")
+_SLUG_EXT_RE = re.compile(
+    r"\.(?:mp4|m4v|mkv|webm|mov|avi|m3u8|mpd|ism|ts|mp3|m4a|flac|wav|ogg|jpg|jpeg|png|gif|webp|avif)$",
+    re.IGNORECASE,
+)
+
+
+def slug_from_url(url: Optional[str]) -> str:
+    """The human-readable last path segment of a URL, or ''.
+
+    This is the naming source the operator's VDH smartnaming rules stand for:
+    when no title survives, the URL's own slug usually is the title
+    (https://…/videos/tight-teen-november-… -> "tight teen november …"). A
+    machine token is not a slug, and three shapes measured in the live index
+    prove it: cdn.gff.network/p/bFuoWCEReHoq… is 92 characters of base64 with
+    no word boundary; xhcdn signs its paths so the last segment carries '='
+    (key=…,end=…,data=…); and xhcdn's manifest template lands as
+    "_TPL_.mp4.m3u8", a codec marker with a dot in the stem. So a word over 24
+    characters, a segment carrying '=' or '%', a leftover '.' in the stem, or a
+    slug with no run of three letters anywhere (a bare id like 8899512) is
+    refused and the caller falls back to the itemId. What survives is a real
+    name: imagecdn.clips4sale.com/…/prev_33768391.mp4 -> "prev 33768391", which
+    is the whole fix for the 67 files that shared one impostor title."""
+    tail = urlsplit(url or "").path.rsplit("/", 1)[-1]
+    if not tail:
+        return ""
+    tail = unquote(tail)
+    tail = _SLUG_EXT_RE.sub("", tail)
+    tail = re.sub(r"[-_+]+", " ", tail)
+    tail = re.sub(r"\s+", " ", tail).strip()
+    if len(tail) < 6 or "=" in tail or "%" in tail or "." in tail:
+        return ""
+    words = [w for w in tail.split(" ") if w]
+    if any(len(w) > 24 for w in words):
+        return ""
+    if not _SLUG_LETTER_RUN_RE.search(tail):
+        return ""
+    return tail[:90]
+
 
 # Windows device names that are unreachable as a bare filename component
 # (RT-011). An extensionless final name that is one of these is a file no
@@ -162,7 +216,16 @@ class DiskManager:
         reserved set (enqueue-time uniqueness).
         Never returns an empty name."""
         ext = guess_extension(url)
-        base = sanitize_filename(namingHint or "", fallback=sanitize_filename(itemId, "untitled"))
+        # SMARTNAMING-1/2: a junk hint (the <video> fallback text, or a retry
+        # itemId echo) must not become the filename. Vet it here so the veto
+        # applies to today's extension build as well as the patched one, then
+        # fall through to the URL's own slug before falling to the itemId.
+        fallback_base = sanitize_filename(itemId, "untitled")
+        hint = (namingHint or "").strip()
+        if hint and JUNK_HINT_RE.search(hint):
+            hint = ""
+        base_source = hint or slug_from_url(url)
+        base = sanitize_filename(base_source, fallback=fallback_base)
         if not base:
             base = "untitled"
         existing = {p.name for p in self._dir(subdir).iterdir() if p.is_file()}

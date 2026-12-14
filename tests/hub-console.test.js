@@ -361,3 +361,86 @@ test('applyUiScale clamps to the popup range', () => {
   expect(context.applyUiScale(0.01)).toBe(0.8);
   expect(context.applyUiScale('nonsense')).toBe(1);
 });
+
+test('a dead signed link labels its Retry with the move that can actually work', async () => {
+  // RT-0410-stop-loss: Retry re-presents the STORED url, so on an expired link it
+  // can only 410 again. The button stays; the label stops lying about what to do.
+  const log = [];
+  const rows = [
+    { itemId: 'item-410', jobId: 'job-x', url: 'https://cdn.gff.network/p/abc', status: 'failed',
+      progress: 0, errorClass: 'hub-offline', errorCode: 'http-410' },
+    { itemId: 'item-403', jobId: 'job-x', url: 'https://cdn.gff.network/p/def', status: 'failed',
+      progress: 0, errorClass: 'hub-offline', errorCode: 'http-403' }
+  ];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('Re-open page');
+  expect(html).toContain('retry-dead-link');
+  expect((html.match(/>Retry</g) || [])).toHaveLength(1);
+  // delegation is untouched: same class, same dataset, same /enqueue body
+  const listener = elements.get('jobList').listeners.click;
+  const button = { disabled: false, dataset: { retry: 'item-410', retryUrl: 'https://cdn.gff.network/p/abc' } };
+  await listener({ target: { closest: (sel) => (sel === '.retry-btn' ? button : null) } });
+  const enqueue = log.find((entry) => String(entry.url).endsWith('/enqueue'));
+  expect(enqueue).toBeTruthy();
+  expect(JSON.parse(enqueue.options.body).items[0].url).toBe('https://cdn.gff.network/p/abc');
+});
+
+test('the queued tally counts URLs waiting to be presented, not downloads in flight', async () => {
+  // RT-PRESENT: a queued row already handed to a browser (presentedAt) is
+  // "at browser" — the number the operator plans against is the one still
+  // unopened, because only a browser can mint the signed link.
+  const log = [];
+  const rows = [
+    { itemId: 'p-1', jobId: 'job-p', url: 'https://justthegays.tv/p1', status: 'queued', progress: 0 },
+    { itemId: 'p-2', jobId: 'job-p', url: 'https://justthegays.tv/p2', status: 'queued', progress: 0,
+      presentedAt: '2026-12-14T18:00:00Z' },
+    { itemId: 'p-3', jobId: 'job-p', url: 'https://cdn.test/d.mp4', status: 'downloading', progress: 30 }
+  ];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  expect(elements.get('statQueued').textContent).toBe('1');
+  expect(elements.get('statAtBrowser').textContent).toBe('1');
+  expect(elements.get('statDownloading').textContent).toBe('1');
+});
+
+test('a retry carries the name the row already earned as namingHint', async () => {
+  // SMARTNAMING-2: with only {itemId,url} in the body the hub re-named the row
+  // from its own itemId — "retry-item-<uuid>-<ts>.mp4", 27 such rows on disk.
+  const log = [];
+  const rows = [
+    { itemId: 'item-n', jobId: 'job-n', url: 'https://cdn.test/n.mp4', status: 'failed', progress: 0,
+      finalName: 'Zayn Dom Fucks Braden (3).mp4' }
+  ];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('data-retry-hint="Zayn Dom Fucks Braden (3)"');
+  const listener = elements.get('jobList').listeners.click;
+  const button = {
+    disabled: false,
+    dataset: { retry: 'item-n', retryUrl: 'https://cdn.test/n.mp4', retryHint: 'Zayn Dom Fucks Braden (3)' }
+  };
+  await listener({ target: { closest: (sel) => (sel === '.retry-btn' ? button : null) } });
+  const enqueue = log.find((entry) => String(entry.url).endsWith('/enqueue'));
+  expect(enqueue).toBeTruthy();
+  expect(JSON.parse(enqueue.options.body).items[0].namingHint).toBe('Zayn Dom Fucks Braden (3)');
+});
+
+test('a retry with no name to pass does not invent one', async () => {
+  // No finalName yet (it failed before landing) — the attribute is empty, so the
+  // hub falls through to its own naming chain instead of receiving "".
+  const log = [];
+  const rows = [
+    { itemId: 'item-b', jobId: 'job-b', url: 'https://cdn.test/b.mp4', status: 'failed', progress: 0 }
+  ];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  expect(elements.get('jobList').innerHTML).toContain('data-retry-hint=""');
+  const listener = elements.get('jobList').listeners.click;
+  const button = { disabled: false, dataset: { retry: 'item-b', retryUrl: 'https://cdn.test/b.mp4', retryHint: '' } };
+  await listener({ target: { closest: (sel) => (sel === '.retry-btn' ? button : null) } });
+  const enqueue = log.find((entry) => String(entry.url).endsWith('/enqueue'));
+  expect(JSON.parse(enqueue.options.body).items[0].namingHint).toBeUndefined();
+});

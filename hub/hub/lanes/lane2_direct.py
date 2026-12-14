@@ -27,6 +27,29 @@ BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 # Statuses an exit node earns and a home line does not.
 BLOCKED_BY_EXIT = (403, 429, 503)
 
+# RT-HIDDEN-PULL ("safe even if slow", operator rule 2026-12-14): the hub's own IP
+# must not be exposed, and a slow byte is better than a leaked one. Two flags, read
+# per item so a test can flip them without reloading the module:
+#   ABL_HUB_HIDDEN_PULL=1       clearnet URLs ride the SOCKS exit too, not only
+#                               .onion names.
+#   ABL_HUB_DIRECT_FALLBACK=1   allow the silent direct retry when the exit blocks.
+#                               Off by the moment hidden pull is on: that retry is a
+#                               LEAK by construction — measured over the deployed db,
+#                               699/699 items ran with proxy NULL and 6.17 GB left the
+#                               house through the home line, and proxyBypassed was
+#                               never once set because the branch could not fire.
+# The binding worry that kept clearnet off Tor is host-specific, not universal
+# (measured 2026-12-14 with a freshly minted URL in the operator's own browser: the
+# mp4 on publisher-media.gff.media and the m3u8 on cdn.gff.network/p/ both answered
+# 206/200 IDENTICALLY over exit 185.220.100.253 and direct 102.214.228.59, order
+# swapped both ways). Aylo's ev.phncdn ip= hash is the exception that stays direct.
+def _env_flag(name, default=False):
+    """Tri-state env read: unset -> default, anything else -> the obvious words."""
+    raw = (os.environ.get(name) or "").strip().lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
 # Hotlink protection is per-host and it reads Referer, not the path (measured
 # 2026-12-14, media.redgifs.com, three separate clips):
 #   no Referer                              -> 200
@@ -267,7 +290,10 @@ class Lane2Direct:
         # recorded DNSError from the fallback while the Tor attempt was the
         # one that timed out).
         is_onion = ".onion" in (urlsplit(url).netloc or "").lower()
-        attempts = [(proxies, False)] + ([(None, True)] if (proxies and not is_onion) else [])
+        # RT-HIDDEN-PULL: with the pull hidden, the direct hop is a disclosure, so it
+        # only runs when the operator asks for it by name. Hidden pull off keeps the
+        # old shape exactly (proxies is None for clearnet anyway, so nothing changed).
+        attempts = _attempts_for(proxies, url)
         resp = None
         used_proxies = proxies
         attempt_headers = headers
@@ -607,20 +633,40 @@ def _referer_retry(url, headers, proxies, resp, get=None):
     return None
 
 
+def _attempts_for(proxies, url, hidden_pull=None, allow_direct=None):
+    """Hop plan for one item: the exit first, the home line only when allowed.
+
+    Each entry is (proxies_dict_or_None, is_direct). Onion never gets a direct
+    hop — a bare resolver cannot name a .onion host and its DNSError used to mask
+    the real proxy failure. With hidden pull on, the direct hop defaults off: it
+    is a disclosure, not a retry (RT-HIDDEN-PULL)."""
+    is_onion = ".onion" in (urlsplit(url or "").netloc or "").lower()
+    if hidden_pull is None:
+        hidden_pull = _env_flag("ABL_HUB_HIDDEN_PULL")
+    if allow_direct is None:
+        allow_direct = _env_flag("ABL_HUB_DIRECT_FALLBACK", default=not hidden_pull)
+    return [(proxies, False)] + (
+        [(None, True)] if (proxies and not is_onion and allow_direct) else [])
+
+
 def _proxies_for(item):
     """socks5 proxy dict for an item.
 
     The item's own exit always wins. The hub-wide env fallback exists for
-    .onion names ONLY: a clearnet URL that rides Tor dies two ways — exit
-    nodes earn 403/429/503 everywhere, and CDNs that bind the stream URL to
-    the scraper's IP reject a Tor exit outright (Aylo's ev.phncdn hash
-    covers ip= — a Tor exit gets a 404; verified 2026-12-06 with the hub
-    itself). The extension tags onion items at enqueue; this is the floor
-    for clients that do not."""
+    .onion names, and for clearnet too once ABL_HUB_HIDDEN_PULL is on. Without
+    that flag a clearnet URL rides Tor only if the sender said so, because an
+    exit can lose two ways: exit nodes earn 403/429/503 everywhere, and CDNs
+    that bind the stream URL to the fetcher's IP reject a foreign exit outright
+    (Aylo's ev.phncdn hash covers ip= — a Tor exit got a 404, verified
+    2026-12-06). The binding is per-host, not a law: the gff hosts that carry
+    this library answered identically from exit and home line (2026-12-14),
+    which is what makes hidden_pull affordable here. The extension tags onion
+    items at enqueue; this is the floor for clients that do not."""
     raw = (item.get("proxy") or "").strip()
     if not raw:
-        netloc = urlsplit(item.get("url") or "").netloc
-        if not netloc.lower().endswith(".onion") and ".onion" not in netloc.lower():
+        netloc = urlsplit(item.get("url") or "").netloc.lower()
+        is_onion = netloc.endswith(".onion") or ".onion" in netloc
+        if not is_onion and not _env_flag("ABL_HUB_HIDDEN_PULL"):
             return None
         raw = (os.environ.get("ABL_HUB_SOCKS_PROXY") or "").strip()
     if not raw:

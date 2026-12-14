@@ -102,3 +102,69 @@ def test_rename_part_does_not_clobber_a_taken_name_after_sniffing(tmp_path):
     part.write_bytes(b"\x00\x00\x00 ftypisom" + b"\x00" * 100)
     final = disk.rename_part("clip", 0)
     assert final.name == "clip (2).mp4"
+
+
+# --- SMARTNAMING-1/2: junk-title veto and the URL slug as a naming source -----
+
+def test_slug_from_url_reads_a_human_segment_and_refuses_a_machine_token():
+    from hub.disk import slug_from_url
+
+    assert slug_from_url(
+        "https://imagecdn.clips4sale.com/accounts990/216024/media/8899512/"
+        "tight-teen-november-2024-11-05.mp4") == "tight teen november 2024 11 05"
+    assert slug_from_url("https://justthegays.tv/p6921/trending-recent") == "trending recent"
+    # base64 CDN token: a word over 24 characters is not a title
+    assert slug_from_url(
+        "https://cdn.gff.network/p/bFuoWCEReHoqMdlUftPAahVExME3odWaN3h-yt2Y2fF1r6o1gwBiD.mp4") == ""
+    # a query-ish blob carrying '=' is not a title either
+    assert slug_from_url("https://www.xhcdn.com/videos/5/a.mp4?key=deadbeefcafe") == ""
+    # xhcdn's manifest template: a codec marker with a dot left in the stem
+    assert slug_from_url("https://video-pr.xhcdn.com/key=abc/media=hls4/_TPL_.mp4.m3u8") == ""
+    assert slug_from_url("https://video-pr.xhcdn.com/key=abc/media=hls4/1080.mp4.m3u8") == ""
+    # a bare numeric id is not a title
+    assert slug_from_url("https://cdn.test/media/8899512.mp4") == ""
+    # but the clips4sale preview number is — and it is what separates the 67
+    # files that all answered to one impostor title
+    assert slug_from_url(
+        "https://imagecdn.clips4sale.com/accounts99/297961/clips_previews/prev_33768391.mp4") \
+        == "prev 33768391"
+    assert slug_from_url("https://theporndude.com/") == ""
+    assert slug_from_url(None) == ""
+
+
+def test_junk_hint_is_vetoed_and_the_url_slug_names_the_file(tmp_path):
+    """67 rows on disk were named from the <video> element's own fallback text."""
+    mgr = DiskManager(tmp_path)
+    url = ("https://imagecdn.clips4sale.com/accounts990/216024/media/8899512/"
+           "tight-teen-november-2024-11-05.mp4")
+    assert mgr.resolve_final_name("Your browser does not support the video tag", url, "item-1") \
+        == "tight teen november 2024 11 05.mp4"
+
+
+def test_retry_item_hint_is_vetoed_and_falls_to_the_item_id(tmp_path):
+    """27 rows were named 'retry-item-<uuid>-<ts>' by a re-enqueue with no title,
+    on a token URL that has no slug to offer."""
+    mgr = DiskManager(tmp_path)
+    url = ("https://cdn.gff.network/p/bFuoWCEReHoqMdlUftPAahVExME3odWaN3h-yt2Y2fF1r6o1gwBiD.mp4")
+    assert mgr.resolve_final_name("retry-item-f8c3a694-1b2c-4d5e-8f90-abcdef123456-1797014502617",
+                                  url, "item-2") == "item-2.mp4"
+
+
+def test_a_good_hint_still_wins_over_the_slug_and_keeps_collision_semantics(tmp_path):
+    mgr = DiskManager(tmp_path)
+    url = ("https://imagecdn.clips4sale.com/accounts990/216024/media/8899512/"
+           "tight-teen-november-2024-11-05.mp4")
+    assert mgr.resolve_final_name("Real Clip Title", url, "item-3") == "Real Clip Title.mp4"
+    (tmp_path / "Real Clip Title.mp4").write_text("x")
+    assert mgr.resolve_final_name("Real Clip Title", url, "item-4") == "Real Clip Title (2).mp4"
+
+
+def test_slug_fallback_survives_a_second_item_on_the_same_slug(tmp_path):
+    mgr = DiskManager(tmp_path)
+    url = ("https://imagecdn.clips4sale.com/accounts990/216024/media/8899512/"
+           "trending-recent.mp4")
+    first = mgr.resolve_final_name("Your browser does not support the video tag", url, "i-1")
+    assert first == "trending recent.mp4"
+    (tmp_path / first).write_text("x")
+    second = mgr.resolve_final_name(None, url, "i-2")
+    assert second == "trending recent (2).mp4"

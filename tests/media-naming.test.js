@@ -541,3 +541,30 @@ describe('title furniture and truncation', () => {
     expect(name).toBe('Episode Four Credits');
   });
 });
+
+describe('impostor titles are vetoed before they reach disk', () => {
+  const { isJunkName, sanitizeFilename } = require('../lib/media-naming.js');
+
+  test('the <video> element fallback text is not a name (67 of 710 measured rows)', () => {
+    expect(isJunkName('Your browser does not support the video tag.')).toBe(true);
+    expect(isJunkName("Sorry, your browser doesn't support embedded videos")).toBe(true);
+    expect(isJunkName('Your browser does not support HTML5 video.')).toBe(true);
+    expect(isJunkName('This browser does not support the video element')).toBe(true);
+  });
+
+  test('a vetoed title sanitises to empty so the cascade falls through', () => {
+    expect(sanitizeFilename('Your browser does not support the video tag')).toBe('');
+  });
+
+  test('a re-enqueued itemId echo is not a name (27 measured rows)', () => {
+    expect(isJunkName('retry-item-f8c3a694-1b2c-4d5e-8f90-abcdef123456-1797014502617')).toBe(true);
+    expect(isJunkName('retry-retry-retry-item-f8c3a694-1b2c-4d5e-8f90-abcdef123456-1797014502617')).toBe(true);
+  });
+
+  test('a real title survives the veto, including one that mentions tags', () => {
+    expect(isJunkName('Zayn Dom Fucks Braden Sherota Before Cumming On His Ass')).toBe(false);
+    expect(isJunkName('View and share playlists - JustTheGays')).toBe(false);
+    expect(isJunkName('Hot Video Tags')).toBe(false);
+    expect(isJunkName('trending recent')).toBe(false);
+  });
+});

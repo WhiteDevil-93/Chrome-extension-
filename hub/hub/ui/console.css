@@ -41,7 +41,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .enqueue-box button, .secondary-btn { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); padding: 8px 14px; border-radius: 6px; }
 .enqueue-box button:hover, .secondary-btn:hover { border-color: var(--accent); }
 .enqueue-state { align-self: center; font-size: 12px; color: var(--muted); }
-.stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+.stats { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
 .stat-card { background: var(--surface); border: 1px solid var(--border); padding: 14px 10px; border-radius: 9px; text-align: center; }
 .stat-card .value { font-size: 26px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
 .stat-card .value.active { color: var(--active); }
@@ -82,6 +82,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .cancel-btn, .retry-btn, .ctrl-btn { background: transparent; border-radius: 5px; cursor: pointer; padding: 4px 10px; font-size: 11px; }
 .cancel-btn { border: 1px solid var(--danger); color: var(--danger); }
 .retry-btn { border: 1px solid var(--accent); color: var(--accent); }
+/* RT-0410-stop-loss: same control, but the link behind it is already dead. Dashed
+   border so a wall of expired rows reads differently without a new colour. */
+.retry-btn.retry-dead-link { border-style: dashed; }
 .ctrl-btn { border: 1px solid var(--active); color: var(--active); }
 .show-more { display: block; width: 100%; margin-top: 10px; padding: 8px; background: transparent; border: 1px solid var(--border); color: var(--text); border-radius: 6px; }
 .sidebar { display: grid; gap: 16px; }

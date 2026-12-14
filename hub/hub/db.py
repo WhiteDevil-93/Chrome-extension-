@@ -248,6 +248,14 @@ SCHEMA_V13 = """CREATE TABLE IF NOT EXISTS plans (
 );
 """
 
+# v14: presentation bookkeeping (RT-PRESENT). A stored page URL is not a
+# download yet — something with a real browser has to open it and mint the
+# signed link. presentedAt is null until the hub hands the URL to a browser by
+# /next, which is what makes "waiting to be presented" a countable number
+# instead of a guess. It is not a claim about the download queue.
+SCHEMA_V14 = """ALTER TABLE items ADD COLUMN presentedAt TEXT;
+"""
+
 SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
 ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
 ALTER TABLE items ADD COLUMN keyCount INTEGER DEFAULT 0;
@@ -756,6 +764,19 @@ class HubDB:
                 (_utcnow_iso(),),
             )
             self.conn.commit()
+        if current < 14:
+            for stmt in SCHEMA_V14.split(";"):
+                stmt = stmt.strip()
+                if stmt:
+                    try:
+                        cur.execute(stmt)
+                    except sqlite3.OperationalError:
+                        pass  # column already present on a hand-migrated DB
+            cur.execute(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (14, ?)",
+                (_utcnow_iso(),),
+            )
+            self.conn.commit()
 
     # ------------------------------------------------------------- lane memory
 
@@ -1124,6 +1145,69 @@ class HubDB:
 
 
 
+    # ------------------------------------------------------ presentation
+
+    def _unpresented_where(self, browser=None):
+        """SQL fragment routing a batch to the browser that can open it.
+
+        RT-PRESENT: the operator's rule is dark web -> Tor, everything else ->
+        Chrome. LIKE on the url is crude but honest: a .onion label cannot
+        resolve off-Tor, so it needs no DNS to route on, and a path that happens
+        to contain ".onion" only misroutes a clearnet URL to the Tor batch — the
+        slower answer, never a leak.
+        """
+        want = (browser or "").strip().lower()
+        if want in ("tor", "onion"):
+            return " AND lower(items.url) LIKE '%.onion%'", ()
+        if want in ("chrome", "clearnet", "browser"):
+            return " AND lower(items.url) NOT LIKE '%.onion%'", ()
+        return "", ()
+
+    def list_unpresented(self, limit: int = 3, browser=None) -> list[dict]:
+        """FIFO batch of queued URLs no browser has been given yet.
+
+        The hub cannot mint these links itself: measured 2026-12-14 on a
+        justthegays.tv video page fetched over Tor, the HTML carried 374 KB and
+        47 CDN strings but zero m3u8 and zero src — the signed play URL is
+        JS-born. Bounded by limit on purpose: 178 tabs at once is the failure
+        mode being avoided, not the goal.
+        """
+        clause, params = self._unpresented_where(browser)
+        rows = self.conn.execute(
+            "SELECT items.itemId FROM items WHERE items.status = 'queued' "
+            "AND items.presentedAt IS NULL" + clause +
+            " ORDER BY items.created_at ASC LIMIT ?", tuple(params) + (max(1, int(limit)),)
+        ).fetchall()
+        out = []
+        for (iid,) in rows:
+            item = self.get_item(iid)
+            if item:
+                out.append(item)
+        return out
+
+    def count_unpresented(self, browser=None) -> int:
+        """How many stored URLs are waiting to be presented — the queued tally."""
+        clause, params = self._unpresented_where(browser)
+        row = self.conn.execute(
+            "SELECT COUNT(*) FROM items WHERE status = 'queued' AND presentedAt IS NULL"
+            + clause, params).fetchone()
+        return int(row[0]) if row else 0
+
+    def mark_presented(self, item_ids, when=None) -> int:
+        """Stamp the hand-off. Only a queued URL that has never been presented is
+        marked, so a re-enqueue of a failed item is not silently skipped and a
+        double-dispense cannot un-present an in-flight one. Returns rows marked."""
+        stamp = when or _utcnow_iso()
+        marked = 0
+        for iid in (item_ids or []):
+            cur = self.conn.execute(
+                "UPDATE items SET presentedAt = ?, updated_at = ? "
+                "WHERE itemId = ? AND presentedAt IS NULL AND status = 'queued'",
+                (stamp, stamp, iid))
+            marked += int(cur.rowcount or 0)
+        self.conn.commit()
+        return marked
+
     def update_item(self, itemId: str, **fields) -> None:
 
         allowed = {
@@ -1132,7 +1216,7 @@ class HubDB:
 
             "retryAttempt", "partPath", "checksum", "finalName", "ackedChunks",
 
-            "proxyBypassed", "priority",
+            "proxyBypassed", "priority", "presentedAt",
             "engine", "executed", "keyCount", "output", "segmentsFetched", "segmentsSource",
 
             "updated_at",

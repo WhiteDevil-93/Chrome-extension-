@@ -624,12 +624,33 @@
                 // RT-EXPIRED: `expired` is retryable in exactly the same sense
                 // `failed` is — jobs.retry_item accepts both — and the label
                 // below is what makes the row honest about the verb.
+                // RT-REOPEN: the label promised "Re-open page" but the click
+                // re-presented the dead URL — the button performed the move the
+                // label said could not work (measured: each 410 landed inside
+                // 3 s of the click). When the row knows the page it came from,
+                // the click now goes there. The re-arm stays for rows with no
+                // recorded page: 75 of the 536 expired rows had no referer at
+                // all before V18, so there is genuinely nothing to open.
+                const reopenAttr = linkDead && job.pageUrl
+                    ? ` data-reopen="${escapeHtml(String(job.pageUrl)).replace(/"/g, '&quot;')}"`
+                    : '';
+                // RT-CLONE: the clone path only ever carried url + namingHint,
+                // so a re-arm that fell back to a clone dropped the hop. An
+                // item that a Tor exit minted then got fetched from the home
+                // line — and a CDN that binds the stream URL to the fetcher's
+                // IP (Aylo's ev.phncdn hash covers ip=) answers 404 to that.
+                const pageAttr = escapeHtml(String(job.pageUrl || '')).replace(/"/g, '&quot;');
+                const proxyAttr = escapeHtml(String(job.proxy || '')).replace(/"/g, '&quot;');
                 const retryBtn = RETRYABLE_STATUSES.includes(job.status)
                     ? `<button class="retry-btn${linkDead ? ' retry-dead-link' : ''}" type="button" ` +
                       `data-retry="${itemAttr}" data-retry-url="${urlAttr}" ` +
                       `data-retry-hint="${hintAttr}" ` +
+                      `data-retry-page="${pageAttr}" data-retry-proxy="${proxyAttr}"` +
+                      `${reopenAttr} ` +
                       `title="${linkDead
-                          ? 'Signed link expired (HTTP 410). Retry re-presents the stored URL and will expire again — re-open the page to mint a fresh one.'
+                          ? (job.pageUrl
+                              ? 'Signed link expired (HTTP 410). Click to open the page it came from and mint a fresh link; re-presenting the stored URL only expires again.'
+                              : 'Signed link expired (HTTP 410) and no page was recorded for this row, so the stored URL can only be re-presented — it will expire again.')
                           : 'Re-present this stored URL to the hub'}" ` +
                       `aria-label="${linkDead ? 'Re-open the page to mint a new link for' : 'Retry'} ${urlAttr}">` +
                       `${linkDead ? 'Re-open page' : 'Retry'}</button>`
@@ -839,22 +860,25 @@
             const retry = target && target.closest ? target.closest('.retry-btn') : null;
             if (retry && retry.dataset && retry.dataset.retryUrl) {
                 retry.disabled = true;
-                // RT-RETRY: Retry used to POST /enqueue with a cloned itemId, so the
-                // dead row never left the table and the clone inherited its name —
-                // measured 2026-12-14 on the live db: 62 of 752 rows (8.2%) are
-                // `retry-*` clones, one signed URL carries 10 rows, and the worst
-                // itemId — which the naming path copies into finalName, so it is the
-                // FILE NAME on disk too — is
-                //   retry-retry-retry-item-f8c3a694-…-1797268213386-1797268219313-1797269549942.
-                // jobs.retry_item has always re-armed a terminal row in place (same
-                // id, same filename, retryAttempt+1, a `hub-retry` ledger row), and
-                // the running hub proves the verb: POST /command {type:"retry"} for
-                // an unknown id answers 404 item-unknown, not 400 command-invalid. So
-                // ask for the in-place re-arm first. A refusal falls back to the
-                // clone rather than losing the click: 409 not-retryable is `skipped`,
-                // a status the hub's ItemState cannot hold at all, and a hub older
-                // than the verb answers 400 command-invalid. null is NOT a refusal —
-                // the hub is not listening, and a clone would not land either.
+                // RT-REOPEN: a dead signed link with a recorded page opens that
+                // page instead of re-presenting a URL that is already gone. No
+                // hub call at all: the row stays honestly `expired` and the
+                // operator mints a live link from the page. window.open returns
+                // null when the popup is blocked, which is worth saying.
+                const reopenUrl = retry.dataset.reopen;
+                if (reopenUrl) {
+                    const canOpen = typeof window !== 'undefined' && window
+                        && typeof window.open === 'function';
+                    const opened = canOpen ? window.open(reopenUrl, '_blank', 'noopener') : null;
+                    retry.textContent = opened ? 'opened' : 'popup blocked';
+                    retry.title = opened
+                        ? `Opened ${reopenUrl} — mint a fresh link there, then enqueue it`
+                        : 'The browser blocked the new tab; copy the page URL from the row details';
+                    retry.disabled = false;
+                    return;
+                }
+                // RT-RETRY: the hub has always had a verb that re-arms the row
+                // in place; see the comment below for why the clone was wrong.
                 const rearm = await hubPost('/command', { type: 'retry', itemId: retry.dataset.retry });
                 if (rearm && !rearm.ok && rearm.status !== 401 && rearm.status !== 403) {
                     await hubPost('/enqueue', {
@@ -862,7 +886,13 @@
                         items: [{
                             itemId: `retry-${retry.dataset.retry}-${Date.now()}`,
                             url: retry.dataset.retryUrl,
-                            namingHint: retry.dataset.retryHint || undefined
+                            namingHint: retry.dataset.retryHint || undefined,
+                            // RT-CLONE: the clone inherits the row's context, not
+                            // just its name and URL — otherwise the hop flips and
+                            // the page identity is lost a second time.
+                            referer: retry.dataset.retryPage || undefined,
+                            pageUrl: retry.dataset.retryPage || undefined,
+                            proxy: retry.dataset.retryProxy || undefined
                         }],
                         source: 'console'
                     });

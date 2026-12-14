@@ -1064,3 +1064,144 @@ test('a row with no recorded page says nothing about a page', async () => {
   // discriminating assertion.)
   expect(elements.get('jobList').innerHTML).not.toContain('page cdn.test');
 });
+
+// RT-REOPEN / RT-CLONE: the row's button is a control. A button that says
+// "Re-open page" and then re-presents the dead URL performs the very move the
+// label says cannot work, so the label was the bug. The clone fallback is the
+// other half: it used to carry url + namingHint only, so a re-arm that had to
+// fall back dropped the hop (a Tor-minted link fetched from the home line) and
+// the page identity a second time.
+
+const DEAD_PAGE_ROW = [{
+  itemId: 'ro-1', jobId: 'j', url: 'https://cdn.gff.network/dead.mp4?k=x',
+  status: 'expired', progress: 0, errorClass: 'expired-url', errorCode: 'http-410',
+  pageUrl: 'https://justthegays.tv/p6921/trending-recent', proxy: '127.0.0.1:9055'
+}];
+
+function windowWithOpen(opens, returnValue) {
+  return {
+    window: {
+      location: { origin: 'http://127.0.0.1:18790', search: '' },
+      open: (url, target, features) => { opens.push({ url, target, features }); return returnValue; }
+    }
+  };
+}
+
+test('a dead link with a recorded page carries the page as the click target', async () => {
+  const log = [];
+  const opens = [];
+  const { context, elements } = loadConsole(DEAD_PAGE_ROW, log, null, windowWithOpen(opens, {}));
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('data-reopen="https://justthegays.tv/p6921/trending-recent"');
+  // RT-CLONE: the row also carries what the clone would need.
+  expect(html).toContain('data-retry-page="https://justthegays.tv/p6921/trending-recent"');
+  expect(html).toContain('data-retry-proxy="127.0.0.1:9055"');
+});
+
+test('clicking Re-open page opens the page and spends no hub call', async () => {
+  const log = [];
+  const opens = [];
+  const { context, elements } = loadConsole(DEAD_PAGE_ROW, log, null, windowWithOpen(opens, {}));
+  await context.refreshJobs();
+  const listener = elements.get('jobList').listeners.click;
+  const button = {
+    disabled: false,
+    dataset: { retry: 'ro-1', retryUrl: 'https://cdn.gff.network/dead.mp4?k=x',
+      reopen: 'https://justthegays.tv/p6921/trending-recent' },
+    textContent: '', title: ''
+  };
+  await listener({ target: { closest: (sel) => (sel === '.retry-btn' ? button : null) } });
+  expect(opens).toHaveLength(1);
+  expect(opens[0].url).toBe('https://justthegays.tv/p6921/trending-recent');
+  expect(String(opens[0].features)).toContain('noopener');
+  // The falsifier for the old behaviour: no re-arm, so no guaranteed 410.
+  expect(log.filter((entry) => String(entry.url).endsWith('/command'))).toHaveLength(0);
+  expect(button.textContent).toBe('opened');
+  expect(button.disabled).toBe(false);
+});
+
+test('a blocked popup says so instead of pretending the page opened', async () => {
+  const log = [];
+  const opens = [];
+  const { context, elements } = loadConsole(DEAD_PAGE_ROW, log, null, windowWithOpen(opens, null));
+  await context.refreshJobs();
+  const listener = elements.get('jobList').listeners.click;
+  const button = {
+    disabled: false,
+    dataset: { retry: 'ro-1', retryUrl: 'https://cdn.gff.network/dead.mp4?k=x',
+      reopen: 'https://justthegays.tv/p6921/trending-recent' },
+    textContent: '', title: ''
+  };
+  await listener({ target: { closest: (sel) => (sel === '.retry-btn' ? button : null) } });
+  expect(opens).toHaveLength(1);
+  expect(button.textContent).toBe('popup blocked');
+  expect(button.disabled).toBe(false);
+});
+
+test('a dead link with no page recorded re-arms instead of opening nothing', async () => {
+  const rows = [{ itemId: 'ro-2', jobId: 'j', url: 'https://cdn.test/p2.mp4', status: 'expired',
+    progress: 0, errorClass: 'expired-url', errorCode: 'http-410' }];
+  const log = [];
+  const opens = [];
+  const { context, elements } = loadConsole(rows, log, null, windowWithOpen(opens, {}));
+  await context.refreshJobs();
+  expect(elements.get('jobList').innerHTML).not.toContain('data-reopen');
+  const listener = elements.get('jobList').listeners.click;
+  const button = { disabled: false, dataset: { retry: 'ro-2', retryUrl: 'https://cdn.test/p2.mp4' } };
+  await listener({ target: { closest: (sel) => (sel === '.retry-btn' ? button : null) } });
+  const command = log.find((entry) => String(entry.url).endsWith('/command'));
+  expect(command).toBeTruthy();
+  expect(JSON.parse(command.options.body)).toEqual({ type: 'retry', itemId: 'ro-2' });
+  expect(opens).toHaveLength(0);
+});
+
+test('the retry fallback clone carries the page and the hop, not just the name', async () => {
+  const log = [];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/command')) {
+      return { ok: false, status: 400, json: async () => ({ error: 'command-invalid' }) };
+    }
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => DEAD_PAGE_ROW };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const opens = [];
+  const { context, elements } = loadConsole(DEAD_PAGE_ROW, log, fetcher, windowWithOpen(opens, {}));
+  await context.refreshJobs();
+  const listener = elements.get('jobList').listeners.click;
+  const button = {
+    disabled: false,
+    dataset: { retry: 'ro-1', retryUrl: 'https://cdn.gff.network/dead.mp4?k=x',
+      retryPage: 'https://justthegays.tv/p6921/trending-recent', retryProxy: '127.0.0.1:9055' }
+  };
+  await listener({ target: { closest: (sel) => (sel === '.retry-btn' ? button : null) } });
+  const enqueue = log.find((entry) => String(entry.url).endsWith('/enqueue'));
+  expect(enqueue).toBeTruthy();
+  const item = JSON.parse(enqueue.options.body).items[0];
+  expect(item.referer).toBe('https://justthegays.tv/p6921/trending-recent');
+  expect(item.pageUrl).toBe('https://justthegays.tv/p6921/trending-recent');
+  // The claim that matters: a Tor-minted link is not fetched from the home line.
+  expect(item.proxy).toBe('127.0.0.1:9055');
+});
+
+test('a clone with no page and no hop sends nothing rather than an empty string', async () => {
+  const log = [];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/command')) {
+      return { ok: false, status: 400, json: async () => ({ error: 'command-invalid' }) };
+    }
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => DEAD_PAGE_ROW };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(DEAD_PAGE_ROW, log, fetcher, windowWithOpen([], {}));
+  await context.refreshJobs();
+  const listener = elements.get('jobList').listeners.click;
+  const button = { disabled: false, dataset: { retry: 'ro-1', retryUrl: 'https://x.test/a.mp4',
+    retryPage: '', retryProxy: '' } };
+  await listener({ target: { closest: (sel) => (sel === '.retry-btn' ? button : null) } });
+  const item = JSON.parse(log.find((e) => String(e.url).endsWith('/enqueue')).options.body).items[0];
+  expect('pageUrl' in item).toBe(false);
+  expect('proxy' in item).toBe(false);
+});

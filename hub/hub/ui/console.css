@@ -69,7 +69,11 @@ button.stat-card[aria-pressed="true"] { border-color: var(--active); background:
 .section-heading h2 { font-size: 16px; color: var(--text); }
 .muted { color: var(--muted); font-size: 11px; }
 .section-heading .muted { margin-left: 8px; }
-.queue-tools { display: flex; gap: 8px; margin-bottom: 10px; }
+/* RT-BULK: a button and its receipt joined the row, so the tools wrap rather
+   than squash the select to nothing at 1100px. The note gets a floor width so
+   the row does not jump when "re-armed 201" replaces the empty span. */
+.queue-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+#retryState { min-width: 10ch; font-size: 12px; }
 .queue-tools input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 8px 10px; border-radius: 6px; }
 .queue-tools select { background: var(--bg); border: 1px solid var(--border); padding: 8px; border-radius: 6px; }
 .job { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 13px 10px; border-bottom: 1px solid var(--border); border-left: 3px solid transparent; }

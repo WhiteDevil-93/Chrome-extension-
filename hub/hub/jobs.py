@@ -385,6 +385,49 @@ class JobManager:
         self._ledger(item, "hub-retry", {"from": status})
         return event
 
+    def retry_many(self, itemIds) -> dict:
+        """Re-arm a batch of terminal rows in one call (RT-BULK).
+
+        retry_item made a dead row re-armable and RT-RETRY made the console call
+        it, but the operator still pays one click per row: the live table held
+        202 `failed` and 67 `expired` rows. Bulk is only safe now that a re-arm
+        is idempotent-ish — same itemId, same filename, a counter that
+        increments — where the old clone path multiplied the table on every
+        click.
+
+        The scope comes from the caller on purpose. The hub has no business
+        deciding which failures are worth another run (a 410 is dead to one
+        operator and a retry to another; `hub-offline` says the hub was down,
+        not the URL), so the console sends exactly the rows its filter selects
+        and this answers what happened to each.
+
+        Per item, not transactional: one refused row must not roll back two
+        hundred re-armed ones, and retry_item commits its own update and emits
+        its own status event and ledger row. The refusal carries the state that
+        blocked it so the console can say "re-armed 12, refused 3" instead of a
+        bare ok.
+        """
+        retried, refused, missing = [], [], []
+        seen = set()
+        for raw in (itemIds or []):
+            itemId = raw.strip() if isinstance(raw, str) else ""
+            if not itemId or itemId in seen:
+                continue
+            seen.add(itemId)
+            try:
+                event = self.retry_item(itemId)
+            except ValueError as exc:
+                # retry_item's own gate: "not-retryable: <status>".
+                refused.append({"itemId": itemId, "reason": str(exc)})
+                continue
+            if not event:
+                # get_item found nothing: the row is not in this table.
+                missing.append(itemId)
+                continue
+            retried.append(itemId)
+        return {"retried": retried, "refused": refused, "missing": missing,
+                "count": len(retried), "requested": len(seen)}
+
     # ------------------------------------------------------------ ledger
 
     def verify_receipt(self, item: dict) -> bool:

@@ -103,6 +103,13 @@
                     <option value="failed">Failed</option>
                     <option value="stopped">Stopped</option>
                 </select>
+                <!-- RT-BULK: one verb, N rows. The scope is the filter the
+                     operator is already looking at — not the twenty rows drawn
+                     on screen, and not a policy the hub invents about which
+                     failures count as recoverable. -->
+                <button id="retryVisible" class="secondary-btn" type="button" disabled
+                        title="Re-arm every row this filter selects — the same verb a row's Retry uses, N times. An Expired row re-presents the same dead URL and will 410 again until the page is re-opened for a fresh link.">Retry these 0</button>
+                <span id="retryState" class="muted" role="status"></span>
             </div>
             <div id="jobList" aria-live="polite">
                 <div class="empty">Loading...</div>

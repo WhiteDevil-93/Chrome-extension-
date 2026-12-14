@@ -577,6 +577,137 @@ test('a retry with no name to pass does not invent one', async () => {
   expect(JSON.parse(enqueue.options.body).items[0].namingHint).toBeUndefined();
 });
 
+test('the bulk Retry button counts the filter, not the page', async () => {
+  // RT-BULK: jobLimit draws twenty rows and offers "show more". A button that
+  // said "Retry these 20" over 25 failed rows would be a lie of the same shape
+  // as the cards RT-SUMMARY just fixed — a page-level claim in a table-level
+  // slot — and clicking it would quietly re-arm five rows the operator never saw.
+  const log = [];
+  const rows = [];
+  for (let n = 0; n < 25; n += 1) {
+    rows.push({ itemId: `f-${n}`, jobId: 'job-b', url: `https://cdn.test/f${n}.mp4`,
+      status: 'failed', progress: 0 });
+  }
+  rows.push({ itemId: 'c-1', jobId: 'job-b', url: 'https://cdn.test/c1.mp4', status: 'complete', progress: 100 });
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  const button = elements.get('retryVisible');
+  expect(button.textContent).toBe('Retry these 25');
+  expect(button.disabled).toBe(false);
+  // Proof the two numbers are different things: twenty rows drawn, 25 re-armed.
+  expect((elements.get('jobList').innerHTML.match(/data-retry="/g) || [])).toHaveLength(20);
+});
+
+test('the bulk Retry button goes idle when the filter has nothing to retry', async () => {
+  const log = [];
+  const rows = [
+    { itemId: 'd-1', jobId: 'job-b', url: 'https://cdn.test/d1.mp4', status: 'complete', progress: 100 },
+    { itemId: 'd-2', jobId: 'job-b', url: 'https://cdn.test/d2.mp4', status: 'downloading', progress: 30 }
+  ];
+  const { context, elements } = loadConsole(rows, log);
+  await context.refreshJobs();
+  const button = elements.get('retryVisible');
+  expect(button.textContent).toBe('Retry these 0');
+  // Disabled, not "re-armed 0": the operator should not have to probe the hub
+  // to learn the filter holds nothing retryable.
+  expect(button.disabled).toBe(true);
+  const before = log.length;
+  await button.listeners.click();
+  expect(log.length).toBe(before);
+});
+
+test('the bulk Retry posts the filtered ids once and says what came back', async () => {
+  const log = [];
+  const rows = [
+    { itemId: 'b-1', jobId: 'job-b', url: 'https://cdn.test/b1.mp4', status: 'failed', progress: 0 },
+    { itemId: 'b-2', jobId: 'job-b', url: 'https://cdn.test/b2.mp4', status: 'expired', progress: 0 },
+    { itemId: 'b-3', jobId: 'job-b', url: 'https://cdn.test/b3.mp4', status: 'failed', progress: 0 },
+    { itemId: 'b-4', jobId: 'job-b', url: 'https://cdn.test/b4.mp4', status: 'complete', progress: 100 }
+  ];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/api/retry')) {
+      return {
+        ok: true, status: 200,
+        json: async () => ({ retried: ['b-1', 'b-2'], refused: [{ itemId: 'b-3', reason: 'not-retryable: failed' }], missing: [], count: 2, requested: 3 })
+      };
+    }
+    if (String(url).endsWith('/api/jobs')) {
+      return { ok: true, status: 200, json: async () => rows };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(rows, log, fetcher);
+  await context.refreshJobs();
+  expect(elements.get('retryVisible').textContent).toBe('Retry these 3');
+  await elements.get('retryVisible').listeners.click();
+  const calls = log.filter(entry => String(entry.url).endsWith('/api/retry'));
+  // One request for the whole scope, not one per row.
+  expect(calls).toHaveLength(1);
+  expect(JSON.parse(calls[0].options.body).itemIds).toEqual(['b-1', 'b-2', 'b-3']);
+  expect(calls[0].options.headers.authorization).toBe('Bearer tok');
+  expect(elements.get('retryState').textContent).toBe('re-armed 2, 1 refused');
+  // The rows came back from the refresh, so the count re-labels from live data.
+  expect(elements.get('retryVisible').textContent).toBe('Retry these 3');
+});
+
+for (const absentStatus of [404, 405]) {
+test(`a hub without the bulk route (${absentStatus}) still retries, one call each`, async () => {
+  // Migration window: the console is served from disk and goes live on refresh,
+  // but the hub process only picks up /api/retry at its next restart. A 405 must
+  // not read as "refused" — measured 2026-12-14, this hub answers 405 Method Not
+  // Allowed for any path it does not route, so 404 is the textbook case and 405
+  // is the one that actually happened. The operator's click is still honoured,
+  // one row at a time, and the note says what it cost.
+  const log = [];
+  const rows = [
+    { itemId: 'm-1', jobId: 'job-m', url: 'https://cdn.test/m1.mp4', status: 'failed', progress: 0 },
+    { itemId: 'm-2', jobId: 'job-m', url: 'https://cdn.test/m2.mp4', status: 'failed', progress: 0 },
+    { itemId: 'm-3', jobId: 'job-m', url: 'https://cdn.test/m3.mp4', status: 'failed', progress: 0 }
+  ];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/api/retry')) {
+      return { ok: false, status: absentStatus, json: async () => ({ detail: 'Method Not Allowed' }) };
+    }
+    if (String(url).endsWith('/command')) {
+      const body = JSON.parse(options.body);
+      return body.itemId === 'm-3'
+        ? { ok: false, status: 409, json: async () => ({ error: 'not-retryable' }) }
+        : { ok: true, status: 200, json: async () => ({ state: 'queued' }) };
+    }
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(rows, log, fetcher);
+  await context.refreshJobs();
+  await elements.get('retryVisible').listeners.click();
+  const commands = log.filter(entry => String(entry.url).endsWith('/command'));
+  expect(commands).toHaveLength(3);
+  expect(commands.map(entry => JSON.parse(entry.options.body).itemId)).toEqual(['m-1', 'm-2', 'm-3']);
+  expect(commands.every(entry => JSON.parse(entry.options.body).type === 'retry')).toBe(true);
+  expect(elements.get('retryState').textContent).toBe('re-armed 2, 1 refused — one call each');
+});
+}
+
+test('a hub that is not listening is not reported as a refusal', async () => {
+  const log = [];
+  const rows = [{ itemId: 'n-1', jobId: 'job-n', url: 'https://cdn.test/n1.mp4', status: 'failed', progress: 0 }];
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).endsWith('/api/retry')) throw new Error('connection refused');
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(rows, log, fetcher);
+  await context.refreshJobs();
+  await elements.get('retryVisible').listeners.click();
+  expect(elements.get('retryState').textContent).toBe('hub not listening');
+  // The click is still available: the rows never moved, so the operator's next
+  // attempt must not need a page reload.
+  expect(elements.get('retryVisible').disabled).toBe(false);
+});
+
 test('a download with no known total says unknown, not zero bytes', async () => {
   // RT-TOTAL: the server-safe lane recorded no bytesTotal, so a 691 MB pull
   // rendered "691.9 MB / 0 B" — a denominator that read as an empty file.

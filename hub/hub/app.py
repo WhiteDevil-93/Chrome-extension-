@@ -1315,6 +1315,36 @@ def make_app(
             reason_limit = 12
         return JSONResponse(status_code=200, content=jobs.db.queue_summary(reason_limit))
 
+    @app.post("/api/retry")
+    async def api_retry(request: Request):
+        """Re-arm a batch of terminal rows — RT-BULK.
+
+        Body `{"itemIds": [...]}`, answer
+        `{"retried": [...], "refused": [{"itemId","reason"}], "missing": [...],
+        "count": n, "requested": n}`. One call instead of N: 202 rows through
+        /command would be 202 round trips and 202 chances for the browser to
+        drop one mid-flight, and the operator's click is a single act with a
+        single result.
+
+        The bound (1000) is a browser holding a filtered page, not a script
+        draining the table — the console's own list tops out at one row per
+        item it can see, and a caller that wants more than a thousand rows
+        re-armed is asking for a queue, not a click.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            return _error_response(400, "bad-request", "retry-body")
+        ids = body.get("itemIds") if isinstance(body, dict) else None
+        if not isinstance(ids, list) or not ids:
+            return _error_response(400, "bad-request", "retry-no-items")
+        if len(ids) > 1000:
+            return _error_response(400, "bad-request", "retry-too-many")
+        return JSONResponse(status_code=200, content=jobs.retry_many(ids))
+
     @app.get("/api/jobs")
     async def api_jobs(request: Request):
         # The shell at "/" is static and public; the rows are not. Anything that

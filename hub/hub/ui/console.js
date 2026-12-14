@@ -162,6 +162,10 @@
             }
         }
         let jobLimit = 20;
+        // RT-BULK: the ids the current filter selects that the retry verb would
+        // accept. Kept beside jobLimit because both are about scope: one caps
+        // what is drawn, the other names what a bulk click touches.
+        let retryVisibleIds = [];
         let allJobs = [];
         let laneCacheKey = '';
         let laneCacheAt = 0;
@@ -379,6 +383,81 @@
             document.getElementById('laneUpdated').textContent = `${hosts.length} host${hosts.length === 1 ? '' : 's'}`;
         }
 
+        // RT-BULK: one verb, N rows. The label carries the number so the click is
+        // informed before it happens — re-arming 269 rows is a queue event, not a
+        // click, and the size of it has to be readable first. Disabled at zero
+        // rather than answering "re-armed 0", because "nothing here to retry" is
+        // a fact about the filter and the operator should not have to probe for it.
+        function syncRetryButton(ids) {
+            const button = document.getElementById('retryVisible');
+            if (!button) return;
+            retryVisibleIds = Array.isArray(ids) ? ids : [];
+            button.disabled = retryVisibleIds.length === 0;
+            button.textContent = `Retry these ${retryVisibleIds.length}`;
+        }
+
+        async function retryVisible() {
+            const button = document.getElementById('retryVisible');
+            const state = document.getElementById('retryState');
+            const ids = retryVisibleIds.slice();
+            if (!ids.length) return;
+            const say = (text) => { if (state) state.textContent = text; };
+            if (button) button.disabled = true;
+            say(`re-arming ${ids.length}…`);
+            const response = await hubPost('/api/retry', { itemIds: ids });
+            if (response === null) {
+                // Not a refusal: nothing reached the hub, so nothing was judged.
+                say('hub not listening');
+                if (button) button.disabled = false;
+                return;
+            }
+            if (response.status === 404 || response.status === 405) {
+                // The running hub predates /api/retry — the route is absent, not
+                // the verb. Measured 2026-12-14 on the live hub: an unrouted path
+                // answers 405 "Method Not Allowed", not 404 (POST /nonsense-xyz and
+                // POST /api/retry both do), so a 404-only test here would have read
+                // as a refusal in the field. A route that DOES exist answers this
+                // POST with 200 or 400, never 405, so the pair is unambiguous.
+                // The rows are still re-armable one at a time, so the click works
+                // here rather than sitting dead until the hub restarts; it just
+                // costs N round trips, which is what the bulk route avoids.
+                // Deliberately sequential: the point is to keep the queue moving in
+                // order, not to win a race.
+                let done = 0;
+                let blocked = 0;
+                for (const itemId of ids) {
+                    say(`re-arming ${done + blocked + 1} of ${ids.length}…`);
+                    const one = await hubPost('/command', { type: 'retry', itemId });
+                    if (one === null) break;   // the hub went away mid-sweep
+                    if (one.ok) { done += 1; } else { blocked += 1; }
+                }
+                const sweep = [`re-armed ${done}`];
+                if (blocked) sweep.push(`${blocked} refused`);
+                say(`${sweep.join(', ')} — one call each`);
+                await refreshJobs();
+                return;
+            }
+            if (!response.ok) {
+                say(response.status === 401 || response.status === 403 ? 'token required' : 'refused');
+                if (button) button.disabled = false;
+                return;
+            }
+            let result = {};
+            try {
+                result = await response.json();
+            } catch (e) {
+                result = {};
+            }
+            const retried = (result.retried || []).length;
+            const refused = (result.refused || []).length;
+            const missing = (result.missing || []).length;
+            const bits = [`re-armed ${retried}`];
+            if (refused) bits.push(`${refused} refused`);
+            if (missing) bits.push(`${missing} unknown`);
+            say(bits.join(', '));
+            await refreshJobs();
+        }
+
         function renderJobs(jobs) {
             allJobs = Array.isArray(jobs) ? jobs : [];
             const list = document.getElementById('jobList');
@@ -388,6 +467,13 @@
             const filtered = allJobs.filter(job => statusMatches(job, filter) && (!query ||
                 [job.finalName, job.url, hostOf(job.url), job.errorClass, job.errorCode]
                     .some(value => String(value || '').toLowerCase().includes(query))));
+            // RT-BULK: count what the filter selects, not what is drawn. The
+            // sentence the button answers is "fix the recoverable ones", which is
+            // a claim about all 202 failed rows, not the twenty on screen — and
+            // jobLimit must not be allowed to make a bulk click quietly mean less
+            // than what the operator read.
+            syncRetryButton(filtered.filter(job =>
+                RETRYABLE_STATUSES.includes(job.status) && job.itemId).map(job => job.itemId));
             // RT-SUMMARY: honest about the window. While the loaded rows are the
             // whole table the sentence is plain; once the table outgrows them it
             // says so instead of implying the list is everything.
@@ -981,6 +1067,13 @@
         const statusFilter = document.getElementById('statusFilter');
         jobSearch.addEventListener('input', () => { jobLimit = 20; renderJobs(allJobs); });
         statusFilter.addEventListener('change', () => { jobLimit = 20; renderJobs(allJobs); });
+        // RT-BULK: the bulk verb follows the filter, so it needs no refresh of its
+        // own — renderJobs re-labels and re-arms the button on every search
+        // keystroke and every stat-card click, from the same filtered set.
+        const retryVisibleButton = document.getElementById('retryVisible');
+        if (retryVisibleButton && retryVisibleButton.addEventListener) {
+            retryVisibleButton.addEventListener('click', retryVisible);
+        }
         // RT-CARDS: pressing a card IS choosing its value in the dropdown, not a
         // second filter that has to be reconciled with the first. Bound once, on
         // the container, so re-renders never orphan it. Pressing the already-

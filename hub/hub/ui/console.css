@@ -110,6 +110,13 @@ button.stat-card[aria-pressed="true"] { border-color: var(--active); background:
 .empty { text-align: center; padding: 40px 12px; color: var(--muted); }
 .empty.compact { padding: 12px; }
 .cancel-btn, .retry-btn, .ctrl-btn { background: transparent; border-radius: 5px; cursor: pointer; padding: 4px 10px; font-size: 11px; }
+/* RT-CURL: same quiet register as the trail — copying is a read of the row, not
+   a command the hub has to obey. It sits left of Retry so the two never share a
+   hover, and it keeps its own colour because "copy url" (no stamp on the row)
+   must not look like the same promise as "copy cmd". */
+.copy-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 5px; cursor: pointer; padding: 4px 10px; font-size: 11px; font-family: ui-monospace, Consolas, monospace; }
+.copy-btn:hover { border-color: var(--accent); color: var(--text); }
+.copy-btn:disabled { opacity: .55; cursor: default; }
 /* RT-TRIES: deliberately quieter than Retry — opening a trail is a read, not a
    command, and it is on every row. */
 .history-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 5px; cursor: pointer; padding: 4px 10px; font-size: 11px; }

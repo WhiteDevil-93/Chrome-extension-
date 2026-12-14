@@ -1262,3 +1262,101 @@ test('a hub that answers no hosts keeps the reason-only note', async () => {
   // The control for the test above: no trailing separator, no invented host.
   expect(elements.get('noteFailed').textContent).toBe('hub-offline: http-410 ×155');
 });
+
+// RT-CURL: the console's whole job is handing URLs to a browser, and until now
+// the answer to "so what do I actually run?" was a truncated URL plus a hover
+// tooltip. The row now carries the command the hub really sent (RT-STAMP) or,
+// when the hub never stamped the row, the URL — and says which of the two it is
+// before the click, because 1035 of 1037 rows were unstamped when RT-STAMP
+// landed and an affordance that cannot be honoured is worse than none.
+
+const STAMPED_ROWS = [
+  {
+    itemId: 'st-1', jobId: 'job-s', url: 'https://cdn.gff.network/p/x.mp4?t=2&sig=abc',
+    status: 'failed', progress: 0, finalName: 'clip x.mp4', lane: 'Lane2Direct',
+    route: 'socks5h://127.0.0.1:9150',
+    // /api/jobs answers lean, so the stamp arrives as the stored JSON string.
+    request: '{"User-Agent":"Mozilla/5.0 (Windows NT 10.0) Chrome/131","Referer":"https://justthegays.tv/p1","Range":"bytes=0-","Cookie":"sid=s-3cret"}'
+  },
+  { itemId: 'st-2', jobId: 'job-s', url: 'https://cdn.test/naked.mp4', status: 'queued', progress: 0 }
+];
+
+test('a stamped row offers the command, not just the URL', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(STAMPED_ROWS, log);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('>copy cmd<');
+  expect(html).toContain('data-copy="curl -L -H ');
+  expect(html).toContain('https://cdn.test/naked.mp4"');
+  expect(html).toContain('>copy url<');
+});
+
+test('curlLine carries the recorded headers, the URL and the earned name', async () => {
+  const log = [];
+  const { context } = loadConsole(STAMPED_ROWS, log);
+  const line = context.curlLine(STAMPED_ROWS[0]);
+  expect(line.startsWith('curl -L ')).toBe(true);
+  expect(line).toContain(`-H 'User-Agent: Mozilla/5.0 (Windows NT 10.0) Chrome/131'`);
+  expect(line).toContain(`-H 'Referer: https://justthegays.tv/p1'`);
+  expect(line).toContain(`-H 'Range: bytes=0-'`);
+  expect(line).toContain(`'https://cdn.gff.network/p/x.mp4?t=2&sig=abc'`);
+  expect(line.endsWith(`-o 'clip x.mp4'`)).toBe(true);
+  // The jar is sealed for a reason and expires before the paste lands.
+  expect(line).not.toContain('s-3cret');
+  // And no User-Agent is invented for a row the hub never stamped.
+  expect(context.curlLine(STAMPED_ROWS[1])).toBe(`curl -L 'https://cdn.test/naked.mp4' -o 'out.bin'`);
+});
+
+test('an unparsable stamp still earns a curl, minus the headers', async () => {
+  const log = [];
+  const { context } = loadConsole(STAMPED_ROWS, log);
+  const line = context.curlLine({ itemId: 'x', url: 'https://cdn.test/u.mp4', request: '{not json' });
+  expect(line).toBe(`curl -L 'https://cdn.test/u.mp4' -o 'out.bin'`);
+});
+
+test('clicking copy writes the row command to the clipboard and says so', async () => {
+  const written = [];
+  const log = [];
+  const { context, elements } = loadConsole(STAMPED_ROWS, log, undefined, {
+    navigator: { clipboard: { writeText: async (text) => { written.push(text); } } }
+  });
+  await context.refreshJobs();
+  const command = context.curlLine(STAMPED_ROWS[0]);
+  const button = { dataset: { copy: command }, textContent: 'copy cmd', title: '' };
+  const before = log.length;
+  await elements.get('jobList').listeners.click({
+    target: { closest: (selector) => (selector === '.copy-btn' ? button : null) }
+  });
+  expect(written).toEqual([command]);
+  expect(button.textContent).toBe('copied');
+  // A copy is a read of the row: the click itself spends no hub call at all.
+  expect(log.length).toBe(before);
+});
+
+test('a refused clipboard says copy failed instead of lying', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(STAMPED_ROWS, log, undefined, {
+    navigator: { clipboard: { writeText: async () => { throw new Error('not focused'); } } }
+  });
+  await context.refreshJobs();
+  const button = { dataset: { copy: 'curl -L' }, textContent: 'copy cmd', title: '' };
+  await elements.get('jobList').listeners.click({
+    target: { closest: (selector) => (selector === '.copy-btn' ? button : null) }
+  });
+  expect(button.textContent).toBe('copy failed');
+  expect(button.title).toContain('clipboard');
+});
+
+test('a clipboard that does not exist falls through without claiming success', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(STAMPED_ROWS, log, undefined, { navigator: {} });
+  await context.refreshJobs();
+  const button = { dataset: { copy: 'curl -L' }, textContent: 'copy url', title: '' };
+  await elements.get('jobList').listeners.click({
+    target: { closest: (selector) => (selector === '.copy-btn' ? button : null) }
+  });
+  // No navigator.clipboard and no document.execCommand in this vm: the honest
+  // answer is a refusal, not a silent success.
+  expect(button.textContent).toBe('copy failed');
+});

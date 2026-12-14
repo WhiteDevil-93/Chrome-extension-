@@ -301,6 +301,98 @@
             }
         }
 
+        // RT-CURL: "so what do I actually run?" was mental arithmetic over a
+        // truncated URL and a hover tooltip, on a console whose whole job is
+        // handing URLs to a browser. The hub already keeps the request that
+        // produced the bytes (RT-STAMP) and the hop it went over (RT-ROUTE), so
+        // the row can hand back the command and not just the fact. Same rules as
+        // `hub replay`: `-L` because every one of these is a redirect chain, the
+        // recorded headers only, never an invented User-Agent — and no cookies,
+        // because the jar is sealed for a reason and it expires before the paste
+        // lands. A row with no stamp gets the URL instead of a fake curl, which
+        // is the honest answer to the same question.
+        const CURL_HEADER_KEYS = ['User-Agent', 'Referer', 'Range'];
+
+        function parsedRequest(job) {
+            const raw = job && job.request;
+            if (!raw) return null;
+            let parsed = raw;
+            // /api/jobs answers lean, so the stamp arrives as the stored JSON
+            // string; a caller that hands over an object still works.
+            if (typeof raw === 'string') {
+                try { parsed = JSON.parse(raw); } catch (error) { return null; }
+            }
+            return (parsed && typeof parsed === 'object') ? parsed : null;
+        }
+
+        function shQuote(value) {
+            const text = String(value === null || value === undefined ? '' : value);
+            return "'" + text.replace(/'/g, "'\\''") + "'";
+        }
+
+        function curlLine(job) {
+            const url = (job && job.url) || '';
+            if (!url) return '';
+            const request = parsedRequest(job) || {};
+            const lowered = {};
+            Object.keys(request).forEach((key) => {
+                lowered[String(key).toLowerCase()] = request[key];
+            });
+            const parts = ['curl -L'];
+            CURL_HEADER_KEYS.forEach((name) => {
+                const value = lowered[name.toLowerCase()];
+                if (value) parts.push('-H ' + shQuote(name + ': ' + value));
+            });
+            parts.push(shQuote(url));
+            parts.push('-o');
+            parts.push(shQuote((job && (job.finalName || job.output)) || 'out.bin'));
+            return parts.join(' ');
+        }
+
+        function legacyCopy(text) {
+            if (typeof document === 'undefined' || typeof document.createElement !== 'function') return false;
+            if (typeof document.execCommand !== 'function') return false;
+            const host = document.body || document.documentElement;
+            if (!host || typeof host.appendChild !== 'function') return false;
+            const area = document.createElement('textarea');
+            area.value = String(text);
+            // setAttribute, not area.style = {...}: element.style is a live
+            // CSSStyleDeclaration in a real DOM and assigning an object over it
+            // is at best ignored, at worst a TypeError under 'use strict'.
+            area.setAttribute('style', 'position:absolute;left:-9999px;top:0');
+            host.appendChild(area);
+            let ok = false;
+            try {
+                if (typeof area.select === 'function') area.select();
+                ok = document.execCommand('copy') !== false;
+            } catch (error) {
+                ok = false;
+            }
+            if (area.parentNode && typeof area.parentNode.removeChild === 'function') {
+                area.parentNode.removeChild(area);
+            }
+            return ok;
+        }
+
+        // Three ways a copy fails and the row has to tell them apart: no
+        // navigator.clipboard (non-secure origin), a writeText that rejects
+        // because the tab lost focus between the click and the promise, and a
+        // missing execCommand fallback. Saying "copied" after a rejection is how
+        // you paste last month's clipboard into the hub and blame the hub.
+        async function copyToClipboard(text) {
+            if (!text) return false;
+            const nav = typeof navigator !== 'undefined' ? navigator : null;
+            if (nav && nav.clipboard && typeof nav.clipboard.writeText === 'function') {
+                try {
+                    await nav.clipboard.writeText(String(text));
+                    return true;
+                } catch (error) {
+                    return legacyCopy(text);
+                }
+            }
+            return legacyCopy(text);
+        }
+
         function statusMatches(job, filter) {
             if (filter === 'live') return ['queued', 'downloading'].includes(job.status);
             if (filter === 'stopped') return STOPPED_STATUSES.includes(job.status);
@@ -707,6 +799,26 @@
                       `title="Show every try this download had, with time taken and reason" ` +
                       `aria-label="Show attempts for ${urlAttr}">tries</button>`
                     : '';
+                // RT-CURL: cmd when the hub can say what it sent, url when it
+                // cannot. The label is the answer to "is this replayable?" before
+                // the operator clicks, and it is why the button is not one icon:
+                // 1035 of 1037 rows were unstamped when RT-STAMP landed, and a
+                // row that offers a curl it cannot build is a lie of affordance.
+                // The discriminator is the stamp, not the command — curlLine
+                // answers a curl for any URL, so keying the label off it would
+                // label every row "copy cmd" and say nothing.
+                const replayCmd = curlLine(job);
+                const stamped = Boolean(parsedRequest(job));
+                const copyText = stamped ? replayCmd : url;
+                const copyBtn = copyText
+                    ? `<button class="copy-btn" type="button" ` +
+                      `data-copy="${escapeHtml(copyText).replace(/"/g, '&quot;')}" ` +
+                      `title="${stamped
+                          ? 'Copy the curl that repeats this request, with the User-Agent and Referer the hub actually sent'
+                          : 'Copy this URL — the hub recorded no request headers for this row, so there is nothing to replay'}" ` +
+                      `aria-label="Copy ${stamped ? 'the replay command for' : 'the URL of'} ${urlAttr}">` +
+                      `${stamped ? 'copy cmd' : 'copy url'}</button>`
+                    : '';
                 const historyPanel = job.itemId && historyOpen.has(job.itemId)
                     ? `<div class="job-history"><div class="job-history-title">Attempts</div>` +
                       `${(historyLines.get(job.itemId) || ['asking the hub…'])
@@ -724,7 +836,7 @@
                             ${output ? `<div class="job-path">${escapeHtml(output)}</div>` : ''}
                             ${historyPanel}
                         </div>
-                        <div class="job-actions">${historyBtn}${retryBtn}${ctrlBtn}${cancelBtn}</div>
+                        <div class="job-actions">${historyBtn}${copyBtn}${retryBtn}${ctrlBtn}${cancelBtn}</div>
                         ${progress > 0 && progress < 100 ? `<div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-fill" style="width: ${progress}%"></div></div>` : ''}
                     </article>
                 `;
@@ -867,6 +979,21 @@
             const historyBtn = target && target.closest ? target.closest('.history-btn') : null;
             if (historyBtn && historyBtn.dataset) {
                 await showAttempts(historyBtn.dataset.history);
+                return;
+            }
+            // RT-CURL: a copy is a read of the row, so it takes no hub call and
+            // no repaint. The 5 s poll resets the label back to "copy cmd"/
+            // "copy url" on its own, which is why nothing here resets it: a
+            // button that stays "copied" forever is a claim about the clipboard
+            // that stopped being true the moment the operator copied something
+            // else, and the row cannot know about that.
+            const copy = target && target.closest ? target.closest('.copy-btn') : null;
+            if (copy && copy.dataset && copy.dataset.copy) {
+                const copied = await copyToClipboard(copy.dataset.copy);
+                copy.textContent = copied ? 'copied' : 'copy failed';
+                if (!copied) {
+                    copy.title = 'The browser refused the clipboard — select the URL below the title and copy it by hand';
+                }
                 return;
             }
             const retry = target && target.closest ? target.closest('.retry-btn') : null;

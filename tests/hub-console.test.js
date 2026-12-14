@@ -1037,3 +1037,30 @@ test('an unparsable stamp costs a tooltip, not the row', async () => {
   expect(html).toContain('rt-home');
   expect(html).toContain('Home line');
 });
+
+// --- RT-PAGE: the row can name the page a dead link came from ----------------
+// "Re-open page" is the label on an expired row. Until V18 the hub had no
+// pageUrl column, so the button promised a page the row could not name.
+
+test('an expired row names the page it came from', async () => {
+  const rows = [{ itemId: 'pg-1', jobId: 'j', url: 'https://cdn.gff.network/dead.mp4?k=x',
+    status: 'expired', progress: 0, errorClass: 'expired-url', errorCode: 'http-410',
+    pageUrl: 'https://justthegays.tv/p6921/trending-recent' }];
+  const { context, elements } = loadConsole(rows, []);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('page justthegays.tv');
+  expect(html).toContain('Re-open page');
+});
+
+test('a row with no recorded page says nothing about a page', async () => {
+  const rows = [{ itemId: 'pg-2', jobId: 'j', url: 'https://cdn.test/p2.mp4',
+    status: 'expired', progress: 0, errorClass: 'expired-url', errorCode: 'http-410' }];
+  const { context, elements } = loadConsole(rows, []);
+  await context.refreshJobs();
+  // The token must not borrow the media URL's host: "page cdn.test" would read
+  // as if the file came from a page on the CDN, which is the wrong direction.
+  // ("Re-open page" in the button's title is why a bare 'page ' is not a
+  // discriminating assertion.)
+  expect(elements.get('jobList').innerHTML).not.toContain('page cdn.test');
+});

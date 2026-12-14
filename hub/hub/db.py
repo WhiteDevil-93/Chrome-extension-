@@ -306,6 +306,18 @@ SCHEMA_V16 = """ALTER TABLE items ADD COLUMN route TEXT;
 SCHEMA_V17 = """ALTER TABLE items ADD COLUMN request TEXT;
 """
 
+# v18: the page the URL came from (RT-PAGE). ItemInput carries pageUrl, the
+# plans path carries it, and widepipe's dead-link refresh reads it -- but the
+# column never existed, so it was dropped at the INSERT and every worker that
+# re-read its row from the database saw None. That is what made
+# _refresh_url's `item.get("pageUrl") or item.get("referer")` a one-armed
+# branch: measured 2026-12-14 on the live hub, 75 of the 536 expired (http-410)
+# rows carry no referer at all, so those links had no recorded route back to a
+# page that could re-mint them, and 145 of the 150 referer-less rows carry no
+# metadata either -- the page identity was thrown away at enqueue.
+SCHEMA_V18 = """ALTER TABLE items ADD COLUMN pageUrl TEXT;
+"""
+
 SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
 ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
 ALTER TABLE items ADD COLUMN keyCount INTEGER DEFAULT 0;
@@ -873,6 +885,19 @@ class HubDB:
                 (_utcnow_iso(),),
             )
             self.conn.commit()
+        if current < 18:
+            for stmt in SCHEMA_V18.split(";"):
+                stmt = stmt.strip()
+                if stmt:
+                    try:
+                        cur.execute(stmt)
+                    except sqlite3.OperationalError:
+                        pass  # column already present on a hand-migrated DB
+            cur.execute(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (18, ?)",
+                (_utcnow_iso(),),
+            )
+            self.conn.commit()
 
     # ---------------------------------------------------------------- attempts
 
@@ -1166,9 +1191,9 @@ class HubDB:
 
                 " errorClass, errorCode, retryAttempt, partPath, checksum, finalName, ackedChunks, proxy,"
 
-                " cookies, metadata, priority, referer, headers, created_at, updated_at)"
+                " cookies, metadata, priority, referer, pageUrl, headers, created_at, updated_at)"
 
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 
                 (
 
@@ -1213,6 +1238,11 @@ class HubDB:
                     item.get("priority", 50),
 
                     item.get("referer"),
+
+                    # RT-PAGE: the page the URL came from. Persisted so a worker
+                    # that re-reads its row can still find the page -- that is
+                    # the only reason widepipe's refresh path has a page branch.
+                    item.get("pageUrl"),
 
                     # M-116: item headers ride sealed like the jar — the dict
                     # can carry Cookie/Authorization/csrf, not just decoration.
@@ -1494,6 +1524,15 @@ class HubDB:
             # is the new fact column: the hop that actually served the bytes.
             # RT-STAMP: `request` is the effective request the hub sent.
             "proxy", "route", "request",
+            # RT-PAGE: five more real columns were not in this set at all, so
+            # update_item could not write them even by accident -- referer and
+            # pageUrl included, which is how a page URL survived the wire, the
+            # plan path and the protocol model and then died at the INSERT.
+            # cookies/headers/metadata are stored sealed or as JSON, so a caller
+            # writing them passes the stored shape, not a fresh dict; a dict
+            # reaches sqlite and fails loudly at parameter binding rather than
+            # silently, which is the right failure for this set.
+            "referer", "pageUrl", "cookies", "headers", "metadata",
             # RT-LANEFACT: `lane` used to be missing from this set, so a
             # write-back of the lane that actually ran was silently dropped by
             # the `continue` below — the row kept whatever lane the dispatcher

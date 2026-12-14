@@ -641,6 +641,11 @@
                     : '';
                 const details = [];
                 if (job.lane) details.push(`Lane ${job.lane}`);
+                // RT-PAGE: an expired row invites "Re-open page", and until the
+                // hub persisted pageUrl that button had no page to name -- the
+                // field existed in the protocol and died at enqueue. Showing it
+                // makes the promise checkable from the row itself.
+                if (job.pageUrl) details.push(`page ${hostOf(job.pageUrl)}`);
                 if (job.bytesTotal || job.bytesDone) {
                     // RT-TOTAL: "691.9 MB / 0 B" was a lie of omission — the
                     // server-safe lane stored no total, so an unknown denominator

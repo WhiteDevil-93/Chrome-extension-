@@ -64,6 +64,11 @@ class JobManager:
                 "url": it.url,
                 "urls": it.urls,
                 "referer": it.referer,
+                # RT-PAGE: this dict is the real drop point. ItemInput carried
+                # pageUrl, the plan path built it, widepipe's dead-link refresh
+                # reads it -- and it died here because this literal never
+                # mentioned it, so the column (V18) would have sat NULL.
+                "pageUrl": it.pageUrl,
                 "proxy": it.proxy,
                 "cookies": it.cookies,
                 "metadata": it.metadata,

@@ -257,6 +257,16 @@ worker dies — so the panel shows a retryable failure instead of a job that nev
 `paused` rows carry user intent and are never reclaimed. Their `.part` files then fall to
 the startup sweep: pruned by default, kept for exactly one restart window under
 `keep_failed_parts = true` so a retry can resume rather than start from byte 0.
+**RT-RESTART** adds the second half, because "the hub was offline" is a truthful class and a
+wrong verdict: the row did not fail, the process holding its socket was restarted, and
+`failed` tells the operator to push Retry. Immediately after the reclaim, `requeue_hub_stopped()`
+hands back to the queue every row still carrying that exact class AND code — `bytesDone`
+included, so it is queued *with* its progress — and it runs **before** the sweep, which keeps
+a `.part` only for non-terminal rows. Order is the whole benefit: requeue first and the retry
+Range-s from where it stopped; sweep first and the partial is orphaned and the retry starts at
+byte 0. The selector is the whole safety story — a row already retried, an `http-410` under the
+same `hub-offline` class, and any `paused` row are all left alone, and a second boot cannot
+loop because the row is no longer `failed`.
 
 Terminal rows (`complete` / `failed` / `expired` / `cancelled`) age out on
 `retention_days`, default 7, and the prune runs **only at boot** — a hub that stays up for

@@ -552,6 +552,17 @@ def boot_server(config_path: Path, cfg: dict, explicit_port: Optional[int] = Non
     reclaimed = db.reclaim_stale_inflight()
     if reclaimed:
         print(f"[hub] reclaimed {len(reclaimed)} item row(s) left mid-download by a stopped hub")
+    # RT-RESTART: a stopped hub is not a site failure. The reclaim above (and every
+    # previous one) labelled those rows failed/hub-offline/'interrupted: hub
+    # stopped'; here the same rows go back to queued, because the thing that broke
+    # the transfer is now running again. It has to happen BEFORE the sweep: the
+    # sweep keeps a .part for every non-terminal row, so requeueing first is what
+    # lets the retry resume from bytesDone instead of Range-ing from 0.
+    requeued = db.requeue_hub_stopped()
+    if requeued:
+        moved = sum(r["bytesDone"] for r in requeued)
+        print(f"[hub] requeued {len(requeued)} item row(s) the stopped hub interrupted "
+              f"({moved / 1048576:.1f} MB already on disk, resuming not restarting)")
     # Startup sweep: .part files whose final name no item row claims are
     # wreckage from crashed runs. Runs before prune_terminal so failed rows
     # are still visible to the retention decision (keep_failed_parts).

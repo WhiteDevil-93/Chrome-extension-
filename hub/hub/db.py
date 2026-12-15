@@ -2071,6 +2071,47 @@ class HubDB:
 
 
 
+    def requeue_hub_stopped(self) -> list[dict]:
+        """Hand back to the queue the rows whose only failure was that the hub died.
+
+        `reclaim_stale_inflight` marks them `failed / hub-offline /
+        'interrupted: hub stopped'`, and that is the truthful label for the row but
+        the wrong verdict for the operator: nothing about the host refused anything,
+        the process holding the socket was restarted. Measured on the live hub
+        2026-12-16, four such rows sat `failed` carrying 215,156,224 bytes between
+        them — bandwidth already pulled through the exit, all of it needing a manual
+        Retry after a restart the operator themselves asked for.
+
+        Requeueing before the startup sweep is what makes the retry cheap rather
+        than merely automatic: the sweep keeps the `.part` of every NON-terminal row
+        (`__main__` builds `keep` from exactly that), so a requeued row resumes from
+        its `bytesDone` instead of Range-ing from 0. bytesDone is deliberately left
+        in place — the row is queued with its progress, not reset.
+
+        The selector is the whole safety story. It matches a `failed` row only while
+        it still carries the exact class AND code the boot reclaim wrote, so a row
+        that has since been retried (either code overwritten by the new attempt) or
+        failed for a site reason (http-410 under the same hub-offline class) is not
+        resurrected, and a second boot cannot loop on the same row because it is no
+        longer `failed`. `paused` rows are user intent and never match.
+        """
+        rows = self.conn.execute(
+            "SELECT itemId, IFNULL(bytesDone, 0) FROM items"
+            " WHERE status='failed' AND errorClass='hub-offline'"
+            "   AND errorCode='interrupted: hub stopped'"
+            " ORDER BY created_at ASC").fetchall()
+        if not rows:
+            return []
+        now = _utcnow_iso()
+        out = []
+        for iid, moved in rows:
+            self.conn.execute(
+                "UPDATE items SET status='queued', errorClass=NULL, errorCode=NULL,"
+                " updated_at=? WHERE itemId=?", (now, iid))
+            out.append({"itemId": iid, "bytesDone": int(moved or 0)})
+        self.conn.commit()
+        return out
+
     def reclaim_stale_inflight(self, before: Optional[str] = None) -> list[str]:
 
         """Mark items stranded mid-download by a dead hub process as failed.

@@ -89,6 +89,29 @@ def _human_clock(value) -> str:
     return time.strftime("%H:%M:%S", time.gmtime(stamp))
 
 
+def _row_error(row, dash: str = "-") -> str:
+    """The error fields explain a status. On a complete row they are a scar.
+
+    Measured on the live hub 2026-12-16: **35 of 430** `complete` rows still carry
+    an errorClass — 31 `bad-request/http-416`, 3 `engine-missing/'no widepipe engine
+    configured for video/*'`, 1 `hub-offline/'interrupted: hub stopped'` — and every
+    one has an `updated_at` on 2026-12-14, the day `jobs.complete_item` started
+    clearing both fields. Nothing rewrites a complete row, so the residue is
+    permanent (`retention_days 0` on this hub), and it rendered as a green row
+    labelled "no widepipe engine configured" and a row claiming to be both complete
+    and interrupted. The scar is the only surviving trace for those rows — the
+    `attempts` trail postdates them — so the fields stay in the database and the
+    reading rule changes instead: a finished row's history belongs to the trail
+    (`hub attempts`), and the chip is reserved for the status it still explains.
+    """
+    if str((row or {}).get("status") or "") == "complete":
+        return ""
+    error_class, error_code = row.get("errorClass"), row.get("errorCode")
+    if not (error_class or error_code):
+        return ""
+    return f"{error_class or dash}/{error_code or dash}"
+
+
 def _hop_word(route) -> str:
     """One ASCII word for a route value, for the status tally.
 
@@ -385,7 +408,8 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
         name = row.get("finalName") or item_id
         done, total = row.get("bytesDone") or 0, row.get("bytesTotal")
         size = _human_bytes(done) + (f"/{_human_bytes(total)}" if total else "")
-        error = f" {row.get('errorClass')}/{row.get('errorCode')}" if row.get("errorClass") else ""
+        _err = _row_error(row)
+        error = f" {_err}" if _err else ""
         # RT-MOVED: a row that died says "0 B" because the .part went with it, which
         # reads as "never started" next to one that died after pulling 336 MB. The
         # trail knows; say so only when the disk is empty and the trail is not.
@@ -575,10 +599,11 @@ def verb_replay(base: str, token: Optional[str], out, item_id: str) -> int:
         out(f"replay: hub answered {status} ({body.get('code') or '-'})")
         return EXIT_NO_HUB
 
-    error = body.get("errorClass") or body.get("errorCode")
+    # RT-SCAR: only a status the error still explains earns the chip.
+    error = _row_error(body)
     head = [f"replay {body.get('itemId') or item_id}", str(body.get("status") or "?")]
     if error:
-        head.append(f"{body.get('errorClass') or '-'}/{body.get('errorCode') or '-'}")
+        head.append(error)
     head.append(f"try {int(body.get('retryAttempt') or 0) + 1}")
     head.append(str(body.get("lane") or "no-lane"))
     out("  ".join(head))

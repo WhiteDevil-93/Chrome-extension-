@@ -966,7 +966,15 @@
                 const metaText = escapeHtml(details.join(' · '));
                 const badge = routeBadge(job.route, requestHint(job.request));
                 const metaHtml = [badge, metaText].filter(Boolean).join('');
-                const error = [job.errorClass, job.errorCode].filter(Boolean).join(': ');
+                // RT-SCAR: on a complete row the error fields are a scar, not a
+                // verdict — 35 of 430 live complete rows still carry one from before
+                // jobs.complete_item started clearing them (31 bad-request/http-416,
+                // 3 engine-missing, 1 hub-offline), which rendered a green row as
+                // "no widepipe engine configured for video/*". The trail is where a
+                // finished row's history lives; the chip speaks only for a status the
+                // error still explains.
+                const error = job.status === 'complete' ? ''
+                    : [job.errorClass, job.errorCode].filter(Boolean).join(': ');
                 const output = job.output || '';
                 // RT-TRIES: "Retry 3" on a row says a counter; the trail says what
                 // those tries were. The button is on every row with an id — the

@@ -333,6 +333,16 @@ query, filtered when the caller passed `?limit`, whole table for the console. `h
 the row chip print it as **moved 967.8 KB**, and only when the item row reads 0 bytes: the
 zero is disk truth (`_terminate_item` releases the .part and zeroes the column, so the retry
 must Range from 0), and the absence of an attempt row is not the same claim as zero.
+**RT-SCAR** fixes what that display read on a green row: `jobs.complete_item` has cleared
+`errorClass`/`errorCode` since 2026-12-14, but nothing rewrites a finished row, so 35 of 430
+live `complete` rows still carried the pair from an earlier try (31 `bad-request/http-416`,
+3 `engine-missing`, 1 `hub-offline/'interrupted: hub stopped'`) and rendered as "no widepipe
+engine configured for video/*" beside a complete status. The database keeps the scar — most of
+those rows predate the `attempts` trail, so it is their only history — and the surfaces apply
+one rule instead: **the error pair explains a status, so a `complete` row prints none**; the
+finished row's history is `hub attempts`. `cli._row_error()` owns the rule for `hub tail` and
+the `hub replay` card (and settles the dialect on the way — a missing half is `hub-offline/-`,
+not `hub-offline/None`), and the console's row chip asks the same question of `job.status`.
 
 ### 3f — Ledger events (extension → hub)
 One `POST /ledger-events` per funnel stage the extension observes — the extension's

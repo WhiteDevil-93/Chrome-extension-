@@ -1836,3 +1836,33 @@ test('a dead link that does know its page still offers to open the page', async 
   expect(html).not.toContain('Retry dead link');
   expect(html).toContain('data-reopen="https://justthegays.tv/p6921/trending-recent"');
 });
+
+// RT-SCAR: a complete row's error pair is a scar from an earlier try, not a verdict.
+// Measured 2026-12-16: 35 of 430 live `complete` rows still carry an errorClass
+// (31 bad-request/http-416, 3 engine-missing, 1 hub-offline/'interrupted: hub
+// stopped'), every one last written on 2026-12-14 — the day jobs.complete_item
+// started clearing both fields. Nothing rewrites a finished row, so the residue is
+// permanent and a green row rendered "no widepipe engine configured for video/*".
+// The fields stay in the database (most of those rows predate the attempts trail, so
+// the scar is their only history); the row chip stops quoting them as a verdict.
+const SCAR_ROWS = [
+  { itemId: 'scar-1', jobId: 'job-s', url: 'https://cdn.test/s1.mp4', status: 'complete',
+    progress: 100, errorClass: 'scar-class', errorCode: 'scar-code' },
+  { itemId: 'scar-2', jobId: 'job-s', url: 'https://cdn.test/s2.mp4', status: 'failed',
+    progress: 0, errorClass: 'live-class', errorCode: 'live-code' }
+];
+
+test('a complete row does not wear the scar of an earlier try', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(SCAR_ROWS, log);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  // Both rows are on screen — the assertion below is about the error, not the row.
+  expect(html).toContain('data-history="scar-1"');
+  expect(html).toContain('data-history="scar-2"');
+  // The failed row still says why it failed.
+  expect(html).toContain('live-class: live-code');
+  // The complete row does not quote its old failure at all.
+  expect(html).not.toContain('scar-class');
+  expect(html).not.toContain('scar-code');
+});

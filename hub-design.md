@@ -356,7 +356,22 @@ database cannot say how many — which is the honest statement of what a `route`
 The boot config-hash also snapshots `widepipe.enabled` and the engine count now, because that
 knob decides whether bytes go out a socket the hub owns at all and was moving unobserved:
 `config.json` reads `enabled:false / engines:{}` today while the corpus holds 7 `complete`
-`engine` rows and 1.23 GB.
+`engine` rows and 1.23 GB. Re-measured against the same live table a day later the same
+query answers 537 unstamped rows / **19,333,861,824 bytes** and 23 unproxied rows /
+**2,202,954,826 bytes** — the unstamped bucket is the bulk of the table, which is exactly why
+it gets its own clause instead of being folded into `home`.
+
+**RT-WAITING** fixed the one card that was reading its own number wrong. The To-present card
+and `hub status` both render `oldestUnpresentedAgeSec`, but the SQL behind it was
+`MIN(created_at)` over **all** queued rows — presented ones included — so the sentence "oldest
+URL waiting for a browser: 6m 7s" could describe a URL a browser had already been handed
+(live at the time: 9 queued rows, all clearnet `cdn.gff.network/p/...` files, 4 already
+presented, and nothing downloading through a browser at all). The aggregate now reads
+`MIN(CASE WHEN presentedAt IS NULL THEN created_at END)`, so NULL carries a real state — every
+queued URL already handed over means *no browser is being asked*, not *waiting 0 s* — and the
+CLI line says `waiting  oldest URL no browser has opened: 6m 7s` to match the card's tooltip.
+The falsifier is in `test_queue_summary.py`: backdate the oldest queued row two hours, present
+it, and HEAD's SQL still returns 7200 s.
 
 Every recorded try for one item lives in the `attempts` table (RT-ATTEMPT) and reaches the
 operator through `hub attempts <itemId>`. That card and `hub replay` had drifted on the same

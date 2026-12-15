@@ -1489,10 +1489,20 @@ class HubDB:
         total = sum(status_counts.values())
         # LockedConnection hands back a CursorProxy, which is not iterable: every
         # read here goes through fetchall()/fetchone() on purpose.
+        # RT-WAITING: the age must be MIN over the UNPRESENTED rows only. With a
+        # bare MIN(created_at) it read the oldest queued row of any kind, so the
+        # console and `hub status` printed "oldest URL waiting for a browser"
+        # beside a number that belonged to a URL a browser already held. Live
+        # shape when this was caught: the reading was 6m 7s while all 9 queued
+        # rows were clearnet cdn.gff.network/p/... files, 4 already presented —
+        # i.e. the clock described work nobody was waiting on. Scoping the CASE
+        # also makes NULL mean something: every queued URL already handed over is
+        # "no browser is being asked", not "waiting 0s".
         waiting = self.conn.execute(
             "SELECT SUM(CASE WHEN presentedAt IS NULL THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN presentedAt IS NOT NULL THEN 1 ELSE 0 END), "
-            "CAST(strftime('%s','now') - strftime('%s', MIN(created_at)) AS INTEGER) "
+            "CAST(strftime('%s','now') - strftime('%s', "
+            "MIN(CASE WHEN presentedAt IS NULL THEN created_at END)) AS INTEGER) "
             "FROM items WHERE status='queued'"
         ).fetchone()
         # reason_limit is per status: one flat top-N would let a wall of 155

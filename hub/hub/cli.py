@@ -351,8 +351,13 @@ def verb_status(base: str, token: Optional[str], out) -> int:
         backlog = summary.get("activeBacklog")
         out(f"backlog {backlog}  to present {summary.get('toPresent', '?')}  "
             f"at browser {summary.get('atBrowser', '?')}")
+        # RT-WAITING: "no browser has opened it yet" is the actual claim; the
+        # backlog line above already carries the counts, so this one carries the
+        # clock. Absent means either nothing is queued or every queued URL is
+        # already at a browser — both read as "the hub is not waiting on anyone".
         if summary.get("oldestUnpresentedAgeSec") is not None:
-            out(f"oldest URL waiting for a browser: {_human_uptime(summary['oldestUnpresentedAgeSec'])}")
+            out(f"waiting  oldest URL no browser has opened: "
+                f"{_human_uptime(summary['oldestUnpresentedAgeSec'])}")
         # RT-ROUTE: the privacy tally in one line. '(unstamped)' is kept as its
         # own bucket because a missing stamp is not evidence of the home line —
         # on the live table 1035 of 1037 rows are unstamped, and folding them

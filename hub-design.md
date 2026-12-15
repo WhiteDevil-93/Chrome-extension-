@@ -328,6 +328,36 @@ unstamped clause and `hub routes` prints a full `audit` line; the clause is empt
 predates the field, so the client-side CLI degrades to the sentence it already had instead of
 printing a zero that reads as "no holes".
 
+**RT-EGRESS-TRUTH** is the number that coverage hides, and the fix that came out of
+checking the claim rather than trusting the comment. `route` stores the literal word
+`engine` for a widepipe run, and the lane's own RT-ROUTE comment explained it away:
+"`widepipe_segments.py` has zero proxy references, so the segment fetcher and the engine
+both open their own sockets and, under hidden pull, that is the home line by default". The
+first half is **stale** — `widepipe_segments.py` imports `_proxies_for` and passes `proxies=`
+to `requests.get` (widepipe_segments.py:387-393), so the segment bytes were proxied all
+along. The second half was real and it was the hub's own omission: `fetch_item` built the
+child's environment with `WIDEPIPE_ENABLE_LIVE_PATH`, `WIDEPIPE_EXECUTE` and
+`WIDEPIPE_ALLOW_DEV_TARGETS` and never set the variable widepipe reads —
+`PROXY_VAR = "WIDEPIPE_SOCKS_PROXY"` (widepipe/widepipe/_socks.py:34). By widepipe's own
+`resolve_route` rules that meant a clearnet host went `direct` (rule 4, the home line while
+the hub printed `(hidden)`) and an `.onion` manifest was a **named refusal** (rule 3), so the
+DRM lane could not serve a dark-web host at all. Measured with `hidden_pull` on: `engine` 15
+rows / **1,322,697,054 bytes** against `socks5h://127.0.0.1:9055` 8 rows / **991,017 bytes** —
+99.93 % of the attributed bytes sitting on a hop that could not say which network carried
+them. Three changes follow: `widepipe_env(env, item)` now hands the child the same
+`socks5h://host:port` `_proxies_for` gives the plain lane (item proxy first, `.onion` floor,
+then `ABL_HUB_HIDDEN_PULL`, and an operator's exported value never overwritten);
+`route_audit()` reports `rowsUnproxied` / `bytesUnproxied` over
+`route IN ('engine','home','direct')`; and `hub status` / `hub routes` print
+`unproxied 1.2 GB on 15 row(s) rides a hop with no exit proof (engine/home/bypassed) - the
+widepipe child gets no WIDEPIPE_SOCKS_PROXY`. The wording is **"no exit proof"**, not "never
+touched the exit": on an `engine` row the segment bytes probably did ride the exit, and the
+database cannot say how many — which is the honest statement of what a `route` stamp is worth.
+The boot config-hash also snapshots `widepipe.enabled` and the engine count now, because that
+knob decides whether bytes go out a socket the hub owns at all and was moving unobserved:
+`config.json` reads `enabled:false / engines:{}` today while the corpus holds 7 `complete`
+`engine` rows and 1.23 GB.
+
 Every recorded try for one item lives in the `attempts` table (RT-ATTEMPT) and reaches the
 operator through `hub attempts <itemId>`. That card and `hub replay` had drifted on the same
 row: replay printed `retryAttempt + 1` while the card printed the raw 0-based column, so one

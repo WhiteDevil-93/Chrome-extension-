@@ -1590,6 +1590,19 @@ class HubDB:
         Bytes, not just rows, because that is the claim being made: 967.8 KB of
         18.5 GB attributed is a coverage number, and a row count hides it behind the
         many small rows.
+
+        RT-EGRESS-TRUTH adds the two fields that answer the actual question — of the
+        bytes that ARE attributed, how many never touched the exit? `route` stores
+        `engine` for a widepipe run, and that word is not a hop the hub chose:
+        lane3_widepipe.py:322-327 says so in its own comment — "widepipe_segments.py
+        has zero proxy references, so the segment fetcher and the engine both open
+        their own sockets and, under hidden pull, that is the home line by default".
+        `home` and `direct` are the same disclosure in the lanes' own vocabulary
+        (`_hop_word` renders `direct` as `bypassed`). Measured 2026-12-16 with
+        hidden_pull on: `engine` 15 rows / 1,322,697,054 bytes against
+        `socks5h://127.0.0.1:9055` 8 rows / 991,017 bytes — **99.93 % of the
+        attributed bytes rode a socket hidden_pull cannot cover**, and the console
+        still read `(hidden)`.
         """
         row = self.conn.execute(
             "SELECT"
@@ -1598,10 +1611,14 @@ class HubDB:
             " SUM(CASE WHEN IFNULL(route,'') <> '' AND IFNULL(bytesDone,0) > 0 THEN 1 ELSE 0 END),"
             " SUM(CASE WHEN IFNULL(route,'') =  '' AND IFNULL(bytesDone,0) > 0 THEN 1 ELSE 0 END),"
             " SUM(CASE WHEN IFNULL(route,'') <> '' THEN IFNULL(bytesDone,0) ELSE 0 END),"
-            " SUM(CASE WHEN IFNULL(route,'') =  '' THEN IFNULL(bytesDone,0) ELSE 0 END)"
+            " SUM(CASE WHEN IFNULL(route,'') =  '' THEN IFNULL(bytesDone,0) ELSE 0 END),"
+            " SUM(CASE WHEN IFNULL(route,'') IN ('engine','home','direct')"
+            "     THEN 1 ELSE 0 END),"
+            " SUM(CASE WHEN IFNULL(route,'') IN ('engine','home','direct')"
+            "     THEN IFNULL(bytesDone,0) ELSE 0 END)"
             " FROM items").fetchone()
         keys = ("stamped", "unstamped", "movedStamped", "movedUnstamped",
-                "bytesStamped", "bytesUnstamped")
+                "bytesStamped", "bytesUnstamped", "rowsUnproxied", "bytesUnproxied")
         return dict(zip(keys, [int(value or 0) for value in (row or ())])) or {
             key: 0 for key in keys}
 

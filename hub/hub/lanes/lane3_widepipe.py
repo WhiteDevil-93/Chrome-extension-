@@ -30,7 +30,7 @@ import urllib.request
 from pathlib import Path
 
 from ..hostnames import host_of, normalize_host
-from .lane2_direct import BROWSER_UA, _cookie_header
+from .lane2_direct import BROWSER_UA, _cookie_header, _proxies_for
 from .widepipe_segments import (
     SegmentDownloader,
     SegmentError,
@@ -107,6 +107,30 @@ def _last_json(stdout: str) -> dict | None:
             if isinstance(value, dict):
                 return value
     return None
+
+
+def widepipe_env(env: dict, item: dict) -> dict:
+    """Hand the widepipe child the exit the hub is already using. Mutates and returns.
+
+    RT-WIDEPIPE-SOCKS. The hub's own segment downloader is proxied —
+    `widepipe_segments.py` imports `_proxies_for` and passes `proxies=` to
+    `requests.get` (widepipe_segments.py:387-393), contrary to the older comment in
+    this file's RT-ROUTE stamp — but the engine runs as a **child process** with its
+    own sockets, and the hub spawned it with `WIDEPIPE_ENABLE_LIVE_PATH`,
+    `WIDEPIPE_EXECUTE` and `WIDEPIPE_ALLOW_DEV_TARGETS` only. widepipe reads
+    `WIDEPIPE_SOCKS_PROXY` (widepipe/widepipe/_socks.py:34, `PROXY_VAR`) and accepts
+    the same `socks5h://host:port` shape the hub stores in `items.route`; without it
+    widepipe goes `direct` for a clearnet host, and for an `.onion` destination the
+    named refusal is `resolve_route` rule 3 — "an `.onion` destination with no usable
+    route is a named refusal" — so the DRM lane cannot serve a dark-web manifest at
+    all. `setdefault`, because an operator who exports the variable themselves meant it.
+    """
+    if not env.get("WIDEPIPE_SOCKS_PROXY"):
+        proxies = _proxies_for(item) or {}
+        raw = (proxies.get("https") or "").strip()
+        if raw:
+            env["WIDEPIPE_SOCKS_PROXY"] = raw
+    return env
 
 
 def _is_mpegts(path: Path) -> bool:
@@ -411,6 +435,9 @@ class Lane3Widepipe:
         env["WIDEPIPE_ENABLE_LIVE_PATH"] = "1"
         env["WIDEPIPE_EXECUTE"] = "1"
         env["WIDEPIPE_ALLOW_DEV_TARGETS"] = "1"
+        # RT-WIDEPIPE-SOCKS: the child gets the hub's exit too, so an engine run can
+        # prove the hop it is stamped with instead of borrowing the segment lane's.
+        widepipe_env(env, item)
         tools = {**((wp.get("tools") or {})), **(engine.get("tools") or {})}
         if tools.get("mp4decrypt"):
             env["WIDEPIPE_MP4DECRYPT"] = str(tools["mp4decrypt"])

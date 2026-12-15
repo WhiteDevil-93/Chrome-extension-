@@ -316,7 +316,17 @@ def _config_hash_check(db: "HubDB", cfg: dict) -> None:
     the hash changes from the last boot.
     """
     keys = ("socks_proxy", "hidden_pull", "direct_fallback", "port")
-    snapshot = {k: cfg.get(k) for k in keys}
+    # RT-EGRESS-TRUTH: widepipe belongs in an egress hash even though it is not a
+    # proxy knob, because it decides whether the bytes go out a socket the hub owns
+    # at all (lane3_widepipe.py:322-327 — the engine and its segment fetcher open
+    # their own sockets, unproxied). Measured while writing this: config.json read
+    # widepipe.enabled=false / engines={} while 15 rows carried route='engine' and
+    # four were downloading that way — so the knob moves without any of the four
+    # keys above noticing.
+    widepipe = cfg.get("widepipe") or {}
+    snapshot = {key: cfg.get(key) for key in keys}
+    snapshot["widepipe_enabled"] = bool(widepipe.get("enabled"))
+    snapshot["widepipe_engines"] = len(widepipe.get("engines") or {})
     digest = hashlib.sha256(
         json.dumps(snapshot, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     try:
@@ -326,7 +336,9 @@ def _config_hash_check(db: "HubDB", cfg: dict) -> None:
             print(f"[hub] CONFIG CHANGED: egress knobs hash {prev} -> {digest} "
                   f"(socks_proxy={snapshot['socks_proxy']}, "
                   f"hidden_pull={snapshot['hidden_pull']}, "
-                  f"direct_fallback={snapshot['direct_fallback']})")
+                  f"direct_fallback={snapshot['direct_fallback']}, "
+                  f"widepipe={snapshot['widepipe_enabled']}/"
+                  f"{snapshot['widepipe_engines']} engines)")
         else:
             print(f"[hub] egress config hash: {digest} (unchanged)" if prev
                   else f"[hub] egress config hash recorded: {digest}")

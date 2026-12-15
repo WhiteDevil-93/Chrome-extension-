@@ -40,7 +40,8 @@ def _enqueue(tmp_hub, item_id, url=None):
 def test_control_an_empty_table_is_zero_everywhere(tmp_hub):
     audit = tmp_hub.db.route_audit()
     assert audit == {"stamped": 0, "unstamped": 0, "movedStamped": 0,
-                     "movedUnstamped": 0, "bytesStamped": 0, "bytesUnstamped": 0}
+                     "movedUnstamped": 0, "bytesStamped": 0, "bytesUnstamped": 0,
+                     "rowsUnproxied": 0, "bytesUnproxied": 0}
 
 
 def test_control_a_fully_stamped_table_has_no_hole(tmp_hub):
@@ -107,7 +108,8 @@ def test_summary_carries_the_audit_for_the_console(tmp_hub, pair_token):
     summary = tmp_hub.db.queue_summary()
     assert set(summary["routeAudit"]) == {"stamped", "unstamped", "movedStamped",
                                           "movedUnstamped", "bytesStamped",
-                                          "bytesUnstamped"}
+                                          "bytesUnstamped", "rowsUnproxied",
+                                          "bytesUnproxied"}
     assert summary["routeAudit"]["stamped"] == 1
     # And the route itself, not just the db method.
     body = tmp_hub.client.get("/api/summary").json()
@@ -144,3 +146,45 @@ def test_routes_verb_prints_the_audit_and_survives_its_absence(tmp_hub):
     joined = "\n".join(out)
     assert "1 unstamped" in joined, joined
     assert "audit   " in joined and "pulled bytes" in joined, joined
+
+
+# ------------------------------------------- RT-EGRESS-TRUTH: attributed != off-box
+
+
+def test_control_an_exit_route_is_not_counted_as_unproxied(tmp_hub):
+    """The control the whole claim needs: a row that named the SOCKS exit must not
+    be swept into the disclosure count, or the line cries wolf."""
+    _enqueue(tmp_hub, "egress-exit")
+    tmp_hub.db.update_item("egress-exit", status="complete", bytesDone=991_017,
+                           route="socks5h://127.0.0.1:9055")
+    audit = tmp_hub.db.route_audit()
+    assert audit["rowsUnproxied"] == 0 and audit["bytesUnproxied"] == 0
+    assert cli._unproxied_line(audit) == ""
+
+
+def test_engine_home_and_bypassed_are_all_the_home_line(tmp_hub):
+    """RT-EGRESS-TRUTH. `engine` is the word for a widepipe run: its segment
+    downloader IS proxied (widepipe_segments.py:387-393 passes `proxies=`), but the
+    hub spawned the widepipe child without `WIDEPIPE_SOCKS_PROXY`, so the engine's
+    own requests took `direct`, and `home` / `direct` are the plain lane's words for
+    the same disclosure. None of the three can prove the exit. Measured live with
+    hidden_pull ON: engine 15 rows / 1,322,697,054 bytes vs socks5h 8 rows /
+    991,017 bytes — 99.93 % of the attributed bytes sit on an ambiguous hop."""
+    for item_id, route, size in (("egress-engine", "engine", 1_000_000_000),
+                                 ("egress-home", "home", 200_000_000),
+                                 ("egress-bypassed", "direct", 300_000_000),
+                                 ("egress-exit", "socks5h://127.0.0.1:9055", 1_000_000)):
+        _enqueue(tmp_hub, item_id)
+        tmp_hub.db.update_item(item_id, status="complete", bytesDone=size, route=route)
+    audit = tmp_hub.db.route_audit()
+    assert audit["rowsUnproxied"] == 3 and audit["bytesUnproxied"] == 1_500_000_000
+    line = cli._unproxied_line(audit)
+    assert "rides a hop with no exit proof" in line, line
+    assert "(engine/home/bypassed) - the widepipe child gets no WIDEPIPE_SOCKS_PROXY" in line, line
+    assert "3 row(s)" in line and "GB" in line, line
+
+
+def test_the_line_says_nothing_for_an_older_hub_or_a_clean_table():
+    assert cli._unproxied_line(None) == ""
+    assert cli._unproxied_line({}) == ""
+    assert cli._unproxied_line({"rowsUnproxied": 0, "bytesUnproxied": 0}) == ""

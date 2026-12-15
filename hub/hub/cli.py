@@ -136,6 +136,40 @@ def _route_audit_clause(audit) -> str:
     return clause
 
 
+def _unproxied_line(audit) -> str:
+    """One line naming the attributed bytes that cannot prove they rode the exit.
+
+    RT-EGRESS-TRUTH. `hops engine 15, tor:9055 8` reads like two exits being used.
+    It is not two exits: `engine` is the word lane3_widepipe stamps for a run whose
+    bytes came from a child process plus a segment downloader, and only one of those
+    is provably proxied — `widepipe_segments.py` imports `_proxies_for` and passes
+    `proxies=` to `requests.get` (widepipe_segments.py:387-393), while the hub
+    spawned the widepipe child with no `WIDEPIPE_SOCKS_PROXY` at all, so widepipe's
+    own requests took `direct` for a clearnet host and an `.onion` manifest was a
+    named refusal (`resolve_route` rule 3). This file's own RT-ROUTE comment claimed
+    the segment module had "zero proxy references", which the line numbers above
+    contradict — the stale comment is why the leak was invisible. `home` and `direct`
+    are the plain lane's words for the same disclosure. Measured 2026-12-16 with
+    hidden_pull ON: `engine` 15 rows / 1,322,697,054 bytes against
+    `socks5h://127.0.0.1:9055` 8 rows / 991,017 bytes — 99.93 % of the attributed
+    bytes sit on a hop that cannot say which network carried them, while the status
+    line read `(hidden)`. The wording is therefore **"no exit proof"**, not "never
+    touched the exit": for an `engine` row some bytes certainly did ride it, and the
+    database cannot say how many. Empty string when nothing qualifies or the hub
+    predates the field.
+    """
+    if not isinstance(audit, dict) or not audit:
+        return ""
+    rows = int(audit.get("rowsUnproxied") or 0)
+    if not rows:
+        return ""
+    bytes_unproxied = int(audit.get("bytesUnproxied") or 0)
+    size = _human_bytes(bytes_unproxied) if bytes_unproxied else "0 B"
+    return (f"unproxied  {size} on {rows} row(s) rides a hop with no exit proof "
+            f"(engine/home/bypassed) - the widepipe child gets no "
+            f"WIDEPIPE_SOCKS_PROXY")
+
+
 def _hop_word(route) -> str:
     """One ASCII word for a route value, for the status tally.
 
@@ -335,6 +369,9 @@ def verb_status(base: str, token: Optional[str], out) -> int:
                 line += f"  |  {unstamped} unstamped"
                 line += _route_audit_clause(summary.get("routeAudit"))
             out(line)
+            unproxied = _unproxied_line(summary.get("routeAudit"))
+            if unproxied:
+                out(unproxied)
         hosts = summary.get("hosts") or {}
         parts = []
         for name in ("failed", "expired"):
@@ -864,6 +901,9 @@ def verb_routes(base: str, token: Optional[str], out) -> int:
                     f" / {int(audit.get('movedStamped') or 0)} stamped and moving"
                     f"{audit_clause}  |  "
                     f"{_human_bytes(int(audit.get('bytesStamped') or 0))} of bytes attributed")
+        unproxied = _unproxied_line(summary.get("routeAudit"))
+        if unproxied:
+            out("        " + unproxied)
     out(f"total   {summary.get('total', '?')} items")
     return EXIT_OK
 

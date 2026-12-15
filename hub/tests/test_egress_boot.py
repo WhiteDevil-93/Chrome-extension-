@@ -158,6 +158,25 @@ def test_a_flipped_egress_knob_is_announced(tmp_hub, capsys):
     assert "9150" in out, out
 
 
+def test_widepipe_is_in_the_egress_hash(tmp_hub, capsys):
+    """RT-EGRESS-TRUTH: widepipe decides whether bytes leave through a socket the
+    hub owns at all — the engine and its segment fetcher are unproxied — so turning
+    the DRM lane on is an egress change even though no proxy string moves. Measured
+    while adding it: config.json said enabled=false / engines={} while 15 rows
+    carried route='engine', so the knob had been moving unobserved."""
+    cfg = {"socks_proxy": "127.0.0.1:9055", "hidden_pull": True,
+           "direct_fallback": False, "port": 18790,
+           "widepipe": {"enabled": False, "engines": {}}}
+    boot._config_hash_check(tmp_hub.db, cfg)
+    capsys.readouterr()
+    drm = dict(cfg, widepipe={"enabled": True,
+                              "engines": {"cdn.test": {"provider": "clearkey"}}})
+    boot._config_hash_check(tmp_hub.db, drm)
+    out = capsys.readouterr().out
+    assert "CONFIG CHANGED" in out, out
+    assert "widepipe=True/1 engines" in out, out
+
+
 def test_the_audit_never_blocks_boot(tmp_hub, capsys):
     """It writes to hub.db on the boot path; a db that will not take it must cost a
     line on stderr and nothing else."""

@@ -9,6 +9,7 @@ a daemon thread.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import socket
@@ -21,7 +22,7 @@ from typing import Optional
 
 import uvicorn
 
-from . import __version__, bootlog
+from . import __version__, bootlog, egress
 from .app import make_app
 from .auth import AuthManager, new_nonce, new_token
 from .db import HubDB
@@ -227,6 +228,113 @@ def socks_from_config(cfg: dict) -> Optional[str]:
     return text or None
 
 
+def hidden_pull_guard(cfg: dict, environ) -> list:
+    """Refuse the one egress shape that leaks, and pin the hop hidden_pull forbids.
+
+    hidden_pull is the operator's promise (2026-12-14) that clearnet bytes ride the
+    exit. Two facts follow, and neither was enforced until now: a boot with the
+    promise on and no exit named anywhere does not slow the fetch down, it sends
+    every clearnet byte over the home line — the leak the promise exists to prevent —
+    so it is a refusal, not the warning this function replaced. And the direct hop is
+    a disclosure, not a retry, when hidden_pull is on: `_attempts_for`
+    (lane2_direct.py) already defaults it off from the same flag, but an
+    ABL_HUB_DIRECT_FALLBACK=1 in the environment re-opened it and the hub would
+    quietly leak on the second hop of any Cloudflare 403. hidden_pull wins; the knob
+    comes back by turning hidden_pull off.
+
+    Returns the lines boot_server prints and mutates `environ` for the pin, so the
+    policy is testable without booting a server. The flag words come from hub.egress,
+    which owns them — boot_server having its own copy of the true-words is how
+    posture starts lying about the network.
+    """
+    lines = []
+    if not egress._flag(environ, egress.HIDDEN_ENV):
+        return lines
+    if not (socks_from_config(cfg) or environ.get(egress.SOCKS_ENV)):
+        raise SystemExit(
+            "[hub] hidden_pull is on but no socks_proxy is configured — refusing to "
+            "boot: every clearnet fetch would leave through the home line. Set "
+            "\"socks_proxy\" in config.json (or ABL_HUB_SOCKS_PROXY) and restart, or "
+            "set \"hidden_pull\": false to accept the home line explicitly.")
+    if egress._flag(environ, egress.FALLBACK_ENV):
+        environ[egress.FALLBACK_ENV] = "0"
+        lines.append("ABL_HUB_DIRECT_FALLBACK pinned to 0: hidden_pull is on, "
+                     "direct hop is a disclosure")
+    return lines
+
+
+def _socks_probe(socks_addr: str, timeout: float = 20.0) -> str:
+    """One HEAD through the exit's own SOCKS5 resolver; returns the status line.
+
+    PySocks is used because bare urllib does not speak SOCKS — `socks5h://` is a
+    requests-ism, not a stdlib URL scheme — and `rdns=True` is the socks5h half, so
+    the hostname resolves at the exit and not at home. The target is chosen for
+    being tiny and stable: the fact under test is the handshake and the exit's
+    resolver, so a 403 from any host still proves the circuit.
+    """
+    import socks
+    host, _, port = socks_addr.partition(":")
+    port = int(port or 1080)
+    handle = socks.socksocket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        handle.set_proxy(socks.SOCKS5, host, port, rdns=True)  # rdns=True = socks5h
+        handle.settimeout(timeout)
+        handle.connect(("check.torproject.org", 80))
+        handle.sendall(b"HEAD / HTTP/1.0\r\nHost: check.torproject.org\r\n\r\n")
+        data = handle.recv(256)
+    finally:
+        handle.close()
+    return data.split(b"\r\n", 1)[0].decode("ascii", "replace") if data else "(no response)"
+
+
+def _egress_selftest(socks_addr: str, timeout: float = 20.0) -> str:
+    """One line about whether the configured exit answers at all. Never raises.
+
+    A dead daemon, a wrong port and a Tor still building its first circuit all land
+    here, at boot, instead of as a SOCKS failure on the first real download. It is a
+    WARNING and not a refusal: unlike an absent socks_proxy (a config contradiction),
+    a late daemon is transient, and refusing boot would take the queue and the
+    console down with it. RT-PROXYDOWN names the dead hop per item until it recovers.
+    """
+    try:
+        status_line = _socks_probe(socks_addr, timeout=timeout)
+    except Exception as error:  # noqa: BLE001 - boot must not die on a probe
+        return (f"[hub] WARNING egress self-test: exit {socks_addr} did not answer "
+                f"({type(error).__name__}: {error}) — hidden_pull is on but nothing "
+                f"was proven; items will file proxy-down until the daemon is up")
+    return (f"[hub] egress self-test: exit {socks_addr} answered '{status_line}' "
+            f"through SOCKS5h (rdns) — circuit live")
+
+
+def _config_hash_check(db: "HubDB", cfg: dict) -> None:
+    """Record a hash of the egress-relevant config keys at boot.
+
+    The ACL locks config.json to the operator + SYSTEM, but a local admin can
+    still edit it. This stores a SHA-256 of the egress knobs (socks_proxy,
+    hidden_pull, direct_fallback, port) in hub.db's config table so a flip
+    between restarts is visible without diffing by hand. Prints a line when
+    the hash changes from the last boot.
+    """
+    keys = ("socks_proxy", "hidden_pull", "direct_fallback", "port")
+    snapshot = {k: cfg.get(k) for k in keys}
+    digest = hashlib.sha256(
+        json.dumps(snapshot, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    try:
+        prev = db.config_get("egress_config_hash")
+        db.config_set("egress_config_hash", digest)
+        if prev and prev != digest:
+            print(f"[hub] CONFIG CHANGED: egress knobs hash {prev} -> {digest} "
+                  f"(socks_proxy={snapshot['socks_proxy']}, "
+                  f"hidden_pull={snapshot['hidden_pull']}, "
+                  f"direct_fallback={snapshot['direct_fallback']})")
+        else:
+            print(f"[hub] egress config hash: {digest} (unchanged)" if prev
+                  else f"[hub] egress config hash recorded: {digest}")
+    except Exception as e:
+        # Never block boot on the audit trail.
+        print(f"[hub] config-hash check skipped: {e}", file=sys.stderr)
+
+
 def acquire_db_lock(db_path: Path):
     """Exclusive lock on one hub.db, held for the life of the process.
 
@@ -369,10 +477,28 @@ def boot_server(config_path: Path, cfg: dict, explicit_port: Optional[int] = Non
         if cfg.get(cfg_key) is not None and not os.environ.get(env_key):
             os.environ[env_key] = "1" if cfg.get(cfg_key) else "0"
             print(f"{env_key} from config: {os.environ[env_key]}")
-    if os.environ.get("ABL_HUB_HIDDEN_PULL", "").strip().lower() in ("1", "true", "yes", "on") \
-            and not socks_from_config(cfg) and not os.environ.get("ABL_HUB_SOCKS_PROXY"):
-        print("WARNING: hidden_pull is on but no socks_proxy is configured — every "
-              "clearnet fetch still leaves through the home line. Set \"socks_proxy\".")
+    # RT-HARDEN: hidden_pull is a promise that clearnet bytes ride the exit. The
+    # policy lives in hidden_pull_guard() so it can be tested without booting a
+    # server; boot_server only prints what it returns.
+    for line in hidden_pull_guard(cfg, os.environ):
+        print(line)
+
+    # RT-EGRESS-TEST: prove the configured exit actually answers a hostname
+    # through SOCKS before the hub starts serving. A dead daemon (the 9050 shape,
+    # or Tor still building its first circuit at logon) used to surface only at
+    # the first download, as a SOCKS failure on a real item. One probe here turns
+    # that into a boot-time fact. It is a WARNING and not a refusal on purpose: an
+    # absent exit under hidden_pull is a config contradiction the operator has to
+    # fix, but a daemon that is merely late is transient, and refusing boot would
+    # take the console and the queue down with it. RT-PROXYDOWN names the dead hop
+    # on every item until it recovers, so nothing is lost by not aborting. Skipped
+    # when no exit is configured (hidden_pull off) — there is nothing to test.
+    socks_addr = socks_from_config(cfg) or os.environ.get(egress.SOCKS_ENV)
+    if socks_addr and egress._flag(os.environ, egress.HIDDEN_ENV):
+        print(_egress_selftest(socks_addr))
+
+    # RT-CONFIG-HASH runs after the db is opened (below) — it stores the hash
+    # in hub.db's config table, so it needs the HubDB handle.
 
     # port: explicit flag wins; else recorded port; else walk
     if explicit_port:
@@ -397,6 +523,11 @@ def boot_server(config_path: Path, cfg: dict, explicit_port: Optional[int] = Non
     db_lock = acquire_db_lock(config_path.parent / "hub.db")  # held for the process's life
     db = HubDB(config_path.parent / "hub.db")
     assert db_lock is not None  # the name keeps the OS lock alive until exit
+    # RT-CONFIG-HASH: record a hash of the egress-relevant config keys at boot
+    # so a flip between restarts is visible. The ACL locks the file, but a
+    # local admin/SYSTEM can still edit it; this makes the change findable
+    # without diffing by hand. Stored in hub.db's config table.
+    _config_hash_check(db, cfg)
     disk = DiskManager(Path(cfg["root_dir"]))
     # RT-004/005: tighten the library root and keys/ now that the root exists.
     # Background daemon thread: the walk runs one icacls per file and takes
@@ -461,6 +592,9 @@ def boot_server(config_path: Path, cfg: dict, explicit_port: Optional[int] = Non
         on_shutdown=None,
         persist_config=_persist,
     )
+    # Expose auth on app.state so main()'s tray path (and desktop_app) can read
+    # the nonce without boot_server changing its 3-tuple return signature.
+    app.state.auth = auth
     return app, db_lock, port
 
 
@@ -514,6 +648,10 @@ def main() -> None:
 
     app, db_lock, port = boot_server(config_path, cfg,
                                     explicit_port=args.port, root_dir=args.root)
+    # boot_server builds AuthManager locally and returns only (app, db_lock,
+    # port); the tray path below needs it for the nonce title. It is exposed on
+    # app.state.auth so this stays a 3-tuple unpack (desktop_app.py compatible).
+    auth = app.state.auth
 
     if args.no_tray:
         print(f"[hub] starting on 127.0.0.1:{port} (headless) — root: {cfg['root_dir']}")

@@ -281,6 +281,29 @@ an empty list would have meant nothing. Worker prints stay outside the ring by d
 they are volume, and an unfrozen ring scrolls the policy lines away within a download
 or two.
 
+`hidden_pull` is the operator's promise that clearnet bytes ride the exit, and until
+RT-HARDEN boot only *mentioned* it: with the flag on and no `socks_proxy` named anywhere
+the hub printed a warning and served, which is not a slower fetch but the home line
+carrying every media byte; and `ABL_HUB_DIRECT_FALLBACK=1` in the environment re-opened
+the second hop that `_attempts_for` had already defaulted off, so a Cloudflare 403 could
+leave the exit while the console still read `(hidden)`. Both now live in
+`hidden_pull_guard(cfg, environ)` — a refusal (`SystemExit`) for the first, a pin of the
+knob to `0` plus one printed line for the second — written as a pure function of the
+config and the environment so the policy is testable without booting a server, and
+reading its true-words through `hub.egress` rather than an inline copy of them. Boot also
+probes the exit it was configured with: `_egress_selftest()` sends one `HEAD` to
+`check.torproject.org:80` through PySocks with `rdns=True` — the `socks5h` half, so the
+hostname resolves at the exit and not at home — and returns a line instead of raising,
+because an absent `socks_proxy` under `hidden_pull` is a config contradiction only the
+operator can fix while a daemon still building its first circuit at logon is transient:
+refusing boot for the latter would take the queue, the console and 1252 item rows down
+with a late Tor, and RT-PROXYDOWN already names the dead hop per item until it recovers.
+Finally `_config_hash_check()` records `SHA-256[:16]` over
+(`socks_proxy`, `hidden_pull`, `direct_fallback`, `port`) in the `config` table so a flip
+between restarts prints `CONFIG CHANGED` in the boot log rather than waiting for someone
+to diff `config.json` by hand; the ACL locks that file to the operator and SYSTEM, which
+is not the same as nothing being able to edit it.
+
 Every recorded try for one item lives in the `attempts` table (RT-ATTEMPT) and reaches the
 operator through `hub attempts <itemId>`. That card and `hub replay` had drifted on the same
 row: replay printed `retryAttempt + 1` while the card printed the raw 0-based column, so one

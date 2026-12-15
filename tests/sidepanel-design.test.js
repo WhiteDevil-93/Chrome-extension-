@@ -54,7 +54,11 @@ describe('side panel design build', () => {
     const block = js.slice(js.indexOf('const FAILURE_CLASSES'), js.indexOf('const ticks'));
     const names = [...block.matchAll(/^ {2}'([a-z-]+)':/gm)].map((m) => m[1]);
     const protocol = read(path.join('hub', 'hub', 'protocol.py'));
-    expect(names).toHaveLength(8);
+    // RT-NOTAFILE took this 8 -> 11: the hub sends not-a-file, proxy-down and
+    // engine-missing (64 engine-missing rows in the live table), and an unnamed
+    // class is the panel's worst case — it prints prose and offers Bypass, which is
+    // the opposite of what a dead circuit or a page URL needs.
+    expect(names).toHaveLength(11);
     expect(names.filter((name) => !protocol.includes(`"${name}"`))).toEqual([]);
   });
 

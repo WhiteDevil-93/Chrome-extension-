@@ -373,6 +373,27 @@ CLI line says `waiting  oldest URL no browser has opened: 6m 7s` to match the ca
 The falsifier is in `test_queue_summary.py`: backdate the oldest queued row two hours, present
 it, and HEAD's SQL still returns 7200 s.
 
+**RT-NOTAFILE** split a verdict that had been hiding two opposite failures. The lane decides at
+fetch time whether a URL is a stream or a page (`path_is_media`, `MEDIA_PATH_SUFFIXES` —
+anything outside the container set is scraped rather than fetched), and then, if markup landed,
+reported `auth-wall` / `not-a-file: markup body under a media URL (session-gated host? retry from
+the page tab)` regardless of which it had asked for. All 7 rows in `hub.db` carrying that code were
+page-shaped — `cluster.aaaconnect.info/inc/nativelive15.html?wm=…`,
+`justthegays.tv/embed/<slug>` (4 rows: one page and three retries of it), a namecoin `.onion`
+fetched at its root, and `justthegays.tv/playlists` — and none was media-shaped, so the sentence
+was false for every row it was ever printed on. The lane now keeps the state it already computed
+(`page_fetch`, cleared only when the scrape actually produced a stream URL) and `_markup_verdict`
+branches on it: a media URL keeps the session wording verbatim, a page gets
+`not-a-file` + `the page was fetched and its markup named no stream (embed/iframe or a
+login-walled page - scrape it, a download will not help)`. The side panel is where the lie was
+expensive: `FAILURE_CLASSES` had `auth-wall` → lock icon, "Site requires a signed-in session."
+and a **Bypass** button, which re-presents a page URL through cookies — the one thing that cannot
+help. It goes to **Push to yt-dlp** + **Copy URL** instead, and the table gained the two other
+classes the hub was already sending nameless: `proxy-down` (retry, not bypass) and
+`engine-missing` (64 rows in the live table, no engine named). `not-found`, `bad-request`,
+`hub-internal` and the rest still fall through to prose plus retry/bypass, which is honest but
+not informative.
+
 Every recorded try for one item lives in the `attempts` table (RT-ATTEMPT) and reaches the
 operator through `hub attempts <itemId>`. That card and `hub replay` had drifted on the same
 row: replay printed `retryAttempt + 1` while the card printed the raw 0-based column, so one

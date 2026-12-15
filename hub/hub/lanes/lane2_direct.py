@@ -142,6 +142,49 @@ MARKUP_CONTENT_TYPES = frozenset((
 NOT_A_FILE_CODE = ("not-a-file: markup body under a media URL "
                    "(session-gated host? retry from the page tab)")
 
+# RT-NOTAFILE: one code was covering two opposite failures. The live corpus held
+# 7 `auth-wall` rows whose URL was never a file at all —
+# `cluster.aaaconnect.info/inc/nativelive15.html?wm=…`,
+# `justthegays.tv/embed/blain-summers-and-hunter-maverik-…` (4 rows: one item and
+# three retries of the same page), a namecoin-style `.onion` answered at its root,
+# and the `/playlists` probe — every one of them instructed to "retry from the page
+# tab" as though a cookie were the missing thing. This lane already splits page from
+# stream at fetch time (`MEDIA_PATH_SUFFIXES` below), so when the bytes that land are
+# markup from a URL **the lane itself called a page**, the wall is not the session:
+# the scrape ran and the page named no stream. Different door, different words.
+NOT_A_FILE_SCRAPE_CODE = (
+    "not-a-file: the page was fetched and its markup named no stream "
+    "(embed/iframe or a login-walled page - scrape it, a download will not help)")
+
+# The lane's own page/stream split, hoisted out of fetch_item so the verdict and
+# the decision cannot drift. Mirrors lib/media-kinds.js KIND_CONTAINERS.
+MEDIA_PATH_SUFFIXES = (
+    ".mp4", ".webm", ".m3u8", ".mkv", ".mov", ".m4v", ".avi", ".flv",
+    ".wmv", ".m2ts", ".mts", ".ts", ".mpd", ".mp3", ".m4a", ".wav", ".flac",
+)
+
+
+def path_is_media(url) -> bool:
+    """True when the URL's PATH (not the raw URL) ends in a streamable container.
+
+    The path, because a signed CDN URL ends in a query string — testing the raw
+    URL classified every one of them as a page and streamed the whole video into
+    memory as text to regex it.
+    """
+    return (urlsplit(url or "").path or "").lower().endswith(MEDIA_PATH_SUFFIXES)
+
+
+def _markup_verdict(from_page: bool) -> dict:
+    """Markup landed where media was due: blame the session or blame the URL.
+
+    `from_page` is not a guess about the URL — it is the lane's own state: True
+    while the fetched URL is still the page the scrape branch decided to scrape.
+    A page that resolved to a stream URL is `False`, exactly like a media URL.
+    """
+    if from_page:
+        return {"error": "not-a-file", "code": NOT_A_FILE_SCRAPE_CODE}
+    return {"error": "auth-wall", "code": NOT_A_FILE_CODE}
+
 
 def _markup_body(part_path, size, content_type):
     """True when the bytes that landed are markup, not media.
@@ -270,15 +313,11 @@ class Lane2Direct:
 
         # If URL looks like a video page, scrape it for the actual stream URL.
         # Mirrors lib/media-kinds.js KIND_CONTAINERS: outside this set the url
-        # is a page to scrape rather than a stream to fetch.
-        # The path, not the whole URL: a signed CDN URL ends in a query string
-        # (?X-Amz-Signature=…, ?exp=…), and testing the raw URL classified every
-        # one of them as a page — which then streamed the whole video into memory
-        # as text and regexed it.
-        if not urlsplit(url).path.lower().endswith((
-            '.mp4', '.webm', '.m3u8', '.mkv', '.mov', '.m4v', '.avi', '.flv',
-            '.wmv', '.m2ts', '.mts', '.ts', '.mpd', '.mp3', '.m4a', '.wav', '.flac'
-        )):
+        # is a page to scrape rather than a stream to fetch (the path is what
+        # gets tested — see path_is_media).
+        page_fetch = False      # RT-NOTAFILE: are the bytes still the page's?
+        if not path_is_media(url):
+            page_fetch = True
             # The scrape is a request too: a Tor-routed item that scrapes direct
             # leaks the home address for that hop.
             try:
@@ -297,6 +336,9 @@ class Lane2Direct:
                     if stream_url:
                         print(f"Worker: scraped stream URL from {url[:50]}...")
                         url = stream_url
+                        # The page did its job: from here the bytes are the
+                        # stream's, so a markup body means a wall again.
+                        page_fetch = False
                 else:
                     resp.close()
             except Exception as e:
@@ -394,7 +436,7 @@ class Lane2Direct:
                 # completed before the record died. Finalize what is there.
                 if _markup_body(part_path, part_size,
                                 resp.headers.get("Content-Type") if resp else None):
-                    return {"error": "auth-wall", "code": NOT_A_FILE_CODE}
+                    return _markup_verdict(page_fetch)
                 if _manifest_body(part_path, part_size,
                                   resp.headers.get("Content-Type") if resp else None):
                     return _escalate_manifest(part_path)
@@ -531,7 +573,7 @@ class Lane2Direct:
         total_now = part_path.stat().st_size
         if _markup_body(part_path, total_now,
                         resp.headers.get("Content-Type") if resp else None):
-            return {"error": "auth-wall", "code": NOT_A_FILE_CODE}
+            return _markup_verdict(page_fetch)
         if _manifest_body(part_path, total_now,
                           resp.headers.get("Content-Type") if resp else None):
             # A manifest under an extensionless URL: this lane can only deliver

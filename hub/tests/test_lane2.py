@@ -687,3 +687,93 @@ def test_a_silent_origin_leaves_the_total_unknown_rather_than_zero(
 
     assert result["bytesDone"] == len(body)
     assert not tmp_hub.db.get_item("item-lane2")["bytesTotal"]
+
+
+
+class PageMarkupNoStream(BaseHTTPRequestHandler):
+    """The 2026-12-16 shape: the URL is a page and the page names no stream.
+
+    Live corpus, all seven rows: `.../inc/nativelive15.html?wm=...`,
+    `justthegays.tv/embed/<slug>` (four rows — one page and its three retries),
+    a namecoin-style `.onion` fetched at its root, and `justthegays.tv/playlists`.
+    Every one was filed as `auth-wall` and told to retry from the page tab.
+    """
+
+    body = (b'<!doctype html><html lang="en"><head><title>JustTheGays Embed'
+            b'</title></head><body><div id="player" data-src=""></div>'
+            b"</body></html>")
+    hits = 0
+
+    def do_GET(self):
+        PageMarkupNoStream.hits += 1
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=UTF-8")
+        self.send_header("Content-Length", str(len(self.body)))
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_page_that_names_no_stream_is_not_blamed_on_the_session(
+        tmp_hub, pair_token, origin_server):
+    """RT-NOTAFILE: the lane already called this URL a page; the verdict must agree.
+
+    Control is the test above: markup under `/video.mp4` stays `auth-wall` with the
+    session-gated wording. Here the same markup lands under a page-shaped URL, the
+    scrape branch runs (two requests, asserted below), finds no stream, and the row
+    must not be told a cookie is the missing thing.
+    """
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+    from hub.lanes.lane2_direct import NOT_A_FILE_CODE, NOT_A_FILE_SCRAPE_CODE
+
+    PageMarkupNoStream.hits = 0
+    media_url = origin_server(PageMarkupNoStream, PageMarkupNoStream.body)
+    page_url = media_url.replace("/video.mp4", "/embed/blain-summers-and-hunter")
+    assert page_url != media_url, "fixture URL changed shape"
+    _enqueue_lane2(tmp_hub, page_url)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-lane2"))
+
+    assert result.get("error") == "not-a-file", result
+    assert result["code"] == NOT_A_FILE_SCRAPE_CODE, result
+    assert "session-gated" not in result["code"], result
+    assert NOT_A_FILE_CODE != NOT_A_FILE_SCRAPE_CODE
+    # The scrape is what makes the verdict provable: the page was fetched once for
+    # a stream and once as the body, so the lane cannot claim a wall it never tested.
+    assert PageMarkupNoStream.hits >= 2, PageMarkupNoStream.hits
+
+
+def test_page_shape_is_read_off_the_path_not_the_raw_url():
+    """RT-NOTAFILE: the hinge is the lane's own page/stream split, in one place.
+
+    Every URL below is verbatim from hub.db. A signed CDN URL ends in a query
+    string and a fragment can carry base64, so only the path is authoritative.
+    """
+    from hub.lanes.lane2_direct import _markup_verdict, path_is_media
+
+    pages = [
+        "https://cluster.aaaconnect.info/inc/nativelive15.html?wm=X7hVR&gender=f",
+        "http://bitcc24twqhkzkqhjs6kwvsxkrvkxlvb46cm45ff67dyxnp3fkr6xqqd.onion",
+        "https://justthegays.tv/playlists",
+        "https://justthegays.tv/embed/blain-summers-and-hunter-maverik-suck",
+        "http://x-images3.bangbros.com/bangbrosnetwork/v4b/play-hover.png",
+        "https://faphouse.com/shorts/muscle-bubble-ass-latin-0LxGjp#dmlkZW9zSWQ",
+    ]
+    assert [path_is_media(u) for u in pages] == [False] * len(pages), pages
+    media = [
+        "https://cdn.gff.network/p/bFuoWP34otrHbMdUft.mp4",
+        "https://videos2.sex.com/427106/preview_240p.mp4?token=abc",
+        "https://thumb-ah.flixcdn.com/xc/vP/vPpcPx/heat-preview/fh_heatmap_prev.m3u8",
+    ]
+    assert [path_is_media(u) for u in media] == [True] * len(media), media
+    # And the two verdicts stay two doors, not one string with two meanings.
+    assert _markup_verdict(True)["error"] == "not-a-file"
+    assert _markup_verdict(False) == {
+        "error": "auth-wall",
+        "code": ("not-a-file: markup body under a media URL "
+                 "(session-gated host? retry from the page tab)")}

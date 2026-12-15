@@ -49,6 +49,18 @@ const FAILED = ['failed', 'cancelled'];
 // prose is shown as prose: a class guessed from it would offer the wrong button.
 const FAILURE_CLASSES = {
   'auth-wall': { icon: 'lock', reason: 'Site requires a signed-in session.', actions: ['bypass', 'ytdlp'] },
+  // RT-NOTAFILE: the hub used to call this auth-wall, which put a lock badge and a
+  // Bypass button on rows whose URL was a page (…/inc/nativelive15.html,
+  // justthegays.tv/embed/<slug>, a .onion fetched at its root, /playlists). No
+  // cookie was missing; the link simply was not a file. yt-dlp resolves pages, so
+  // that is the first button and the session bypass is gone.
+  'not-a-file': { icon: 'file', reason: 'That link served a page, not a file. Resolve it from the page.', actions: ['ytdlp', 'copy'] },
+  // RT-PROXYDOWN: a dead circuit is not a dead file — retrying the same URL is the
+  // right verb, and offering Bypass would send the pull out the home line instead.
+  'proxy-down': { icon: 'plug-circle-xmark', reason: 'The proxy hop died mid-pull. The URL is probably fine.', actions: ['retry', 'copy'] },
+  // 64 rows in the live table name a host with no engine configured; naming the
+  // engine was the only sentence the panel could not produce for them.
+  'engine-missing': { icon: 'sliders', reason: 'No widepipe engine configured for that host.', actions: ['ytdlp', 'copy'] },
   'expired-url': { icon: 'clock', reason: 'Signed URL expired.', actions: ['bypass', 'copy'] },
   'signing-expired': { icon: 'clock', reason: 'Signed URL expired.', actions: ['bypass', 'copy'] },
   'blocked-cors': { icon: 'shield-halved', reason: 'Cross-origin fetch refused by host.', actions: ['ytdlp', 'copy'] },

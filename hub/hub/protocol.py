@@ -54,6 +54,16 @@ class ErrorClass(str, Enum):
     HUB_INTERNAL = "hub-internal"
     DISK_FULL = "disk-full"
     TAB_CLOSED = "tab-closed"
+    # RT-NOTAFILE: the URL named a page, not a file. Measured on the live db:
+    # 7 rows carried auth-wall/"not-a-file: markup body under a media URL
+    # (session-gated host? retry from the page tab)" for URLs that were pages
+    # by construction — .../inc/nativelive15.html, justthegays.tv/embed/<slug>
+    # (4 rows, one page and its three retries), a namecoin .onion fetched at
+    # its root, and /playlists. Telling those a cookie would help sent the
+    # operator to a wall that was never there; the lane's own page/stream split
+    # already knew, 200 lines earlier. Not a dead link: the URL can become a
+    # file once the scraper resolves it, so the row stays retryable.
+    NOT_A_FILE = "not-a-file"
 
 
 # A dead proxy layer arrives wrapped in requests' own ConnectionError, so the

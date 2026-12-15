@@ -31,6 +31,12 @@ def inline(text: str) -> str:
             continue
         value = html.escape(part)
         value = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", value)
+        # RT-DOCS: single asterisks survived as literal asterisks, so "re-presenting
+        # the *same* URL" printed the stars at the operator instead of emphasising
+        # the word that distinguishes the two terminal states. Runs after ** so a
+        # bold pair is never half-consumed, and the lookarounds keep a stray star
+        # (a glob, a footnote) from starting emphasis across a space or a word edge.
+        value = re.sub(r"(?<![*\w])\*([^*\s][^*]*?)\*(?![*\w])", r"<em>\1</em>", value)
         value = re.sub(r"\[([^]]+)\]\(([^)]+)\)", r'<a href="\2">\1</a>', value)
         rendered.append(value)
     return "".join(rendered)
@@ -108,8 +114,23 @@ def render(markdown: str, title: str) -> str:
                 match = re.match(r"^(?:\d+\.|[-*])\s+(.*)$", item)
                 if not match or item[0].isdigit() != ordered:
                     break
-                items.append(f"<li>{inline(match[1])}</li>")
+                text = match[1]
                 index += 1
+                # RT-DOCS: a wrapped bullet carries its sentence on to the next
+                # lines, indented under the marker. The first version of this loop
+                # read only the marker line, so `docs/architecture.md`'s "Hub item
+                # states" list closed early and the rest of each bullet reappeared
+                # as a paragraph starting mid-sentence ("URL is a reasonable next
+                # move"). Only an INDENTED, non-blank line continues the item, so a
+                # list followed directly by an unindented paragraph still ends here.
+                while index < len(lines):
+                    raw = lines[index]
+                    cont = raw.strip()
+                    if not cont or not raw[:1].isspace():
+                        break
+                    text += " " + cont
+                    index += 1
+                items.append(f"<li>{inline(text)}</li>")
             tag = "ol" if ordered else "ul"
             body.append(f"<{tag}>{''.join(items)}</{tag}>")
             continue

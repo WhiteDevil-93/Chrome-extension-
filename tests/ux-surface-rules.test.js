@@ -176,7 +176,8 @@ describe('ux surface rules — hub console', () => {
     for (const other of ['cancel-btn', 'ctrl-btn']) {
       expect(js).not.toMatch(new RegExp(`class="${other}[^"]*retry`));
     }
-    expect(js).toMatch(/'Re-open page' : 'Retry'/);
+    expect(js).toMatch(/'Re-open page' : \(linkDead \?/);
+    expect(js).toMatch(/'Retry dead link' : 'Retry'/);
     expect(read(path.join('hub', 'hub', 'ui', 'console.css')))
       .toMatch(/\.retry-btn\.retry-dead-link\s*\{[^}]*border-style:\s*dashed/);
   });

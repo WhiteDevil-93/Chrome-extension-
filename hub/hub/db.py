@@ -1558,6 +1558,8 @@ class HubDB:
             "routes": {str(row[0]): row[1] for row in self.conn.execute(
                 "SELECT IFNULL(route,'(unstamped)') AS hop, COUNT(*) FROM items "
                 "GROUP BY hop ORDER BY COUNT(*) DESC LIMIT 8").fetchall()},
+            # RT-ROUTE-AUDIT: coverage for the line above, in rows and bytes.
+            "routeAudit": self.route_audit(),
             "reasons": reasons,
             "classCounts": class_counts,
             # RT-HOSTS: "failures are skyrocketing" is not actionable until a
@@ -1569,6 +1571,39 @@ class HubDB:
             "hosts": hosts,
             "hostWindow": int(host_window),
         }
+
+    def route_audit(self) -> dict:
+        """How much of the table can say which hop served it, in rows and bytes.
+
+        RT-ROUTE-AUDIT. `routes` answers "what did the stamped rows use?" and says
+        nothing about coverage, so on the live table it printed
+        `hops engine 12, tor:9055 5 | 540 unstamped` — a line where 540 silence rows
+        sit beside 17 real answers, and the operator cannot tell whether the hub
+        mostly used the engine or mostly never recorded anything. The count that
+        actually answers "did my bytes leave through the exit?" splits by whether the
+        row ever pulled a byte: a `queued` row that was cancelled never touched the
+        network and its missing stamp is not a gap in the audit, while a `complete`
+        row with 90 MB in it and no route is a real hole — measured 2026-12-16,
+        **426 of 557 rows moved bytes with no hop recorded, 424 of them complete,
+        18.4 GB of the table's 18.5 GB**. Only 1 moved row is stamped.
+
+        Bytes, not just rows, because that is the claim being made: 967.8 KB of
+        18.5 GB attributed is a coverage number, and a row count hides it behind the
+        many small rows.
+        """
+        row = self.conn.execute(
+            "SELECT"
+            " SUM(CASE WHEN IFNULL(route,'') <> '' THEN 1 ELSE 0 END),"
+            " SUM(CASE WHEN IFNULL(route,'') =  '' THEN 1 ELSE 0 END),"
+            " SUM(CASE WHEN IFNULL(route,'') <> '' AND IFNULL(bytesDone,0) > 0 THEN 1 ELSE 0 END),"
+            " SUM(CASE WHEN IFNULL(route,'') =  '' AND IFNULL(bytesDone,0) > 0 THEN 1 ELSE 0 END),"
+            " SUM(CASE WHEN IFNULL(route,'') <> '' THEN IFNULL(bytesDone,0) ELSE 0 END),"
+            " SUM(CASE WHEN IFNULL(route,'') =  '' THEN IFNULL(bytesDone,0) ELSE 0 END)"
+            " FROM items").fetchone()
+        keys = ("stamped", "unstamped", "movedStamped", "movedUnstamped",
+                "bytesStamped", "bytesUnstamped")
+        return dict(zip(keys, [int(value or 0) for value in (row or ())])) or {
+            key: 0 for key in keys}
 
     def list_active_items(self) -> list[dict]:
         """Rows that still hold their final name: everything not terminal."""

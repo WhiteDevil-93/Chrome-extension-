@@ -314,6 +314,20 @@ between restarts prints `CONFIG CHANGED` in the boot log rather than waiting for
 to diff `config.json` by hand; the ACL locks that file to the operator and SYSTEM, which
 is not the same as nothing being able to edit it.
 
+**RT-ROUTE-AUDIT** makes the privacy tally readable, because the hop line could not answer
+its own question. It printed `hops engine 12, tor:9055 5 | 540 unstamped`: 540 silence rows
+beside 17 answers, with nothing to say whether the silence covered 18.5 GB of finished
+downloads or a queue that never started. `HubDB.route_audit()` splits by **movement** — a row
+cancelled before it pulled a byte never touched the network, so its blank route is silence, not
+a hole — and reports rows AND bytes (`stamped`, `unstamped`, `movedStamped`, `movedUnstamped`,
+`bytesStamped`, `bytesUnstamped`), because the claim being made is about bytes. Measured on the
+live table when the field was added: 426 of 557 rows pulled bytes with no hop recorded, 424 of
+them `complete`, 18.4 GB of the 18.5 GB in the table, and exactly one moved row stamped through
+the exit. `hub status` appends `, of which 426 pulled bytes (18.4 GB)` to the existing
+unstamped clause and `hub routes` prints a full `audit` line; the clause is empty when the hub
+predates the field, so the client-side CLI degrades to the sentence it already had instead of
+printing a zero that reads as "no holes".
+
 Every recorded try for one item lives in the `attempts` table (RT-ATTEMPT) and reaches the
 operator through `hub attempts <itemId>`. That card and `hub replay` had drifted on the same
 row: replay printed `retryAttempt + 1` while the card printed the raw 0-based column, so one

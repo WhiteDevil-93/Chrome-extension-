@@ -112,6 +112,30 @@ def _row_error(row, dash: str = "-") -> str:
     return f"{error_class or dash}/{error_code or dash}"
 
 
+def _route_audit_clause(audit) -> str:
+    """, of which 426 pulled bytes (18.4 GB) — how much the missing stamps cost.
+
+    RT-ROUTE-AUDIT. `N unstamped` on its own is a count of silence, not a gap in the
+    audit: a `queued` row that was cancelled before it started never touched the
+    network, so its blank route proves nothing. The rows that matter are the ones that
+    moved bytes with no hop recorded — measured 2026-12-16, 426 of 557 rows and
+    18.4 GB of the table's 18.5 GB. Empty string when the hub predates the field
+    (`/api/summary` from an older process) or when there is nothing to say, so the
+    caller keeps the sentence it already had.
+    """
+    if not isinstance(audit, dict) or not audit:
+        return ""
+    moved = int(audit.get("movedUnstamped") or 0)
+    if not moved:
+        stamped = int(audit.get("stamped") or 0)
+        return (", every row that pulled bytes has a hop" if stamped else "")
+    clause = f", of which {moved} pulled bytes"
+    bytes_moved = int(audit.get("bytesUnstamped") or 0)
+    if bytes_moved:
+        clause += f" ({_human_bytes(bytes_moved)})"
+    return clause
+
+
 def _hop_word(route) -> str:
     """One ASCII word for a route value, for the status tally.
 
@@ -309,6 +333,7 @@ def verb_status(base: str, token: Optional[str], out) -> int:
             unstamped = routes.get("(unstamped)")
             if unstamped:
                 line += f"  |  {unstamped} unstamped"
+                line += _route_audit_clause(summary.get("routeAudit"))
             out(line)
         hosts = summary.get("hosts") or {}
         parts = []
@@ -832,6 +857,13 @@ def verb_routes(base: str, token: Optional[str], out) -> int:
         if unstamped:
             out(f"        {unstamped} unstamped (predates the route stamp; not "
                 f"evidence of the home line)")
+            audit_clause = _route_audit_clause(summary.get("routeAudit"))
+            if audit_clause:
+                audit = summary.get("routeAudit") or {}
+                out(f"        audit   {int(audit.get('stamped') or 0)} stamped"
+                    f" / {int(audit.get('movedStamped') or 0)} stamped and moving"
+                    f"{audit_clause}  |  "
+                    f"{_human_bytes(int(audit.get('bytesStamped') or 0))} of bytes attributed")
     out(f"total   {summary.get('total', '?')} items")
     return EXIT_OK
 

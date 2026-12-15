@@ -1607,6 +1607,36 @@ def make_app(
             return _error_response(400, "bad-request", "retry-too-many")
         return JSONResponse(status_code=200, content=jobs.retry_many(ids))
 
+    @app.post("/api/prune")
+    async def api_prune(request: Request):
+        """Clear terminal rows by STATUS — RT-PRUNE-EXPIRED.
+
+        Body `{"statuses": ["expired", ...]}`, answer
+        `{"itemsPruned": n, "jobsPruned": n, "statuses": [...], "ledgerKept": n}`.
+        The age-gated `prune_terminal` never fires under `retention_days: 0`, so
+        a hub that keeps its history also keeps every dead link forever. This is
+        the on-demand counterpart: the operator names the statuses (default
+        `expired`), the hub clears them. `complete` and `failed` are not pruned
+        unless named — a failed row may be retryable, a complete row is library.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            body = {}
+        statuses = body.get("statuses") if isinstance(body, dict) else None
+        if not isinstance(statuses, list) or not statuses:
+            statuses = ["expired"]
+        allowed = {"expired", "failed", "cancelled"}
+        bad = [s for s in statuses if s not in allowed]
+        if bad:
+            return _error_response(400, "bad-request",
+                                   f"prune-statuses: {','.join(bad)} not prunable "
+                                   f"(allowed: {','.join(sorted(allowed))})")
+        return JSONResponse(status_code=200, content=jobs.db.prune_expired(tuple(statuses)))
+
     @app.get("/api/jobs")
     async def api_jobs(request: Request):
         # The shell at "/" is static and public; the rows are not. Anything that
@@ -1625,6 +1655,11 @@ def make_app(
         limit = request.query_params.get("limit")
         items = list(reversed(jobs.db.list_items(latest=int(limit)) if limit else
                               jobs.db.list_items(lean=True)))
+        # RT-MOVED: one query for the rows about to be answered, not one per row.
+        # The tail asks for fifteen; the console asks for the table, where the
+        # GROUP BY over attempts (one row per try) is cheaper than 1252 markers.
+        moved = jobs.db.last_attempt_bytes(
+            [item.get("itemId") for item in items] if limit else None)
         result = []
         for item in items:
             result.append({
@@ -1635,6 +1670,10 @@ def make_app(
                 "progress": round(item.get("bytesDone", 0) / item["bytesTotal"] * 100, 1) if item.get("bytesTotal") else 0,
                 "bytesDone": int(item.get("bytesDone") or 0),
                 "bytesTotal": int(item["bytesTotal"]) if item.get("bytesTotal") is not None else None,
+                # RT-MOVED: what the newest recorded try pulled, before the teardown
+                # zero. None means no attempt row (a row older than the trail), which
+                # is not the same claim as 0 bytes.
+                "lastAttemptBytes": moved.get(item.get("itemId")),
                 "createdAt": item.get("created_at"),
                 "updatedAt": item.get("updated_at"),
                 # RT-DURATION: the console prints "took 4.2s" from this; the

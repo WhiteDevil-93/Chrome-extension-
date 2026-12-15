@@ -66,9 +66,24 @@
         const historyLines = new Map();     // itemId -> array of display strings
 
         function formatAttempt(row) {
+            // RT-TRYWORD: one dialect with `hub attempts` and `hub replay`. Every
+            // human surface is 1-based; the /attempts column stays 0-based. Before
+            // this the console called the row the CLI called "try 1" a "try 0",
+            // and the bytes a try moved — the number RT-ATTEMPTBYTES rescued from
+            // the teardown zero — were not on the line at all. The clock is UTC:
+            // finishedAt is the epoch time.time() wrote and items.startedAt is an
+            // ISO Z string on the same clock, and spacing between tries is the
+            // fact the trail exists for.
             const attempt = Number(row.attempt) || 0;
-            const bits = [`try ${attempt}`, row.lane || 'no lane', row.outcome || '?'];
-            if (row.ms !== null && row.ms !== undefined) bits.push(`${row.ms} ms`);
+            const bits = [`try ${attempt + 1}`];
+            const stamp = Number(row.finishedAt);
+            if (Number.isFinite(stamp) && stamp > 0) {
+                bits.push(new Date(stamp * 1000).toISOString().slice(11, 19));
+            }
+            bits.push(row.lane || 'no lane', row.outcome || '?');
+            const duration = formatDuration(row.ms);
+            if (duration) bits.push(duration);
+            if (Number(row.bytesDone) > 0) bits.push(formatBytes(row.bytesDone));
             if (row.errorClass || row.errorCode) {
                 bits.push([row.errorClass, row.errorCode].filter(Boolean).join(': '));
             }
@@ -933,6 +948,13 @@
                     details.push(job.bytesTotal
                         ? `${formatBytes(job.bytesDone)} / ${formatBytes(job.bytesTotal)}`
                         : `${formatBytes(job.bytesDone || 0)} / unknown`);
+                }
+                if (!Number(job.bytesDone) && Number(job.lastAttemptBytes) > 0) {
+                    // RT-MOVED: a terminal row's bytesDone is 0 because the .part left
+                    // with the row, so "0 B / 224.8 MB" cannot tell a death at the first
+                    // byte from one after the whole file came through the exit. The
+                    // attempt trail knows and the hub now answers lastAttemptBytes.
+                    details.push(`moved ${formatBytes(job.lastAttemptBytes)}`);
                 }
                 if (job.engine) details.push(String(job.engine));
                 if (TERMINAL_STATUSES.includes(job.status) && formatDuration(job.durationMs)) {

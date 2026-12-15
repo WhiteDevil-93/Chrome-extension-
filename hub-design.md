@@ -293,6 +293,13 @@ the column. The card also prints `attempts.finishedAt` as HH:MM:SS UTC — that 
 bare epoch float `time.time()` wrote (the live row read `1797288718.1176167`) while
 `items.startedAt` is an ISO-8601 Z string, and spacing is what the trail exists for: four
 tries in eight seconds is a lane, four tries over two hours is an operator pushing Retry.
+The console's own trail panel speaks the same dialect now (`formatAttempt`: 1-based, clock,
+and the bytes the try moved, which it did not print at all), and `HubDB.last_attempt_bytes()`
+feeds `bytesDone` from the newest try onto every `/api/jobs` row as `lastAttemptBytes` — one
+query, filtered when the caller passed `?limit`, whole table for the console. `hub tail` and
+the row chip print it as **moved 967.8 KB**, and only when the item row reads 0 bytes: the
+zero is disk truth (`_terminate_item` releases the .part and zeroes the column, so the retry
+must Range from 0), and the absence of an attempt row is not the same claim as zero.
 
 ### 3f — Ledger events (extension → hub)
 One `POST /ledger-events` per funnel stage the extension observes — the extension's

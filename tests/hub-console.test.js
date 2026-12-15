@@ -1102,13 +1102,17 @@ test('clicking tries reads /attempts once with the token and renders the trail',
   expect(read[0].options.headers.authorization).toBe('Bearer tok');
   const html = elements.get('jobList').innerHTML;
   expect(html).toContain('aria-expanded="true"');
-  expect(html).toContain('try 0');
+  expect(html).toContain('try 1');
   expect(html).toContain('Lane2Direct');
   expect(html).toContain('812 ms');
   expect(html).toContain('hub-offline: no-route');
   expect(html).toContain('via socks5h://127.0.0.1:9150');
-  expect(html).toContain('try 1');
+  expect(html).toContain('00:00:01');
+  expect(html).toContain('try 2');
   expect(html).toContain('Lane3Widepipe');
+  expect(html).toContain('00:00:02');
+  expect(html).toContain('9.4 s');
+  expect(html).toContain('224 B');
 });
 
 test('the open trail survives the repaint and is not asked for twice', async () => {
@@ -1118,7 +1122,7 @@ test('the open trail survives the repaint and is not asked for twice', async () 
   const listener = elements.get('jobList').listeners.click;
   await listener({ target: { closest: (sel) => (sel === '.history-btn' ? triesButton('item-3') : null) } });
   await context.refreshJobs();                     // the 5 s poll repaints the list
-  expect(elements.get('jobList').innerHTML).toContain('try 0');
+  expect(elements.get('jobList').innerHTML).toContain('try 1');
   const read = log.filter(entry => String(entry.url).includes('/attempts?itemId='));
   expect(read.length).toBe(1);
 });
@@ -1143,7 +1147,10 @@ test('a hub without the route says so instead of printing an empty panel', async
   await listener({ target: { closest: (sel) => (sel === '.history-btn' ? triesButton('item-1') : null) } });
   const html = elements.get('jobList').innerHTML;
   expect(html).toContain('predates /attempts');
-  expect(html).not.toContain('try 0');
+  // The trail's own content, not a word the row itself may carry: the ROWS
+  // fixture has a Lane2Direct row, so only no-route (which lives in the
+  // attempts fixture) proves the panel showed the refusal and not a trail.
+  expect(html).not.toContain('no-route');
 });
 
 test('an item with no recorded try says that, which is not an error', async () => {

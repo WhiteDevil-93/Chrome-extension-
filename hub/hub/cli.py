@@ -40,7 +40,7 @@ from hub.__main__ import HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, _keychain_get, lo
 from hub.protocol import lane_label
 
 DEFAULT_PORT = 18790
-VERBS = ("status", "lanes", "tail", "attempts", "next", "replay", "bootlog")
+VERBS = ("status", "lanes", "tail", "attempts", "next", "replay", "bootlog", "routes", "prune")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
@@ -386,7 +386,13 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
         done, total = row.get("bytesDone") or 0, row.get("bytesTotal")
         size = _human_bytes(done) + (f"/{_human_bytes(total)}" if total else "")
         error = f" {row.get('errorClass')}/{row.get('errorCode')}" if row.get("errorClass") else ""
-        out(f"{item_id:<41} {str(row.get('status')):<11} {size:>18}  {str(name)[:44]}{error}")
+        # RT-MOVED: a row that died says "0 B" because the .part went with it, which
+        # reads as "never started" next to one that died after pulling 336 MB. The
+        # trail knows; say so only when the disk is empty and the trail is not.
+        moved = row.get("lastAttemptBytes") or 0
+        burn = f"  moved {_human_bytes(moved)}" if not done and moved > 0 else ""
+        out(f"{item_id:<41} {str(row.get('status')):<11} {size:>18}  "
+            f"{str(name)[:44]}{error}{burn}")
     summary_status, summary = get(base, token, "/api/summary")
     if summary_status == 200 and isinstance(summary, dict) and "total" in summary:
         out(f"(newest {len(rows)} of {summary['total']} rows in the table)")
@@ -749,6 +755,11 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
                 "that repeats it)")
             return EXIT_BAD_ARGS
         return verb_replay(base, token, out, argv[1])
+    if verb == "routes":
+        return verb_routes(base, token, out)
+    if verb == "prune":
+        statuses = argv[1:] or ["expired"]
+        return verb_prune(base, token, out, statuses)
     count = 15
     if len(argv) > 1:
         try:
@@ -757,3 +768,74 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
             out(f"hub tail: {argv[1]!r} is not a number")
             return EXIT_BAD_ARGS
     return verb_tail(base, token, out, count=count)
+
+
+def verb_routes(base: str, token: Optional[str], out) -> int:
+    """Full route/egress tally — RT-ROUTE-AUDIT.
+
+    `hub status` prints a one-line hops summary; this is the whole table:
+    every route stamp, the unstamped count, and the egress posture the hub
+    reported at /health. The question it answers is "did every byte leave
+    through the exit, or did some ride the home line?" — the audit the
+    hidden-pull hardening exists to keep at zero.
+    """
+    health_status, health = get(base, token, "/health")
+    if health_status == 0:
+        out("hub: not listening")
+        return EXIT_NO_HUB
+    if health_status in (401, 403):
+        out(f"hub: refused ({health.get('code') or health_status}) - is this the hub's token?")
+        return EXIT_NO_TOKEN
+    out(f"hub {health.get('status', '?')}  v{health.get('version', '?')}  "
+        f"port {health.get('port', '?')}  up {_human_uptime(health.get('uptime'))}")
+    posture = egress_line(health)
+    out(posture if posture else "egress  hub did not report - restart it onto the current build")
+    summary_status, summary = get(base, token, "/api/summary")
+    if summary_status != 200 or not isinstance(summary, dict):
+        out("table shape: this hub has no /api/summary - restart it onto the current build")
+        return EXIT_OK
+    routes = summary.get("routes") or {}
+    if not isinstance(routes, dict) or not routes:
+        out("routes  none stamped")
+    else:
+        hops = [(name, count) for name, count in routes.items()
+                if name != "(unstamped)" and count]
+        hops.sort(key=lambda pair: -pair[1])
+        out("routes  " + (", ".join(f"{_hop_word(name)} {count}"
+                                    for name, count in hops) or "none stamped"))
+        unstamped = routes.get("(unstamped)")
+        if unstamped:
+            out(f"        {unstamped} unstamped (predates the route stamp; not "
+                f"evidence of the home line)")
+    out(f"total   {summary.get('total', '?')} items")
+    return EXIT_OK
+
+
+def verb_prune(base: str, token: Optional[str], out, statuses) -> int:
+    """Clear terminal rows by STATUS — RT-PRUNE-EXPIRED.
+
+    `hub prune` (default: expired) or `hub prune expired failed cancelled`.
+    The age-gated retention never fires under `retention_days: 0`, so the
+    expired backlog (dead links that will never re-succeed) accumulates
+    forever. This is the on-demand counterpart. `complete` is never pruned
+    (it is the library); `failed` and `cancelled` only when named.
+    """
+    allowed = {"expired", "failed", "cancelled"}
+    bad = [s for s in statuses if s not in allowed]
+    if bad:
+        out(f"hub prune: {','.join(bad)} not prunable (allowed: expired, failed, cancelled)")
+        return EXIT_BAD_ARGS
+    status, body = post(base, token, "/api/prune", {"statuses": statuses})
+    if status == 0:
+        out("hub: not listening")
+        return EXIT_NO_HUB
+    if status in (401, 403):
+        out(f"hub: refused ({body.get('code') or status}) - is this the hub's token?")
+        return EXIT_NO_TOKEN
+    if status != 200:
+        out(f"hub prune: HTTP {status} {body.get('error') or ''} {body.get('detail') or ''}".strip())
+        return EXIT_NO_HUB
+    out(f"pruned {body.get('itemsPruned', 0)} item row(s) "
+        f"({', '.join(body.get('statuses', statuses))}), "
+        f"{body.get('jobsPruned', 0)} job(s), ledger kept {body.get('ledgerKept', '?')}")
+    return EXIT_OK

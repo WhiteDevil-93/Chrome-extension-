@@ -1031,6 +1031,41 @@ class HubDB:
         """Rows in attempts — 0 on a hub that has not finished a try since upgrading."""
         return int(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] or 0)
 
+    def last_attempt_bytes(self, item_ids=None) -> dict:
+        """itemId -> bytesDone on that item's newest recorded try (RT-MOVED).
+
+        items.bytesDone is disk truth: jobs._terminate_item zeroes it as part of
+        releasing the .part, so a row that pulled 336 MB and then lost its socket reads
+        0 in `hub tail` and on the console (RT-ATTEMPTBYTES put the number in the
+        attempts trail; this is the display reading it back). Newest try by finishedAt,
+        so for a retried item it is the last try's burn - not the biggest try, not the
+        sum. Absent key means no trail, which is not the same claim as 0.
+        """
+        if item_ids is None:
+            rows = self.conn.execute(
+                "SELECT a.itemId, a.bytesDone FROM attempts a "
+                "JOIN (SELECT itemId, MAX(finishedAt) AS newest FROM attempts "
+                "GROUP BY itemId) t ON t.itemId = a.itemId AND t.newest = a.finishedAt"
+            ).fetchall()
+        else:
+            ids = [str(i) for i in item_ids if i]
+            if not ids:
+                return {}
+            marks = ",".join("?" * len(ids))
+            rows = self.conn.execute(
+                "SELECT a.itemId, a.bytesDone FROM attempts a "
+                f"JOIN (SELECT itemId, MAX(finishedAt) AS newest FROM attempts "
+                f"WHERE itemId IN ({marks}) "
+                "GROUP BY itemId) t ON t.itemId = a.itemId AND t.newest = a.finishedAt",
+                ids).fetchall()
+        out = {}
+        for item_id, bytes_done in rows:
+            # Two lanes stamping the same instant tie on finishedAt; the row read last
+            # wins rather than a rule being invented for a case the writer already
+            # tolerates (INSERT OR REPLACE is keyed on lane for that reason).
+            out[item_id] = int(bytes_done) if bytes_done is not None else None
+        return out
+
     # ------------------------------------------------------------- lane memory
 
     def lane_outcomes(self, host: str) -> dict:
@@ -1999,6 +2034,40 @@ class HubDB:
 
         return {"itemsPruned": len(ids), "jobsPruned": jobs_pruned,
                 "days": days, "keepRows": keep_rows, "ledgerKept": len(keep)}
+
+    def prune_expired(self, statuses=("expired",), keep_events: int = 1000) -> dict:
+        """Prune terminal rows by STATUS, not age — RT-PRUNE-EXPIRED.
+
+        `prune_terminal` is age-gated and `retention_days: 0` disables it, so a
+        hub that keeps its history forever also keeps every dead link forever.
+        The expired backlog (634 expired-url + 67 missing-file + 11 signing-
+        expired on the live table) is signal-free: those URLs are gone and will
+        never re-succeed. This clears them on demand. `complete` and `failed`
+        are NOT in the default set — a failed row may be retryable, a complete
+        row is library. Ledger trim runs in lockstep, same as prune_terminal.
+        """
+        placeholders = ",".join("?" for _ in statuses)
+        cur = self.conn.execute(
+            f"SELECT itemId FROM items WHERE status IN ({placeholders})",
+            tuple(statuses),
+        )
+        ids = [r[0] for r in cur.fetchall()]
+        for iid in ids:
+            self.conn.execute("DELETE FROM items WHERE itemId=?", (iid,))
+        cur = self.conn.execute(
+            "DELETE FROM jobs WHERE NOT EXISTS "
+            "(SELECT 1 FROM items WHERE items.jobId = jobs.jobId)")
+        jobs_pruned = cur.rowcount or 0
+        cur = self.conn.execute(
+            "SELECT ledgerId FROM ledger ORDER BY ts DESC LIMIT ?", (keep_events,))
+        keep = {r[0] for r in cur.fetchall()}
+        cur = self.conn.execute("SELECT ledgerId FROM ledger")
+        for (lid,) in cur.fetchall():
+            if lid not in keep:
+                self.conn.execute("DELETE FROM ledger WHERE ledgerId=?", (lid,))
+        self.conn.commit()
+        return {"itemsPruned": len(ids), "jobsPruned": jobs_pruned,
+                "statuses": list(statuses), "ledgerKept": len(keep)}
 
 
 

@@ -163,8 +163,13 @@ def test_the_pool_is_not_cleared_on_an_unwitnessed_row(tmp_hub):
     assert "a wider pool is not cleared for the 1 with no run stamp" in line, line
 
 
-def test_an_older_expiry_dict_gets_the_original_sentence(tmp_hub, monkeypatch):
-    """Back-compat: three keys, and the line reads exactly as RT-EXPIREWHERE."""
+def test_an_older_expiry_dict_keeps_the_line_but_loses_the_verdict(tmp_hub,
+                                                                   monkeypatch):
+    """Back-compat, tightened by RT-EXPIREDIALECT: three keys is not a zero.
+
+    This arm used to demand the exoneration on the thin dialect, which is exactly
+    the claim the thin dialect cannot support — it never counted the dark rows.
+    """
     _enqueue(tmp_hub, "dt-old")
     tmp_hub.db.update_item("dt-old", status="expired",
                            startedAt="2026-12-16T02:00:00Z",
@@ -182,4 +187,5 @@ def test_an_older_expiry_dict_gets_the_original_sentence(tmp_hub, monkeypatch):
     monkeypatch.setattr(cli, "get", three_keys)
     line = _expiry_line(_status(tmp_hub))
     assert line == ("expiry   1 dead link(s): 1 died after the pull started, "
-                    "0 while still queued - a wider pool would not have saved them"), line
+                    "0 while still queued - a wider pool is not cleared: dark "
+                    "rows uncounted by this hub"), line

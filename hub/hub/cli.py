@@ -932,6 +932,12 @@ def verb_status(base: str, token: Optional[str], out) -> int:
             in_queue = int(expiry.get("whileQueued") or 0)
             dead = int(expiry.get("dead") or 0) or expired
             unwitnessed = int(expiry.get("unwitnessed") or 0)
+            # RT-EXPIREDIALECT: presence is the gate, not the value. A hub built
+            # before RT-DEADTOLL sends three keys, so `unwitnessed` reads zero from
+            # absence — measured live 2026-12-16 as {expired, afterStart,
+            # whileQueued} — and that zero was being used as a measurement. A dark
+            # row can only be excluded by a hub that counted them.
+            dark_counted = "unwitnessed" in expiry
             # One decision for the tail, in order of who is doing the killing: a
             # queued death is proven, so the pool is on notice and says nothing
             # more (RT-EXPIREWHERE's settled behaviour); an unwitnessed row is not
@@ -943,6 +949,9 @@ def verb_status(base: str, token: Optional[str], out) -> int:
             elif unwitnessed:
                 tail = (f" - a wider pool is not cleared for the {unwitnessed} "
                         f"with no run stamp")
+            elif after and not dark_counted:
+                tail = (" - a wider pool is not cleared: "
+                        "dark rows uncounted by this hub")
             elif after:
                 tail = " - a wider pool would not have saved them"
             else:

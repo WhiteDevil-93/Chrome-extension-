@@ -600,6 +600,50 @@ def history_line(health):
     return "  ".join(bits)
 
 
+def _lanes_line(base: str, token: Optional[str]) -> str:
+    """`lanes  49 record(s) over 37 host(s) - 16 demoted, 24 proven, 9 seen` — RT-STATUSLANES.
+
+    The lane ledger is the only part of this hub that changes what the hub DOES
+    rather than what it recorded: a demoted lane moves to the back of the
+    candidate list, so what is demoted decides which road today's media arrives
+    on. Measured live 2026-12-16 — 49 records over 37 hosts, 16 demoted — and
+    `hub status` printed nothing of it. The one surface that did, `hub lanes
+    census`, is a verb the operator has to know to ask for.
+
+    One extra round trip, and it is worth naming the cost: `/api/lanes` answers
+    the whole ledger in one reply (the per-host `/lane-stats` would need one
+    request per host), and `verb_status` already makes two. The request is only
+    made after `/api/summary` answered, so a hub too old for the summary is not
+    asked a third question behind it.
+
+    Empty string, not a complaint, for an old hub: the running build answers this
+    GET with 405 (measured), and a status screen that nags about a restart on
+    every absent surface reads as failure. The `lanes` verb still says it loudly.
+    An EMPTY ledger does print — "asked and learned nothing" is a different fact
+    from "could not ask", and collapsing them is how a fresh hub looks broken.
+    """
+    status, body = get(base, token, "/api/lanes")
+    if status != 200 or not isinstance(body, dict):
+        return ""
+    records = int(body.get("records") or 0)
+    if not records:
+        return "lanes   nothing recorded yet - the ledger fills as pulls finish"
+    census = body.get("census") or {}
+    tally = ", ".join(f"{int(census.get(state) or 0)} {state}"
+                      for state in ("demoted", "proven", "seen")
+                      if census.get(state))
+    line = (f"lanes   {records} record(s) over {int(body.get('hosts') or 0)} host(s)"
+            + (f" - {tally}" if tally else ""))
+    # The census counts only the hosts the reply carried, so a list that stopped
+    # has to say so or the operator reads a partial ledger as the whole one.
+    if body.get("truncated"):
+        line += (f"  [{body.get('allHosts')} hosts in the ledger, newest "
+                 f"{body.get('hosts')} typed]")
+    if int(census.get("demoted") or 0):
+        line += "  (hub lanes census)"
+    return line
+
+
 def verb_status(base: str, token: Optional[str], out) -> int:
     health_status, health = get(base, token, "/health")
     if health_status == 0:
@@ -752,6 +796,15 @@ def verb_status(base: str, token: Optional[str], out) -> int:
             unproxied = _unproxied_line(summary.get("routeAudit"))
             if unproxied:
                 out(unproxied)
+        # RT-STATUSLANES: the lane ledger changes what the hub DOES — a demoted
+        # lane moves to the back of the candidate list — and the screen the
+        # operator actually reads never mentioned it. Measured live 2026-12-16:
+        # 49 records over 37 hosts with 16 of them demoted, and `hub status` said
+        # not one word about any of it; only `hub lanes census`, which nobody has
+        # a reason to run by default, would have shown it.
+        lanes = _lanes_line(base, token)
+        if lanes:
+            out(lanes)
         hosts = summary.get("hosts") or {}
         parts = []
         for name in ("failed", "expired"):

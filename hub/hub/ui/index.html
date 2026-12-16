@@ -130,6 +130,12 @@
                 <p class="help">Observed outcomes by host, from the whole ledger — not only the current queue. Recent failures demote a lane; a later success resets its fail count.</p>
                 <div id="laneList"><div class="empty compact">No hosts yet</div></div>
             </section>
+            <section class="panel" aria-labelledby="ratesTitle">
+                <div class="section-heading"><h2 id="ratesTitle">Host rates</h2><span id="ratesUpdated" class="muted">Not loaded</span></div>
+                <p class="help">Median run rate per host, from the pulls this hub timed — ranked by bytes, because "why is the library slow" is a volume question. Most rows predate the run clock, so the tally beside the title says how many pulls the answer actually covers.</p>
+                <div id="rateList"><div class="empty compact">No rates yet</div></div>
+            </section>
+
             <section class="panel" aria-labelledby="healthTitle">
                 <div class="section-heading"><h2 id="healthTitle">Hub health</h2><span class="health-dot" aria-hidden="true"></span></div>
                 <dl class="health-list">

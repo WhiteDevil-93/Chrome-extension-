@@ -2058,3 +2058,98 @@ test('the lane panel says it is the ledger, not the current queue', () => {
   expect(help[0]).toContain('not only the current queue');
   expect(shell).toContain('id="laneUpdated"');
 });
+// RT-THRUCONSOLE: the console gained a Host rates panel fed by /api/throughput.
+// These arms pin the hub's ranking (the page must not re-rank), the denominator
+// beside the median, the two honest empties, and the single spend per page.
+
+function throughputBody(over) {
+  const body = {
+    hosts: [
+      { host: 'slow.test', pulls: 246, timed: 39, bytes: 21808516130,
+        mbps: 1.59, mbpsLow: 0.598, mbpsHigh: 2.484 },
+      { host: 'quiet.test', pulls: 5, timed: 5, bytes: 1000000,
+        mbps: 12.0, mbpsLow: 8.0, mbpsHigh: 20.0 }
+    ],
+    window: 1500,
+    windowRows: 650,
+    timedRows: 114,
+    rowsPerHost: 20,
+    filtered: false,
+    generatedAt: '2026-12-16T00:00:00Z'
+  };
+  Object.assign(body, over || {});
+  return body;
+}
+
+function rateFetcher(over) {
+  const cfg = over || {};
+  return async (url, options) => {
+    cfg.log.push({ url, options });
+    const u = String(url);
+    if (u.endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (u.includes('/api/throughput')) {
+      if (cfg.status) return { ok: cfg.status === 200, status: cfg.status, json: async () => ({ error: 'unknown' }) };
+      return { ok: true, status: 200, json: async () => cfg.body };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+}
+
+test('the host-rate panel keeps the hub ranking and names its denominator', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, rateFetcher({ log, body: throughputBody() }));
+  await context.refreshJobs();
+  const html = elements.get('rateList').innerHTML;
+  expect(html).toContain('slow.test');
+  expect(html).toContain('quiet.test');
+  // Bytes first, because the hub ranked them and the page has no second opinion.
+  expect(html.indexOf('slow.test')).toBeLessThan(html.indexOf('quiet.test'));
+  expect(html).toContain('1.6 Mbps median');
+  expect(html).toContain('39 of 246 pull(s) timed');
+  expect(html).toContain('0.6 \u2013 2.5 Mbps');
+  // The tally beside the title is the coverage line, not a host count.
+  expect(elements.get('ratesUpdated').textContent).toBe('114 of 650 row(s) timed');
+  const asked = log.filter(e => String(e.url).includes('/api/throughput'));
+  expect(asked.length).toBe(1);
+  expect(asked[0].options.headers.authorization).toBe('Bearer tok');
+});
+
+test('a hub with no /api/throughput says so instead of showing an empty list', async () => {
+  // The migration window: an older hub answers 405 for the route, and an empty
+  // panel would read as "this hub is idle" - a different, less actionable claim.
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, rateFetcher({ log, status: 405 }));
+  await context.refreshJobs();
+  expect(elements.get('ratesUpdated').textContent).toBe('Not reported (restart the hub)');
+  expect(elements.get('rateList').innerHTML).toContain('no /api/throughput');
+});
+
+test('nothing timed yet names the run clock instead of showing zeros', async () => {
+  const log = [];
+  const empty = throughputBody({ hosts: [], timedRows: 0 });
+  const { context, elements } = loadConsole(ROWS, log, rateFetcher({ log, body: empty }));
+  await context.refreshJobs();
+  expect(elements.get('rateList').innerHTML).toContain('Nothing timed yet');
+  expect(elements.get('rateList').innerHTML).toContain('V19');
+  expect(elements.get('ratesUpdated').textContent).toBe('0 of 650 row(s) timed');
+});
+
+test('the rate request is spent once per page, not once per refresh', async () => {
+  const log = [];
+  const { context } = loadConsole(ROWS, log, rateFetcher({ log, body: throughputBody() }));
+  await context.refreshJobs();
+  await context.refreshJobs();
+  await context.refreshHostRates();
+  expect(log.filter(e => String(e.url).includes('/api/throughput')).length).toBe(1);
+});
+test('the host-rate panel exists in the shell with its tally and its help line', () => {
+  // The panel is the point of the route; a console.js that renders into an id
+  // nobody shipped would pass every arm above and still show nothing.
+  const shell = fs.readFileSync(
+    path.join(__dirname, '..', 'hub', 'hub', 'ui', 'index.html'), 'utf8');
+  expect(shell).toContain('id="rateList"');
+  expect(shell).toContain('id="ratesUpdated"');
+  expect(shell).toContain('Host rates');
+  const help = shell.match(/<p class="help">([^<]*timed[^<]*)<\/p>/);
+  expect(help).not.toBeNull();
+});

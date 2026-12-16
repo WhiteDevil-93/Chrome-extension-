@@ -670,6 +670,94 @@
             return `last ${formatUptime(Math.max(0, (Date.now() - milliseconds) / 1000))} ago`;
         }
 
+        // RT-THRUCONSOLE: per-host rate, from the pulls the worker timed. The
+        // five-second figure in /health says what is happening right now and dies
+        // with the process; this is the number that survives a restart and answers
+        // "why was that batch slow". The hub already ranked the hosts by bytes, so
+        // the panel does not re-rank them — a second opinion in the page is how a
+        // card and a table end up disagreeing. Single-flight for the same reason
+        // the lane panel is (RT-LANEPANEL): the boot refresh is un-awaited, and a
+        // cache-key guard alone lets an awaited caller return before anything has
+        // been drawn.
+        let rateInFlight = null;
+        let rateCacheAt = 0;
+
+        function rateHostBlock(entry) {
+            const safe = entry || {};
+            const host = escapeHtml(String(safe.host || '?'));
+            const timed = Number(safe.timed) || 0;
+            const pulls = Number(safe.pulls) || 0;
+            const hasRate = safe.mbps !== null && safe.mbps !== undefined
+                && Number.isFinite(Number(safe.mbps));
+            const mbps = hasRate ? Number(safe.mbps) : null;
+            const rate = hasRate ? `${mbps.toFixed(1)} Mbps median` : 'not timed yet';
+            const spread = hasRate
+                ? `${Number(safe.mbpsLow || 0).toFixed(1)} \u2013 ${Number(safe.mbpsHigh || 0).toFixed(1)} Mbps`
+                : '';
+            return `<div class="lane-host"><div class="lane-host-name">${host}</div>` +
+                `<div class="lane-row"><span>${rate}</span>` +
+                `<span class="lane-outcome">${timed} of ${pulls} pull(s) timed</span></div>` +
+                `<div class="lane-row"><span>${spread}</span>` +
+                `<span class="lane-outcome">${escapeHtml(formatBytes(Number(safe.bytes) || 0))}</span></div>` +
+                '</div>';
+        }
+
+        function renderHostRates(answer) {
+            const list = document.getElementById('rateList');
+            const updated = document.getElementById('ratesUpdated');
+            const hosts = Array.isArray(answer.hosts) ? answer.hosts : [];
+            const rows = Number(answer.windowRows) || 0;
+            const timedRows = Number(answer.timedRows) || 0;
+            // The denominator first, on purpose: 114 of 650 rows carry a duration,
+            // so a median with no tally beside it would read as a table-wide claim.
+            updated.textContent = rows ? `${timedRows} of ${rows} row(s) timed` : 'No rows yet';
+            if (!hosts.length) {
+                list.innerHTML = '<div class="empty compact">Nothing timed yet \u2014 the run clock starts with V19</div>';
+                return;
+            }
+            list.innerHTML = hosts.map(rateHostBlock).join('');
+        }
+
+        async function refreshHostRates() {
+            if (rateInFlight) return rateInFlight;
+            if (rateCacheAt && Date.now() - rateCacheAt < 30000) return;
+            const drawing = loadHostRates().finally(() => {
+                if (rateInFlight === drawing) rateInFlight = null;
+            });
+            rateInFlight = drawing;
+            return drawing;
+        }
+
+        async function loadHostRates() {
+            const list = document.getElementById('rateList');
+            const updated = document.getElementById('ratesUpdated');
+            try {
+                const response = await fetch(`${HUB_URL}/api/throughput?window=1500&limit=4`, {
+                    headers: token ? { authorization: `Bearer ${token}` } : {}
+                });
+                if (!response || !response.ok) {
+                    // The migration window, said plainly. An older hub answers 405
+                    // for a route it has never heard of; drawing an empty list
+                    // here would read as "this hub is idle", which is a different
+                    // and much less actionable statement.
+                    updated.textContent = 'Not reported (restart the hub)';
+                    list.innerHTML = '<div class="empty compact">This hub has no /api/throughput</div>';
+                    return;
+                }
+                const answer = await response.json();
+                if (!answer || typeof answer !== 'object') {
+                    throw new Error('no throughput answer');
+                }
+                rateCacheAt = Date.now();
+                renderHostRates(answer);
+            } catch (error) {
+                // Not cached, so the next poll tries again: a dropped request is a
+                // moment, not a property of the hub.
+                updated.textContent = 'Rates unavailable';
+                list.innerHTML = '<div class="empty compact">Could not read the host rates</div>';
+            }
+        }
+
         async function refreshHealth() {
             try {
                 const response = await fetch(`${HUB_URL}/health`, {
@@ -1366,7 +1454,8 @@
                     }
                     document.getElementById('lastUpdated').textContent =
                         `Updated ${new Date().toLocaleTimeString()}`;
-                    await Promise.allSettled([refreshHealth(), refreshLaneLearning(jobs)]);
+                    await Promise.allSettled([refreshHealth(), refreshLaneLearning(jobs),
+                        refreshHostRates()]);
                 }
             } catch (e) {
                 console.error('Failed to refresh jobs:', e);

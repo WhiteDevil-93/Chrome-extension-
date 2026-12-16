@@ -2288,3 +2288,119 @@ test('the wire panel exists in the shell with all four lines and its heading', (
   expect(shell).toContain('id="wireTitle"');
   expect(shell).toContain('>Wire</h2>');
 });
+
+
+
+// RT-PROBE (page half): the console can now ask "is it still dead?" without a
+// shell. The hub does the fetching, so the reading is the hub's exit and not the
+// browser's. These arms pin the cohort that gets the button, the one request per
+// click, the hub's words used wherever the hub has them, and the empty that
+// names a stale hub instead of looking like a dead URL.
+
+function probeFetcher(log, spec) {
+  const cfg = spec || {};
+  return async (url, options) => {
+    log.push({ url, options });
+    const u = String(url);
+    if (u.endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (u.includes('/api/probe')) {
+      if (cfg.status) return { ok: cfg.status === 200, status: cfg.status, json: async () => ({ error: 'bad-request' }) };
+      return { ok: true, status: 200, json: async () => cfg.body };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+}
+
+function probeButton(url, itemId) {
+  return { disabled: false, dataset: { probe: url, probeItem: itemId } };
+}
+
+function clickProbe(context, button) {
+  const listener = context.elements.get('jobList').listeners.click;
+  return listener({
+    target: { closest: (selector) => (selector === '.probe-btn' ? button : null) }
+  });
+}
+
+test('a dead-link row carries the question and a place for the answer', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, probeFetcher(log, { body: {} }));
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  // item-4 is the fixture's `failed` row - the cohort where the question lives.
+  expect(html).toContain('class="probe-btn"');
+  expect(html).toContain('data-probe="https://cdn.test/e.mp4"');
+  expect(html).toContain('data-probe-item="item-4"');
+  expect(html).toContain('Is it dead?');
+  expect(html).toContain('id="probe-item-4"');
+  // item-2 is complete: nothing about its URL is waiting on a link.
+  expect(html).not.toContain('data-probe="https://cdn.test/b.mp4"');
+  // The third file this route touches: an unstyled answer would sit in the row
+  // like a status change, and a probe is a question, not one.
+  const css = fs.readFileSync(
+    path.join(__dirname, '..', 'hub', 'hub', 'ui', 'console.css'), 'utf8');
+  expect(css).toContain('.probe-out');
+});
+
+test('one click spends one ask and writes the hub answer into its own row', async () => {
+  const log = [];
+  const body = { status: 404, contentType: 'text/html', bytesTotal: null,
+                 hop: 'socks5h://127.0.0.1:9055', ms: 842,
+                 url: 'https://cdn.test/e.mp4', finalUrl: 'https://cdn.test/e.mp4' };
+  const { context, elements } = loadConsole(ROWS, log, probeFetcher(log, { body }));
+  await context.refreshJobs();
+  const button = probeButton('https://cdn.test/e.mp4', 'item-4');
+  await clickProbe({ elements }, button);
+  const asked = log.filter(entry => String(entry.url).includes('/api/probe'));
+  expect(asked.length).toBe(1);
+  expect(asked[0].url).toContain('url=https%3A%2F%2Fcdn.test%2Fe.mp4');
+  expect(asked[0].options.headers.authorization).toBe('Bearer tok');
+  expect(elements.get('probe-item-4').textContent)
+    .toBe('404 · size not declared · via tor:9055 · 842 ms');
+  expect(button.disabled).toBe(false);
+  expect(button.dataset.busy).toBe('');
+});
+
+test('a declared size is rendered by the page formatter, not a raw byte count', async () => {
+  const log = [];
+  const body = { status: 200, contentType: 'video/mp4', bytesTotal: 103518,
+                 hop: 'home', ms: 61 };
+  const { context, elements } = loadConsole(ROWS, log, probeFetcher(log, { body }));
+  await context.refreshJobs();
+  await clickProbe({ elements }, probeButton('https://cdn.test/e.mp4', 'item-4'));
+  expect(elements.get('probe-item-4').textContent)
+    .toBe('200 · 101.1 KB declared · via home · 61 ms');
+});
+
+test('a wire that answered nothing is reported as an answer of its own', async () => {
+  const log = [];
+  const body = { error: 'probe-failed', code: 'ConnectionError', hop: 'home', ms: 12 };
+  const { context, elements } = loadConsole(ROWS, log, probeFetcher(log, { body }));
+  await context.refreshJobs();
+  await clickProbe({ elements }, probeButton('https://cdn.test/e.mp4', 'item-4'));
+  expect(elements.get('probe-item-4').textContent)
+    .toBe('no answer (ConnectionError) · via home · 12 ms');
+});
+
+test('a hub older than the route says so rather than reading as a dead URL', async () => {
+  // The migration window, third time: blank text here would tell the operator
+  // the link is gone when what is missing is the hub's ability to check.
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, probeFetcher(log, { status: 405 }));
+  await context.refreshJobs();
+  await clickProbe({ elements }, probeButton('https://cdn.test/e.mp4', 'item-4'));
+  expect(elements.get('probe-item-4').textContent).toBe('hub cannot probe (restart it)');
+});
+
+test('a double click on a slow exit does not queue a second probe', async () => {
+  const log = [];
+  const body = { status: 200, bytesTotal: 1024, hop: 'home', ms: 5 };
+  const { context, elements } = loadConsole(ROWS, log, probeFetcher(log, { body }));
+  await context.refreshJobs();
+  const button = probeButton('https://cdn.test/e.mp4', 'item-4');
+  await Promise.all([
+    clickProbe({ elements }, button),
+    clickProbe({ elements }, button)
+  ]);
+  expect(log.filter(entry => String(entry.url).includes('/api/probe')).length).toBe(1);
+});

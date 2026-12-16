@@ -216,3 +216,14 @@ button.stat-card[aria-pressed="true"] { border-color: var(--active); background:
     .enqueue-box, .queue-tools { flex-wrap: wrap; }
     .enqueue-box input, .queue-tools input { flex-basis: 100%; }
 }
+
+/* RT-PROBE: the answer belongs to the row, not to a dialog, and it belongs
+   beside the button that spent it. Small and quiet: a probe is a question, not
+   a state change - it must not look like the row changed status. */
+.probe-out {
+    margin-left: 8px;
+    font-size: 0.82em;
+    color: var(--muted, #8a8aa3);
+}
+
+

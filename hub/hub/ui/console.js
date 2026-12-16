@@ -691,6 +691,61 @@
             };
         }
 
+        // RT-PROBE: one request, one line of answer. The hub's own words are
+        // used wherever it has them - `hop` goes through hopWord like every
+        // other hop in this page, and a size the origin never declared prints
+        // as 'size not declared', not '0 B', for the same reason RT-TOTAL gave
+        // the progress bar its denominator.
+        function probeLine(answer) {
+            if (!answer || typeof answer !== 'object') return 'no answer';
+            const bits = [];
+            if (answer.error) {
+                bits.push(`no answer (${answer.code || 'wire failure'})`);
+            } else {
+                bits.push(String(answer.status || '?'));
+                bits.push(answer.bytesTotal
+                    ? `${formatBytes(answer.bytesTotal)} declared`
+                    : 'size not declared');
+            }
+            if (answer.hop) bits.push(`via ${hopWord(answer.hop)}`);
+            const ms = Number(answer.ms);
+            if (Number.isFinite(ms) && ms >= 0) bits.push(`${ms} ms`);
+            return bits.join(' \u00b7 ');
+        }
+
+        async function probeRow(button) {
+            const url = button.dataset.probe;
+            if (!url) return;
+            const out = document.getElementById(`probe-${button.dataset.probeItem || ''}`);
+            // The flag is the guard, not `disabled`: a disabled button is a
+            // browser courtesy the page cannot observe, and a double-click on a
+            // slow exit would otherwise queue a second probe of the same URL.
+            if (button.dataset.busy === '1') return;
+            button.dataset.busy = '1';
+            button.disabled = true;
+            if (out) out.textContent = 'probing...';
+            try {
+                const response = await fetch(
+                    `${HUB_URL}/api/probe?url=${encodeURIComponent(url)}`,
+                    { headers: token ? { authorization: `Bearer ${token}` } : {} });
+                if (response.status === 404 || response.status === 405) {
+                    // A hub older than the route answers 405 for an unknown GET,
+                    // and blank text would read as 'the URL gave nothing'.
+                    if (out) out.textContent = 'hub cannot probe (restart it)';
+                } else if (!response.ok) {
+                    if (out) out.textContent = `hub answered ${response.status}`;
+                } else {
+                    if (out) out.textContent = probeLine(await response.json());
+                }
+            } catch (error) {
+                if (out) out.textContent = 'no hub answer';
+            } finally {
+                button.disabled = false;
+                button.dataset.busy = '';
+            }
+        }
+
+
         function wireAuditText(audit) {
             if (!audit || typeof audit !== 'object') return '';
             const stamped = Number(audit.stamped || 0);
@@ -1262,7 +1317,21 @@
                 const ctrlBtn = ctrlVerb
                     ? `<button class="ctrl-btn" type="button" data-cmd="${ctrlVerb}" data-item="${itemAttr}" aria-label="${ctrlVerb === 'pause' ? 'Pause' : 'Resume'} ${urlAttr}">${ctrlVerb === 'pause' ? 'Pause' : 'Resume'}</button>`
                     : '';
+                // RT-PROBE: 'is it still dead?' is the question a 410 row asks
+                // and the console had no way to ask it. `hub probe` put the
+                // answer behind a shell; here it is one click, and the hub does
+                // the fetching - so the reading is the hub's exit, not the
+                // browser's, which is the only reading worth having. The cohort
+                // is the retryable rows with a URL, because that is where the
+                // question lives: a complete row is not waiting on a link.
+                const probeBtn = (RETRYABLE_STATUSES.includes(job.status) && job.url)
+                    ? `<button class="probe-btn" type="button" ` +
+                      `data-probe="${urlAttr}" data-probe-item="${itemAttr}" ` +
+                      `title="Ask the hub for one request against this URL, from its own exit - no download, no row, no new name" ` +
+                      `aria-label="Probe ${urlAttr}">Is it dead?</button>`
+                    : '';
                 const details = [];
+
                 if (job.lane) details.push(`Lane ${job.lane}`);
                 // RT-PAGE: an expired row invites "Re-open page", and until the
                 // hub persisted pageUrl that button had no page to name -- the
@@ -1352,7 +1421,8 @@
                             ${output ? `<div class="job-path">${escapeHtml(output)}</div>` : ''}
                             ${historyPanel}
                         </div>
-                        <div class="job-actions">${historyBtn}${copyBtn}${retryBtn}${ctrlBtn}${cancelBtn}</div>
+                        <div class="job-actions">${historyBtn}${copyBtn}${retryBtn}${probeBtn}${ctrlBtn}${cancelBtn}
+                            <span class="probe-out" id="probe-${itemAttr}"></span></div>
                         ${progress > 0 && progress < 100 ? `<div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-fill" style="width: ${progress}%"></div></div>` : (unknownTotal ? `<div class="progress-track indeterminate" role="progressbar" aria-label="size unknown"><div class="progress-fill"></div></div>` : '')}
                     </article>
                 `;
@@ -1612,6 +1682,12 @@
                 }
                 return;
             }
+            const probe = target && target.closest ? target.closest('.probe-btn') : null;
+            if (probe && probe.dataset && probe.dataset.probe) {
+                await probeRow(probe);
+                return;
+            }
+
             const retry = target && target.closest ? target.closest('.retry-btn') : null;
             if (retry && retry.dataset && retry.dataset.retryUrl) {
                 retry.disabled = true;

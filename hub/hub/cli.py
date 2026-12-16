@@ -423,6 +423,20 @@ def verb_status(base: str, token: Optional[str], out) -> int:
             else:
                 out(f"waiting  oldest URL no browser has opened: "
                     f"{_human_uptime(age)}")
+        # RT-EXPIREWHERE: the dead-link tally answers the only question worth
+        # asking about a queue behind a full pool — did waiting kill any of them?
+        # The suffix is printed only when nothing died in the queue, because
+        # that is the case where widening the pool buys nothing. An older hub
+        # sends no `expiry` and gets no line, rather than a line about a number
+        # it never measured.
+        expiry = summary.get("expiry")
+        if isinstance(expiry, dict) and int(expiry.get("expired") or 0):
+            after = int(expiry.get("afterStart") or 0)
+            in_queue = int(expiry.get("whileQueued") or 0)
+            out(f"expiry   {int(expiry['expired'])} dead link(s): {after} died after "
+                f"the pull started, {in_queue} while still queued"
+                + (" - a wider pool would not have saved them"
+                   if after and not in_queue else ""))
         # RT-ROUTE: the privacy tally in one line. '(unstamped)' is kept as its
         # own bucket because a missing stamp is not evidence of the home line —
         # on the live table 1035 of 1037 rows are unstamped, and folding them

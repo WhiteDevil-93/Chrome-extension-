@@ -1560,6 +1560,14 @@ class HubDB:
             # one of them: 546 KB and 1.5-2.1 s to compute a number SQL answers
             # in one COUNT.
             "activeBacklog": sum(status_counts.get(name, 0) for name in ACTIVE_BACKLOG_STATUSES),
+            # RT-EXPIREWHERE: where a minted link actually dies, which is the
+            # fact that settles the worker-width argument and was only ever in a
+            # notebook. Measured 2026-12-16 on the live table: all 33 expired
+            # rows carry `startedAt`, so not one link died waiting for a thread —
+            # they were claimed and then answered http-410. `_max_workers_from_env`
+            # justifies the default width with the opposite claim, so the table
+            # now states which is true instead of leaving it to a comment.
+            "expiry": self.expiry_where(),
             # RT-ROUTE: the aggregate the hidden-pull rule exists to answer —
             # how many pulls left the house on the home line versus out the
             # exit. Rows the stamp never reached group under '(unstamped)' and
@@ -1730,6 +1738,28 @@ class HubDB:
             "SELECT COUNT(*) FROM items WHERE status = 'queued' AND presentedAt IS NULL"
             + clause, params).fetchone()
         return int(row[0]) if row else 0
+
+    def expiry_where(self) -> dict:
+        """Split the dead signed links by where they died: pulling or queued.
+
+        RT-EXPIREWHERE. A minted link has a life measured in minutes, and the
+        pool width decides how much of that life the queue eats. The claim in
+        `_max_workers_from_env` is that links die while they WAIT; the table has
+        never agreed — measured 2026-12-16, **33 of 33** expired rows carry
+        `startedAt`, so all of them were claimed and died mid-answer, and 0 died
+        in the queue. `startedAt` is stamped by the pump (`app.py:1293`) and is
+        present on every row the current build has touched, so a null here means
+        genuinely never started, not a missing writer: 0 of the 48 rows created
+        since this process started are missing it.
+        """
+        row = self.conn.execute(
+            "SELECT COUNT(*),"
+            " SUM(CASE WHEN IFNULL(startedAt, '') <> '' THEN 1 ELSE 0 END),"
+            " SUM(CASE WHEN IFNULL(startedAt, '') = '' THEN 1 ELSE 0 END)"
+            " FROM items WHERE status = 'expired'").fetchone()
+        return {"expired": int(row[0] or 0),
+                "afterStart": int(row[1] or 0),
+                "whileQueued": int(row[2] or 0)}
 
     def page_rollup(self, limit: int = 20) -> dict:
         """Payloads grouped by the page they were scraped from.

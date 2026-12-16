@@ -445,3 +445,51 @@ def test_pull_says_the_hub_is_not_listening(hub_base):
                    token="tok", out=out.append)
     assert code == cli.EXIT_NO_HUB
     assert _lines(out) == ["hub: not listening"], out
+
+
+# RT-TAILTOTAL: the tail printed one number whenever the origin never declared
+# a size, so a 106 MB pull in flight looked identical to a finished 106 MB file.
+# Measured 2026-12-16 on the live table: 485 of 608 rows have no bytesTotal, so
+# the ambiguous shape was the normal one. The console got RT-UNKNOWNBAR's
+# indeterminate sweep bar; this is the same admission in the terminal.
+
+@pytest.mark.parametrize("done,total,expected", [
+    (0, None, "0 B"),                 # not started is not an unknown size
+    (99, None, "99 B/?"),             # a row that moved a little with no total
+    (106100000, None, "101.2 MB/?"),  # the case that was being misread
+    (1500000, 1500000, "1.4 MB/1.4 MB"),
+    (0, 200000000, "0 B/190.7 MB"),   # declared total, nothing pulled yet
+    (None, None, "0 B"),
+    ("4096", None, "4.0 KB/?"),
+])
+def test_the_size_column_says_when_the_origin_never_declared_a_size(done, total, expected):
+    assert cli._size_column(done, total) == expected
+
+
+def test_tail_marks_a_pull_that_has_no_denominator(tmp_hub, hub_base):
+    """Control first: two rows, same bytes pulled, only one with a declared total.
+
+    The pair is the point. If both lines print the same shape the column is
+    lying again, whatever the single-row test says.
+    """
+    _enqueue(tmp_hub, "unk-1")
+    _enqueue(tmp_hub, "unk-2")
+    tmp_hub.db.update_item("unk-1", status="downloading", bytesDone=106100000,
+                           bytesTotal=None)
+    tmp_hub.db.update_item("unk-2", status="downloading", bytesDone=106100000,
+                           bytesTotal=200000000)
+    out = []
+    code = cli.run(["tail"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK, out
+    lines = _lines(out)
+    unknown = [line for line in lines if line.startswith("unk-1")]
+    known = [line for line in lines if line.startswith("unk-2")]
+    assert unknown and known, lines
+    assert "101.2 MB/?" in unknown[0], unknown[0]
+    assert "101.2 MB/190.7 MB" in known[0], known[0]
+    # A queued row that never started must not pick up the unknown mark.
+    _enqueue(tmp_hub, "unk-3")
+    out = []
+    cli.run(["tail"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    fresh = [line for line in _lines(out) if line.startswith("unk-3")]
+    assert fresh and "0 B" in fresh[0] and "/?" not in fresh[0], fresh

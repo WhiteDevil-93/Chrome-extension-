@@ -62,6 +62,29 @@ def _human_bytes(value) -> str:
     return "?"
 
 
+def _size_column(done, total) -> str:
+    """Bytes pulled with an honest denominator — RT-TAILTOTAL.
+
+    The tail used to print one number whenever the origin never declared a
+    size, so `106.1 MB` on a 400 MB pull read exactly like `106.1 MB` on a
+    106.1 MB pull that had finished. Measured 2026-12-16: 485 of 608 rows carry
+    no bytesTotal, so the ambiguous shape was the common case, and it was read
+    wrong the first time by the person who wrote this column. `/?` is the same
+    admission the console makes with RT-UNKNOWNBAR's indeterminate sweep bar;
+    the glyph is ASCII because a Windows console has eaten a `·` before.
+
+    Zero bytes with no total is not an unknown size — it is a row that has not
+    started — so a queued row stays a plain `0 B` and keeps its column shape.
+    """
+    try:
+        pulled = int(done or 0)
+    except (TypeError, ValueError):
+        pulled = 0
+    if not total:
+        return _human_bytes(pulled) if pulled <= 0 else f"{_human_bytes(pulled)}/?"
+    return f"{_human_bytes(pulled)}/{_human_bytes(total)}"
+
+
 def _human_ms(ms) -> str:
     """Milliseconds the way an operator reads them: 350 ms, 4s, 12m, 1h3m."""
     try:
@@ -476,7 +499,7 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
         item_id = str(row.get("itemId") or "?")
         name = row.get("finalName") or item_id
         done, total = row.get("bytesDone") or 0, row.get("bytesTotal")
-        size = _human_bytes(done) + (f"/{_human_bytes(total)}" if total else "")
+        size = _size_column(done, total)
         _err = _row_error(row)
         error = f" {_err}" if _err else ""
         # RT-MOVED: a row that died says "0 B" because the .part went with it, which
@@ -693,7 +716,7 @@ def verb_replay(base: str, token: Optional[str], out, item_id: str) -> int:
     else:
         out("  sent    no request recorded (row predates RT-STAMP)")
     done, total = body.get("bytesDone") or 0, body.get("bytesTotal")
-    out("  bytes   " + _human_bytes(done) + (f"/{_human_bytes(total)}" if total else ""))
+    out("  bytes   " + _size_column(done, total))
     out(f"  curl    {_curl_line(body)}")
     return EXIT_OK
 

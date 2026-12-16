@@ -3048,3 +3048,153 @@ test('a lane with no streak says so instead of claiming a release', async () => 
   expect(elements.get('laneUpdated').textContent).toMatch(/nothing to clear on cdn\.gff\.network/);
   expect(elements.get('laneUpdated').textContent).toContain('fail 0');
 });
+
+// ---------------------------------------------------------------------------
+// RT-LANELOOK: the panel ranked hosts and painted eight of them, which answers
+// "what is the hub working around?" and not "where is my host?" — and since
+// RT-LANERELEASE the thing the operator is looking for (a demoted lane, and its
+// release button) can be anywhere in that list. The box repaints from blocks the
+// page already has, so the arms below care as much about the requests that do NOT
+// happen as about the ones that do.
+// ---------------------------------------------------------------------------
+
+function lookFetcher(log) {
+  const entries = [];
+  for (let i = 1; i <= 10; i++) {
+    const host = `cdn${String(i).padStart(2, '0')}.test`;
+    const demoted = host === 'cdn07.test';
+    entries.push({
+      host,
+      lanes: { Lane2Direct: { ok: demoted ? 37 : 2, fail: demoted ? 160 : 0,
+                              status: demoted ? 'unavailable' : 'ok', ts: 2 } },
+      states: { Lane2Direct: demoted ? 'demoted' : 'proven' },
+      demotedOnly: false
+    });
+  }
+  const ledger = { entries, census: { proven: 9, demoted: 1 }, records: 14,
+                   hosts: 10, allHosts: 10, truncated: false };
+  return async (url, options) => {
+    log.push({ url, options });
+    const path = String(url);
+    if (path.endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (path.endsWith('/api/lanes')) return { ok: true, status: 200, json: async () => ledger };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+}
+
+function typeLaneFilter(elements, value) {
+  const box = elements.get('laneFilter');
+  box.value = value;
+  const listener = elements.get('laneFilter').listeners.input;
+  expect(typeof listener).toBe('function');
+  return listener({});
+}
+
+const laneHostCount = (html) => (String(html).match(/class="lane-host"/g) || []).length;
+
+test('the lane panel paints eight hosts and says it stopped', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, lookFetcher(log));
+  await context.refreshJobs();
+  expect(laneHostCount(elements.get('laneList').innerHTML)).toBe(8);
+  expect(elements.get('laneList').innerHTML).toContain('+2 more host(s) in the ledger');
+  // the demoted host ranks first, which is the whole point of ranking
+  expect(elements.get('laneList').innerHTML).toContain('cdn07.test');
+  expect(elements.get('laneUpdated').textContent).toContain('10 host(s)');
+  expect(elements.get('laneUpdated').textContent).toContain('1 demoted');
+});
+
+test('filtering the lane list narrows it without asking the hub again', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, lookFetcher(log));
+  await context.refreshJobs();
+  const before = log.filter(e => String(e.url).endsWith('/api/lanes')).length;
+  await typeLaneFilter(elements, 'cdn09');
+  const html = elements.get('laneList').innerHTML;
+  expect(laneHostCount(html)).toBe(1);
+  expect(html).toContain('cdn09.test');
+  expect(html).not.toContain('cdn01.test');
+  expect(elements.get('laneUpdated').textContent).toBe('1 of 10 host(s) match "cdn09"');
+  expect(log.filter(e => String(e.url).endsWith('/api/lanes'))).toHaveLength(before);
+});
+
+test('the lane filter is case-insensitive and reveals a host below the fold', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, lookFetcher(log));
+  await context.refreshJobs();
+  // cdn10 is the tenth host: demotion first, so it is one of the two unlisted
+  expect(elements.get('laneList').innerHTML).not.toContain('cdn10.test');
+  await typeLaneFilter(elements, 'CDN10');
+  expect(laneHostCount(elements.get('laneList').innerHTML)).toBe(1);
+  expect(elements.get('laneList').innerHTML).toContain('cdn10.test');
+});
+
+test('a filter that matches nothing says so instead of claiming nothing was learned', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, lookFetcher(log));
+  await context.refreshJobs();
+  await typeLaneFilter(elements, 'nowhere');
+  expect(elements.get('laneList').innerHTML).toContain('No host matches "nowhere"');
+  expect(elements.get('laneList').innerHTML).not.toMatch(/Nothing learned yet/);
+  expect(elements.get('laneUpdated').textContent).toBe('0 of 10 host(s) match the filter');
+});
+
+test('clearing the filter restores the census line and the eight-host view', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, lookFetcher(log));
+  await context.refreshJobs();
+  const census = elements.get('laneUpdated').textContent;
+  await typeLaneFilter(elements, 'cdn03');
+  expect(elements.get('laneUpdated').textContent).not.toBe(census);
+  await typeLaneFilter(elements, '   ');
+  expect(elements.get('laneUpdated').textContent).toBe(census);
+  expect(laneHostCount(elements.get('laneList').innerHTML)).toBe(8);
+});
+
+test('the release button survives the filter, because the filter only chooses rows', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, lookFetcher(log));
+  await context.refreshJobs();
+  await typeLaneFilter(elements, 'cdn07');
+  const html = elements.get('laneList').innerHTML;
+  expect(html).toContain('class="lane-release"');
+  expect(html).toContain('data-host="cdn07.test"');
+});
+
+test('the lane filter also narrows the per-host fallback on an old hub', async () => {
+  const log = [];
+  const rows = [
+    { itemId: 'a', jobId: 'j', url: 'https://alpha.test/a.mp4', status: 'queued', progress: 0 },
+    { itemId: 'b', jobId: 'j', url: 'https://beta.test/b.mp4', status: 'queued', progress: 0 }
+  ];
+  const fetcher = async (url) => {
+    log.push({ url });
+    const path = String(url);
+    if (path.endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    if (path.endsWith('/api/lanes')) return { ok: false, status: 405, json: async () => ({}) };
+    if (path.includes('/lane-stats?host=')) {
+      return { ok: true, status: 200, json: async () => ({
+        host: 'ignored', lanes: { Lane2Direct: { ok: 1, fail: 1, status: 'ok', ts: 5 } },
+        states: { Lane2Direct: 'proven' }
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(rows, log, fetcher);
+  await context.refreshJobs();
+  expect(elements.get('laneUpdated').textContent).toBe('2 queued hosts (no /api/lanes)');
+  expect(laneHostCount(elements.get('laneList').innerHTML)).toBe(2);
+  const spent = log.length;
+  await typeLaneFilter(elements, 'beta');
+  expect(laneHostCount(elements.get('laneList').innerHTML)).toBe(1);
+  expect(elements.get('laneList').innerHTML).toContain('beta.test');
+  expect(log).toHaveLength(spent);
+});
+
+test('the lane filter is in the shell with a label that names the box', () => {
+  const shell = fs.readFileSync(path.join(__dirname, '..', 'hub', 'hub', 'ui', 'index.html'), 'utf8');
+  expect(shell).toContain('id="laneFilter"');
+  expect(shell).toContain('for="laneFilter"');
+  // and it sits where it can be read as belonging to the list, not to the queue
+  expect(shell.indexOf('id="laneFilter"')).toBeLessThan(shell.indexOf('id="laneList"'));
+});

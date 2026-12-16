@@ -319,6 +319,16 @@
         // fallback branch of the draw needs a host list, and after a release the
         // queue may not have changed at all.
         let laneJobsSeen = [];
+        // RT-LANELOOK: the panel ranks hosts and shows eight, which answers "what is
+        // the hub working around?" and not "where is my host?" — with 23-28 hosts in
+        // the ledger and a release button that only appears below the fold, those are
+        // the same question. The draw keeps the blocks it built (ranked, in order)
+        // plus the wording its own empty state deserves, so the filter box can repaint
+        // from what is already in the page instead of asking the hub again.
+        let laneBlocks = [];
+        let laneSummary = '';
+        let laneEmptyHtml = '<div class="empty compact">Nothing learned yet — outcomes appear as pulls finish</div>';
+        let laneEmptyText = 'Empty ledger';
         // RT-LANEPANEL: one draw at a time. refreshJobs is called un-awaited at
         // boot (console.js:1814) and again by whoever asks, so two refreshes can
         // overlap; a cache-key guard alone let the second caller return early
@@ -1126,13 +1136,54 @@
                 '</div>';
         }
 
-        function renderLaneLedger(ledger) {
+        // RT-LANELOOK: the one text box this panel has, and it repaints from
+        // laneBlocks without a request. The hub already sent up to 50 hosts
+        // (/api/lanes defaults to limit=50); a box that refetched per keystroke
+        // would pay for a read of a table the page is holding.
+        function laneFilterValue() {
+            const box = document.getElementById('laneFilter');
+            return String((box && box.value) || '').trim();
+        }
+
+        function paintLaneBlocks() {
             const list = document.getElementById('laneList');
             const updated = document.getElementById('laneUpdated');
+            const term = laneFilterValue();
+            if (!laneBlocks.length) {
+                // Each regime brings its own empty sentence, because each one knows a
+                // different reason (RT-LANEREGIME): an empty ledger is "not yet", the
+                // per-host fallback's empty is "this hub cannot answer the question".
+                list.innerHTML = laneEmptyHtml;
+                updated.textContent = laneEmptyText;
+                return;
+            }
+            const hits = term
+                ? laneBlocks.filter(block => String(block.host || '')
+                    .toLowerCase().includes(term.toLowerCase()))
+                : laneBlocks;
+            if (!hits.length) {
+                list.innerHTML = `<div class="empty compact">No host matches "${escapeHtml(term)}"</div>`;
+                updated.textContent = `0 of ${laneBlocks.length} host(s) match the filter`;
+                return;
+            }
+            const shown = hits.slice(0, 8);
+            list.innerHTML = shown.map(block => block.html).join('')
+                + (hits.length > shown.length
+                    ? `<div class="help">+${hits.length - shown.length} more host(s) in the ledger</div>`
+                    : '');
+            updated.textContent = term
+                ? `${hits.length} of ${laneBlocks.length} host(s) match "${term}"`
+                : laneSummary;
+        }
+
+        function renderLaneLedger(ledger) {
             const entries = Array.isArray(ledger.entries) ? ledger.entries : [];
+            laneEmptyHtml = '<div class="empty compact">Nothing learned yet — outcomes appear as pulls finish</div>';
+            laneEmptyText = 'Empty ledger';
             if (!entries.length) {
-                list.innerHTML = '<div class="empty compact">Nothing learned yet — outcomes appear as pulls finish</div>';
-                updated.textContent = 'Empty ledger';
+                laneBlocks = [];
+                laneSummary = '';
+                paintLaneBlocks();
                 return;
             }
             const census = ledger.census || {};
@@ -1152,17 +1203,20 @@
                 || String(a.entry.host || '').localeCompare(String(b.entry.host || '')));
             // Demoted hosts first, worst streak first: they are the ones the hub is
             // working around. Alphabetical only breaks a tie.
-            const shown = ranked.slice(0, 8);
             const bits = [`${Number(ledger.records) || entries.length} outcome(s)`,
                 `${Number(ledger.hosts) || entries.length} host(s)`];
             if (Number(census.demoted) > 0) bits.push(`${Number(census.demoted)} demoted`);
             if (ledger.truncated) bits.push(`newest of ${Number(ledger.allHosts) || '?'}`);
-            updated.textContent = bits.join(' · ');
-            list.innerHTML = shown.map(row => laneHostBlock(row.entry.host || '?',
-                row.entry.lanes, row.entry.states || {}, row.entry.demotedOnly)).join('')
-                + (ranked.length > shown.length
-                    ? `<div class="help">+${ranked.length - shown.length} more host(s) in the ledger</div>`
-                    : '');
+            laneSummary = bits.join(' · ');
+            // Ranked order is decided once, here, and survives the filter: a search box
+            // that re-ranked on every keystroke would move rows the operator is
+            // already reading.
+            laneBlocks = ranked.map(row => ({
+                host: row.entry.host || '?',
+                html: laneHostBlock(row.entry.host || '?', row.entry.lanes,
+                    row.entry.states || {}, row.entry.demotedOnly)
+            }));
+            paintLaneBlocks();
         }
 
         // RT-LANERELEASE: the ledger's exit existed in the database
@@ -1238,6 +1292,14 @@
             if (button) await releaseLane(button);
         });
 
+        // RT-LANELOOK: repaint only, and deliberately not through drawLaneLearning —
+        // that function owns the 30 s hub cache, and typing is not new information
+        // about the hub. A keystroke that refetched would also be a keystroke that
+        // could paint a stale census over a host the operator is already looking at.
+        document.getElementById('laneFilter').addEventListener('input', () => {
+            paintLaneBlocks();
+        });
+
         async function refreshLaneLearning(jobs) {
             if (laneInFlight) return laneInFlight;
             if (laneCacheKey === 'ledger' && Date.now() - laneCacheAt < 30000) return;
@@ -1272,15 +1334,16 @@
             if (key === laneCacheKey && Date.now() - laneCacheAt < 30000) return;
             laneCacheKey = key;
             laneCacheAt = Date.now();
-            const list = document.getElementById('laneList');
             if (!hosts.length) {
                 // RT-LANEREGIME: this is the fallback branch, not the whole story. The
                 // ledger still holds records for hosts with nothing queued, so "no host
                 // history" here is a claim this panel cannot make - it did not read the
                 // ledger, it could not: /api/lanes is the route that can.
-                list.innerHTML = '<div class="empty compact">Nothing queued, and this hub has no /api/lanes to read the ledger from</div>';
-                document.getElementById('laneUpdated').textContent =
-                    'Queue hosts only (restart the hub)';
+                laneBlocks = [];
+                laneSummary = '';
+                laneEmptyHtml = '<div class="empty compact">Nothing queued, and this hub has no /api/lanes to read the ledger from</div>';
+                laneEmptyText = 'Queue hosts only (restart the hub)';
+                paintLaneBlocks();
                 return;
             }
             const sections = [];
@@ -1296,17 +1359,21 @@
                     // threshold that produces it (DEMOTE_AFTER) lives there and a
                     // second copy here would be a second opinion.
                     const states = data.states || {};
-                    sections.push(laneHostBlock(host, lanes, states, data.demotedOnly));
+                    sections.push({ host,
+                        html: laneHostBlock(host, lanes, states, data.demotedOnly) });
                 } catch (error) {
                     // One unreadable host does not blank the other hosts.
                 }
             }
-            list.innerHTML = sections.join('') || '<div class="empty compact">No lane history available</div>';
+            const summary = `${hosts.length} queued host${hosts.length === 1 ? '' : 's'} (no /api/lanes)`;
+            laneBlocks = sections;
+            laneSummary = summary;
+            laneEmptyHtml = '<div class="empty compact">No lane history available</div>';
+            laneEmptyText = summary;
             // RT-LANEREGIME: the number beside the title is a count of QUEUED hosts, so
             // it says so. The heading promises the whole ledger and this path did not
             // read it; a bare "5 hosts" lets the operator keep believing the promise.
-            document.getElementById('laneUpdated').textContent =
-                `${hosts.length} queued host${hosts.length === 1 ? '' : 's'} (no /api/lanes)`;
+            paintLaneBlocks();
         }
 
         // RT-BULK: one verb, N rows. The label carries the number so the click is

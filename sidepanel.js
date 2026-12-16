@@ -297,11 +297,16 @@ function renderSuccess() {
 
 function renderSummary(counts) {
   const sum = (...keys) => keys.reduce((total, key) => total + (counts[key] || 0), 0);
+  // RT-SIDEPANELTALLY: the tiles have to count what the row router renders, or the
+  // header contradicts the list under it. rowFor sends `cancelled` to failedRow (FAILED,
+  // line 45) and `skipped` to doneRow with the note "already in library", yet countFailed
+  // summed only `failed` and countDone only the complete pair — so a cancel or a
+  // duplicate-content wave drew a red row and a Done row while both tiles stayed at 0.
   document.getElementById('countActive').textContent = sum('downloading');
   document.getElementById('countQueued').textContent =
     sum('pending', 'hub-queued', 'paused', 'awaiting-session', 'awaiting-browser');
-  document.getElementById('countDone').textContent = sum('complete', 'complete-no-path');
-  document.getElementById('countFailed').textContent = sum('failed');
+  document.getElementById('countDone').textContent = sum('complete', 'complete-no-path', 'skipped');
+  document.getElementById('countFailed').textContent = sum('failed', 'cancelled');
   retryAllButton.disabled = sum('failed') === 0;
 }
 

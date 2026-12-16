@@ -8,6 +8,15 @@ const html = read('sidepanel.html');
 const css = read('sidepanel.css');
 const js = read('sidepanel.js');
 
+// RT-SIDEPANELTALLY: read the tiles out of renderSummary the way the panel builds them,
+// so an arm can compare the tiles against the row router instead of restating a string.
+const SUMMARY = js.slice(js.indexOf('function renderSummary'), js.indexOf('function renderHub'));
+const tileKeys = (id) => {
+  const block = new RegExp(`getElementById\\('${id}'\\)[\\s\\S]{0,140}?sum\\(([^)]*)\\)`).exec(SUMMARY);
+  if (!block) throw new Error(`renderSummary does not write #${id}`);
+  return block[1].split(',').map((name) => name.trim().replace(/'/g, '')).filter(Boolean);
+};
+
 describe('side panel design build', () => {
   test('every class in the markup has a compiled rule', () => {
     const rules = css.replace(/\\/g, '');
@@ -64,5 +73,31 @@ describe('side panel design build', () => {
 
   test('the stylesheet ships with the packed extension', () => {
     expect(read(path.join('scripts', 'package.mjs'))).toContain("'sidepanel.css'");
+  });
+
+  // RT-SIDEPANELTALLY. The four tiles used to count a subset of the statuses the row
+  // router draws, so a cancelled row appeared under Failed with Failed reading 0, and a
+  // duplicate-content wave appeared under Done with Done short by the wave.
+  test('the tiles count the statuses the row router actually renders', () => {
+    const failedRowStatuses = /const FAILED = \[([^\]]*)\]/.exec(js)[1]
+      .split(',').map((name) => name.trim().replace(/'/g, '')).filter(Boolean);
+    for (const status of failedRowStatuses) expect(tileKeys('countFailed')).toContain(status);
+    // rowFor sends everything else to doneRow, which is where `skipped` lands with its
+    // "already in library" note — the tile has to agree with the row.
+    expect(tileKeys('countDone')).toEqual(expect.arrayContaining(['complete', 'complete-no-path', 'skipped']));
+  });
+
+  test('no status is counted by two tiles', () => {
+    const ids = ['countActive', 'countQueued', 'countDone', 'countFailed'];
+    const seen = new Map();
+    for (const id of ids) {
+      for (const status of tileKeys(id)) {
+        expect(seen.has(status)).toBe(false);
+        seen.set(status, id);
+      }
+    }
+    expect([...seen.keys()].sort()).toEqual(
+      ['awaiting-browser', 'awaiting-session', 'cancelled', 'complete', 'complete-no-path', 'downloading',
+        'failed', 'hub-queued', 'paused', 'pending', 'skipped'].sort());
   });
 });

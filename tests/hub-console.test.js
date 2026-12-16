@@ -1942,3 +1942,119 @@ test('a dead-link toll with no reason behind it renders alone, not undefined', a
   expect(elements.get('statExpired').textContent).toBe('0');
   expect(elements.get('noteExpired').textContent).toBe('56 dead in all (11 filed elsewhere)');
 });
+// RT-LANEPANEL: the lane panel now leads with the whole ledger in one request
+// instead of rebuilding itself from whatever hosts happen to be queued. These
+// arms pin the census path, the hub that predates /api/lanes, the empty ledger,
+// and the overlapping-refresh race that used to blank the panel for a whole
+// cache window.
+
+function censusBody(over) {
+  const body = {
+    hosts: 2,
+    allHosts: 2,
+    records: 2,
+    census: { demoted: 1, seen: 1 },
+    truncated: false,
+    entries: [
+      { host: 'quiet.test',
+        lanes: { Lane2Direct: { ok: 1, fail: 0, status: null, ts: 2000 } },
+        states: { Lane2Direct: 'seen' },
+        demotedOnly: false },
+      { host: 'bad.test',
+        lanes: { Lane3Widepipe: { ok: 4, fail: 61, status: 'engine-missing', ts: 3000 } },
+        states: { Lane3Widepipe: 'demoted' },
+        demotedOnly: true }
+    ],
+    rule: { demoteAfter: 3, ttlDays: 7 },
+    generatedAt: '2026-12-16T00:00:00Z'
+  };
+  Object.assign(body, over || {});
+  return body;
+}
+
+function laneFetcher(over) {
+  const cfg = over || {};
+  return async (url, options) => {
+    cfg.log.push({ url, options });
+    const u = String(url);
+    if (u.endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (u.endsWith('/api/lanes')) {
+      if (cfg.noLanesRoute) return { ok: false, status: 405, json: async () => ({ error: 'unknown' }) };
+      return { ok: true, status: 200, json: async () => cfg.lanes };
+    }
+    if (u.includes('/lane-stats?host=')) {
+      return { ok: true, status: 200, json: async () => ({
+        host: 'cdn.test',
+        lanes: { Lane2Direct: { ok: 3, fail: 1, status: 'blocked', ts: 1000 } }
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+}
+
+test('the lane panel leads with the whole ledger, in one authenticated request', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, laneFetcher({ log, lanes: censusBody() }));
+  await context.refreshJobs();
+  const html = elements.get('laneList').innerHTML;
+  expect(html).toContain('bad.test');
+  expect(html).toContain('61 failed');
+  expect(html).toContain('demoted');
+  // Demoted first, because that is the host the hub is working around right now.
+  expect(html.indexOf('bad.test')).toBeLessThan(html.indexOf('quiet.test'));
+  // demotedOnly earns its note here, so a one-lane host does not look fine.
+  expect(html).toContain('nowhere to move the item');
+  const updated = elements.get('laneUpdated').textContent;
+  expect(updated).toContain('2 outcome(s)');
+  expect(updated).toContain('2 host(s)');
+  expect(updated).toContain('1 demoted');
+  expect(log.filter(e => String(e.url).includes('/lane-stats?host=')).length).toBe(0);
+  const census = log.filter(e => String(e.url).endsWith('/api/lanes'));
+  expect(census.length).toBe(1);
+  expect(census[0].options.headers.authorization).toBe('Bearer tok');
+});
+
+test('a hub that predates /api/lanes still gets its per-host lane panel', async () => {
+  // The migration window again: the console is on disk, the hub is a process.
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, laneFetcher({ log, noLanesRoute: true }));
+  await context.refreshJobs();
+  const html = elements.get('laneList').innerHTML;
+  expect(html).toContain('cdn.test');
+  expect(html).toContain('3 ok / 1 failed');
+  expect(html).toContain('blocked');
+  expect(elements.get('laneUpdated').textContent).toBe('1 host');
+});
+
+test('an empty ledger says nothing is learned yet instead of going blank', async () => {
+  const log = [];
+  const empty = censusBody({ entries: [], hosts: 0, records: 0, census: {} });
+  const { context, elements } = loadConsole(ROWS, log, laneFetcher({ log, lanes: empty }));
+  await context.refreshJobs();
+  expect(elements.get('laneList').innerHTML).toContain('Nothing learned yet');
+  expect(elements.get('laneUpdated').textContent).toBe('Empty ledger');
+});
+
+test('the boot refresh and a second one cannot leave the lane panel blank', async () => {
+  // RT-LANEPANEL falsifier: loading the console fires an un-awaited refreshJobs
+  // (console.js:1814). Until the draw was single-flight, the second caller saw
+  // the cache key the first had set and returned early while the first was
+  // still awaiting, so an awaited refresh could report a panel nobody had drawn
+  // yet - the panel blanked for a whole 30 s cache window.
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, laneFetcher({ log, noLanesRoute: true }));
+  await context.refreshJobs();
+  expect(elements.get('laneList').innerHTML).toContain('3 ok / 1 failed');
+  expect(log.filter(e => String(e.url).includes('/lane-stats?host=')).length).toBe(1);
+});
+test('the lane panel says it is the ledger, not the current queue', () => {
+  // RT-LANEPANEL: the panel changed scope, so the sentence beside its title had
+  // to change with it. "Observed outcomes by host" alone reads like whatever is
+  // queued now, which is exactly the claim the panel no longer makes.
+  const shell = fs.readFileSync(
+    path.join(__dirname, '..', 'hub', 'hub', 'ui', 'index.html'), 'utf8');
+  const help = shell.match(/<p class="help">([^<]*ledger[^<]*)<\/p>/);
+  expect(help).not.toBeNull();
+  expect(help[0]).toContain('not only the current queue');
+  expect(shell).toContain('id="laneUpdated"');
+});

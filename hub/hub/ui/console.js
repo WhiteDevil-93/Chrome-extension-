@@ -290,6 +290,12 @@
         let allJobs = [];
         let laneCacheKey = '';
         let laneCacheAt = 0;
+        // RT-LANEPANEL: one draw at a time. refreshJobs is called un-awaited at
+        // boot (console.js:1814) and again by whoever asks, so two refreshes can
+        // overlap; a cache-key guard alone let the second caller return early
+        // while the first was still awaiting, which blanked the panel for a whole
+        // cache window. Concurrent callers now await the same draw instead.
+        let laneInFlight = null;
         const LANE_LABELS = {
             Lane1Page: 'Page', Lane2Direct: 'Direct',
             Lane3Advanced: 'Advanced', Lane3Widepipe: 'Widepipe'
@@ -724,7 +730,97 @@
                 + ` \u00b7 ${socks} \u00b7 ${egress.ipExposed ? 'IP visible' : 'hidden'}`;
         }
 
+        // RT-LANEPANEL: the panel used to rebuild itself from the loaded rows — it
+        // took up to eight hosts out of whatever was queued and asked /lane-stats
+        // about each one, so an idle queue answered "No hosts in the current
+        // queue" while the ledger held 28 hosts, and eight hosts cost eight
+        // requests. `/api/lanes` (RT-LANESCENSUS) answers once for the whole
+        // ledger, so the panel now leads with what the hub has learned instead of
+        // with what happens to be queued. A hub older than that route answers 405
+        // and the per-host path below still draws the panel — the migration
+        // window the console always has to survive, because it is served from
+        // disk while the hub is a running process.
+        function laneHostBlock(host, lanes, states, demotedOnly) {
+            const entries = Object.entries(lanes || {});
+            return `<div class="lane-host"><div class="lane-host-name">${escapeHtml(host)}</div>` +
+                (entries.length ? entries.map(([lane, record]) => {
+                    const safe = record || {};
+                    const reason = safe.status ? `<div class="lane-reason">${escapeHtml(safe.status)} · ${escapeHtml(laneAge(safe.ts))}</div>` : '';
+                    return `<div class="lane-row"><span>${escapeHtml(LANE_LABELS[lane] || lane)}</span>` +
+                        `<span class="lane-outcome">${Number(safe.ok) || 0} ok / ${Number(safe.fail) || 0} failed` +
+                        `${states[lane] ? ` · ${escapeHtml(states[lane])}` : ''}</span></div>${reason}`;
+                }).join('') : '<div class="help">No recorded outcomes yet</div>') +
+                (demotedOnly ? '<div class="help">Nothing else recorded here — the demotion has nowhere to move the item</div>' : '') +
+                '</div>';
+        }
+
+        function renderLaneLedger(ledger) {
+            const list = document.getElementById('laneList');
+            const updated = document.getElementById('laneUpdated');
+            const entries = Array.isArray(ledger.entries) ? ledger.entries : [];
+            if (!entries.length) {
+                list.innerHTML = '<div class="empty compact">Nothing learned yet — outcomes appear as pulls finish</div>';
+                updated.textContent = 'Empty ledger';
+                return;
+            }
+            const census = ledger.census || {};
+            const ranked = entries.map((entry) => {
+                const lanes = entry.lanes || {};
+                const states = entry.states || {};
+                let worst = 0;
+                let demoted = 0;
+                for (const [lane, record] of Object.entries(lanes)) {
+                    if (states[lane] === 'demoted') {
+                        demoted++;
+                        worst = Math.max(worst, Number((record || {}).fail) || 0);
+                    }
+                }
+                return { entry, demoted, worst };
+            }).sort((a, b) => (b.demoted - a.demoted) || (b.worst - a.worst)
+                || String(a.entry.host || '').localeCompare(String(b.entry.host || '')));
+            // Demoted hosts first, worst streak first: they are the ones the hub is
+            // working around. Alphabetical only breaks a tie.
+            const shown = ranked.slice(0, 8);
+            const bits = [`${Number(ledger.records) || entries.length} outcome(s)`,
+                `${Number(ledger.hosts) || entries.length} host(s)`];
+            if (Number(census.demoted) > 0) bits.push(`${Number(census.demoted)} demoted`);
+            if (ledger.truncated) bits.push(`newest of ${Number(ledger.allHosts) || '?'}`);
+            updated.textContent = bits.join(' · ');
+            list.innerHTML = shown.map(row => laneHostBlock(row.entry.host || '?',
+                row.entry.lanes, row.entry.states || {}, row.entry.demotedOnly)).join('')
+                + (ranked.length > shown.length
+                    ? `<div class="help">+${ranked.length - shown.length} more host(s) in the ledger</div>`
+                    : '');
+        }
+
         async function refreshLaneLearning(jobs) {
+            if (laneInFlight) return laneInFlight;
+            if (laneCacheKey === 'ledger' && Date.now() - laneCacheAt < 30000) return;
+            const drawing = drawLaneLearning(jobs).finally(() => {
+                if (laneInFlight === drawing) laneInFlight = null;
+            });
+            laneInFlight = drawing;
+            return drawing;
+        }
+
+        async function drawLaneLearning(jobs) {
+            if (laneCacheKey === 'ledger' && Date.now() - laneCacheAt < 30000) return;
+            const ledgerHeaders = token ? { authorization: `Bearer ${token}` } : {};
+            try {
+                const ledgerResponse = await fetch(`${HUB_URL}/api/lanes`,
+                    { headers: ledgerHeaders });
+                if (ledgerResponse && ledgerResponse.ok) {
+                    const ledger = await ledgerResponse.json();
+                    if (ledger && Array.isArray(ledger.entries)) {
+                        laneCacheKey = 'ledger';
+                        laneCacheAt = Date.now();
+                        renderLaneLedger(ledger);
+                        return;
+                    }
+                }
+            } catch (error) {
+                // No /api/lanes, or nothing listening: the per-host path answers.
+            }
             const hosts = [...new Set((jobs || []).map(job => hostOf(job.url)).filter(Boolean))].slice(0, 8);
             const key = hosts.slice().sort().join('|');
             if (key === laneCacheKey && Date.now() - laneCacheAt < 30000) return;
@@ -749,15 +845,7 @@
                     // threshold that produces it (DEMOTE_AFTER) lives there and a
                     // second copy here would be a second opinion.
                     const states = data.states || {};
-                    const entries = Object.entries(lanes);
-                    sections.push(`<div class="lane-host"><div class="lane-host-name">${escapeHtml(host)}</div>` +
-                        (entries.length ? entries.map(([lane, record]) => {
-                            const safe = record || {};
-                            const reason = safe.status ? `<div class="lane-reason">${escapeHtml(safe.status)} · ${escapeHtml(laneAge(safe.ts))}</div>` : '';
-                            return `<div class="lane-row"><span>${escapeHtml(LANE_LABELS[lane] || lane)}</span>` +
-                                `<span class="lane-outcome">${Number(safe.ok) || 0} ok / ${Number(safe.fail) || 0} failed` +
-                                `${states[lane] ? ` \u00b7 ${escapeHtml(states[lane])}` : ''}</span></div>${reason}`;
-                        }).join('') : '<div class="help">No recorded outcomes yet</div>') + '</div>');
+                    sections.push(laneHostBlock(host, lanes, states, data.demotedOnly));
                 } catch (error) {
                     // One unreadable host does not blank the other hosts.
                 }

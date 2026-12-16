@@ -73,7 +73,9 @@ def test_control_a_full_pool_prints_the_width_it_is_full_of(monkeypatch):
     # and it must be the hub's number unmodified.
     pool, waiting, _ = _status(monkeypatch, queued=10, downloading=4, max_workers=4)
     assert pool == "pool   4 wide  4 busy  - full, the queue waits here", pool
-    assert "4 of 4 busy" in waiting, waiting
+    # RT-WAITCLOCK: the pool line owns the width and the cause; the waiting line
+    # owns the clock and says nothing else when the pool is the blocker.
+    assert waiting == "waiting  oldest queued URL 9m 49s", waiting
 
 
 def test_the_width_survives_a_thread_freeing_up(monkeypatch):
@@ -82,7 +84,10 @@ def test_the_width_survives_a_thread_freeing_up(monkeypatch):
     # branch that proved saturation.
     pool, waiting, out = _status(monkeypatch, queued=10, downloading=1, max_workers=4)
     assert pool == "pool   4 wide  1 busy", pool
-    assert "worker pool" not in waiting, waiting
+    # Not full: the browser is the only remaining cause, so it is named once here
+    # and the width still appears exactly once on the whole screen.
+    assert waiting == ("waiting  oldest queued URL 9m 49s"
+                       " - no browser has opened it"), waiting
     assert sum(1 for line in out if "4 wide" in line) == 1, out
 
 
@@ -102,7 +107,7 @@ def test_connecting_and_resuming_occupy_a_worker_like_the_hub_thinks(monkeypatch
     pool, waiting, _ = _status(monkeypatch, queued=3, downloading=1, connecting=1,
                                max_workers=2)
     assert pool == "pool   2 wide  2 busy  - full, the queue waits here", pool
-    assert "2 of 2 busy" in waiting, waiting
+    assert waiting == "waiting  oldest queued URL 9m 49s", waiting
 
 
 def test_a_resuming_row_alone_is_busy_work(monkeypatch):
@@ -115,7 +120,10 @@ def test_an_old_hub_that_never_measured_the_width_gets_no_line(monkeypatch):
     # CLI's guess, not the hub's measurement.
     pool, waiting, _ = _status(monkeypatch, queued=4, downloading=4)
     assert pool is None, waiting
-    assert "oldest URL no browser has opened" in waiting, waiting
+    # No width on this hub, so "full" is unprovable and the clock carries the
+    # browser clause by default.
+    assert waiting == ("waiting  oldest queued URL 9m 49s"
+                       " - no browser has opened it"), waiting
 
 
 def test_a_hub_that_names_the_widths_source_has_it_printed(monkeypatch):
@@ -132,4 +140,17 @@ def test_a_zero_width_is_printed_and_both_lines_agree_about_it(monkeypatch):
     # pool line and the waiting line mean the same thing by "full".
     pool, waiting, _ = _status(monkeypatch, queued=3, downloading=0, max_workers=0)
     assert pool == "pool   0 wide  0 busy  - full, the queue waits here", pool
-    assert "full worker pool (0 of 0 busy)" in waiting, waiting
+    # Agreement, now stated once: `full` is true on the pool line, so the clock
+    # carries no browser clause.
+    assert waiting == "waiting  oldest queued URL 9m 49s", waiting
+
+
+def test_the_screen_states_saturation_exactly_once(monkeypatch):
+    # The point of RT-WAITCLOCK. Before it, a full pool printed `4 busy` on the
+    # pool line AND `4 of 4 busy` on the waiting line, and said "full" twice; the
+    # queued count appeared four times across the screen.
+    _, _, out = _status(monkeypatch, queued=10, downloading=4, max_workers=4)
+    text = "\n".join(out)
+    assert text.count("busy") == 1, text
+    assert text.count("full") == 1, text
+    assert text.count("9m 49s") == 1, text

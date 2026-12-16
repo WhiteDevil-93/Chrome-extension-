@@ -11,6 +11,12 @@ pointed the operator at a browser that was never going to arrive.
 The width was never on the wire, so the CLI could not say it without lying.
 These tests pin the stamp, the two sentences, and the back-compat answer for a
 hub whose build does not report a width at all.
+
+RT-WAITCLOCK later moved one of those sentences. The pool line now owns the
+width and the cause ("full, the queue waits here") and the waiting line owns the
+clock alone, so saturation is stated once on the screen instead of twice; the
+browser clause survives, but only in the branch where the pool is provably not
+the blocker, which is the invariant this file was written to hold.
 """
 
 import pytest
@@ -32,7 +38,8 @@ def _pump_down_before_the_rows(tmp_hub):
     `db.update_item(status=...)`, and a stamped `downloading` holds no thread —
     so a live pump is free to take the one queued waiter, while the two
     pool-full arms assert an exact count of both halves at once
-    (`statusCounts["downloading"] == width` and `1 URL(s) queued`). Measured
+    (`statusCounts["downloading"] == width` and the exact
+    `pool   N wide  N busy` line). Measured
     2026-12-16 on the full suite: 986 collected, 984 passed, and the only two
     failures were these two tests. They pass 7/7 in isolation and 2/2 across
     three repeat runs including one under a six-way CPU load, so the race is
@@ -114,9 +121,12 @@ def test_a_full_pool_names_the_pool_and_stops_blaming_a_browser(tmp_hub, hub_bas
                    out=out.append)
     text = "\n".join(_lines(out))
     assert code == cli.EXIT_OK, text
-    assert "full worker pool" in text, text
-    assert f"1 URL(s) queued" in text, text
-    assert f"({width} of {width} busy)" in text, text
+    # RT-WAITCLOCK: the pool line owns the cause and the width; the waiting line
+    # owns the clock. Saturation is stated exactly once on the screen, which is
+    # what these two arms used to spread across two lines.
+    assert f"pool   {width} wide  {width} busy  - full, the queue waits here" in text, text
+    assert "waiting  oldest queued URL" in text, text
+    assert text.count("full") == 1, text
     assert "no browser has opened" not in text, text
 
 
@@ -129,7 +139,7 @@ def test_a_half_empty_pool_does_not_blame_the_pool(tmp_hub, hub_base):
     text = "\n".join(_lines(out))
     assert code == cli.EXIT_OK, text
     assert "no browser has opened" in text, text
-    assert "full worker pool" not in text, text
+    assert "full" not in text, text
 
 
 def test_an_older_hub_that_reports_no_width_keeps_the_browser_sentence(
@@ -157,7 +167,9 @@ def test_an_older_hub_that_reports_no_width_keeps_the_browser_sentence(
     text = "\n".join(_lines(out))
     assert code == cli.EXIT_OK, text
     assert "no browser has opened" in text, text
-    assert "full worker pool" not in text, text
+    # A hub with no width cannot prove saturation, so nothing may claim it.
+    assert "pool" not in text, text
+    assert "full" not in text, text
 
 
 def test_nothing_queued_prints_no_waiting_line(tmp_hub, hub_base):

@@ -881,27 +881,24 @@ def verb_status(base: str, token: Optional[str], out) -> int:
             out(pool)
         if waiting:
             drain_line(base, token, waiting, out)
-        # RT-WAITING: "no browser has opened it yet" is the actual claim; the
-        # backlog line above already carries the counts, so this one carries the
-        # clock. Absent means either nothing is queued or every queued URL is
-        # already at a browser — both read as "the hub is not waiting on anyone".
-        # RT-WAITLINE: with a hub on the current build, a queued URL can be
-        # waiting behind the worker pool instead of a browser, and the two need
-        # different sentences. Measured live 2026-12-16: 4 downloading at the
-        # default width of 4, 2 queued with updated_at still equal to
-        # created_at (never claimed) — the line blamed a browser for a full
-        # pool. An older hub reports no maxWorkers, so it keeps the browser
-        # sentence rather than being told something its own build cannot know.
+        # RT-WAITCLOCK: RT-POOLLINE and RT-DRAIN each added a line, and the screen
+        # then said the same two things twice. Measured live 2026-12-16, fifteen
+        # lines:
+        #     pool   4 wide  4 busy  - full, the queue waits here
+        #     waiting  8 URL(s) queued behind a full worker pool (4 of 4 busy): oldest 2m 39s
+        # — "full" twice, the width twice (`4 busy` then `4 of 4 busy`), and the
+        # queued count `8` four times (table, backlog split, drain, waiting). One
+        # line, one claim: the pool line owns width, busy and WHO holds the queue,
+        # the drain line owns the projection and its subject, and this line now
+        # owns the clock alone. RT-WAITLINE's defect stays fixed by the same
+        # invariant, just expressed across two lines instead of one — a browser is
+        # blamed only when the pool is provably not the cause, and an older hub
+        # with no width lands in that branch too, so it is never lectured about a
+        # pool its own build cannot measure.
         age = summary.get("oldestUnpresentedAgeSec")
         if age is not None:
-            queued = int(counts.get("queued") or 0)
-            if full and queued:
-                out(f"waiting  {queued} URL(s) queued behind a full worker pool "
-                    f"({busy} of {width} busy): oldest "
-                    f"{_human_uptime(age)}")
-            else:
-                out(f"waiting  oldest URL no browser has opened: "
-                    f"{_human_uptime(age)}")
+            waited = f"waiting  oldest queued URL {_human_uptime(age)}"
+            out(waited if full else f"{waited} - no browser has opened it")
         # RT-EXPIREWHERE: the dead-link tally answers the only question worth
         # asking about a queue behind a full pool — did waiting kill any of them?
         # The suffix is printed only when nothing died in the queue, because

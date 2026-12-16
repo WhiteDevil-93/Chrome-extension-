@@ -409,4 +409,37 @@ describe('installable packages', () => {
     expect(names).toContain('manifest.json');
     expect(names).toEqual([...names].sort());
   });
+
+  test('the staged unpacked extension is the current bytes, not a snapshot of Dec 14', () => {
+    // RT-PACKSTAGE. tor/build.mjs refreshes dist/firefox and BUILD_INFO, and package.mjs
+    // is what writes dist/pack/extension — the folder the dev browsers actually load. When
+    // only background.js went through it, nine staged scripts silently kept their old
+    // bytes (measured: content.js, dialog-stub.js, popup.js, options.js, sidepanel.js and
+    // all four lib/ files), so a reload re-loaded the extension that was already there.
+    const pkg = fs.readFileSync(path.join(ROOT, 'scripts', 'package.mjs'), 'utf8');
+    const block = /const COPY = \[([\s\S]*?)\n\];/.exec(pkg)[1];
+    const copy = [...block.matchAll(/^\s+'([^']+)',?$/gm)].map((m) => m[1]);
+    expect(copy.length).toBeGreaterThan(15);
+    const stage = path.join(ROOT, 'dist', 'pack', 'extension');
+    // dist/pack is generated and gitignored, so a tree that never ran package.mjs has no
+    // folder to be stale. Any folder that DOES exist is held to the current bytes.
+    if (!fs.existsSync(stage)) return;
+    const missing = [];
+    const stale = [];
+    for (const rel of copy) {
+      if (rel === 'background.js') continue; // stageFile comment-strips that one only
+      const src = path.join(ROOT, rel);
+      const staged = path.join(stage, rel);
+      if (!fs.existsSync(staged)) {
+        missing.push(rel);
+        continue;
+      }
+      if (!fs.readFileSync(src).equals(fs.readFileSync(staged))) stale.push(rel);
+    }
+    expect(missing).toEqual([]);
+    expect(stale).toEqual([]);
+    // The stripped half of the pack is checked by the stamp it carries instead of bytes.
+    const stamp = (file) => (/ABLIERATED_BUILD = \{ digest: '([0-9a-f]{16})'/.exec(fs.readFileSync(file, 'utf8')) || [])[1];
+    expect(stamp(path.join(stage, 'background.js'))).toBe(stamp(path.join(ROOT, 'background.js')));
+  });
 });

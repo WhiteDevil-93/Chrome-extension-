@@ -96,6 +96,26 @@ last build (`scripts/reload-extension.mjs`, then `scripts/sw-probe.mjs`).
 you need a line and the rule fires, raise the override in `.eslintrc.json` by a
 small margin rather than compressing code.
 
+**The two build commands do not refresh the folder the browser loads.** The dev
+browsers load `dist/pack/extension` (gitignored), which only `scripts/package.mjs
+[--stage-only]` writes; `build-background.mjs` and `tor/build.mjs` refresh
+`background.js`, `dist/firefox` and `BUILD_INFO.json`. Measured before RT-PACKSTAGE:
+nine staged scripts — `content.js`, `dialog-stub.js`, `popup.js`, `options.js`,
+`sidepanel.js` and all four `lib/` entries — still held 2026-12-14 bytes while
+`background.js` was days fresh, so a reload re-loaded what was already there. The
+BUILD_INFO `sourceDigest` proves the build was stamped, never that the pack was
+staged; do not quote it as evidence that a reload picked up a popup change.
+`tests/build-consistency.test.js` now fails when a staged runtime file is not the
+current bytes (`background.js` is compared by its embedded digest because
+`stageFile` comment-strips that one only).
+
+```bash
+node scripts/package.mjs --stage-only --allow-dirty   # stage the loadable folder
+```
+
+`npm run pack:stage` is the same command and `npm run build` now runs it, because the
+release build was the one path that left `dist/firefox` current and `dist/pack` stale.
+
 ## Tests
 
 `npm test` and `npx jest <suite>`. Two conventions that will bite:

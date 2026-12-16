@@ -126,6 +126,7 @@ VERB_ARGS = (
 # silence-with-a-zero-exit RT-CLIGUARD refuses to ship.
 HELP_WORDS = ("-h", "--help", "help")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
+NEWEST_HOSTS_LIMIT = 6      # distinct hosts `hub lanes` will ask about unprompted
 # The words `hub tail` accepts as a row filter, straight off the state machine so the
 # CLI cannot drift ahead of the schema (ItemState is what the hub writes).
 TAIL_STATUSES = tuple(state.value for state in ItemState)
@@ -583,7 +584,8 @@ def client_token(environ=None) -> Optional[str]:
     return (env.get("ABLIERATED_HUB_TOKEN") or "").strip() or _keychain_get()
 
 
-def newest_hosts(base: str, token: Optional[str], limit: int = 6) -> Optional[List[str]]:
+def newest_hosts(base: str, token: Optional[str],
+                 limit: int = NEWEST_HOSTS_LIMIT) -> Optional[List[str]]:
     """Hosts from the newest rows, newest first, deduped.
 
     /lane-stats answers one host at a time and there is no host index, so the
@@ -1086,6 +1088,18 @@ def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[st
     asked_any = False
     named_hosts = bool(hosts)   # RT-HELPVERBS: decides whether a typo hint is earned
     showed_age = False          # RT-LANEAAGE: the legend rides the clause, not every line
+    # RT-LANEWINDOW: the host list came from the newest rows, and those rows can be
+    # one burst. Measured live 2026-12-16 on hub c90c36647563: the newest 80 rows
+    # held ONE distinct host, so `hub lanes` printed two lanes and stopped, while the
+    # ledger held 49 records over 37 hosts and 15 of its 16 demotions were on hosts
+    # the answer never mentioned. An under-filled window is the CLI's own fact, so it
+    # has to say it — otherwise a one-host answer reads as "this is what the hub has
+    # learned" and the operator acts on it. A window that fills the limit says
+    # nothing: it is doing what it was asked and there is no silence to explain.
+    window = (f"  hosts listed are the {len(names)} host(s) found in the newest "
+              f"{NEWEST_HOSTS_SCAN} rows - a burst can crowd that window, so "
+              "hub lanes census asks every host the ledger knows"
+              if not named_hosts and len(names) < NEWEST_HOSTS_LIMIT else "")
     for host in names:
         status, body = get(base, token, f"/lane-stats?host={urllib.parse.quote(host)}")
         if status == 0:
@@ -1160,6 +1174,8 @@ def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[st
         if body.get("demotedOnly"):
             line += "  (all demoted - no other lane recorded for this host)"
         out(line)
+    if window:
+        out(window)
     if showed_age:
         out(_LANE_RUN_LEGEND)
     return EXIT_OK if asked_any else EXIT_NO_TOKEN

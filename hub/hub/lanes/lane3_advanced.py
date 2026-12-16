@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..binaries import probe_binaries
+from ..protocol import ErrorClass, names_proxy_failure
 from .lane2_direct import _acked_from_bytes, _named_error, _proxies_for, _route_name
 
 LANE3_TIMEOUT_SEC = 3600
@@ -55,6 +56,34 @@ def _landed_bytes(part_path: Path) -> int:
         except OSError:
             continue
     return total
+
+
+def _engine_death(output: str, exit_code, proxied: bool) -> str:
+    """RT-ADVCLASS: what to call a yt-dlp run that started and did not succeed.
+
+    This lane used to answer `hub-offline` ("the hub could not reach the
+    origin") for every subprocess death, which is a claim about the hub that
+    the lane is in no position to make — the hub was up, because it spawned
+    the child, and the child ran long enough to return. Measured 2026-12-16 on
+    the live table: a retried row died in **10728 ms** as
+    `failed / hub-offline / yt-dlp-exit-1`, and the retry that killed it was
+    answered by the same hub in the same second. 18 of 18 retried `hub-offline`
+    rows came back with the class preserved, so the label was never a
+    measurement of liveness; it was the lane's default.
+
+    The engine's own words decide, with the machinery the other two lanes
+    already use (`protocol.names_proxy_failure`): output that names a dead hop
+    is the road, and on a proxied attempt a mid-stream reset or stall is the
+    road too. Everything else is the engine failing to produce this file —
+    which is a fact about this lane on this host, and is therefore allowed to
+    count toward demotion, where `hub-offline` is exonerated by
+    `lane_memory.classify_lane_error` (app.py:1566-1567, RT-LANEBLAME).
+    `widepipe_segments.py:122` already refuses to call an answered thing
+    `hub-offline`; this closes the same lie in the third lane.
+    """
+    if names_proxy_failure(output or "", proxied=proxied):
+        return ErrorClass.PROXY_DOWN.value
+    return ErrorClass.ENGINE_FAILED.value
 
 
 class Lane3Advanced:
@@ -147,14 +176,33 @@ class Lane3Advanced:
                     # subprocess never started, so there is no yt-dlp stderr to
                     # quote. Lane 2 keeps the exception's words (RT-STREAMPROXY);
                     # this closes the same gap so all three lanes speak once.
-                    return {"error": "hub-offline", "code": _named_error(e)}
+                    # RT-ADVCLASS: `engine-failed`, not `hub-offline` — there is
+                    # no network event in this arm at all. The binary was found on
+                    # PATH by `probe_binaries()` forty lines up and the spawn then
+                    # failed (sharing violation, fork limit, privileges), which is
+                    # the engine failing locally. The exception's name in `code`
+                    # is what distinguishes those; the class says which door.
+                    return {"error": ErrorClass.ENGINE_FAILED.value,
+                            "code": _named_error(e)}
                 # RT-ROUTE: same stamp as lane 2, placed once the subprocess has
                 # actually run, so a yt-dlp failure still names the hop it
                 # failed through. yt-dlp was handed --proxy for this hop only.
                 self.jobs.db.update_item(
                     item_id, route=_route_name(attempt_proxies, direct))
                 if timed_out:
-                    return {"error": "hub-offline", "code": "yt-dlp-timeout"}
+                    # RT-ADVCLASS deliberately does not call this an engine
+                    # failure. Every other arm in this function is an answer (an
+                    # exit code, an exception name); a timeout is the absence of
+                    # one, killed by our own LANE3_TIMEOUT_SEC after an hour. An
+                    # hour of no answer with the hub demonstrably alive is the
+                    # road, and the road has two names: RT-NAMETIMEOUT's rule is
+                    # that a stall on a proxied pull is the hop's, a stall on the
+                    # home line is the origin's or the hub's. `_run` returns an
+                    # empty output here (the child is killed before the log is
+                    # read), so there is nothing to match hints against and the
+                    # hop is named by the attempt shape alone.
+                    return {"error": ("proxy-down" if attempt_proxies else "hub-offline"),
+                            "code": "yt-dlp-timeout"}
                 if code == 0:
                     if direct:
                         self.jobs.db.update_item(item_id, proxyBypassed=1)
@@ -165,7 +213,10 @@ class Lane3Advanced:
             cookie_dir.cleanup()
 
         if code != 0:
-            return {"error": "hub-offline", "code": f"yt-dlp-exit-{code}"}
+            # RT-ADVCLASS: `code`/`output`/`attempt_proxies` are the last
+            # attempt's, which is the one that produced this exit code.
+            return {"error": _engine_death(output, code, bool(attempt_proxies)),
+                    "code": f"yt-dlp-exit-{code}"}
 
         # yt-dlp appends the container suffix to a template without one, and a
         # merged HLS/DASH download lands as `<part>.<ext>` while its fragments

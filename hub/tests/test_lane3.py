@@ -257,7 +257,7 @@ def test_lane3_names_the_oserror_it_hit_not_just_its_class(tmp_hub, pair_token, 
 
     result = lane3.fetch_item(tmp_hub.db.get_item("item-lane3"))
 
-    assert result["error"] == "hub-offline"
+    assert result["error"] == "engine-failed"   # RT-ADVCLASS: was hub-offline
     assert result["code"].startswith("FileNotFoundError: ")
     assert "system cannot find the file specified" in result["code"]
 

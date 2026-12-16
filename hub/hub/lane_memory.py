@@ -55,15 +55,23 @@ def classify_lane_error(code, error_class="") -> str:
     circuit that died under it.
     """
     low = str(code or "").lower()
+    # RT-LANEBLAME: the class column is the lane's own verdict and was being
+    # read for proxy-down by equality only, never for hub-offline. Measured
+    # 2026-12-16 on the live table: **0 of 31** hub-offline rows have the string
+    # "hub-offline" anywhere in their code — the code is the transport's words
+    # (`segment fetch: ConnectionError: SOCKSHTTPSConnectionPool(host=...)`,
+    # `ProxyError`, `yt-dlp-exit-1`, even `http-410`) — so the
+    # `"hub-offline" in low` arm below could never fire and 31 rows were filed
+    # against the lane that was merely first to notice the road was down.
+    klass = str(error_class or "").lower()
     if any(hint in low for hint in DEAD_LINK_HINTS):
         return "unavailable"
     if any(hint in low for hint in ENTITLEMENT_HINTS):
         return "entitlement"
     if any(hint in low for hint in BLOCKED_HINTS):
         return "blocked"
-    if "hub-offline" in low or "http-5" in low:
-        return "unavailable"
-    if str(error_class or "") == "proxy-down":
+    if ("hub-offline" in low or "http-5" in low
+            or klass in ("hub-offline", "proxy-down")):
         return "unavailable"
     if any(hint in low for hint in PROXY_HINTS):
         return "unavailable"

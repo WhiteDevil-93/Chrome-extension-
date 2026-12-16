@@ -1341,10 +1341,14 @@ def make_app(
                 # The degraded lane already failed this host's item once; the
                 # retry below is the plain lane's outcome, recorded under its
                 # own name so the ledger learns both facts.
+                degraded_status = lane_memory.classify_lane_error(
+                    result.get("code") or "degraded", error_class=result.get("error"))
                 jobs.db.note_lane_outcome(
-                    host, lane_name, False,
-                    lane_memory.classify_lane_error(result.get("code") or "degraded",
-                                                    error_class=result.get("error")))
+                    host, lane_name, False, degraded_status,
+                    # RT-LANEBLAME: same rule as the main arm — an unavailable
+                    # verdict is not this lane's defect, including when the
+                    # verdict came from a degraded lane handing the item back.
+                    counts_fail=degraded_status != "unavailable")
                 lane_name = "Lane2Direct"
                 result = lane2.fetch_item(item, on_progress=on_progress)
             # RT-LANEFACT: the row said who was ASKED. After the manifest
@@ -1364,14 +1368,25 @@ def make_app(
             # reaches them stops silently closing the lane that was only first
             # to notice.
             dead_link = error in DEAD_LINK_ERRORS
-            if dead_link:
-                status = "unavailable"
+            if error:
+                status = ("unavailable" if dead_link
+                          else lane_memory.classify_lane_error(
+                              result.get("code"), error_class=error))
             else:
-                status = (lane_memory.classify_lane_error(result.get("code"),
-                                                          error_class=error)
-                          if error else None)
+                status = None
+            # RT-LANEBLAME: one rule decides who is charged, and it is the rule
+            # the classifier already states. `classify_lane_error` calls a dead
+            # exit and a hub that could not reach the origin "unavailable", and
+            # its own comment says a dead exit "says nothing about the lane that
+            # noticed it" — yet only the dead-LINK arm was exempt from the
+            # three-fails demotion. Measured 2026-12-16 on terminal rows:
+            # 48 expired-url + 1 signing-expired were exempt, while **31
+            # hub-offline + 16 proxy-down** (47 of 116 failures, 41 %) still
+            # charged the lane for the network. A hub restart window therefore
+            # closed lanes that had done nothing wrong. No test pinned the old
+            # charging, so this is not reversing a settled decision.
             jobs.db.note_lane_outcome(host, lane_name, not error, status,
-                                      counts_fail=not dead_link)
+                                      counts_fail=status != "unavailable")
             fresh_url = str(result.get("freshUrl") or "")
             reminted = (bool(dead_link) and bool(fresh_url)
                         and int(item.get("retryAttempt") or 0) < REMINT_ATTEMPTS)

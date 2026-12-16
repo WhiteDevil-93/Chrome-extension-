@@ -442,7 +442,26 @@ class Lane3Widepipe:
             cmd += ["--executor", str(engine["executor"])]
         if engine.get("targets"):
             cmd += ["--targets", str(engine["targets"])]
-        for name, value in self._headers(item):
+        # RT-STAMPLANE: the request column says "the request the lane actually
+        # sent" (db.py:1000), and on an engine row that is a statement about this
+        # child, not about whoever handed the item over. Measured 2026-12-16 on
+        # the live table: 64 of the 129 widepipe rows carry a request, and those
+        # 64 are exactly the 64 rows stamped route='engine' -- the number is not
+        # a coincidence, it is lane 2's stamp surviving an escalation, because
+        # widepipe never stamped and update_item never cleared. So the column
+        # read `{"Range": "bytes=0-", ...}` on rows whose child was handed
+        # UA/Referer/Cookie and no open Range at all, and an engine run was
+        # unreplayable from its own row. Stamp the list this child is actually
+        # given, before it is launched, beside the route stamp's promise. The
+        # segment sub-path needs no stamp of its own: it fetches with
+        # _browser_headers(item) (widepipe_segments.py:31,459), the same builder
+        # lane 2 stamped with, so a segment row's inherited stamp was already
+        # true apart from the per-segment Range. Cookie is dropped by
+        # stamp_request itself -- the jar has a sealed column and a plaintext
+        # copy here would sit where the seal does not reach.
+        child_headers = self._headers(item)
+        self.jobs.db.stamp_request(item_id, dict(child_headers))
+        for name, value in child_headers:
             cmd += ["--header", f"{name}: {value}"]
 
         env = dict(os.environ)

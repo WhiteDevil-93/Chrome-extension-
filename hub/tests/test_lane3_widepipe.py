@@ -584,3 +584,62 @@ def test_a_quiet_ffmpeg_failure_names_the_exit_code(tmp_hub, tmp_path):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_the_engine_childs_own_request_replaces_the_one_it_escalated_with(
+        tmp_hub, tmp_path):
+    """RT-STAMPLANE: `request` means "the request the lane actually sent"
+    (db.py:1000), and an engine row was the one row it never described.
+
+    Measured 2026-12-16 on the live table: of 129 widepipe rows, 64 carry a
+    request — and 64 is exactly the count of rows stamped route='engine', so the
+    stamp is lane 2's, left behind when the item escalated, not widepipe's. The
+    engine rows therefore read `{"Range": "bytes=0-", ...}` while their child was
+    handed UA/Referer/Cookie and NO open Range, so the one lane with no
+    `stamp_request` call was the one lane whose row could not be replayed.
+
+    Control first: the stale shape is put on the row and read back before the
+    lane runs, so a passing assertion below cannot mean the seed never landed.
+    """
+    from hub.lanes.lane2_direct import BROWSER_UA
+
+    def request_of(item):
+        # get_item decodes the column; /api/jobs answers it lean and lets the
+        # console parse (console.js:341). Accept both so the arm cannot fail on
+        # a shape that is not the thing under test.
+        raw = item.get("request")
+        if isinstance(raw, str):
+            return json.loads(raw) if raw else {}
+        return dict(raw or {})
+
+    engine = tmp_hub.config["widepipe"]["engines"]["127.0.0.1"]
+    engine["targets"] = str(_targets(tmp_path))
+    # The pool would race the seed, so this arm drives the lane the way a
+    # restarted hub would: row on disk, stamp written, then the lane runs.
+    tmp_hub.app.state.worker_stop.set()
+    with _Server() as server:
+        url = f"http://127.0.0.1:{server.port}/manifest.mpd"
+        item_id = _enqueue(tmp_hub, url, {
+            "encryptedInput": str(FIXTURE / "sample-cenc.mp4")})
+        tmp_hub.db.update_item(
+            item_id, referer="https://page.test/watch/x",
+            headers={"X-Test": "yes"},
+            request=json.dumps({"Range": "bytes=0-",
+                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0)"}))
+        seeded = request_of(tmp_hub.db.get_item(item_id))
+        assert seeded.get("Range") == "bytes=0-", seeded   # CONTROL
+
+        lane = tmp_hub.app.state.lanes["lane3_widepipe"]
+        result = lane.fetch_item(tmp_hub.db.get_item(item_id))
+        assert "error" not in result, result
+
+        sent = request_of(tmp_hub.db.get_item(item_id))
+        # The child got no open Range, so neither does its row.
+        assert "Range" not in sent, sent
+        assert sent["Referer"] == "https://page.test/watch/x", sent
+        assert sent["User-Agent"] == BROWSER_UA, sent
+        # M-116: an item-supplied header rides last into the CLI, and only the
+        # child's own list carries it — a borrowed browser-header stamp never
+        # could, which is what makes this arm discriminating rather than merely
+        # shape-checking.
+        assert sent.get("X-Test") == "yes", sent

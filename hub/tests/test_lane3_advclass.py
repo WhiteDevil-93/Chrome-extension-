@@ -172,3 +172,84 @@ def test_no_answer_from_the_engine_is_ever_called_hub_offline(code, output, prox
     """The lane's whole claim in one table: an exit code is an answer, and no
     answer gets filed as "the hub could not reach the origin"."""
     assert _engine_death(output, code, proxied) in ("engine-failed", "proxy-down")
+
+
+# ---------------------------------------------------------------------------
+# RT-TIMEOUTWORDS: the killed run used to report nothing at all.
+# ---------------------------------------------------------------------------
+
+def _stalling(monkeypatch, words):
+    """A yt-dlp stand-in that writes to its own stdout file and never exits.
+
+    `_run` passes the temporary log as `stdout=`, which is the only reason a
+    killed child can have words at all — and until RT-TIMEOUTWORDS those words
+    were read by nobody: the kill path returned the literal empty string.
+    """
+    class Stalling:
+        def __init__(self, cmd, stdout=None, **_kwargs):
+            self.returncode = None
+            if stdout is not None and words:
+                stdout.write(words)
+                stdout.flush()
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    monkeypatch.setattr(l3.subprocess, "Popen", Stalling)
+    monkeypatch.setattr(l3, "LANE3_TIMEOUT_SEC", 0.05)
+    monkeypatch.setattr(l3, "LANE3_POLL_SEC", 0.01)
+
+
+def test_run_reports_the_engines_last_words_when_it_kills_it(tmp_hub, lane, monkeypatch):
+    """Control first, at the plumbing level: the killed child's log is read."""
+    _stalling(monkeypatch, "Downloading:  12%  ERROR: unable to connect\n")
+    part = tmp_hub.disk.part_path("words.mp4", "Downloads")
+    code, output, timed_out = lane._run(["yt-dlp", "-o", str(part), "u"], part,
+                                        "item-words", None)
+    assert (code, timed_out) == (None, True)
+    assert "unable to connect" in output, output
+    assert "\n" not in output, "the tail is not collapsed for the code column"
+
+
+def test_a_killed_run_carries_its_words_into_the_error_code(tmp_hub, lane, monkeypatch):
+    """The operator's view: `yt-dlp-timeout` alone said nothing about a stall."""
+    _stalling(monkeypatch, "ERROR: socket timed out while reading")
+    result = lane.fetch_item(_item(tmp_hub, url="https://adv.test/words.mp4",
+                                   item_id="item-words-code"))
+    assert result["error"] == "hub-offline", result
+    assert result["code"].startswith("yt-dlp-timeout:"), result
+    assert "socket timed out while reading" in result["code"], result
+
+
+def test_a_killed_run_with_no_words_still_reports_the_bare_code(tmp_hub, lane, monkeypatch):
+    """Back-compat: a silent child must not produce `yt-dlp-timeout: ` with a
+    dangling colon, which is the shape the pre-existing timeout test asserts."""
+    _stalling(monkeypatch, "")
+    result = lane.fetch_item(_item(tmp_hub, url="https://adv.test/silent.mp4",
+                                   item_id="item-words-silent"))
+    assert result == {"error": "hub-offline", "code": "yt-dlp-timeout"}, result
+
+
+def test_words_that_name_the_hop_blame_it_even_on_the_home_line(tmp_hub, lane, monkeypatch):
+    """The third witness RT-NAMETIMEOUT could not use: a home-line stall whose
+    own words say SOCKS is the road, not the URL."""
+    _stalling(monkeypatch, "ERROR: General SOCKS server failure")
+    result = lane.fetch_item(_item(tmp_hub, url="https://adv.test/hop.mp4",
+                                   item_id="item-words-hop"))
+    assert result["error"] == "proxy-down", result
+    assert "SOCKS server failure" in result["code"], result
+
+
+def test_the_words_are_bounded_to_the_error_code_budget(tmp_hub, lane, monkeypatch):
+    """An hour of chatter must not turn the errorCode column into a log."""
+    _stalling(monkeypatch, ("ytdlp babble " * 600) + "TAILWORD")
+    result = lane.fetch_item(_item(tmp_hub, url="https://adv.test/noisy.mp4",
+                                   item_id="item-words-noisy"))
+    assert len(result["code"]) <= 400, len(result["code"])
+    assert result["code"].endswith("TAILWORD"), result["code"][-40:]

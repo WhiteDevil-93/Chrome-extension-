@@ -21,6 +21,11 @@ LANE3_TIMEOUT_SEC = 3600
 # yt-dlp reports progress on a stream the hub is not reading, so the part file
 # is sampled instead. Two seconds is finer than any UI tick and cheap to ignore.
 LANE3_POLL_SEC = 2
+# RT-TIMEOUTWORDS: how much of the engine's log survives into the errorCode.
+# Other lanes cap a code at 400 characters (lane3_widepipe.py uses [:400]);
+# 380 leaves room for the "yt-dlp-timeout: " prefix so the whole code stays
+# inside the same budget the widepipe lane already holds itself to.
+_TIMEOUT_TAIL_CHARS = 380
 
 
 def _write_cookie_file(jar: dict, url: str, directory: Path) -> Path:
@@ -86,6 +91,24 @@ def _engine_death(output: str, exit_code, proxied: bool) -> str:
     return ErrorClass.ENGINE_FAILED.value
 
 
+def _log_tail(log, limit: int = _TIMEOUT_TAIL_CHARS) -> str:
+    """RT-TIMEOUTWORDS: the engine's last words, bounded for the errorCode column.
+
+    Called only from the kill path, where the child is dead and the temporary
+    log is still open. Reading the whole file and tailing it is deliberate:
+    text-mode seeking by byte count across an encoding is fiddly, an hour of
+    yt-dlp chatter is a few megabytes at worst, and the read happens once per
+    death, not once per poll.
+    """
+    try:
+        log.seek(0)
+        text = log.read()
+    except (OSError, ValueError):
+        return ""
+    text = " ".join(text.split())
+    return text[-limit:] if len(text) > limit else text
+
+
 class Lane3Advanced:
     name = "advanced"
 
@@ -102,7 +125,9 @@ class Lane3Advanced:
 
         Returns ``(returncode, output, timed_out)``. Output is captured to a
         temporary file rather than a pipe: over an hour yt-dlp can out-talk a
-        pipe buffer, and the hub only polls.
+        pipe buffer, and the hub only polls. On the kill path the return code
+        is ``None`` and the output is the bounded tail of that log, not an
+        empty string (RT-TIMEOUTWORDS).
         """
         peak = 0
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
@@ -112,7 +137,14 @@ class Lane3Advanced:
                 if time.monotonic() >= deadline:
                     proc.kill()
                     proc.wait()
-                    return None, "", True
+                    # RT-TIMEOUTWORDS: this was the one death in the lane that
+                    # reported nothing. Every other arm had an exit code or an
+                    # exception name; a kill after LANE3_TIMEOUT_SEC reported
+                    # the literal empty string, so the row read
+                    # `yt-dlp-timeout` with no trace of what the child was
+                    # saying when it died — and the log was open at that exact
+                    # moment and thrown away.
+                    return None, _log_tail(log), True
                 landed = _landed_bytes(part_path)
                 # Fragments are deleted when they are merged, so the count is
                 # reported as a peak and never goes backwards.
@@ -197,12 +229,15 @@ class Lane3Advanced:
                     # hour of no answer with the hub demonstrably alive is the
                     # road, and the road has two names: RT-NAMETIMEOUT's rule is
                     # that a stall on a proxied pull is the hop's, a stall on the
-                    # home line is the origin's or the hub's. `_run` returns an
-                    # empty output here (the child is killed before the log is
-                    # read), so there is nothing to match hints against and the
-                    # hop is named by the attempt shape alone.
-                    return {"error": ("proxy-down" if attempt_proxies else "hub-offline"),
-                            "code": "yt-dlp-timeout"}
+                    # home line is the origin's or the hub's. RT-TIMEOUTWORDS
+                    # adds the third witness — if the child's own last words name
+                    # a dead hop, the home line gets named too, and those words
+                    # now ride the errorCode instead of dying in a temp file.
+                    hop = bool(attempt_proxies) or names_proxy_failure(output)
+                    return {"error": (ErrorClass.PROXY_DOWN.value if hop
+                                      else ErrorClass.HUB_OFFLINE.value),
+                            "code": (f"yt-dlp-timeout: {output}" if output
+                                     else "yt-dlp-timeout")}
                 if code == 0:
                     if direct:
                         self.jobs.db.update_item(item_id, proxyBypassed=1)

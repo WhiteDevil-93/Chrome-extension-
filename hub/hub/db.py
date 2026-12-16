@@ -1475,7 +1475,8 @@ class HubDB:
             rows.reverse()
         return rows
 
-    def queue_summary(self, reason_limit: int = 12, host_window: int = 1500) -> dict:
+    def queue_summary(self, reason_limit: int = 12, host_window: int = 1500,
+                      since: Optional[str] = None) -> dict:
         """Table-wide queue shape, for the cards — no row leaves the database.
 
         RT-SUMMARY: the console renders twenty rows and seven totals. The totals
@@ -1483,6 +1484,14 @@ class HubDB:
         page and a table disagreed about what "Failed" meant the moment the
         table outgrew one response. These are SQL aggregates: they are the whole
         table by construction.
+
+        RT-BUILDTAG: `since` is this process's boot instant. The table outlives
+        the build that wrote most of it, and three times on 2026-12-16 a count
+        here read as a live defect and turned out to be history — `startedAt`
+        missing on 544 of 645 rows, `route` missing on 471 rows / 17.5 GB, and
+        seven `hub-offline/http-410` rows, all three of them true only of rows
+        written before the current build booted. With a denominator the screen
+        can say "this build wrote 53 of 650" and every other number is placed.
         """
         status_counts = {row[0]: row[1] for row in self.conn.execute(
             "SELECT status, COUNT(*) FROM items GROUP BY status").fetchall()}
@@ -1568,6 +1577,13 @@ class HubDB:
             # justifies the default width with the opposite claim, so the table
             # now states which is true instead of leaving it to a comment.
             "expiry": self.expiry_where(),
+            # RT-BUILDTAG: the boot instant and how much of the table this build
+            # actually wrote. `None` when the caller has no boot to report, so
+            # the CLI prints no sentence rather than a zero it cannot support.
+            "bootAt": since,
+            "rowsSinceBoot": (int(self.conn.execute(
+                "SELECT COUNT(*) FROM items WHERE created_at >= ?",
+                (since,)).fetchone()[0] or 0) if since else None),
             # RT-ROUTE: the aggregate the hidden-pull rule exists to answer —
             # how many pulls left the house on the home line versus out the
             # exit. Rows the stamp never reached group under '(unstamped)' and

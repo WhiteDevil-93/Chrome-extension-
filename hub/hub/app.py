@@ -82,6 +82,10 @@ START_TIME = time.time()
 # X1: a per-process id so clients can tell a hub restart from a same-port
 # impostor without timing the uptime field.
 INSTANCE_ID = secrets.token_hex(6)
+# RT-BUILDTAG: START_TIME in the same string dialect as items.created_at
+# (protocol.utc_now_iso: "%Y-%m-%dT%H:%M:%SZ"), because `created_at >= boot` is a
+# string comparison and only works if both sides speak UTC in the same shape.
+BOOT_AT = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(START_TIME)) + "Z"
 
 
 def error_body(error: str, code: Optional[str] = None) -> dict:
@@ -1614,7 +1618,7 @@ def make_app(
             reason_limit = max(1, min(50, int(request.query_params.get("reasons", 12))))
         except (TypeError, ValueError):
             reason_limit = 12
-        body = jobs.db.queue_summary(reason_limit)
+        body = jobs.db.queue_summary(reason_limit, since=BOOT_AT)
         # RT-WAITLINE: the pump's width lives in this scope (MAX_WORKERS, from
         # _max_workers_from_env), not in SQL, and the CLI cannot print what a
         # queued URL is waiting behind without it. Measured on the live table

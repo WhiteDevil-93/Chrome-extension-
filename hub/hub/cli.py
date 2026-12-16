@@ -390,6 +390,19 @@ def verb_status(base: str, token: Optional[str], out) -> int:
         else "history  hub did not report a retention policy - restart it")
     summary_status, summary = get(base, token, "/api/summary")
     if summary_status == 200 and isinstance(summary, dict) and summary:
+        # RT-BUILDTAG: every count on this screen outlives the build that printed
+        # it, and that has cost three false findings in one day — `startedAt`
+        # missing on 544 rows, `route` missing on 471 rows / 17.5 GB, and seven
+        # `hub-offline/http-410` rows, each of which looked like a live defect and
+        # was a row the previous build wrote. One line gives every other line its
+        # denominator, and it prints only when the hub actually reports a boot.
+        boot_at = summary.get("bootAt")
+        since_boot = summary.get("rowsSinceBoot")
+        if boot_at and since_boot is not None:
+            table_total = int(summary.get("total") or 0)
+            out(f"build   booted {boot_at} - this build wrote {int(since_boot)} of "
+                f"{table_total} row(s); {max(0, table_total - int(since_boot))} "
+                f"predate it")
         counts = summary.get("statusCounts") or {}
         order = ["queued", "connecting", "downloading", "resuming", "paused",
                  "complete", "expired", "failed", "cancelled"]

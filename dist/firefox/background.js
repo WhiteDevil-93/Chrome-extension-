@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: 'd97241ddbc19b0e1', modules: 31 };
+const ABLIERATED_BUILD = { digest: '638366e22dba9507', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -6058,6 +6058,12 @@ class DownloadEngine {
   constructor() {
     this.downloadQueue = new PriorityQueue();
     this.concurrentDownloads = DEFAULT_SETTINGS.concurrentDownloads;
+
+
+
+
+    this.configuredConcurrency = DEFAULT_SETTINGS.concurrentDownloads;
+    this.torHalvedConcurrency = false;
     this.chunkSize = DEFAULT_SETTINGS.chunkSize * 1024 * 1024;
     this.maxRetryAttempts = DEFAULT_SETTINGS.retryAttempts;
     this.activeDownloads = new Map();
@@ -6216,8 +6222,14 @@ class DownloadEngine {
         'concurrentDownloads', 'chunkSize', 'retryAttempts', 'sendReferer', 'torProxy'
       ]);      this.concurrentDownloads = coerceNumericSetting(settings.concurrentDownloads, 'concurrentDownloads');
 
+
+      this.configuredConcurrency = this.concurrentDownloads;
+      this.torHalvedConcurrency = false;
+
       if (settings.torProxy) {
-        this.concurrentDownloads = torAwareConcurrency(this.concurrentDownloads, null, settings.torProxy);
+        const torAware = torAwareConcurrency(this.concurrentDownloads, null, settings.torProxy);
+        this.torHalvedConcurrency = torAware !== this.concurrentDownloads;
+        this.concurrentDownloads = torAware;
       }
       this.chunkSize = coerceNumericSetting(settings.chunkSize, 'chunkSize') * 1024 * 1024;
       this.maxRetryAttempts = coerceNumericSetting(settings.retryAttempts, 'retryAttempts');
@@ -18705,7 +18717,21 @@ async function handleMsgGetActiveDownloads(request, respond, _sender) {
   for (const download of all) {
     statusCounts[download.status] = (statusCounts[download.status] || 0) + 1;
   }
-  respond({ success: true, downloads: active.concat(finished), finishedCount, statusCounts, hubReconcile });
+  respond({
+    success: true,
+    downloads: active.concat(finished),
+    finishedCount,
+    statusCounts,
+    hubReconcile,
+
+
+
+
+
+    engineConcurrency: downloadEngine.concurrentDownloads,
+    engineConcurrencyBase: downloadEngine.configuredConcurrency,
+    engineConcurrencyHalved: downloadEngine.torHalvedConcurrency === true
+  });
   return;
 }
 }

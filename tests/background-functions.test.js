@@ -6118,6 +6118,29 @@ describe('dedup keys cover a whole batch, at every forget site', () => {
 
   });
 
+  // RT-CONCURRENCYTRUTH: the halving was real and tested, and nothing downstream could see it.
+  // loadSettings overwrote concurrentDownloads in place, so the only width a view could read
+  // was the stored setting — and the panel footer printed exactly that, meaning an operator who
+  // typed 3 and turned on the Tor proxy watched a line claiming 3 while the engine ran 1.
+  test('the halving is reportable: the configured number survives it', async () => {
+    const bg = loadBackground();
+    bg.chrome.storage.local.get = async () => ({
+      concurrentDownloads: 3, chunkSize: 4, retryAttempts: 2, torProxy: 'socks5h://127.0.0.1:9150'
+    });
+    await bg.downloadEngine.loadSettings();
+    expect(bg.downloadEngine.concurrentDownloads).toBe(1);
+    expect(bg.downloadEngine.configuredConcurrency).toBe(3);
+    expect(bg.downloadEngine.torHalvedConcurrency).toBe(true);
+
+    const plain = loadBackground();
+    plain.chrome.storage.local.get = async () => ({ concurrentDownloads: 3, chunkSize: 4, retryAttempts: 2 });
+    await plain.downloadEngine.loadSettings();
+    expect(plain.downloadEngine.concurrentDownloads).toBe(3);
+    expect(plain.downloadEngine.configuredConcurrency).toBe(3);
+    // A plain setting must not report a halving that never happened.
+    expect(plain.downloadEngine.torHalvedConcurrency).toBe(false);
+  });
+
 
 
   test('host rules carry ids in a band clear of the download-header ids', async () => {

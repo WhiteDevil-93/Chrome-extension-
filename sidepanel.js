@@ -351,6 +351,31 @@ const pausableRows = () => lastDownloads.filter((d) =>
 const resumableRows = () => lastDownloads.filter((d) =>
   d.status === 'paused' || d.status === 'awaiting-session');
 
+// The footer's width line, decided from the worker's answer with the stored setting only as a
+// fallback: a number the engine does not obey is worse than no number, because it sends the
+// operator to the wrong setting.
+function concurrencyText(response, settings) {
+  const live = Number.isFinite(response.engineConcurrency) ? response.engineConcurrency : null;
+  const base = Number.isFinite(response.engineConcurrencyBase) ? response.engineConcurrencyBase : null;
+  const stored = Number.isFinite(settings.concurrentDownloads) ? settings.concurrentDownloads : null;
+  const shown = live !== null ? live : stored;
+  if (shown === null) {
+    return { text: 'Concurrency unknown', title: 'The worker did not report its width.' };
+  }
+  if (response.engineConcurrencyHalved && base !== null && base !== shown) {
+    return {
+      text: `Concurrency ${shown} of ${base}`,
+      title: 'The Tor proxy halves concurrency; this is the width the engine actually runs at.'
+    };
+  }
+  return {
+    text: `Concurrency ${shown}`,
+    title: live === null
+      ? 'Read from settings; the worker did not report its width.'
+      : 'Downloads the worker runs at the same time.'
+  };
+}
+
 function renderPauseAll() {
   const resume = pausableRows().length === 0 && resumableRows().length > 0;
   const label = resume ? 'Resume all' : 'Pause all';
@@ -496,7 +521,15 @@ async function render() {
   renderHub(settings.useHub === true, response.hubReconcile);
   renderPauseAll();
   renderStopAll();
-  document.getElementById('concurrency').textContent = `Concurrency ${settings.concurrentDownloads || 3}`;
+  // RT-CONCURRENCYTRUTH: this line read the stored setting, which is what the operator typed,
+  // not what runs. loadSettings halves concurrentDownloads in place when the Tor proxy is on
+  // (torAwareConcurrency, background.js:1329, applied at :6220), so "Concurrency 3" could be
+  // describing an engine that had never run more than one at a time — and the footer is the
+  // only place the panel states width at all.
+  const width = concurrencyText(response, settings);
+  const widthLine = document.getElementById('concurrency');
+  widthLine.textContent = width.text;
+  widthLine.title = width.title;
 }
 
 // A tick repaints its own row. Asking the worker for the whole queue on every

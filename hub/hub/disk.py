@@ -184,6 +184,81 @@ def sniff_container(path) -> str:
     return ""
 
 
+# ------------------------------------------------------------- landing kind
+#
+# RT-TINYCOMPLETE. `status='complete'` is a claim about the transfer, not about
+# the file. Measured over the live library on 2026-12-16 (505 complete rows, all
+# 505 present on disk, DB bytesDone == bytes on disk for every row; the same
+# census taken four hours earlier over 483 rows gave the same shape, so the
+# corpus is live and only its totals move):
+#
+#   sniff census   real container (mp4/mkv) 387 | .m3u8 55 | no signature 43 |
+#                  image (gif/png/webp) 19 | 0 bytes 1
+#   size census    1 row at exactly 0 B, 10 under 1 KB, 55 under 10 KB, 50 under
+#                  100 KB, 63 under 1 MB, 326 at or over 1 MB
+#
+# So 55 rows — 10.9 % of everything the hub calls finished — landed an HLS
+# *manifest*: the playlist text arrived, the segments never merged, and the row
+# is green. Another 19 landed an image, 1 is empty (`Gay Gooning 576895548.php`,
+# 0 bytes, from a scrape that handed over the wrong link), and 43 carry no
+# signature the hub ever delivers (HTML error pages, `CON_`, hub self-tests).
+# None of that is visible anywhere: `hub tail` printed a size and nothing else,
+# and 137 of the 505 (27.1 %) are bodies a person would call a failed download.
+#
+# This is deliberately an *advisory marker on read*, not a status. A 35-byte GIF
+# is a legitimately complete download of a 35-byte GIF, so demoting these to
+# `failed` would be a lie of the opposite shape, and a status change would hand
+# the retry sweep 137 rows the operator never asked about. The type-aware split is
+# what keeps the marker honest: the same byte count is a stub inside an MP4
+# header and a perfect answer inside a GIF.
+IMAGE_CONTAINERS = frozenset({".jpg", ".gif", ".png", ".webp"})
+MANIFEST_CONTAINER = ".m3u8"
+# A real container under this size is a body that stopped almost immediately.
+# Distribution-justified, not taste: over the 387 bodies that sniff as a real
+# container, 19 (4.9 %) sit under 100 KB and the median body is 7.9 MB, so the
+# threshold sits two orders of magnitude below a typical pull and flags the tail
+# and nothing else. 100 KB is also the size the operator's own screenshot
+# complained about (`View and share playlists - JustTheGays (7).mp4`, 97.6 KB,
+# reported complete).
+STUB_BYTES = 100 * 1024
+
+LANDING_MEDIA = "media"
+LANDING_STUB = "media-stub"
+LANDING_MANIFEST = "manifest"
+LANDING_IMAGE = "image"
+LANDING_EMPTY = "empty"
+LANDING_UNKNOWN = "unknown"
+# Everything the hub would want a second look at, i.e. every kind that is not a
+# media container of plausible size. `""` (no file to speak about) is excluded:
+# silence is not evidence.
+SUSPECT_LANDINGS = frozenset({LANDING_STUB, LANDING_MANIFEST, LANDING_IMAGE,
+                              LANDING_EMPTY, LANDING_UNKNOWN})
+
+
+def landing_kind(path) -> str:
+    """What actually landed at `path`, as one word — "" when there is nothing
+    here to make a claim about (missing, unreadable, or no name).
+
+    One `stat` plus the same 16-byte read `sniff_container` already does; the
+    whole 505-row complete population cost 150 ms measured on the live library,
+    and the tail asks for fifteen rows at a time — 4 ms measured.
+    """
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return ""
+    if size == 0:
+        return LANDING_EMPTY
+    sniffed = sniff_container(path)
+    if sniffed == MANIFEST_CONTAINER:
+        return LANDING_MANIFEST
+    if sniffed in IMAGE_CONTAINERS:
+        return LANDING_IMAGE
+    if sniffed:
+        return LANDING_MEDIA if size >= STUB_BYTES else LANDING_STUB
+    return LANDING_UNKNOWN
+
+
 class DiskManager:
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -398,6 +473,35 @@ class DiskManager:
 
     def final_path(self, finalName: str, subdir: Optional[str] = None) -> Path:
         return self._dir(subdir) / finalName
+
+    def landing_for(self, item: dict) -> str:
+        """RT-TINYCOMPLETE: what the body of a finished row really is, from the
+        row alone — no job lookup, no directory scan.
+
+        Resolution order is the cheap one: the directory the row's own `.part`
+        lived in (504 of the live 507 complete rows carry a `partPath`, and it is
+        placement-derived by construction), then the library root (the 3 rows that
+        predate it, all three of which are sitting there). Anything else answers
+        "" — the hub could glob the name out of 29 subdirectories, but a read
+        endpoint that scans the tree on every poll is a worse trade than one row
+        with no marker, and "I do not know" must stay visually distinct from
+        "this is media".
+        """
+        name = item.get("finalName")
+        if not name:
+            return ""
+        part = item.get("partPath")
+        if part:
+            try:
+                path = Path(part).with_name(name)
+            except OSError:
+                path = None
+            if path is not None and path.exists():
+                return landing_kind(path)
+        path = self.root / name
+        if path.exists():
+            return landing_kind(path)
+        return ""
 
     @staticmethod
     def _mark_sparse(path: Path) -> None:

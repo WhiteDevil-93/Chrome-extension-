@@ -1987,6 +1987,17 @@ def make_app(
                 # zero. None means no attempt row (a row older than the trail), which
                 # is not the same claim as 0 bytes.
                 "lastAttemptBytes": moved.get(item.get("itemId")),
+                # RT-TINYCOMPLETE: what the bytes actually are — media, manifest,
+                # image, empty, media-stub, unknown, or "" (no claim). The hub's
+                # `complete` means "the transfer finished", and 137 of the live
+                # 507 complete rows landed a manifest, an image, an empty file, a
+                # stub container or no signature at all, which no surface said.
+                # Read-side only: the status stays complete because a 35-byte GIF
+                # is a complete GIF. Cost is one stat + 16-byte read per complete
+                # row (150 ms over all 505 measured, 4 ms over a fifteen-row tail
+                # page), and non-complete rows pay nothing.
+                "landing": (jobs.disk.landing_for(item)
+                            if item.get("status") == "complete" else ""),
                 "createdAt": item.get("created_at"),
                 "updatedAt": item.get("updated_at"),
                 # RT-DURATION: the console prints "took 4.2s" from this; the

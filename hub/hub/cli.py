@@ -75,6 +75,7 @@ import urllib.request
 from typing import Iterable, List, Optional, Tuple
 
 from hub.__main__ import HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, _keychain_get, load_config
+from hub import disk as hub_disk
 from hub.protocol import ItemState, lane_label
 
 DEFAULT_PORT = 18790
@@ -123,6 +124,39 @@ def _size_column(done, total) -> str:
     if not total:
         return _human_bytes(pulled) if pulled <= 0 else f"{_human_bytes(pulled)}/?"
     return f"{_human_bytes(pulled)}/{_human_bytes(total)}"
+
+
+# RT-TINYCOMPLETE: the tail's annotation on the file, not the row. `media` prints
+# nothing because it is what every row is supposed to be, and "" prints nothing
+# because the hub could not resolve the body — silence is not a verdict. Every
+# other kind is a body that is green in the table and useless in the library, so
+# it gets a leading `~` (ASCII: a Windows console has eaten nicer glyphs) and a
+# word that says what landed instead of a video.
+_LANDING_WORDS = {
+    hub_disk.LANDING_STUB: "stub",
+    hub_disk.LANDING_MANIFEST: "manifest",
+    hub_disk.LANDING_IMAGE: "image",
+    hub_disk.LANDING_EMPTY: "empty",
+    hub_disk.LANDING_UNKNOWN: "no-signature",
+}
+
+
+def _landing_mark(row: dict) -> str:
+    """` ~manifest` for a suspect body, "" for media and for no claim."""
+    word = _LANDING_WORDS.get(str(row.get("landing") or ""))
+    return f" ~{word}" if word else ""
+
+
+def _landing_note(words: List[str]) -> str:
+    """One clause for the footer, only over rows that actually printed."""
+    if not words:
+        return ""
+    tallies: dict = {}
+    for word in words:
+        tallies[word] = tallies.get(word, 0) + 1
+    parts = ", ".join(f"{count} {word}" for word, count in sorted(tallies.items()))
+    return f"~{len(words)} row(s) not media ({parts}) - tilde says what landed, " \
+           "the status still says the transfer finished"
 
 
 def _human_ms(ms) -> str:
@@ -918,6 +952,7 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15,
         str(row.get("status")) != status for row in rows)
     unstamped = 0
     planned_only = 0
+    landing_words: List[str] = []
     for row in rows[:count]:
         item_id = str(row.get("itemId") or "?")
         name = row.get("finalName") or item_id
@@ -939,8 +974,13 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15,
         # trail knows; say so only when the disk is empty and the trail is not.
         moved = row.get("lastAttemptBytes") or 0
         burn = f"  moved {_human_bytes(moved)}" if not done and moved > 0 else ""
+        # RT-TINYCOMPLETE: the file annotation rides at the end so a long name
+        # never pushes it off the same column it has always ended in.
+        mark = _landing_mark(row)
+        if mark:
+            landing_words.append(mark[2:])
         out(f"{item_id:<41} {str(row.get('status')):<11} {hop:>9}  {size:>18}  "
-            f"{str(name)[:44]}{error}{burn}")
+            f"{str(name)[:44]}{error}{burn}{mark}")
     summary_status, summary = get(base, token, "/api/summary")
     # One clause per dialect that actually appeared, so a table of proven hops does not
     # pay for the explanation of a planned one.
@@ -978,6 +1018,11 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15,
         # the whole table — say that instead of implying the tail was short.
         out(f"({len(rows)} rows in /api/jobs - this hub predates /api/summary; "
             f"{hop_note})")
+    # RT-TINYCOMPLETE: printed after both summary dialects so the annotation is
+    # never the line that disappears when an old hub answers without /api/summary.
+    landing_note = _landing_note(landing_words)
+    if landing_note:
+        out("  " + landing_note)
     return EXIT_OK
 
 

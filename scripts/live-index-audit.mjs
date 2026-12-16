@@ -36,7 +36,7 @@ function evaluate(wsUrl, expression) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(wsUrl);
     const timer = setTimeout(() => {
-      try { ws.close(); } catch {}
+      try { ws.close(); } catch { /* already closed */ }
       reject(new Error('CDP evaluate timed out'));
     }, 25000);
     ws.addEventListener('open', () => {
@@ -52,7 +52,7 @@ function evaluate(wsUrl, expression) {
       try { msg = JSON.parse(String(evt.data)); } catch { return; }
       if (msg.id !== 2) return;
       clearTimeout(timer);
-      try { ws.close(); } catch {}
+      try { ws.close(); } catch { /* already closed */ }
       if (msg.error) return reject(new Error(msg.error.message || JSON.stringify(msg.error)));
       const result = msg.result && msg.result.result;
       if (msg.result && msg.result.exceptionDetails) {

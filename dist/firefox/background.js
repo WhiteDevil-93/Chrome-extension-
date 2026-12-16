@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: 'a4c62078f4a05ee6', modules: 31 };
+const ABLIERATED_BUILD = { digest: '007ad8f2778c2d8d', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -3397,7 +3397,11 @@ function rememberQualityVariants(url, result) {
 
 
 
-async function discoverQualityVariants(url, tabId) {
+
+
+
+
+async function discoverQualityVariants(url, _tabId) {
   if (QUALITY_VARIANT_CACHE.has(url)) {
     return QUALITY_VARIANT_CACHE.get(url);
   }
@@ -17749,6 +17753,12 @@ async function handleMsgEnqueuePagesToHub(request, respond, _sender) {
       pageUrl: (page && page.pageUrl) || url,
       site: null
     };
+
+
+
+
+
+
 
 
     const result = await hubEnqueue(downloadTask).catch(() => null);

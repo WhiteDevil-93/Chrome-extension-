@@ -437,7 +437,7 @@ test('the health panel says how long finished rows survive', async () => {
 
   // days 0 is the operator's "keep my whole library" setting, and it has to read
   // as a decision, not as a missing value.
-  const keepAll = async (url, options) => {
+  const keepAll = async (url, _options) => {
     if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
     if (String(url).endsWith('/health')) {
       return { ok: true, status: 200, json: async () => ({
@@ -464,7 +464,7 @@ test('the health panel says whether the boot log was captured', async () => {
   // so the console is where the operator finds out the SOCKS exit was read and
   // the retention decision was made. The migration arms have to be distinguish-
   // able from the healthy one — each names a different operator action.
-  const healthWith = (bootlog) => async (url, options) => {
+  const healthWith = (bootlog) => async (url, _options) => {
     if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
     if (String(url).endsWith('/health')) {
       return { ok: true, status: 200, json: async () => ({

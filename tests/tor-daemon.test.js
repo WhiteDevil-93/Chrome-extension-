@@ -136,10 +136,10 @@ test('status prints the port the hub dials and who holds it', () => {
   expect(res.status).toBe(0);
   const text = String(res.stdout);
   expect(text).toContain('socks_proxy -> 127.0.0.1:9055');
-  expect(text).toMatch(/^port     127\.0\.0\.1:9055 (listening|nothing listening)/m);
+  expect(text).toMatch(/^port {5}127\.0\.0\.1:9055 (listening|nothing listening)/m);
   // Importing the module for its functions must stay silent; only the CLI
   // branch prints, and it is the branch that answers here.
-  expect(text).toMatch(/^tor      /m);
+  expect(text).toMatch(/^tor {6}/m);
 });
 
 test('an unknown verb refuses instead of defaulting to status', () => {

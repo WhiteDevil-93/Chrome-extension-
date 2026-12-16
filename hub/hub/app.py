@@ -1319,7 +1319,8 @@ def make_app(
                 # own name so the ledger learns both facts.
                 jobs.db.note_lane_outcome(
                     host, lane_name, False,
-                    lane_memory.classify_lane_error(result.get("code") or "degraded"))
+                    lane_memory.classify_lane_error(result.get("code") or "degraded",
+                                                    error_class=result.get("error")))
                 lane_name = "Lane2Direct"
                 result = lane2.fetch_item(item, on_progress=on_progress)
             # RT-LANEFACT: the row said who was ASKED. After the manifest
@@ -1342,7 +1343,9 @@ def make_app(
             if dead_link:
                 status = "unavailable"
             else:
-                status = lane_memory.classify_lane_error(result.get("code")) if error else None
+                status = (lane_memory.classify_lane_error(result.get("code"),
+                                                          error_class=error)
+                          if error else None)
             jobs.db.note_lane_outcome(host, lane_name, not error, status,
                                       counts_fail=not dead_link)
             if dead_link:

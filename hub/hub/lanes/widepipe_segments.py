@@ -55,6 +55,25 @@ def _is_transport_error(error) -> bool:
     return isinstance(error, OSError) or type(error).__name__ in TRANSPORT_ERROR_NAMES
 
 
+def segment_failure_name(error, item=None) -> str:
+    """Which layer the segment lane blames for a fetch that never finished.
+
+    Three answers, in order of who died: the hop (`proxy-down`), the origin
+    before any status was answered (`hub-offline`), or the engine itself
+    (`engine-failed`). `item` is what makes the first arm honest
+    (RT-CIRCUITDROP): the hop is only blamed for a mid-stream reset when this
+    item's fetch was actually routed through it, which is the same
+    `_proxies_for` the fetch itself used, so the verdict and the socket cannot
+    disagree. Without an item the pre-RT-CIRCUITDROP reading holds.
+    """
+    proxied = bool(_proxies_for(item)) if item else False
+    if names_proxy_failure(error, proxied=proxied):
+        return "proxy-down"
+    if _is_transport_error(error):
+        return "hub-offline"
+    return "engine-failed"
+
+
 def _range_owed_more(response, byte_range, got: int) -> bool:
     """Did the server owe us the whole span and send less of it?
 
@@ -644,10 +663,8 @@ class SegmentDownloader:
             # from the CODE ("segment fetch: ConnectionError: ..."), unchanged.
             # RT-PROXYDOWN first: a dead SOCKS tunnel IS a transport error, so
             # ordering decides the word - the hop before the origin or not.
-            if names_proxy_failure(error):
-                name = "proxy-down"
-            elif _is_transport_error(error):
-                name = "hub-offline"
-            else:
-                name = "engine-failed"
+            # RT-CIRCUITDROP moved the three arms into segment_failure_name so
+            # the routing can be tested without a manifest, an engine and a
+            # dead circuit all at once.
+            name = segment_failure_name(error, item)
             raise SegmentError(name, f"segment fetch: {type(error).__name__}: {error}") from error

@@ -379,6 +379,10 @@ class Lane2Direct:
         attempt_headers = headers
         referer_healed = False     # RT-STAMP: did the hotlink heal drop the Referer?
         last_exc = None
+        # RT-CIRCUITDROP: the post-loop verdict reads these two, so they must be
+        # bound even when the attempt list never ran (an empty _attempts_for is
+        # not possible today, but an unbound name is a worse failure than wrong).
+        attempt_proxies, direct = None, False
         for attempt_proxies, direct in attempts:
             if direct:
                 # M-31: the direct hop is not the exit the session was captured
@@ -398,8 +402,11 @@ class Lane2Direct:
                     continue
                 # RT-PROXYDOWN: name the hop that died. Same word for a dead
                 # circuit and a dead origin sent the operator to the wrong door
-                # seven times over on the live db.
-                return {"error": ("proxy-down" if names_proxy_failure(e)
+                # seven times over on the live db. RT-CIRCUITDROP: `proxied` is
+                # the gate — a mid-stream reset (10054) is only the hop's fault
+                # when this hop actually rode a proxy, never on the direct run.
+                return {"error": ("proxy-down" if names_proxy_failure(
+                                        e, proxied=bool(attempt_proxies) and not direct)
                                     else "hub-offline"),
                         "code": type(e).__name__}
             # RT-ROUTE: stamped as soon as a hop answered, before any status
@@ -417,9 +424,13 @@ class Lane2Direct:
             break
         if resp is None:
             # Every hop failed. The exception still gets the last word on which
-            # layer gave up, for the same reason as the arm above.
+            # layer gave up, for the same reason as the arm above — including
+            # RT-CIRCUITDROP's gate: only a hop that rode the proxy can die as
+            # the proxy.
             return {"error": ("proxy-down" if last_exc is not None
-                                and names_proxy_failure(last_exc)
+                                and names_proxy_failure(
+                                    last_exc,
+                                    proxied=bool(attempt_proxies) and not direct)
                                 else "hub-offline"),
                     "code": type(last_exc).__name__ if last_exc else "no-response"}
         # 416 on a Range request: the range start is past the end of the

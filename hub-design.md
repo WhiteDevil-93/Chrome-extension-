@@ -394,6 +394,26 @@ classes the hub was already sending nameless: `proxy-down` (retry, not bypass) a
 `hub-internal` and the rest still fall through to prose plus retry/bypass, which is honest but
 not informative.
 
+**RT-CIRCUITDROP** named a shared failure that was being counted four times as four origin
+failures. At `2026-12-15T23:49:46Z` four concurrent widepipe pulls of `cdn.gff.network/p/bFuoW…`
+died in the **same second**, after 11.1 / 15.1 / 19.1 / 19.2 minutes and holding 42.2 MB / 83.9 MB /
+90.6 MB / 116.4 MB (the bytes live in `attempts.bytesDone`; `_terminate_item` zeroes the row's
+`bytesDone` along with the `.part`, which is why the row itself reads `0 B`), each with
+`Connection aborted` / `Connection broken` around `ConnectionResetError(10054, '… forcibly closed by
+the remote host')`. Four independent streams, one instant, one host — the shared hop went, not four
+origins. None of those strings contains a `PROXY_FAILURE_HINTS` phrase, so all four were filed
+`hub-offline` ("the hub could not reach the origin"), and `hub-offline` counts toward the three-fails
+lane demotion: one hop-death demoted the lane that carried it. Three changes, all gated so clearnet
+behaviour is untouched: `names_proxy_failure(error, *, proxied=False)` widens only when the pull rode
+a named hop (`MIDSTREAM_RESET_HINTS`), which `lane2_direct` answers from the hop that actually ran
+(`bool(attempt_proxies) and not direct`); the segment lane's three-arm blame moved out of `fetch`'s
+`except` into `segment_failure_name(error, item)`, which derives `proxied` from the same
+`_proxies_for(item)` the fetch used, so verdict and socket cannot disagree; and
+`classify_lane_error(code, error_class="")` can now read `unavailable` from the lane's own class,
+because the ledger only ever saw the code — and that code names no proxy at all, so it read
+`internal` and charged the lane anyway. The gate is deliberate in both directions: a proxied pull
+that merely failed to resolve (`[Errno 11004] getaddrinfo failed`) is still `hub-offline`.
+
 Every recorded try for one item lives in the `attempts` table (RT-ATTEMPT) and reaches the
 operator through `hub attempts <itemId>`. That card and `hub replay` had drifted on the same
 row: replay printed `retryAttempt + 1` while the card printed the raw 0-based column, so one

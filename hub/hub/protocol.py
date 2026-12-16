@@ -81,8 +81,24 @@ class ErrorClass(str, Enum):
 PROXY_FAILURE_HINTS = ("socks", "proxyerror", "cannot connect to proxy",
                        "proxy scheme", "proxy refused", "tunnel connection failed")
 
+# RT-CIRCUITDROP: a circuit that dies MID-STREAM says nothing about the proxy and
+# everything about the hop. Measured 2026-12-15T23:49:46Z on the live db: four
+# concurrent widepipe pulls of `cdn.gff.network/p/bFuoW...` — running 11.1, 15.1,
+# 19.1 and 19.2 minutes, holding 42.2 MB, 83.9 MB, 90.6 MB and 116.4 MB — all
+# failed in the SAME SECOND with `Connection aborted` / `Connection broken` around
+# `ConnectionResetError(10054, 'An existing connection was forcibly closed by the
+# remote host')`. Four independent streams, one instant, one host: the shared path
+# went, not four origins. None of those strings contains a PROXY_FAILURE_HINTS
+# phrase, so all four were filed `hub-offline` ("the hub could not reach the
+# origin") — and hub-offline counts toward lane demotion, so one hop-death demotes
+# the lane that carried it. These hints therefore only widen the verdict when the
+# pull was actually proxied (`proxied=True`); on the home line the same words stay
+# hub-offline, because a clearnet origin resetting a socket IS the origin.
+MIDSTREAM_RESET_HINTS = ("connectionreseterror", "forcibly closed by the remote host",
+                         "connection aborted", "connection broken")
 
-def names_proxy_failure(error) -> bool:
+
+def names_proxy_failure(error, *, proxied: bool = False) -> bool:
     """Did the hop between us and the origin die, rather than the origin?
 
     Takes an exception or an already-built error code, because the two lanes
@@ -90,6 +106,10 @@ def names_proxy_failure(error) -> bool:
     segment lane has only the code string its caller got handed. Substring on
     the lowercased text - the wrapping classes change between urllib3 versions
     and the words do not.
+
+    `proxied` is the RT-CIRCUITDROP gate: pass True only when the pull rode a
+    named hop, so a mid-stream reset can be blamed on the hop. Default False
+    keeps every pre-existing call site answering exactly what it answered before.
     """
     if error is None:
         return False
@@ -97,7 +117,9 @@ def names_proxy_failure(error) -> bool:
     # message is still named by its class, which is what urllib3 leaves behind
     # for some PySocks failures.
     low = (str(error) or type(error).__name__).lower()
-    return any(hint in low for hint in PROXY_FAILURE_HINTS)
+    if any(hint in low for hint in PROXY_FAILURE_HINTS):
+        return True
+    return proxied and any(hint in low for hint in MIDSTREAM_RESET_HINTS)
 
 
 # RT-4XX (measured 2026-12-14 on the live db): 14 rows carried

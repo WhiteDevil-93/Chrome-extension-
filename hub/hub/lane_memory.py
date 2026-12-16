@@ -41,10 +41,19 @@ PROXY_HINTS = ("proxy-down", "socks", "proxyerror", "cannot connect to proxy",
                "proxy scheme", "tunnel connection failed")
 
 
-def classify_lane_error(code) -> str:
+def classify_lane_error(code, error_class="") -> str:
     """entitlement | blocked | unavailable | internal — from a lane's error
     code. Unknown codes are internal: the honest default when nothing in the
-    string says what happened."""
+    string says what happened.
+
+    `error_class` (RT-CIRCUITDROP) is the lane's own verdict, passed by the
+    worker when it has one. It only ever widens the `unavailable` arm, for a
+    code that names the hop's death in the origin's words rather than the
+    proxy's: `segment fetch: ConnectionError: ('Connection aborted.',
+    ConnectionResetError(10054, ...))` carries no PROXY_HINTS phrase at all, so
+    before this the ledger read it as `internal` and charged the lane for a
+    circuit that died under it.
+    """
     low = str(code or "").lower()
     if any(hint in low for hint in DEAD_LINK_HINTS):
         return "unavailable"
@@ -53,6 +62,8 @@ def classify_lane_error(code) -> str:
     if any(hint in low for hint in BLOCKED_HINTS):
         return "blocked"
     if "hub-offline" in low or "http-5" in low:
+        return "unavailable"
+    if str(error_class or "") == "proxy-down":
         return "unavailable"
     if any(hint in low for hint in PROXY_HINTS):
         return "unavailable"

@@ -148,7 +148,13 @@ def test_the_plain_lane_files_a_dead_exit_as_proxy_down(tmp_hub, monkeypatch):
     row = tmp_hub.db.get_item(item_id)
     assert row["status"] == "failed", row
     assert row["errorClass"] == "proxy-down", row
-    assert row["errorCode"] == "ConnectionError", row
+    # RT-STREAMPROXY: the code stopped being a bare class name so a later reader
+    # can re-derive the verdict from the row. The class is still the first token;
+    # what follows is the message that names WHICH pool died. Pin both halves —
+    # `startswith` alone would pass a code that dropped the message again.
+    assert row["errorCode"].startswith("ConnectionError: "), row
+    assert "cache-slc-fbs-13.gff.network" in row["errorCode"], row
+    assert "Max retries exceeded" in row["errorCode"], row
 
 
 def test_the_plain_lane_still_files_an_origin_failure_as_hub_offline(tmp_hub, monkeypatch):

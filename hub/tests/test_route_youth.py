@@ -152,3 +152,56 @@ def test_control_a_hub_that_predates_the_fields_keeps_its_sentence(tmp_hub):
     assert "(engine/home/bypassed) - the widepipe child" in line, line
     assert cli._route_audit_clause({"movedUnstamped": 4, "bytesUnstamped": 40}) == \
         ", of which 4 pulled bytes (40 B)"
+
+
+def _routes_canned(monkeypatch, summary):
+    """Drive `hub routes` with a canned /health + /api/summary, no hub process."""
+    canned = {
+        "/health": (200, {"status": "ok", "version": "0", "port": 1, "uptime": 1}),
+        "/api/summary": (200, summary),
+    }
+    monkeypatch.setattr(cli, "get", lambda base, token, path: canned.get(path, (0, {})))
+    out = []
+    assert cli.verb_routes("http://127.0.0.1:1", "tok", out.append) == cli.EXIT_OK
+    return out
+
+
+def test_hub_routes_puts_the_clause_on_the_silence_rows(monkeypatch):
+    """RT-AUDITWORD — ", of which N pulled bytes" counts into the UNSTAMPED rows.
+
+    Bolted onto the audit line instead, the live hub printed
+    `audit 114 stamped / 42 stamped and moving, of which 425 pulled bytes
+    (18.0 GB)` — a sentence whose second number is bigger than the first and
+    belongs to a different population. `hub status` had it right all along; this
+    is the same clause on the same host sentence in the second verb.
+    """
+    out = _routes_canned(monkeypatch, {
+        "routes": {"engine": 64, "(unstamped)": 536},
+        "routeAudit": {"stamped": 114, "movedStamped": 42, "movedUnstamped": 425,
+                       "bytesUnstamped": 18_000_000_000,
+                       "bytesStamped": 5_900_000_000,
+                       "recentMoved": 50, "recentStamped": 42},
+        "total": 650})
+    silence = [line for line in out if "unstamped (predates" in line]
+    assert len(silence) == 1, out
+    assert "of which 425 pulled bytes" in silence[0], silence[0]
+    assert "last 50 moving rows: 8 unstamped" in silence[0], silence[0]
+    audit = [line for line in out if "stamped and moving" in line]
+    assert len(audit) == 1, out
+    assert "of which" not in audit[0], audit[0]
+    assert "of bytes attributed" in audit[0], audit[0]
+
+
+def test_the_hop_clause_lands_on_the_audit_line_when_nothing_is_silent(monkeypatch):
+    """No silence rows means the clause can only be the "every row that pulled
+    bytes has a hop" variant, and that sentence is about the audited rows — so
+    it stays on the audit line rather than vanishing with the missing line."""
+    out = _routes_canned(monkeypatch, {
+        "routes": {"engine": 8, "tor:9055": 2},
+        "routeAudit": {"stamped": 10, "movedStamped": 10, "movedUnstamped": 0,
+                       "bytesStamped": 1_200_000},
+        "total": 10})
+    assert not [line for line in out if "unstamped (predates" in line], out
+    audit = [line for line in out if "stamped and moving" in line]
+    assert len(audit) == 1, out
+    assert "every row that pulled bytes has a hop" in audit[0], audit[0]

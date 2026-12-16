@@ -1654,6 +1654,16 @@ class HubDB:
             "routes": {str(row[0]): row[1] for row in self.conn.execute(
                 "SELECT IFNULL(route,'(unstamped)') AS hop, COUNT(*) FROM items "
                 "GROUP BY hop ORDER BY COUNT(*) DESC LIMIT 8").fetchall()},
+            # RT-OFFEREDREAD: the offer beside the service, same shape, same
+            # silence group. `routes` alone cannot answer the hidden-pull
+            # question twice over: a 'direct' row does not name the exit it
+            # skipped, and a 'home' row cannot be told from "no exit existed".
+            # '(unoffered)' is V20's own silence — rows written before the
+            # column existed, which are evidence of nothing.
+            "offered": {str(row[0]): row[1] for row in self.conn.execute(
+                "SELECT IFNULL(offeredProxy,'(unoffered)') AS hop, COUNT(*) "
+                "FROM items GROUP BY hop ORDER BY COUNT(*) DESC "
+                "LIMIT 8").fetchall()},
             # RT-ROUTE-AUDIT: coverage for the line above, in rows and bytes.
             "routeAudit": self.route_audit(),
             "reasons": reasons,

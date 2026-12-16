@@ -202,3 +202,85 @@ def test_the_engine_lane_names_its_offer_before_the_engine_exists(
     row = tmp_hub.db.get_item(item_id)
     assert row["route"] == "engine"
     assert row["offeredProxy"] == f"socks5h://{REFUSED}"
+
+# ------------------------------------------------------- the read side (RT-OFFEREDREAD)
+
+
+def _home_pull(tmp_hub, offered_origin, monkeypatch):
+    """One clearnet pull with no exit on the table, so both columns have a word."""
+    _clear_env(monkeypatch)
+    url = offered_origin(b"r" * 4096)
+    item_id = _enqueue(tmp_hub, url)
+    result = _lane2(tmp_hub).fetch_item(tmp_hub.db.get_item(item_id))
+    assert "error" not in result
+    return item_id
+
+
+def test_the_summary_counts_what_was_offered(tmp_hub, pair_token, offered_origin, monkeypatch):
+    """The roll-up beside `routes`, with its own silence group.
+
+    Control first: the row itself carries both words, then the aggregate is
+    asked. `(unoffered)` must count the rows V20 never reached — here, zero —
+    and must not be confused with `home`.
+    """
+    item_id = _home_pull(tmp_hub, offered_origin, monkeypatch)
+    row = tmp_hub.db.get_item(item_id)
+    assert (row["route"], row["offeredProxy"]) == ("home", "home")
+
+    summary = tmp_hub.db.queue_summary()
+    assert summary["routes"].get("home", 0) >= 1
+    assert summary["offered"].get("home", 0) >= 1
+    assert summary["offered"].get("(unoffered)", 0) == 0
+
+
+def test_hub_routes_prints_the_offer_tally(tmp_hub, pair_token, offered_origin, monkeypatch):
+    """End to end from a bare shell: the verb reaches the same two words."""
+    from hub import cli
+
+    _home_pull(tmp_hub, offered_origin, monkeypatch)
+    out = []
+    code = cli.run(["routes"], base=f"http://127.0.0.1:{tmp_hub.port}",
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK
+    offers = [line for line in out if line.startswith("offers")]
+    assert len(offers) == 1, out
+    assert "home 1" in offers[0], offers[0]
+
+
+def test_an_offered_exit_is_named_by_port(tmp_hub, pair_token, monkeypatch):
+    """Two exits on one machine are only distinguishable by port, so that is
+    what survives the rendering — same rule `_hop_word` already applies to
+    `routes`."""
+    from hub import cli
+
+    canned = {
+        "/health": (200, {"status": "ok", "version": "0", "port": 1, "uptime": 1}),
+        "/api/summary": (200, {
+            "routes": {"socks5h://127.0.0.1:9055": 2, "(unstamped)": 5},
+            "offered": {"socks5h://127.0.0.1:9055": 2, "(unoffered)": 5},
+            "total": 7}),
+    }
+    monkeypatch.setattr(cli, "get", lambda base, token, path: canned.get(path, (0, {})))
+    out = []
+    assert cli.verb_routes("http://127.0.0.1:1", "tok", out.append) == cli.EXIT_OK
+    offers = [line for line in out if line.startswith("offers")]
+    assert len(offers) == 1, out
+    assert "tor:9055 2" in offers[0], offers[0]
+    assert "5 unoffered" in offers[0], offers[0]
+
+
+def test_a_hub_that_never_computed_the_offer_says_nothing_about_it(
+        tmp_hub, pair_token, monkeypatch):
+    """The migration window, honoured: an older /api/summary has no `offered`
+    key, and the honest answer is an absent line, not `offers none named`."""
+    from hub import cli
+
+    canned = {
+        "/health": (200, {"status": "ok", "version": "0", "port": 1, "uptime": 1}),
+        "/api/summary": (200, {"routes": {"home": 3}, "total": 3}),
+    }
+    monkeypatch.setattr(cli, "get", lambda base, token, path: canned.get(path, (0, {})))
+    out = []
+    assert cli.verb_routes("http://127.0.0.1:1", "tok", out.append) == cli.EXIT_OK
+    assert not any("offers" in line for line in out), out
+    assert any(line.startswith("routes") for line in out), out

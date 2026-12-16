@@ -1333,19 +1333,52 @@ def verb_routes(base: str, token: Optional[str], out) -> int:
         out("routes  " + (", ".join(f"{_hop_word(name)} {count}"
                                     for name, count in hops) or "none stamped"))
         unstamped = routes.get("(unstamped)")
+        audit = summary.get("routeAudit") or {}
+        # RT-AUDITWORD: the clause begins ", of which N pulled bytes", so its
+        # host sentence is the UNSTAMPED count it counts into — `hub status`
+        # already attaches it there and reads correctly. Here it was bolted onto
+        # the audit line instead, and the live hub printed
+        # `42 stamped and moving, of which 425 pulled bytes (18.0 GB)` — a
+        # sentence where the second number is larger than the first and neither
+        # is what it modifies.
+        audit_clause = _route_audit_clause(audit)
         if unstamped:
             out(f"        {unstamped} unstamped (predates the route stamp; not "
-                f"evidence of the home line)")
-            audit_clause = _route_audit_clause(summary.get("routeAudit"))
-            if audit_clause:
-                audit = summary.get("routeAudit") or {}
-                out(f"        audit   {int(audit.get('stamped') or 0)} stamped"
-                    f" / {int(audit.get('movedStamped') or 0)} stamped and moving"
-                    f"{audit_clause}  |  "
-                    f"{_human_bytes(int(audit.get('bytesStamped') or 0))} of bytes attributed")
+                f"evidence of the home line)" + audit_clause)
+        if audit:
+            # Printed whenever the hub answered with the field, including a
+            # table with nothing stamped in it: `audit 0 stamped / 0 stamped
+            # and moving` is itself a coverage number, and test_route_audit
+            # pins that the line is here when the field is and absent when it
+            # is not.
+            # With no silence rows the clause can only be the "every row that
+            # pulled bytes has a hop" variant, and that one belongs on this line.
+            out(f"        audit   {int(audit.get('stamped') or 0)} stamped"
+                f" / {int(audit.get('movedStamped') or 0)} stamped and moving"
+                f"  |  {_human_bytes(int(audit.get('bytesStamped') or 0))}"
+                f" of bytes attributed"
+                + ("" if unstamped else audit_clause))
         unproxied = _unproxied_line(summary.get("routeAudit"))
         if unproxied:
             out("        " + unproxied)
+    # RT-OFFEREDREAD: what was OFFERED, beside what served. A row that read
+    # `bypassed` could not say which exit it bypassed, and `home` could not say
+    # whether an exit was ever on the table; this line answers both, in the same
+    # port-is-the-difference words. An older hub has no `offered` key at all, so
+    # the line is absent rather than zero — a number the hub never computed is
+    # not a number that came back empty.
+    offers = summary.get("offered")
+    if isinstance(offers, dict) and offers:
+        named = [(name, count) for name, count in offers.items()
+                 if name != "(unoffered)" and count]
+        named.sort(key=lambda pair: -pair[1])
+        line = "offers  " + (", ".join(f"{_hop_word(name)} {count}"
+                                       for name, count in named) or "none named")
+        unoffered = offers.get("(unoffered)")
+        if unoffered:
+            line += (f"  |  {unoffered} unoffered (predates the offer stamp; "
+                     f"not evidence of the home line)")
+        out(line)
     out(f"total   {summary.get('total', '?')} items")
     return EXIT_OK
 

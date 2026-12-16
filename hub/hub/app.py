@@ -1403,7 +1403,10 @@ def make_app(
         # from 0 because the file is gone - but record_attempt falls back to reading
         # that column, so an attempt that moved 336 MB and then lost its socket
         # recorded 0 and looked identical to one that never started. Measured on the
-        # live hub: 47 of 48 failed rows and 645 of 712 expired rows read 0. Bound
+        # live hub, dated because the table moves (650 rows in the 2026-12-16 snapshot,
+        # 656 by the evening): 71 of 71 failed rows and 45 of 45 expired rows read 0
+        # bytes. That is the invariant to keep — a settled failure moved nothing — so a
+        # failed row that DID move bytes is the anomaly worth hunting. Bound
         # before the try, because the finally has to be able to name a value even
         # when the try died before a lane ran.
         moved = {"bytes": None}

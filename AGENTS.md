@@ -146,6 +146,9 @@ or an older table. These all come from one `src.backup()` snapshot of the live
 database, so they belong together and expire together:
 
 - `items` **650** rows — 467 complete, 71 failed, 67 cancelled, 45 expired.
+  Read these as a dated snapshot, never as current: the same table held **656**
+  rows the same evening, which is why a comment that quotes a count without a
+  date is a defect and not a shortcut.
   `jobs` **638** (a job can hold more than one item), `lane_outcomes` **31**,
   plus `attempts`, `ledger`, `plans`, `config`, `schema_version`.
 - **0** complete rows lack a `checksum` — 467 of 467 carry it. The "254 finished
@@ -153,12 +156,25 @@ database, so they belong together and expire together:
   and was always a ROW count, not a file count. The invariant is pinned in code
   already (`tests/test_done_total.py:49`, `tests/test_chunks.py:105,309`), so the
   gap is closed and only re-opens if a writer stops stamping.
-- The widepipe cohort is **64** rows and is NOT a failure cohort: `engine-missing`
+- The widepipe cohort is **129** routed rows (`lane='widepipe'`), of which **64**
+  carry `route='engine'`; the 64 is the stamped subset, not the cohort, and
+  quoting it as the cohort was the same error as calling it 9 % of the corpus.
+  It is NOT a failure cohort: `engine-missing`
   under `cancelled` ×61 and under `complete` ×3, with three further
   `engine-failed` × `failed`. Zero `engine-missing` rows failed. With
   `widepipe.enabled:false` and `engines:{}` the routing has cost no downloads, so
   the DRM decision is not being paid for in failures — the opposite of how it was
   framed when it was called "9 % of the corpus failing".
+- `items.proxy` was a **client** claim, not the hub's route: NULL in 650 of 650
+  while `items.route` carried the hop on 114. RT-PROXYCOL now decides the hop at
+  enqueue (`JobManager._effective_proxy`), mirroring `_proxies_for` in
+  `lane2_direct.py` and reading the **environment** — `hub/__main__` copies
+  `socks_proxy`/`hidden_pull` out of config.json, so a launcher that reaches
+  `hub.app:app` without `__main__` silently keeps the old placement with nothing
+  in the boot log to say so. Consequence, and it is still the operator's blessing
+  to give: with hidden pull on, every new item lands under
+  `A:\Downloads\Ablierated\Tor`. Nothing already downloaded was moved, and no
+  row was backfilled.
 - `hub status` on the running instance prints `expiry 45 dead link(s)`; the same
   table read under HEAD code reports `dead=56, expired=45, filedElsewhere=11,
   unwitnessed=11`. The difference is the build, not the data (RT-DEADTOLL).

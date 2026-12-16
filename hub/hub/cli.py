@@ -460,7 +460,8 @@ def verb_status(base: str, token: Optional[str], out) -> int:
         # /next the split is degenerate — every queued URL is unpresented, so
         # `to present` repeats `backlog` and `at browser` is a permanent 0 that
         # reads as "the browser is free" instead of "no browser has ever asked".
-        # Measured: 1 row in the live 650 has ever carried presentedAt, and that
+        # Measured 2026-12-16 over 656 rows: exactly 1 has ever carried presentedAt,
+        # and that
         # one has since gone terminal, so `at browser 0` has never once been a
         # measurement on this hub. Print the triple only when it splits;
         # otherwise say which side is empty and name the lever.
@@ -509,7 +510,8 @@ def verb_status(base: str, token: Optional[str], out) -> int:
         # screen under-reported the dead-link toll by 20 % and said nothing about
         # it. (2) `0 while still queued` was read as "waiting killed none of them"
         # and used to clear the pool width, but `startedAt`/`durationMs` are
-        # present on exactly the same 114 of 650 rows, so a row with neither
+        # present on exactly the same rows -- 120 of 656 on 2026-12-16, and the pairing
+        # is the invariant while the count is not -- so a row with neither
         # carries no evidence either way; all 11 of the extra rows are like that.
         # They are printed as a third clause instead of being folded into the
         # second, because folding them would assert what the row cannot support.
@@ -790,9 +792,9 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
     # RT-CLI, and it never printed one -- measured 2026-12-14, `hub tail 3` on
     # the live hub answered three rows you could read and not address, so the
     # chain ended in the console anyway. 41 is the median live id (`item-` plus
-    # a uuid4, 1112 of 1231 rows); longer ids (retry clones run to 101 measured)
-    # widen the line instead of truncating, because a truncated id cannot be
-    # pasted back and a column you cannot re-use is decoration.
+    # a uuid4: 551 of 656 rows were exactly that long on 2026-12-16, the longest
+    # then 92). Longer ids widen the line instead of truncating, because a
+    # truncated id cannot be pasted back and a column you cannot re-use.
     for row in rows[:count]:
         item_id = str(row.get("itemId") or "?")
         name = row.get("finalName") or item_id

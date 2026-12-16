@@ -50,6 +50,27 @@ write-and-rename, and the new inode inherits from the directory, so `checkout`,
 Authenticated Users. Observed on `host.js`, `bypass.py` and the applier itself
 after a merge. Run `-Verify` after any of those and re-apply on a failure.
 
+## Line endings: the blob is LF, working-copy CRLF is drift
+
+`.gitattributes` sets `* text=auto eol=lf`, so a tracked text file is stored with
+LF and checked out with LF regardless of anyone's `core.autocrlf`. The reason is
+not cosmetic and is written in that file: `dist/BUILD_INFO.json` carries a sha256
+over the build's inputs, so a CRLF working copy makes `build-consistency` report
+a stale `dist` that is exactly as fresh as its commit. Consequences an agent has
+to know:
+
+- A working file you open may hold CRLF while its blob holds LF. That is drift,
+  not a per-file style, and normalising it is never a change of behaviour.
+- **A `git checkout` / `reset` silently flips a working file from CRLF to LF** —
+  observed on `hub/hub/ui/console.js` and `index.html` (2211/2211 CRLF before a
+  falsifier checkout, 0 after). Do not conclude from `file` output that a tool
+  mangled the file.
+- The failure to avoid is a whole-file diff from re-writing endings. Check
+  `git diff --stat` after any scripted edit: a hunks-sized change is right, a
+  2,200-line change means you rewrote every line.
+- `*.cmd`, `*.bat` and `*.ps1` are `eol=crlf` on purpose — cmd.exe does not treat
+  a label or a `goto` uniformly under LF — so do not "fix" `setup-acls.ps1`.
+
 ## Build
 
 `dist/` is generated. After editing `background.js` or anything in `lib/`:

@@ -1156,8 +1156,13 @@
             laneCacheAt = Date.now();
             const list = document.getElementById('laneList');
             if (!hosts.length) {
-                list.innerHTML = '<div class="empty compact">No hosts in the current queue</div>';
-                document.getElementById('laneUpdated').textContent = 'No host history';
+                // RT-LANEREGIME: this is the fallback branch, not the whole story. The
+                // ledger still holds records for hosts with nothing queued, so "no host
+                // history" here is a claim this panel cannot make - it did not read the
+                // ledger, it could not: /api/lanes is the route that can.
+                list.innerHTML = '<div class="empty compact">Nothing queued, and this hub has no /api/lanes to read the ledger from</div>';
+                document.getElementById('laneUpdated').textContent =
+                    'Queue hosts only (restart the hub)';
                 return;
             }
             const sections = [];
@@ -1179,7 +1184,11 @@
                 }
             }
             list.innerHTML = sections.join('') || '<div class="empty compact">No lane history available</div>';
-            document.getElementById('laneUpdated').textContent = `${hosts.length} host${hosts.length === 1 ? '' : 's'}`;
+            // RT-LANEREGIME: the number beside the title is a count of QUEUED hosts, so
+            // it says so. The heading promises the whole ledger and this path did not
+            // read it; a bare "5 hosts" lets the operator keep believing the promise.
+            document.getElementById('laneUpdated').textContent =
+                `${hosts.length} queued host${hosts.length === 1 ? '' : 's'} (no /api/lanes)`;
         }
 
         // RT-BULK: one verb, N rows. The label carries the number so the click is

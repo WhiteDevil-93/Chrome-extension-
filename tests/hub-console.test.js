@@ -2023,7 +2023,9 @@ test('a hub that predates /api/lanes still gets its per-host lane panel', async 
   expect(html).toContain('cdn.test');
   expect(html).toContain('3 ok / 1 failed');
   expect(html).toContain('blocked');
-  expect(elements.get('laneUpdated').textContent).toBe('1 host');
+  // RT-LANEREGIME moved this copy: the count is of QUEUED hosts and the panel now
+  // says so, because the heading above it promises the whole ledger.
+  expect(elements.get('laneUpdated').textContent).toBe('1 queued host (no /api/lanes)');
 });
 
 test('an empty ledger says nothing is learned yet instead of going blank', async () => {
@@ -2822,4 +2824,70 @@ test('This hub is listed under Version, where an operator looks for identity', (
   at.forEach((value) => expect(value).toBeGreaterThan(-1));
   expect(at[0]).toBeLessThan(at[1]);
   expect(at[1]).toBeLessThan(at[2]);
+});
+
+// RT-LANEREGIME: the panel's help text promises "Observed outcomes by host, from
+// the whole ledger — not only the current queue". It only keeps that promise when
+// /api/lanes answers. The running hub answers 405 for it (the OPTIONS catch-all),
+// so the panel silently falls back to one /lane-stats request per QUEUED host —
+// and with an empty queue it drew "No hosts in the current queue" and
+// "No host history", which reads as "nothing has been learned" while the ledger
+// holds 31 host/lane records. The heading stayed identical across both regimes,
+// so the operator had no way to know which claim they were being given.
+
+function laneRegimeFetcher(routes, log) {
+  return async (url) => {
+    if (log) log.push({ url });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (String(url).endsWith('/api/lanes')) {
+      return routes
+        ? { ok: true, status: 200, json: async () => ({
+            entries: [{ host: 'cdn.gff.network', lanes: { Lane2Direct: { ok: 37, fail: 160, status: 'unavailable', ts: 2 } },
+                        states: { Lane2Direct: 'demoted' }, demotedOnly: false }],
+            census: { demoted: 1 }, records: 31, hosts: 23, allHosts: 23, truncated: false
+          }) }
+        : { ok: false, status: 405, json: async () => ({ detail: 'Method Not Allowed' }) };
+    }
+    if (String(url).includes('/lane-stats?host=')) {
+      return { ok: true, status: 200, json: async () => ({
+        host: 'cdn.test', lanes: { Lane2Direct: { ok: 3, fail: 1, status: 'ok', ts: 1000 } }
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+}
+
+test('a hub with no /api/lanes labels the lane panel by what it actually read', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, laneRegimeFetcher(false, log));
+  await context.refreshJobs();
+  expect(elements.get('laneUpdated').textContent).toMatch(/queued host/i);
+  expect(elements.get('laneUpdated').textContent).toContain('/api/lanes');
+  // the fallback really is per-host fan-out, which is what makes the label matter
+  expect(log.some(entry => String(entry.url).includes('/lane-stats?host='))).toBe(true);
+});
+
+test('an empty queue on an old hub does not read as nothing learned', async () => {
+  const log = [];
+  const fetcher = laneRegimeFetcher(false, log);
+  const noRows = async (url) => (String(url).endsWith('/api/jobs')
+    ? { ok: true, status: 200, json: async () => [] }
+    : fetcher(url));
+  const { context, elements } = loadConsole([], log, noRows);
+  await context.refreshJobs();
+  expect(elements.get('laneUpdated').textContent).toBe('Queue hosts only (restart the hub)');
+  expect(elements.get('laneList').innerHTML).toContain('/api/lanes');
+  // and the old wording, which claimed an empty ledger, is gone
+  expect(elements.get('laneList').innerHTML).not.toMatch(/No hosts in the current queue/);
+});
+
+test('a hub that answers /api/lanes is not labelled queue-scoped', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, laneRegimeFetcher(true, log));
+  await context.refreshJobs();
+  expect(elements.get('laneUpdated').textContent).toContain('31 outcome(s)');
+  expect(elements.get('laneUpdated').textContent).toContain('1 demoted');
+  expect(elements.get('laneUpdated').textContent).not.toMatch(/no \/api\/lanes/);
+  // one ledger request, not a per-host fan-out
+  expect(log.some(entry => String(entry.url).includes('/lane-stats?host='))).toBe(false);
 });

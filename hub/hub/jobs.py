@@ -350,6 +350,43 @@ class JobManager:
         """
         return self._terminate_item(itemId, errorClass, errorCode, "expired")
 
+    def remint_item(self, itemId: str, fresh_url: str) -> dict:
+        """Re-arm a dead signed link with a minted replacement, bytes intact.
+
+        RT-REMINT, and this deliberately does NOT reuse `_terminate_item`. That
+        teardown releases the `.part`, the ack record AND `bytesDone` together
+        (jobs.py:319-322), which is correct for a failure — the bytes have no URL
+        left to belong to — and wrong here, where the next request is the same
+        file at the same offset under a new token. Measured 2026-12-17 on the
+        live table: all 31 `expired` rows died AFTER the pull had started (median
+        6.5 min from enqueue, tightest 4.9), so the token window closed
+        mid-file; and every one of the 31 carries a `pageUrl`. Under the old
+        teardown a link that died at 200 MB of 266 MB cost all 200 MB.
+
+        The counter is the loop guard: one re-mint per row, because the second
+        dead link is evidence the page cannot mint a working token either.
+        """
+        item = self.db.get_item(itemId)
+        if not item:
+            return {}
+        attempt = int(item.get("retryAttempt") or 0)
+        self.db.update_item(
+            itemId,
+            status=ItemState.QUEUED.value,
+            url=fresh_url,
+            errorClass=None,
+            errorCode=None,
+            retryAttempt=attempt + 1,
+        )
+        item = self.db.get_item(itemId)
+        event = self._status_event(item, ItemState.QUEUED)
+        self.telemetry.emit(event)
+        # No URL in the payload: it carries the token, and the ledger is a public
+        # surface of the console. The fact, not the secret.
+        self._ledger(item, "hub-remint", {"from": "expired-url",
+                                          "retryAttempt": attempt + 1})
+        return event
+
     def retry_item(self, itemId: str) -> dict:
         """Re-arm a `failed`/`expired` row so the worker pool picks it up again.
 

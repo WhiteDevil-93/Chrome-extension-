@@ -1795,6 +1795,12 @@ class HubDB:
             # is the new fact column: the hop that actually served the bytes.
             # RT-STAMP: `request` is the effective request the hub sent.
             "proxy", "route", "request",
+            # RT-REMINT: `url` was the fourth column to hit this trap. A re-minted
+            # signed link has to REPLACE the dead URL on the row, and a field
+            # missing here is dropped by the `continue` below — so the re-mint
+            # would have re-queued the item with the same dead token and looked
+            # like a re-mint that never worked.
+            "url",
             # RT-PAGE: five more real columns were not in this set at all, so
             # update_item could not write them even by accident -- referer and
             # pageUrl included, which is how a page URL survived the wire, the

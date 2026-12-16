@@ -348,6 +348,49 @@ class Lane2Direct:
         self.jobs = jobs
         self.telemetry = telemetry
 
+    def _attach_fresh_url(self, item: dict, url: str, proxies, verdict: dict) -> dict:
+        """A dead signed link is only terminal if a fresh one cannot be minted.
+
+        RT-REMINT. Measured 2026-12-17 on the live table: 31/31 `expired` rows
+        died AFTER a pull had started (median 6.5 min, tightest 4.9 — the
+        signature of a ~5-minute token window closing mid-file, not of a backlog),
+        and 31/31 of them carry a `pageUrl` the hub never thought to re-ask. Lane
+        2 could already scrape a stream URL out of a page
+        (`extract_video_url`, lane2_direct.py:320) but had no path BACK from a 410
+        to a fresh token, so every one of those deaths was certain.
+
+        Ask the page once, through the same hop that served the media — a
+        Tor-routed item must not scrape direct — and hand the worker the new URL
+        so the row can be re-armed with its `.part` intact. Returns the verdict
+        untouched when nothing qualifies, including on any exception: this runs on
+        the failure path and must never manufacture a second failure there.
+        """
+        if verdict.get("error") != DEAD_LINK_ERROR:
+            return verdict
+        page = str(item.get("pageUrl") or item.get("referer") or "").strip()
+        if not page or page == url:
+            return verdict
+        try:
+            resp = _confined_get(page, _browser_headers(item), proxies, 30)
+            try:
+                if resp.status_code != 200:
+                    return verdict
+                body = bytearray()
+                for piece in resp.iter_content(64 * 1024):
+                    body.extend(piece)
+                    if len(body) >= SCRAPE_HTML_CAP_BYTES:
+                        break
+            finally:
+                resp.close()
+            fresh = extract_video_url(body.decode("utf-8", "replace"), page)
+        except Exception:
+            return verdict
+        if not fresh or fresh == url:
+            return verdict
+        out = dict(verdict)
+        out["freshUrl"] = fresh
+        return out
+
     def fetch_item(self, item, on_progress=None):
         """Direct fetch with Range-resume. Returns a result dict."""
         item_id = item["itemId"]
@@ -537,7 +580,7 @@ class Lane2Direct:
             if resp.status_code >= 400:
                 verdict = _http_error(resp.status_code)
                 resp.close()
-                return verdict
+                return self._attach_fresh_url(item, url, used_proxies, verdict)
         elif resp.status_code >= 400:
             # A 4xx on a media URL is not always a dead URL: a foreign Referer
             # is enough for a hotlink-protecting CDN (see _referer_retry). One
@@ -546,7 +589,7 @@ class Lane2Direct:
             if healed is None:
                 verdict = _http_error(resp.status_code)
                 resp.close()
-                return verdict
+                return self._attach_fresh_url(item, url, used_proxies, verdict)
             resp = healed
             referer_healed = True
 
@@ -671,7 +714,7 @@ class Lane2Direct:
                 if resp.status_code >= 400:
                     verdict = _http_error(resp.status_code)
                     resp.close()
-                    return verdict
+                    return self._attach_fresh_url(item, url, used_proxies, verdict)
                 fresh_rejected = resp.status_code == 200 and landed > 0
                 if fresh_rejected and not range_rejected:
                     # Switching to the full re-fetch branch restarts the

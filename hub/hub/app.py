@@ -53,6 +53,11 @@ from .telemetry import Telemetry
 # row as `expired` rather than `failed`, and neither counts against the lane in
 # the per-host ledger.
 DEAD_LINK_ERRORS = (DEAD_LINK_ERROR, ErrorClass.SIGNING_EXPIRED)
+# RT-REMINT: how many times one item may be re-armed with a freshly minted signed
+# link before the row is filed dead. One, deliberately: a second dead link is
+# evidence the page cannot mint a working token either, and without a ceiling a
+# 266 MB file could be re-pulled forever by a mint that never lands.
+REMINT_ATTEMPTS = 1
 
 # 4 MiB: the extension sends 1 MiB chunks, so anything past this is a wrong client
 # and not a big file. Without a cap request.body() buffers whatever it is given.
@@ -1348,7 +1353,24 @@ def make_app(
                           if error else None)
             jobs.db.note_lane_outcome(host, lane_name, not error, status,
                                       counts_fail=not dead_link)
-            if dead_link:
+            fresh_url = str(result.get("freshUrl") or "")
+            reminted = (bool(dead_link) and bool(fresh_url)
+                        and int(item.get("retryAttempt") or 0) < REMINT_ATTEMPTS)
+            if reminted:
+                # RT-REMINT: the lane found a live URL on the item's own page, so
+                # this row is not dead — it is a re-queue with a new token and its
+                # bytes still on disk. Deliberately placed BEFORE expire_item,
+                # because that is the teardown which releases the .part and zeroes
+                # bytesDone (jobs.py:319-322): measured 2026-12-17, every expired
+                # row died mid-pull, so the old path discarded a median 6.5 minutes
+                # of pulling to save nothing.
+                jobs.remint_item(item_id, fresh_url)
+                print(f"Worker: re-minted the link for {item_id}: "
+                      f"{_redact_url(result.get('code'))} -> "
+                      f"{_redact_url(fresh_url)[:60]}")
+                attempt_fact.update(outcome="re-minted", errorClass=error,
+                                    errorCode=result.get("code"), lane=lane_name)
+            elif dead_link:
                 print(f"Worker: expired link for {item_id}: {_redact_url(result.get('code'))}")
                 jobs.expire_item(item_id, error, result.get("code"))
                 attempt_fact.update(outcome="expired", errorClass=error,

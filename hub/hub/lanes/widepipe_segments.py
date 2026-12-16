@@ -22,6 +22,7 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 
+from ..disk import SEGMENT_DIR_SUFFIX
 from ..protocol import ErrorClass, http_error_class, names_proxy_failure
 from .lane2_direct import (
     DEAD_LINK_STATUSES,
@@ -620,7 +621,7 @@ class SegmentDownloader:
         item_id = item["itemId"]
         subdir = self.jobs.item_subdir(item)
         part_path = self.disk.part_path(item["finalName"], subdir)
-        temp = part_path.parent / f".{item_id}-segments"
+        temp = part_path.parent / f".{item_id}{SEGMENT_DIR_SUFFIX}"
         if temp.exists():
             shutil.rmtree(temp)
         temp.mkdir(parents=True, exist_ok=True)

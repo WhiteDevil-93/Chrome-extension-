@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +21,11 @@ CHUNK_SIZE = 1024 * 1024  # 1 MiB aligned chunks — H3 §3c
 
 _SANITIZE_RE = re.compile(r"[^A-Za-z0-9._\- \w()]", re.UNICODE)
 FILENAME_STEM_MAX_UTF16_UNITS = 200
+
+# The segment lane's workspace, named `.<itemId>-segments` beside its .part by
+# widepipe_segments.fetch. One constant because two owners (disk's startup
+# sweep and the lanes' rmtree) have to agree on what counts as litter.
+SEGMENT_DIR_SUFFIX = "-segments"
 
 
 def _truncate_utf16(value: str, max_units: int = FILENAME_STEM_MAX_UTF16_UNITS) -> str:
@@ -393,6 +399,49 @@ class DiskManager:
             except OSError:
                 retained.append(str(path))
         return {"deleted": deleted, "retained": retained}
+
+    def sweep_orphan_segment_dirs(self, keep_ids: set, root: Optional[Path] = None) -> dict:
+        """Startup sweep of the segment lane's workspaces — RT-SEGORPHAN.
+
+        A segment pull works in a hidden directory next to its `.part`
+        (`.<itemId>-segments`, named by widepipe_segments.fetch), so it is a
+        DIRECTORY of .m4s/.mp4 pieces and the `.part` sweep above cannot see it.
+        Both owners delete it — fetch() rmtree's on SegmentError and lane3 has
+        its own rmtree on each exit path — which means thirteen call sites have
+        to remember, and the table shows they do not all: measured 2026-12-16 on
+        the live root, 4 rows in status `expired` still owned
+        `.item-…-segments` directories holding 205 MB of segments, and `expired`
+        is terminal because the minted URL is what died — those bytes can never
+        be re-fetched, so they are not resumable, they are litter.
+
+        keep_ids is the set of itemIds in a non-terminal state, exactly like the
+        `.part` sweep's keep_names: an in-flight pull's workspace is never
+        touched, and a directory whose item row is gone entirely is litter too.
+        Returns the removed paths, the kept paths and the bytes reclaimed, so
+        the boot line can quote a number instead of a promise.
+        """
+        removed, kept, size = [], [], 0
+        base = Path(root) if root else self.root
+        keep = {str(i) for i in (keep_ids or set())}
+        for path in sorted(base.rglob(f".*{SEGMENT_DIR_SUFFIX}")):
+            if not path.is_dir():
+                continue
+            item_id = path.name[1:] if path.name.startswith(".") else path.name
+            if item_id.endswith(SEGMENT_DIR_SUFFIX):
+                item_id = item_id[: -len(SEGMENT_DIR_SUFFIX)]
+            if item_id in keep:
+                kept.append(str(path))
+                continue
+            try:
+                size += sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+            except OSError:
+                pass
+            shutil.rmtree(path, ignore_errors=True)
+            if not path.exists():
+                removed.append(str(path))
+            else:
+                kept.append(str(path))  # locked by something; report, do not lie
+        return {"removed": removed, "kept": kept, "bytes": size}
 
     def atomic_swap_part2(self, finalName: str, part2: Path, subdir: Optional[str] = None) -> Path:
         """Atomic swap .part2 → .part (never blind append)."""

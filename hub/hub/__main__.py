@@ -586,6 +586,18 @@ def boot_server(config_path: Path, cfg: dict, explicit_port: Optional[int] = Non
     swept = disk.sweep_orphan_parts(keep, retain)
     if swept["deleted"]:
         print(f"[hub] swept {len(swept['deleted'])} orphan .part file(s) from {cfg['root_dir']}")
+    # RT-SEGORPHAN: a segment pull's workspace is a DIRECTORY beside its .part,
+    # so the sweep above cannot see it, and both of its owners have to remember
+    # to rmtree (fetch() on error, plus twelve exits in lane3_widepipe). The
+    # table says they do not all remember: measured 2026-12-16, four `expired`
+    # rows still owned their `.item-…-segments` directories — 205 MB of segments
+    # for minted URLs that are gone, so those bytes are litter, not a resume
+    # point. An in-flight item's workspace is never touched.
+    swept_seg = disk.sweep_orphan_segment_dirs(
+        {it["itemId"] for it in rows if it.get("status") not in terminal_states})
+    if swept_seg["removed"]:
+        print(f"[hub] swept {len(swept_seg['removed'])} orphan segment dir(s) "
+              f"({swept_seg['bytes'] / 1048576:.1f} MB) from {cfg['root_dir']}")
     retention_days = HubDB.retention_days(cfg.get("retention_days"))
     pruned = db.prune_terminal(days=retention_days)
     # Printed at boot because the policy was otherwise invisible until the day it

@@ -3,7 +3,7 @@ wreckage deleted, claimed stems untouched, failed-item parts kept for exactly
 one restart window, cancel prunes its part immediately."""
 
 
-from hub.disk import DiskManager
+from hub.disk import SEGMENT_DIR_SUFFIX, DiskManager
 
 
 def test_sweep_deletes_unclaimed_orphan(tmp_path):
@@ -73,3 +73,72 @@ def test_sweep_keeps_nested_ytdlp_partials_of_live_items(tmp_path):
     assert live_part.exists()
     assert nested.exists()
     assert frag.exists()
+
+
+# RT-SEGORPHAN: a segment pull's workspace is a hidden DIRECTORY beside its
+# .part, so the sweep above cannot see it and both owners (fetch on error, and
+# twelve exits in lane3_widepipe) have to remember to remove it. The live table
+# says they do not all: 4 rows in status `expired` still owned their
+# `.item-...-segments` directories on 2026-12-16, holding 205 MB of segments for
+# minted URLs that are gone. Terminal plus unrecoverable means litter.
+
+
+def _segment_dir(root, item_id, files=2, size=8):
+    directory = root / f".{item_id}{SEGMENT_DIR_SUFFIX}"
+    directory.mkdir(parents=True, exist_ok=True)
+    for n in range(files):
+        (directory / f"video-{n:04d}.m4s").write_bytes(b"x" * size)
+    return directory
+
+
+def test_a_terminal_items_segment_directory_is_swept_and_its_bytes_counted(tmp_path):
+    disk = DiskManager(tmp_path / "root")
+    gone = _segment_dir(disk.root, "item-dead", files=3, size=8)
+    res = disk.sweep_orphan_segment_dirs(set())
+    assert res["removed"] == [str(gone)], res
+    assert res["bytes"] == 24, res
+    assert not gone.exists()
+
+
+def test_an_in_flight_items_segment_directory_survives(tmp_path):
+    """The whole safety property: bytes are only litter once no worker owns them."""
+    disk = DiskManager(tmp_path / "root")
+    live = _segment_dir(disk.root, "item-live")
+    _segment_dir(disk.root, "item-dead")
+    res = disk.sweep_orphan_segment_dirs({"item-live"})
+    assert res["kept"] == [str(live)], res
+    assert [str(gone) for gone in res["removed"]] == [str(disk.root / ".item-dead-segments")], res
+    assert live.exists()
+    assert not (disk.root / ".item-dead-segments").exists()
+
+
+def test_the_segment_sweep_reaches_a_download_root_subdir(tmp_path):
+    """Tor pulls land under a subdir, and that is where their segments sit too."""
+    disk = DiskManager(tmp_path / "root")
+    nested = _segment_dir(disk.root / "Tor", "item-nested")
+    res = disk.sweep_orphan_segment_dirs(set())
+    assert res["removed"] == [str(nested)], res
+    assert not nested.exists()
+
+
+def test_the_segment_sweep_leaves_a_directory_that_is_not_a_workspace(tmp_path):
+    """Control: an ordinary library folder is never litter, however deep it goes."""
+    disk = DiskManager(tmp_path / "root")
+    library = disk.root / "library"
+    (library / "inner").mkdir(parents=True)
+    clip = library / "inner" / "clip.mp4"
+    clip.write_bytes(b"keep me")
+    res = disk.sweep_orphan_segment_dirs(set())
+    assert res == {"removed": [], "kept": [], "bytes": 0}, res
+    assert clip.exists()
+
+
+def test_a_directory_the_hub_cannot_delete_is_reported_as_kept(tmp_path, monkeypatch):
+    """A locked directory must not be counted as reclaimed."""
+    disk = DiskManager(tmp_path / "root")
+    locked = _segment_dir(disk.root, "item-locked")
+    monkeypatch.setattr("shutil.rmtree", lambda *a, **k: None)
+    res = disk.sweep_orphan_segment_dirs(set())
+    assert res["removed"] == [], res
+    assert res["kept"] == [str(locked)], res
+    assert res["bytes"] > 0, res

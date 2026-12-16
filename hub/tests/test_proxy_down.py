@@ -241,3 +241,40 @@ def test_the_segment_lane_still_calls_a_plain_socket_a_transport_error(tmp_path)
     assert raised.value.error == "hub-offline", raised.value
     assert not (tmp_path / ".item-seg-2-segments").exists(), (
         "the scratch dir must not survive a failed fetch")
+
+
+def test_a_messageless_read_stall_on_a_proxied_pull_is_the_hop(tmp_hub, monkeypatch):
+    """RT-NAMETIMEOUT, end to end: the stall that arrives with nothing to say.
+
+    item-e59903f7... on the live table read `hub-offline` / errorCode
+    "ReadTimeout" - the door that says put Tor or the hub back up - while three
+    widepipe rows that stalled on the same CDN family in the same window read
+    `proxy-down`, because their code happened to contain the word "socks". The
+    exception reached the lane with an empty message, and the hint lists could
+    only read messages, so the emptiest transport failure was the one the
+    RT-CIRCUITDROP gate could not see. The home-line half of the same rule is
+    pinned in tests/test_circuitdrop.py, where the hidden-pull env is cleared.
+    """
+    _park_the_pool(tmp_hub)
+    # Production shape: hidden_pull on and no direct fallback, so the proxied hop
+    # is the only hop. My first version of this test omitted both and the lane
+    # answered hub-offline for a real reason - with a direct fallback allowed the
+    # post-loop verdict reads the LAST attempt's proxy (None on the direct hop),
+    # so a hop that died first can still be named by what the home line did after
+    # it. That asymmetry is recorded here rather than papered over.
+    monkeypatch.setenv("ABL_HUB_HIDDEN_PULL", "1")
+    monkeypatch.delenv("ABL_HUB_DIRECT_FALLBACK", raising=False)
+    stall = requests.exceptions.ReadTimeout()
+    assert str(stall) == "", "the whole point of the row: no message to read"
+    monkeypatch.setattr(lane2_direct, "_confined_get",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(stall))
+    item_id = _enqueue(tmp_hub, "item-stall-hop", proxy="socks5h://127.0.0.1:9055")
+    tmp_hub.app.state.process_item({"itemId": item_id})
+    row = tmp_hub.db.get_item(item_id)
+    assert row["status"] == "failed", row
+    assert row["errorClass"] == "proxy-down", row
+    assert row["errorCode"].startswith("ReadTimeout"), row
+    # A hop death must not be charged to the lane, which is the whole reason the
+    # word matters: hub-offline reads internal and demotes, proxy-down reads
+    # unavailable and does not.
+    assert lane_memory.classify_lane_error(row["errorCode"], row["errorClass"]) == "unavailable", row

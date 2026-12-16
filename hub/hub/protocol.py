@@ -95,7 +95,19 @@ PROXY_FAILURE_HINTS = ("socks", "proxyerror", "cannot connect to proxy",
 # pull was actually proxied (`proxied=True`); on the home line the same words stay
 # hub-offline, because a clearnet origin resetting a socket IS the origin.
 MIDSTREAM_RESET_HINTS = ("connectionreseterror", "forcibly closed by the remote host",
-                         "connection aborted", "connection broken")
+                         "connection aborted", "connection broken",
+                         # RT-NAMETIMEOUT: the same hop dies by STALL as well as by
+                         # reset, and a stall often arrives with no message at all -
+                         # measured item-e59903f7… carried the bare code
+                         # "ReadTimeout" with errorClass hub-offline ("the hub could
+                         # not reach the origin") while three widepipe rows that
+                         # stalled on the same CDN family in the same window were
+                         # filed proxy-down, because their code happened to contain
+                         # the word "socks". One event, two words, two doors. The
+                         # timeout words join the GATED list, not PROXY_FAILURE_HINTS:
+                         # a stall on the home line is still the origin's or the
+                         # hub's, exactly like a reset there.
+                         "readtimeout", "readtimeouterror", "connecttimeout", "timed out")
 
 
 def names_proxy_failure(error, *, proxied: bool = False) -> bool:
@@ -116,7 +128,15 @@ def names_proxy_failure(error, *, proxied: bool = False) -> bool:
     # str() of the exception is the message; an exception that carries no
     # message is still named by its class, which is what urllib3 leaves behind
     # for some PySocks failures.
-    low = (str(error) or type(error).__name__).lower()
+    # RT-NAMETIMEOUT: scan the message AND the class name. An exception that
+    # arrives with an empty message (requests' ReadTimeout does, when urllib3
+    # built it from a bare socket timeout) used to be described only by
+    # `type(error).__name__`, and a class name matches none of the hints - so
+    # the emptiest, most obviously transport-shaped failure was the one this
+    # gate could not see. A string code from the segment lane gains the word
+    # "str", which matches no hint and moves no existing verdict.
+    name = getattr(error, "__name__", None) or type(error).__name__
+    low = f"{str(error)} {name}".lower()
     if any(hint in low for hint in PROXY_FAILURE_HINTS):
         return True
     return proxied and any(hint in low for hint in MIDSTREAM_RESET_HINTS)

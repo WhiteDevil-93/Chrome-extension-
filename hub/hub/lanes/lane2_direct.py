@@ -132,7 +132,15 @@ def _error_note(exc) -> str:
         text = " ".join(str(exc).split())
     except Exception:                       # an exception that cannot stringify
         return ""
-    text = " ".join(_URL_IN_TEXT_RE.sub("", text).split()).strip(" ,;:()-")
+    # RT-NAMETIMEOUT: a URL used to be deleted outright, and for a message that
+    # WAS only a URL (urllib3's ReadTimeoutError(pool, url) stringifies that way)
+    # the deletion left an empty note - so the row lost the host in the same
+    # breath it lost the words, and _named_error dropped to the bare class name.
+    # Collapse to the host instead: the query is where the minted tokens and
+    # hashes live, and dropping those was the whole reason for the strip, so they
+    # still go.
+    text = " ".join(_URL_IN_TEXT_RE.sub(lambda m: urlsplit(m.group(0)).netloc or "",
+                                        text).split()).strip(" ,;:()-")
     if len(text) > _ERROR_NOTE_MAX:
         # Say it is a summary rather than pretending the exception stopped
         # there. ASCII dots: the worker prints these codes and a non-ASCII

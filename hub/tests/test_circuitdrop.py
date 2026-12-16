@@ -102,3 +102,55 @@ def test_the_lane_ledger_stops_charging_the_lane_for_a_dead_hop(no_hidden_pull):
 def test_an_engine_fault_is_still_the_engines(no_hidden_pull):
     assert segment_failure_name(ValueError("manifest has no video track"), PROXIED) \
         == "engine-failed"
+
+
+# RT-NAMETIMEOUT: a hop also dies by STALL, not only by reset, and a stall often
+# arrives with no message at all. On the live table item-e59903f7... carried the
+# bare code "ReadTimeout" as hub-offline ("the hub could not reach the origin")
+# while three widepipe rows that stalled on the same CDN family inside the same
+# window were filed proxy-down - one event, two words, two doors, and the two
+# words mean opposite things for whether Tor or the link is the suspect.
+
+from hub.lanes.lane2_direct import _error_note, _named_error  # noqa: E402
+
+
+class ReadTimeoutNoMessage(OSError):
+    """requests' ReadTimeout built from a bare socket timeout: class, no message."""
+
+
+def test_a_messageless_timeout_on_a_named_hop_is_the_hop():
+    assert names_proxy_failure(ReadTimeoutNoMessage(), proxied=True) is True
+
+
+def test_a_messageless_timeout_on_the_home_line_is_not_the_hop():
+    """The gate still holds: a stall at home is nobody's circuit."""
+    assert names_proxy_failure(ReadTimeoutNoMessage(), proxied=False) is False
+
+
+def test_a_read_stall_with_a_full_pool_message_is_still_the_hop():
+    """The widepipe shape that already worked keeps working, word for word."""
+    assert names_proxy_failure(SOCKS_TIMEOUT, proxied=False) is True
+
+
+def test_a_plain_read_timeout_word_needs_the_gate():
+    code = "ReadTimeout: HTTPSConnectionPool(host='cdn.gff.network', port=443): Read timed out."
+    assert names_proxy_failure(code, proxied=False) is False
+    assert names_proxy_failure(code, proxied=True) is True
+
+
+def test_a_url_only_message_keeps_its_host_instead_of_vanishing():
+    """The other half of the same row: urllib3 stringifies ReadTimeoutError as the
+    URL, and stripping URLs wholesale left the note empty - so the row lost the
+    host in the same breath it lost the words."""
+    note = _error_note(ReadTimeoutNoMessage("https://cdn.gff.network/p/bFuoWM?token=abc"))
+    assert note == "cdn.gff.network", note
+    named = _named_error(ReadTimeoutNoMessage("https://cdn.gff.network/p/bFuoWM?token=abc"))
+    assert named == "ReadTimeoutNoMessage: cdn.gff.network", named
+
+
+def test_query_tokens_still_never_reach_the_row():
+    """Control for the line above: collapsing to the host must not smuggle the
+    minted query along, which is the reason URLs were stripped at all."""
+    note = _error_note(ReadTimeoutNoMessage("https://cdn.gff.network/p/x?sig=deadbeef&x=2"))
+    assert "deadbeef" not in note and "sig" not in note, note
+    assert note == "cdn.gff.network", note

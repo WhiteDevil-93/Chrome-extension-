@@ -736,6 +736,23 @@ def verb_status(base: str, token: Optional[str], out) -> int:
         backlog = summary.get("activeBacklog")
         to_present = summary.get("toPresent")
         at_browser = summary.get("atBrowser")
+        # RT-BACKLOGSPLIT: `backlog` is not the queue. db.ACTIVE_BACKLOG_STATUSES
+        # is queued+connecting+downloading+resuming, so on the live hub `table 795:
+        # 4 queued` printed two lines above `backlog 8` with nothing to reconcile
+        # them — and the operator's standing ask is that the queued tally BE the
+        # number of URLs waiting. The arithmetic was always right; the word
+        # overstated it. Measured worst case in the corpus's own test: one item
+        # downloading and nothing queued answered `backlog 1  to present 0  at
+        # browser 0`, which reads as a queue of one waiting on a browser when
+        # nothing was waiting at all. The clause therefore appears whenever
+        # anything is MOVING, and stays away when backlog equals the queue, so the
+        # line grows only when it is ambiguous. The two numbers are printed even
+        # when they do not add up to the backlog, because a discrepancy the
+        # operator can see beats a definition the operator has to trust.
+        waiting = int(counts.get("queued") or 0)
+        moving = sum(int(counts.get(name) or 0)
+                     for name in ("connecting", "downloading", "resuming"))
+        split = f" ({waiting} queued, {moving} moving)" if backlog and moving else ""
         # RT-DISPENSED: `to present` and `at browser` are a split of the queued
         # rows, not three independent meters, and until a browser actually calls
         # /next the split is degenerate — every queued URL is unpresented, so
@@ -749,10 +766,10 @@ def verb_status(base: str, token: Optional[str], out) -> int:
         if not backlog:
             out("backlog 0  nothing queued, nothing in flight")
         elif at_browser == 0 and to_present == backlog:
-            out(f"backlog {backlog}  none of it handed to a browser yet "
+            out(f"backlog {backlog}{split}  none of it handed to a browser yet "
                 f"(hub next starts the dispense)")
         else:
-            out(f"backlog {backlog}  to present {to_present if to_present is not None else '?'}  "
+            out(f"backlog {backlog}{split}  to present {to_present if to_present is not None else '?'}  "
                 f"at browser {at_browser if at_browser is not None else '?'}")
         # RT-WAITING: "no browser has opened it yet" is the actual claim; the
         # backlog line above already carries the counts, so this one carries the

@@ -22,6 +22,7 @@ from hub.jobs import JobManager
 from hub.lanes import Lane3Advanced
 from hub.lanes import lane3_advanced as l3
 from hub.lanes.lane3_advanced import _engine_death
+from hub.protocol import ErrorClass
 from hub import lane_memory
 
 SOCKS_WORDS = ("ERROR: unable to download: SOCKSHTTPSConnectionPool"
@@ -30,6 +31,22 @@ RESET_WORDS = ("ERROR: Unable to download video data: ('Connection aborted.', "
                "ConnectionResetError(10054, 'An existing connection was forcibly "
                "closed by the remote host'))")
 PLAIN_404 = "ERROR: unable to download video data: HTTP Error 404: Not Found"
+# RT-HTTPWORD: status-free engine words — this is what `engine-failed` is for.
+PLAIN_SOCKET = ("ERROR: Unable to download video data: <urlopen error "
+                "[WinError 10061] No connection could be made because the target "
+                "machine actively refused it>")
+# The two below are quoted from a real run of this machine's yt-dlp against a
+# local origin (redteam/scratch/rt_httpword_probe.py, 2026-12-16), not invented.
+YTDLP_404 = ("[generic] Extracting URL: http://127.0.0.1:64179/video.mp4 "
+             "[generic] video: Downloading webpage ERROR: [generic] video: "
+             "Unable to download webpage: HTTP Error 404: Not Found "
+             "(caused by <HTTPError 404: Not Found>)")
+YTDLP_403 = ("[generic] video: Downloading webpage ERROR: [generic] video: "
+             "Unable to download webpage: HTTP Error 403: Forbidden "
+             "(caused by <HTTPError 403: Forbidden>)")
+YTDLP_410 = "ERROR: [generic] video: Unable to download webpage: HTTP Error 410: Gone"
+YTDLP_429 = "ERROR: [generic] video: Unable to download video data: HTTP Error 429: Too Many Requests"
+YTDLP_503 = "ERROR: [generic] video: Unable to download webpage: HTTP Error 503: Service Unavailable"
 EXIT1 = {"error": "engine-failed", "code": "yt-dlp-exit-1"}
 
 
@@ -90,8 +107,10 @@ def test_control_an_engine_that_finishes_reports_no_error(tmp_hub, lane, monkeyp
 
 def test_a_nonzero_exit_is_the_engines_failure_not_the_hubs(tmp_hub, lane, monkeypatch):
     """The hub spawned the child and the child answered 1. Nothing in that
-    sequence says the origin was unreachable."""
-    _answers(monkeypatch, 1, PLAIN_404)
+    sequence says the origin was unreachable. RT-HTTPWORD: the words here are
+    deliberately status-free — when yt-dlp names a status, the status leads.
+    See the RT-HTTPWORD arms at the foot of this file."""
+    _answers(monkeypatch, 1, PLAIN_SOCKET)
     assert lane.fetch_item(_item(tmp_hub)) == EXIT1
 
 
@@ -163,15 +182,30 @@ def test_the_reclass_moves_the_ledger_blame_only_for_a_real_engine_defect():
                                           error_class="hub-offline") == "unavailable"
 
 
-@pytest.mark.parametrize("code,output,proxied", [
-    (1, PLAIN_404, False), (1, PLAIN_404, True),
-    (1, "", False), (1, "", True),
-    (128, RESET_WORDS, False), (2, "Killed", True),
+@pytest.mark.parametrize("output,proxied,expected", [
+    (PLAIN_SOCKET, False, "engine-failed"),
+    (PLAIN_SOCKET, True, "engine-failed"),
+    ("", False, "engine-failed"),
+    ("", True, "engine-failed"),
+    (RESET_WORDS, False, "engine-failed"),
+    ("Killed", True, "engine-failed"),
+    (YTDLP_404, False, "not-found"),
+    (YTDLP_403, False, "auth-wall"),
+    (YTDLP_429, True, "rate-limited"),
+    (YTDLP_410, False, "expired-url"),
+    (YTDLP_503, False, "hub-offline"),
+    (SOCKS_WORDS, False, "proxy-down"),
+    (RESET_WORDS, True, "proxy-down"),
 ])
-def test_no_answer_from_the_engine_is_ever_called_hub_offline(code, output, proxied):
-    """The lane's whole claim in one table: an exit code is an answer, and no
-    answer gets filed as "the hub could not reach the origin"."""
-    assert _engine_death(output, code, proxied) in ("engine-failed", "proxy-down")
+def test_what_each_set_of_engine_words_is_called(output, proxied, expected):
+    """RT-ADVCLASS + RT-HTTPWORD in one table: an exit code is an answer, so
+    nothing here is filed as "the hub could not reach the origin" on the lane's
+    own say-so. A status in the engine's words names the failure — 404 is
+    `not-found`, 403 is `auth-wall`, 429 is `rate-limited`, 410 is
+    `expired-url` — and the single `hub-offline` row is the 5xx, which is the
+    road by `protocol.http_error_class`'s own rule, not the lane's default.
+    Status-free words and a dead hop are the only routes to `engine-failed`."""
+    assert _engine_death(output, 1, proxied) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -253,3 +287,64 @@ def test_the_words_are_bounded_to_the_error_code_budget(tmp_hub, lane, monkeypat
                                    item_id="item-words-noisy"))
     assert len(result["code"]) <= 400, len(result["code"])
     assert result["code"].endswith("TAILWORD"), result["code"][-40:]
+
+
+# ---------------------------------------------------------------------------
+# RT-HTTPWORD: yt-dlp's own status names the failure — in the class AND in the
+# errorCode, which is where the dead-link tally and the console's mix read it.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("words,error_class,code", [
+    (YTDLP_404, "not-found", "http-404 (yt-dlp-exit-1)"),
+    (YTDLP_403, "auth-wall", "http-403 (yt-dlp-exit-1)"),
+    (YTDLP_410, "expired-url", "http-410 (yt-dlp-exit-1)"),
+    (YTDLP_429, "rate-limited", "http-429 (yt-dlp-exit-1)"),
+    (YTDLP_503, "hub-offline", "http-503 (yt-dlp-exit-1)"),
+])
+def test_a_status_in_the_engines_words_leads_the_class_and_the_code(
+        tmp_hub, lane, monkeypatch, words, error_class, code):
+    """104 live rows already read `http-...` and every one is server-safe; this
+    is the advanced lane starting to speak the same shape."""
+    _answers(monkeypatch, 1, words)
+    status = code.split("-")[1].split(" ")[0]
+    result = lane.fetch_item(_item(tmp_hub, url=f"https://adv.test/{status}.mp4",
+                                   item_id=f"item-http-{status}"))
+    assert result == {"error": error_class, "code": code}, result
+
+
+def test_an_advanced_410_is_a_dead_link_not_a_lane_defect(tmp_hub, lane, monkeypatch):
+    """The consequence worth the change: `expired-url` is in DEAD_LINK_ERRORS
+    (`app.py:57`), so the worker files the row `expired` and does not charge the
+    lane (`classify_lane_error` sees `http-410` in the code), and the dead-link
+    tally's `%http-410%` pattern can finally see an advanced row."""
+    from hub import app as app_module
+    from hub import db as db_module
+    assert ErrorClass.EXPIRED_URL.value in app_module.DEAD_LINK_ERRORS
+    _answers(monkeypatch, 1, YTDLP_410)
+    result = lane.fetch_item(_item(tmp_hub, url="https://adv.test/gone.mp4",
+                                   item_id="item-http-410-consequence"))
+    assert result["error"] == "expired-url", result
+    assert lane_memory.classify_lane_error(result["code"],
+                                          error_class=result["error"]) == "unavailable"
+    assert "http-410" in db_module.DEAD_LINK_CAUSE_WHERE
+    assert "http-410" in result["code"]
+
+
+def test_a_status_free_death_keeps_the_bare_exit_code(tmp_hub, lane, monkeypatch):
+    """Nothing is lost when yt-dlp says nothing useful: the code stays exactly
+    `yt-dlp-exit-1`, which is what the 20 rows already in the table read."""
+    _answers(monkeypatch, 7, "Killed")
+    result = lane.fetch_item(_item(tmp_hub, url="https://adv.test/killed.mp4",
+                                   item_id="item-http-bare"))
+    assert result == {"error": "engine-failed", "code": "yt-dlp-exit-7"}, result
+
+
+def test_a_hop_death_still_outranks_a_status(tmp_hub, lane, monkeypatch):
+    """Order matters: a 503 whose words also name the hop is the road, not the
+    origin's status, because the lane cannot tell a hop's 503 from the CDN's."""
+    _answers(monkeypatch, 1, YTDLP_503 + " (SOCKSHTTPSConnectionPool: General "
+                                          "SOCKS server failure)")
+    result = lane.fetch_item(_item(tmp_hub, url="https://adv.test/hop503.mp4",
+                                   item_id="item-http-hop503"))
+    assert result["error"] == "proxy-down", result
+    assert result["code"] == "http-503 (yt-dlp-exit-1)", result

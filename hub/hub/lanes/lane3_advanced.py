@@ -6,6 +6,7 @@ degrade to lane 2 (server-safe) — feature flag degrades, never hard-fails.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import tempfile
 import time
@@ -14,7 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..binaries import probe_binaries
-from ..protocol import ErrorClass, names_proxy_failure
+from ..protocol import ErrorClass, http_error_class, names_proxy_failure
 from .lane2_direct import _acked_from_bytes, _named_error, _proxies_for, _route_name
 
 LANE3_TIMEOUT_SEC = 3600
@@ -63,6 +64,26 @@ def _landed_bytes(part_path: Path) -> int:
     return total
 
 
+_HTTP_ERROR_WORD = re.compile(r"HTTP Error (\d{3})")
+
+
+def _http_status(output: str):
+    """RT-HTTPWORD: the HTTP status inside yt-dlp's own words, or None.
+
+    Measured 2026-12-16 with this machine's own yt-dlp (`C:\\Python314\\Scripts\\
+    yt-dlp.EXE`) against a local origin, so no network and no guesswork: a 404
+    exits 1 saying `[generic] video: Unable to download webpage: HTTP Error 404:
+    Not Found (caused by <HTTPError 404: Not Found>)`, and a 403 exits 1 saying
+    `HTTP Error 403: Forbidden`. The token is yt-dlp's wording, not ours.
+    The other two lanes already carry it — the live corpus holds **104 rows**
+    whose errorCode starts `http-` and every one is `server-safe` — while the
+    advanced lane had never produced one in 20 deaths, all of them filed
+    `yt-dlp-exit-1`.
+    """
+    match = _HTTP_ERROR_WORD.search(output or "")
+    return int(match.group(1)) if match else None
+
+
 def _engine_death(output: str, exit_code, proxied: bool) -> str:
     """RT-ADVCLASS: what to call a yt-dlp run that started and did not succeed.
 
@@ -85,9 +106,21 @@ def _engine_death(output: str, exit_code, proxied: bool) -> str:
     `lane_memory.classify_lane_error` (app.py:1566-1567, RT-LANEBLAME).
     `widepipe_segments.py:122` already refuses to call an answered thing
     `hub-offline`; this closes the same lie in the third lane.
+
+    RT-HTTPWORD widens it one step further: when the engine's words carry an
+    HTTP status, the status names the failure, through `protocol.http_error_class`
+    — the same map the other lanes use, so yt-dlp dying on a 403 is `auth-wall`,
+    a 404 is `not-found`, a 429 is `rate-limited`, and a 410 is `expired-url`,
+    which the worker already treats as a dead link rather than a lane defect
+    (`app.py:57,1548` and `lane2_direct.py:42`). A 5xx deliberately stays
+    `hub-offline`, because that is what the map says a 5xx is: the origin or its
+    CDN unable to serve right now, which is the road and is retryable.
     """
     if names_proxy_failure(output or "", proxied=proxied):
         return ErrorClass.PROXY_DOWN.value
+    status = _http_status(output)
+    if status is not None:
+        return http_error_class(status)
     return ErrorClass.ENGINE_FAILED.value
 
 
@@ -250,8 +283,16 @@ class Lane3Advanced:
         if code != 0:
             # RT-ADVCLASS: `code`/`output`/`attempt_proxies` are the last
             # attempt's, which is the one that produced this exit code.
+            # RT-HTTPWORD: when the engine named a status, the status leads the
+            # code — that is the shape the dead-link tally already pattern-matches
+            # (`DEAD_LINK_CAUSE_WHERE` looks for `%http-410%`, db.py:515) and the
+            # shape 104 live server-safe rows already use. The exit code stays in
+            # parentheses, so nothing an operator had is lost.
+            exit_code = f"yt-dlp-exit-{code}"
+            status = _http_status(output)
             return {"error": _engine_death(output, code, bool(attempt_proxies)),
-                    "code": f"yt-dlp-exit-{code}"}
+                    "code": (f"http-{status} ({exit_code})" if status
+                             else exit_code)}
 
         # yt-dlp appends the container suffix to a template without one, and a
         # merged HLS/DASH download lands as `<part>.<ext>` while its fragments

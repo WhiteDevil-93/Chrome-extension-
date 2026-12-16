@@ -314,6 +314,11 @@
         let allJobs = [];
         let laneCacheKey = '';
         let laneCacheAt = 0;
+        // RT-LANERELEASE: the last jobs the panel was drawn from, kept so a release
+        // can redraw the panel without waiting for the next 5 s poll. The per-host
+        // fallback branch of the draw needs a host list, and after a release the
+        // queue may not have changed at all.
+        let laneJobsSeen = [];
         // RT-LANEPANEL: one draw at a time. refreshJobs is called un-awaited at
         // boot (console.js:1814) and again by whoever asks, so two refreshes can
         // overlap; a cache-key guard alone let the second caller return early
@@ -1104,9 +1109,18 @@
                 (entries.length ? entries.map(([lane, record]) => {
                     const safe = record || {};
                     const reason = safe.status ? `<div class="lane-reason">${escapeHtml(safe.status)} · ${escapeHtml(laneAge(safe.ts))}</div>` : '';
+                    // RT-LANERELEASE: the offer is only on a demoted row. A lane at
+                    // fail=1 or 2 has nothing the hub is working around, and a button
+                    // that means something only sometimes is a button the operator
+                    // stops reading.
+                    const release = states[lane] === 'demoted'
+                        ? `<button class="lane-release" type="button" ` +
+                          `data-host="${escapeHtml(host)}" data-lane="${escapeHtml(lane)}" ` +
+                          `title="Clear this lane's fail streak for this host (the streak is what demotes it; ok, status and history stay). The hub's own exit is a successful run on the promoted lane, and the demotion is what blocks that run.">release</button>`
+                        : '';
                     return `<div class="lane-row"><span>${escapeHtml(LANE_LABELS[lane] || lane)}</span>` +
                         `<span class="lane-outcome">${Number(safe.ok) || 0} ok / ${Number(safe.fail) || 0} failed` +
-                        `${states[lane] ? ` · ${escapeHtml(states[lane])}` : ''}</span></div>${reason}`;
+                        `${states[lane] ? ` · ${escapeHtml(states[lane])}` : ''}${release}</span></div>${reason}`;
                 }).join('') : '<div class="help">No recorded outcomes yet</div>') +
                 (demotedOnly ? '<div class="help">Nothing else recorded here — the demotion has nowhere to move the item</div>' : '') +
                 '</div>';
@@ -1151,6 +1165,79 @@
                     : '');
         }
 
+        // RT-LANERELEASE: the ledger's exit existed in the database
+        // (db.reset_lane_fail, RT-PROBE) and had never been reachable from a surface:
+        // the only thing that clears the streak is a successful run, and the run is
+        // gated behind the promotion rule the demotion itself blocks (RT-LANEDOOR).
+        // The answers are the CLI's answers, in the console's voice, because the
+        // operator needs to know which of the three things happened — released,
+        // nothing to release, or a hub too old to have the route.
+        async function releaseLane(button) {
+            if (!button || button.disabled) return null;
+            const dataset = button.dataset || {};
+            if (!dataset.host || !dataset.lane) return null;
+            const updated = document.getElementById('laneUpdated');
+            button.disabled = true;
+            const response = await hubPost('/lane-reset',
+                { host: dataset.host, lane: dataset.lane });
+            button.disabled = false;
+            if (!response) {
+                updated.textContent = 'release: hub not listening';
+                return null;
+            }
+            if (response.status === 401 || response.status === 403) {
+                updated.textContent = 'release: refused - is this the hub\'s token?';
+                return response;
+            }
+            if (response.status === 404 || response.status === 405) {
+                updated.textContent = 'release: this hub has no /lane-reset - restart it';
+                return response;
+            }
+            let body = {};
+            try {
+                body = (await response.json()) || {};
+            } catch (error) {
+                body = {};
+            }
+            const label = LANE_LABELS[body.lane || dataset.lane]
+                || body.lane || dataset.lane;
+            const host = body.host || dataset.host;
+            if (!response.ok) {
+                updated.textContent = `release: hub answered ${response.status}`;
+                return response;
+            }
+            let note;
+            if (body.cleared) {
+                const before = (body.before || {}).fail;
+                const kept = (body.after || {}).ok;
+                note = `released ${label} on ${host}` +
+                    ` (fail ${Number(before) || 0} -> ${Number((body.after || {}).fail) || 0};` +
+                    ` ok=${Number(kept) || 0} and its history kept)`;
+            } else {
+                note = `release: nothing to clear on ${host}` +
+                    ` (${label} fail ${((body.before || {}).fail !== undefined)
+                        ? Number((body.before || {}).fail) || 0 : '—'})`;
+            }
+            // The panel caches its ledger draw for 30 s; leaving that in place would
+            // show a demotion that no longer exists until the next poll boundary. The
+            // redraw has to happen BEFORE the sentence is written, because
+            // renderLaneLedger owns the same #laneUpdated line and would otherwise
+            // stamp the census over the operator's confirmation on the same tick —
+            // the click would look like it did nothing.
+            laneCacheKey = '';
+            laneCacheAt = 0;
+            laneInFlight = null;
+            await drawLaneLearning(laneJobsSeen);
+            updated.textContent = note;
+            return response;
+        }
+
+        document.getElementById('laneList').addEventListener('click', async (event) => {
+            const target = event.target;
+            const button = target && target.closest ? target.closest('.lane-release') : null;
+            if (button) await releaseLane(button);
+        });
+
         async function refreshLaneLearning(jobs) {
             if (laneInFlight) return laneInFlight;
             if (laneCacheKey === 'ledger' && Date.now() - laneCacheAt < 30000) return;
@@ -1162,6 +1249,7 @@
         }
 
         async function drawLaneLearning(jobs) {
+            laneJobsSeen = jobs || laneJobsSeen;
             if (laneCacheKey === 'ledger' && Date.now() - laneCacheAt < 30000) return;
             const ledgerHeaders = token ? { authorization: `Bearer ${token}` } : {};
             try {

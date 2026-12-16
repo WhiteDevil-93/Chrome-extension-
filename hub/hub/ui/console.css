@@ -165,6 +165,11 @@ button.stat-card[aria-pressed="true"] { border-color: var(--active); background:
 .lane-row { display: grid; grid-template-columns: 1fr auto; gap: 5px; font-size: 11px; padding: 4px 0; }
 .lane-outcome { color: var(--muted); font-variant-numeric: tabular-nums; }
 .lane-reason { color: var(--warning); font-size: 10px; margin-top: 3px; overflow-wrap: anywhere; }
+/* RT-LANERELEASE: sits inside the outcome cell so the two-column lane row keeps
+   its shape, and stays visibly a control (border + hover) rather than text. */
+.lane-release { font: inherit; font-size: 10px; padding: 1px 7px; margin-left: 6px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 5px; cursor: pointer; }
+.lane-release:hover { border-color: var(--accent); }
+.lane-release:disabled { opacity: .55; cursor: default; }
 .health-list { display: grid; gap: 8px; }
 .health-list div { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }
 .health-list dt { color: var(--muted); }

@@ -2891,3 +2891,160 @@ test('a hub that answers /api/lanes is not labelled queue-scoped', async () => {
   // one ledger request, not a per-host fan-out
   expect(log.some(entry => String(entry.url).includes('/lane-stats?host='))).toBe(false);
 });
+
+// ---------------------------------------------------------------------------
+// RT-LANERELEASE: the console's release button is the only surface that can
+// reach db.reset_lane_fail (the hub shipped the exit in RT-PROBE and nothing
+// could walk through it until RT-LANERESET). Four things are worth pinning:
+// the offer appears only where it means something, the click reaches the right
+// route with the token, the operator's confirmation survives the redraw that
+// shares #laneUpdated, and a hub older than the route says so in words.
+// ---------------------------------------------------------------------------
+
+function releaseFetcher(log, answer) {
+  const ledger = {
+    entries: [{
+      host: 'cdn.gff.network',
+      lanes: {
+        Lane2Direct: { ok: 37, fail: 160, status: 'unavailable', ts: 2 },
+        Lane3Advanced: { ok: 4, fail: 0, status: 'ok', ts: 3 }
+      },
+      states: { Lane2Direct: 'demoted', Lane3Advanced: 'proven' },
+      demotedOnly: false
+    }],
+    census: { demoted: 1 }, records: 39, hosts: 23, allHosts: 23, truncated: false
+  };
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    const path = String(url);
+    if (path.endsWith('/api/jobs')) {
+      return { ok: true, status: 200, json: async () => ROWS };
+    }
+    if (path.endsWith('/api/lanes')) {
+      return { ok: true, status: 200, json: async () => ledger };
+    }
+    if (path.endsWith('/lane-reset')) {
+      const body = answer && answer.body;
+      if (body && body.cleared) {
+        // the hub-side effect, so the redraw after the click can be checked
+        ledger.entries[0].lanes.Lane2Direct = { ok: 37, fail: 0, status: 'ok', ts: 4 };
+        ledger.entries[0].states.Lane2Direct = 'proven';
+        ledger.census.demoted = 0;
+      }
+      return {
+        ok: !(answer && answer.ok === false),
+        status: (answer && answer.status) || 200,
+        json: async () => body
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  fetcher.ledger = ledger;
+  return fetcher;
+}
+
+const RELEASED_ANSWER = {
+  ok: true,
+  status: 200,
+  body: {
+    host: 'cdn.gff.network', lane: 'Lane2Direct', cleared: true, defaulted: false,
+    before: { ok: 37, fail: 160, status: 'unavailable', ts: 2 },
+    after: { ok: 37, fail: 0, status: 'unavailable', ts: 2 },
+    rule: { demoteAfter: 3, ttlDays: 7 }
+  }
+};
+
+function releaseButton() {
+  return { disabled: false, dataset: { host: 'cdn.gff.network', lane: 'Lane2Direct' } };
+}
+
+test('only the demoted lane offers release', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, releaseFetcher(log, RELEASED_ANSWER));
+  await context.refreshJobs();
+  const html = elements.get('laneList').innerHTML;
+  const offers = html.match(/class="lane-release"/g) || [];
+  expect(offers).toHaveLength(1);
+  expect(html).toContain('data-host="cdn.gff.network"');
+  expect(html).toContain('data-lane="Lane2Direct"');
+  // and the word the button is answering is the hub's own state word
+  expect(html).toContain('demoted');
+});
+
+test('release posts /lane-reset with the token and reports the streak it cleared', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, releaseFetcher(log, RELEASED_ANSWER));
+  await context.refreshJobs();
+  const button = releaseButton();
+  await elements.get('laneList').listeners.click({
+    target: { closest: (selector) => (selector === '.lane-release' ? button : null) }
+  });
+  const post = log.find(entry => String(entry.url).endsWith('/lane-reset'));
+  expect(post).toBeTruthy();
+  expect(post.options.method).toBe('POST');
+  expect(JSON.parse(post.options.body)).toEqual({ host: 'cdn.gff.network', lane: 'Lane2Direct' });
+  expect(post.options.headers.authorization).toBe('Bearer tok');
+  // the confirmation wins the shared #laneUpdated line over the census redraw
+  expect(elements.get('laneUpdated').textContent).toMatch(/^released Direct on cdn\.gff\.network/);
+  expect(elements.get('laneUpdated').textContent).toContain('fail 160 -> 0');
+  expect(elements.get('laneUpdated').textContent).toContain('ok=37');
+  expect(button.disabled).toBe(false);
+});
+
+test('releasing redraws the ledger so the demotion does not linger for 30 s', async () => {
+  const log = [];
+  const fetcher = releaseFetcher(log, RELEASED_ANSWER);
+  const { context, elements } = loadConsole(ROWS, log, fetcher);
+  await context.refreshJobs();
+  expect(log.filter(e => String(e.url).endsWith('/api/lanes'))).toHaveLength(1);
+  await elements.get('laneList').listeners.click({
+    target: { closest: (selector) => (selector === '.lane-release' ? releaseButton() : null) }
+  });
+  expect(log.filter(e => String(e.url).endsWith('/api/lanes'))).toHaveLength(2);
+  expect(elements.get('laneList').innerHTML).not.toContain('class="lane-release"');
+  expect(fetcher.ledger.census.demoted).toBe(0);
+});
+
+test('a hub with no /lane-reset is told as a restart, not as a failure', async () => {
+  const log = [];
+  const answer = { ok: false, status: 405, body: { detail: 'Method Not Allowed' } };
+  const { context, elements } = loadConsole(ROWS, log, releaseFetcher(log, answer));
+  await context.refreshJobs();
+  await elements.get('laneList').listeners.click({
+    target: { closest: (selector) => (selector === '.lane-release' ? releaseButton() : null) }
+  });
+  expect(elements.get('laneUpdated').textContent).toContain('/lane-reset');
+  expect(elements.get('laneUpdated').textContent).toMatch(/restart/i);
+  // an old hub is not redrawn, because nothing changed
+  expect(log.filter(e => String(e.url).endsWith('/api/lanes'))).toHaveLength(1);
+});
+
+test('a second click while the first is in flight does not spend a second request', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, releaseFetcher(log, RELEASED_ANSWER));
+  await context.refreshJobs();
+  const button = releaseButton();
+  button.disabled = true;
+  await elements.get('laneList').listeners.click({
+    target: { closest: (selector) => (selector === '.lane-release' ? button : null) }
+  });
+  expect(log.some(e => String(e.url).endsWith('/lane-reset'))).toBe(false);
+  expect(elements.get('laneUpdated').textContent).toContain('39 outcome(s)');
+});
+
+test('a lane with no streak says so instead of claiming a release', async () => {
+  const log = [];
+  const answer = {
+    ok: true, status: 200,
+    body: { host: 'cdn.gff.network', lane: 'Lane2Direct', cleared: false, defaulted: false,
+            before: { ok: 37, fail: 0, status: 'ok', ts: 2 },
+            after: { ok: 37, fail: 0, status: 'ok', ts: 2 } }
+  };
+  const { context, elements } = loadConsole(ROWS, log, releaseFetcher(log, answer));
+  await context.refreshJobs();
+  await elements.get('laneList').listeners.click({
+    target: { closest: (selector) => (selector === '.lane-release' ? releaseButton() : null) }
+  });
+  expect(elements.get('laneUpdated').textContent).toMatch(/nothing to clear on cdn\.gff\.network/);
+  expect(elements.get('laneUpdated').textContent).toContain('fail 0');
+});

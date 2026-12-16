@@ -2199,9 +2199,12 @@ test('the wire panel says which hop served, in the CLI vocabulary, with the stor
   const { context, elements } = loadConsole(ROWS, log, wireFetcher(log, wireSummary()));
   await context.refreshSummary();
   const hops = elements.get('wireHops');
-  // Ranked by count, silence separated, and `weird` keeps the documented
-  // _hop_word fallback rather than becoming a home line by default.
-  expect(hops.textContent).toBe('engine 64, tor:9055 50, tor 3  |  536 unstamped');
+  // Ranked by count, silence separated, and - since RT-HOPWORD - a route the
+  // hub cannot name is printed as stored instead of being called tor. An
+  // honest update of my own RT-WIREPANEL pin, which locked in the fallback:
+  // the word and the stored value are now the same string for `weird`, and
+  // that is the point - shorthand must not invent a hop.
+  expect(hops.textContent).toBe('engine 64, tor:9055 50, weird 3  |  536 unstamped');
   // The word is shorthand; the title is what the hub actually stored.
   expect(hops.title).toBe('engine 64, socks5h://127.0.0.1:9055 50, weird 3');
 });
@@ -2592,4 +2595,30 @@ test('the guard does not swallow a filter change or the empty answer', async () 
   await context.refreshJobs();
   expect(paint.writes).toBe(3);
   expect(paint.html).toContain('data-item="item-1"');
+});
+
+// RT-HOPWORD: the console and the CLI share one hop vocabulary, and both used to
+// answer any route they did not recognise with 'tor' - the single word an
+// operator reads as "the hub was hidden". These arms pin the shared rule through
+// the probe line, which is the shortest path from a stored route value to text.
+
+test('a hop the hub cannot name is printed as stored, not called tor', async () => {
+  const cases = [
+    ['socks5h://127.0.0.1:9055', 'via tor:9055'],
+    ['http://privoxy.test:8118', 'via http:8118'],
+    ['127.0.0.1:9055', 'via proxy:9055'],
+    ['weird', 'via weird']
+  ];
+  // Awaited in a loop, not forEach: a forEach body is never awaited, so the
+  // assertions would report green whatever the page rendered.
+  for (const [stored, claimed] of cases) {
+    const log = [];
+    const body = { status: 404, contentType: 'text/html', bytesTotal: null,
+                   hop: stored, ms: 5,
+                   url: 'https://cdn.test/e.mp4', finalUrl: 'https://cdn.test/e.mp4' };
+    const { context, elements } = loadConsole(ROWS, log, probeFetcher(log, { body }));
+    await context.refreshJobs();
+    await clickProbe({ elements }, probeButton('https://cdn.test/e.mp4', 'item-4'));
+    expect(elements.get('probe-item-4').textContent).toContain(claimed);
+  }
 });

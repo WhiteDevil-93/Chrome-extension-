@@ -646,13 +646,27 @@
         // fallback included — one vocabulary between the terminal and the page —
         // and every line carries the raw stored value in its title so the
         // shorthand never hides what the hub wrote.
+        // RT-HOPWORD: one vocabulary with the CLI, and the same bug fixed on
+        // both sides - anything unrecognised used to be answered 'tor', so an
+        // HTTP proxy or a unix socket read as a Tor hop, which is the one word
+        // an operator reads as "the hub was hidden". Only a socks scheme gets
+        // to claim Tor; anything else keeps its own name and its port.
+        const HOP_TOR_SCHEMES = ['socks5h', 'socks5', 'socks4a', 'socks4', 'socks'];
+
         function hopWord(route) {
             const name = String(route || '').trim();
             if (!name) return '?';
             if (name === 'home' || name === 'engine') return name;
             if (name === 'direct') return 'bypassed';
-            const port = name.match(/:(\d+)\/?$/);
-            return port ? `tor:${port[1]}` : 'tor';
+            const at = name.indexOf('://');
+            const scheme = at > 0 ? name.slice(0, at).toLowerCase() : '';
+            const host = at > 0 ? name.slice(at + 3) : name;
+            const port = host.match(/:(\d+)\/?$/);
+            if (!scheme) return port ? `proxy:${port[1]}` : name.slice(0, 24);
+            if (HOP_TOR_SCHEMES.indexOf(scheme) >= 0) {
+                return port ? `tor:${port[1]}` : 'tor';
+            }
+            return port ? `${scheme.slice(0, 12)}:${port[1]}` : name.slice(0, 24);
         }
 
         function hopPairs(table, silence) {

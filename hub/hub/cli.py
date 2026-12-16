@@ -240,6 +240,12 @@ def _unproxied_line(audit) -> str:
             f"(engine/home/bypassed) {tail}")
 
 
+# Only a socks scheme is a Tor hop on this hub: that is what Tor exposes and
+# what config.json's socks_proxy holds. An http proxy in front of it is a
+# different hop and must not borrow the word.
+_HOP_TOR_SCHEMES = ("socks5h", "socks5", "socks4a", "socks4", "socks")
+
+
 def _hop_word(route) -> str:
     """One ASCII word for a route value, for the status tally.
 
@@ -247,6 +253,14 @@ def _hop_word(route) -> str:
     terminal line; what distinguishes two exits on one machine is the port, so
     that is what survives. Unknown values pass through rather than becoming
     'home' by default — a word the CLI invents is a claim the hub did not make.
+
+    RT-HOPWORD: that rule cuts both ways and the old code broke it in exactly
+    one place - anything unrecognised was answered 'tor'. An HTTP proxy, a
+    Privoxy on SOCKS or a unix socket then read as a Tor hop, which is the one
+    word an operator reads as 'the hub was hidden'. So: a socks scheme is tor,
+    any other value with a port keeps its own scheme (or 'proxy') plus the
+    port, and anything else is printed as stored, capped so a long value cannot
+    wreck the tally line.
     """
     name = str(route or "").strip()
     if not name:
@@ -257,8 +271,15 @@ def _hop_word(route) -> str:
         return "bypassed"
     if name == "engine":
         return "engine"
-    port = re.search(r":(\d+)/?$", name)
-    return f"tor:{port.group(1)}" if port else "tor"
+    scheme, sep, rest = name.partition("://")
+    host = rest if sep else name
+    port = re.search(r":(\d+)/?$", host)
+    if not sep:
+        return f"proxy:{port.group(1)}" if port else name[:24]
+    scheme = scheme.lower()
+    if scheme in _HOP_TOR_SCHEMES:
+        return f"tor:{port.group(1)}" if port else "tor"
+    return f"{scheme[:12]}:{port.group(1)}" if port else name[:24]
 
 
 def _human_uptime(seconds) -> str:

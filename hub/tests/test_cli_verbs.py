@@ -177,8 +177,14 @@ def test_status_names_the_host_behind_the_failures(tmp_hub, hub_base):
     ("home", "home"),
     ("direct", "bypassed"),
     ("engine", "engine"),
-    ("http://proxy.test:8080", "tor:8080"),   # port survives, word does not lie about kind
-    ("weird", "tor"),
+    # RT-HOPWORD: the old comment here read "word does not lie about kind"
+    # while the answer was tor:8080 for an http:// proxy - the word was the
+    # one thing it could not know. An honest update of a pin of mine.
+    ("http://proxy.test:8080", "http:8080"),
+    ("weird", "weird"),
+    ("127.0.0.1:9055", "proxy:9055"),
+    ("/run/tor/socks", "/run/tor/socks"),
+    ("socks5h://127.0.0.1", "tor"),
     ("", "?"),
 ])
 def test_hop_word_says_one_ascii_word(value, expected):

@@ -793,18 +793,20 @@ def make_app(
             return _error_response(400, "bad-request", "enqueue-invalid")
 
         job, created = jobs.enqueue(payload)
-        if not created:
-            return JSONResponse(
-                status_code=200,
-                content={"jobId": payload.jobId, "status": "accepted", "duplicate": True,
-                         "items": [{"itemId": it["itemId"], "finalName": it["finalName"],
-                                    "status": it["status"]} for it in jobs.db.list_items(payload.jobId)]},
-            )
+        # RT-PULLVIA: `partPath` joins the answer because it is the only field on this
+        # response that says WHERE the bytes will land. `jobs._subdir_for` decides the
+        # folder at enqueue (a proxied item goes beneath the root in `Tor/`), and a
+        # client that did not ask could only repeat the rule from memory — which is how
+        # `hub pull` came to print "into the library root" for rows the same build was
+        # putting in Tor\ (RT-PROXYCOL made the routing true; this makes the answer
+        # checkable). The hub reports, the shell repeats; no second opinion.
+        rows = [{"itemId": it["itemId"], "finalName": it["finalName"],
+                 "status": it["status"], "partPath": it.get("partPath")}
+                for it in jobs.db.list_items(payload.jobId)]
         return JSONResponse(
             status_code=200,
-            content={"jobId": payload.jobId, "status": "accepted", "duplicate": False,
-                     "items": [{"itemId": it["itemId"], "finalName": it["finalName"],
-                                "status": it["status"]} for it in jobs.db.list_items(payload.jobId)]},
+            content={"jobId": payload.jobId, "status": "accepted",
+                     "duplicate": not created, "items": rows},
         )
 
     # ---------------------------------------------------------------- plans

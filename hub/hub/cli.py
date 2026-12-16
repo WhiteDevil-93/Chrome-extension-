@@ -1652,13 +1652,53 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
             return EXIT_BAD_ARGS
         return verb_retry(base, token, out, ids, statuses, preview=preview)
     if verb == "pull":
-        if len(argv) < 2:
-            out("usage: hub pull <url> [name]   (queues one URL and lets the worker "
-                "pool run it; [name] is the file stem — without it the hub names the "
-                "row from the URL and appends the itemId)")
+        # RT-PULLVIA: the flags are `--tor` and `--via host:port`, and they are read
+        # anywhere in the line, because `hub pull <url> --tor` is the shape that gets
+        # typed when the thought arrives after the URL. Only `--`-prefixed words are
+        # flags: a bare `tor` is a legitimate file stem, and stealing it would make
+        # `hub pull <url> tor` name a file "tor" half the time by accident.
+        pull_usage = ("usage: hub pull [--tor | --via host:port] <url> [name]"
+                      "   (queues one URL and lets the worker pool run it; [name] is"
+                      " the file stem — without it the hub names the row from the URL"
+                      " and appends the itemId)")
+        positional: List[str] = []
+        via: Optional[str] = None
+        index = 1
+        while index < len(argv):
+            text = str(argv[index]).strip()
+            index += 1
+            if not text:
+                continue
+            lowered = text.lower()
+            if lowered in ("-h", "--help", "help"):
+                out(pull_usage)
+                return EXIT_OK
+            if lowered == "--tor":
+                via = "tor"
+                continue
+            if lowered == "--via":
+                if index >= len(argv):
+                    out("hub pull: --via needs a value - hub pull --via "
+                        "127.0.0.1:9055 <url> [name]")
+                    return EXIT_BAD_ARGS
+                value = str(argv[index]).strip()
+                index += 1
+                if not value or value.startswith("--"):
+                    out("hub pull: --via needs a value - hub pull --via "
+                        "127.0.0.1:9055 <url> [name]")
+                    return EXIT_BAD_ARGS
+                via = value
+                continue
+            if text.startswith("--"):
+                out(f"hub pull: unknown flag {text} (try --tor or --via host:port)")
+                return EXIT_BAD_ARGS
+            positional.append(text)
+        if not positional:
+            out(pull_usage)
             return EXIT_BAD_ARGS
-        return verb_pull(base, token, out, argv[1],
-                         " ".join(argv[2:]) if len(argv) > 2 else None)
+        return verb_pull(base, token, out, positional[0],
+                         " ".join(positional[1:]) if len(positional) > 1 else None,
+                         via=via)
     # RT-TAILSTATUS: the tail's own argument parse. `N` and a status word in either
     # order, validated against ItemState rather than passed through — a typo'd status
     # that reaches the hub is a 200 with the whole table in it, which is the loudest
@@ -2055,7 +2095,8 @@ def verb_retry(base: str, token: Optional[str], out, ids=(), statuses=(),
     return EXIT_OK
 
 
-def verb_pull(base: str, token: Optional[str], out, url, name=None) -> int:
+def verb_pull(base: str, token: Optional[str], out, url, name=None,
+              via: Optional[str] = None) -> int:
     """Queue one URL from a bare shell — RT-PULL, the only verb that adds work.
 
     Every other verb asks the hub a question, or writes about a row that is
@@ -2078,6 +2119,50 @@ def verb_pull(base: str, token: Optional[str], out, url, name=None) -> int:
     stem = str(name).strip() if name else ""
     if stem:
         item["namingHint"] = stem
+    # RT-PULLVIA: name the exit from the shell. Until now `hub pull` could only accept
+    # whatever the hub's environment happened to say, so "put THIS one down the Tor
+    # exit" needed an environment edit and a restart -- and the operator's Tor lane is
+    # exactly the one where one URL at a time is the normal unit of work.
+    #
+    # `--tor` deliberately does NOT invent an address. The CLI does not know the hub's
+    # port, and guessing 9055 on a machine that also runs a Tor at 9150 and another at
+    # 19050 would name an exit that is not the hub's. So the hub is asked (its /health
+    # already publishes `egress.socksProxy`, RT-POSTURE) and the value it answers is the
+    # value sent -- the same rule `hub lanes` follows for DEMOTE_AFTER: the threshold
+    # lives in the hub, so a second copy here would be a second opinion.
+    # `--via host:port` is the override for a sender that knows better, and says so.
+    exit_note = None
+    if via is not None:
+        wanted = str(via).strip()
+        if wanted.lower() == "tor":
+            health_status, health = get(base, token, "/health")
+            if health_status == 0:
+                out("hub: not listening")
+                return EXIT_NO_HUB
+            if health_status in (401, 403):
+                out(f"hub: refused ({health.get('code') or health_status}) "
+                    "- is this the hub's token?")
+                return EXIT_NO_TOKEN
+            posture = health.get("egress") if isinstance(health, dict) else None
+            if not isinstance(posture, dict):
+                out("hub pull: this hub does not report an egress posture - restart it "
+                    "onto the current build, or name the exit with --via host:port")
+                return EXIT_NO_HUB
+            socks = str(posture.get("socksProxy") or "").strip()
+            if not socks:
+                # Fail closed: --tor is an IP-hygiene request, and the quiet alternative
+                # is to queue the row, call it a Tor pull in the reply, and send the bytes
+                # down the home line -- which is the exact failure mode RT-PROXYCOL was
+                # written about.
+                out("hub pull: --tor needs an exit, and this hub has none set "
+                    "(ABL_HUB_SOCKS_PROXY) - nothing was queued; start the exit or pass "
+                    "--via host:port")
+                return EXIT_BAD_ARGS
+            item["proxy"] = socks
+            exit_note = f"via {socks} (the hub's own exit)"
+        else:
+            item["proxy"] = wanted
+            exit_note = f"via {wanted} (named by you, not proven by the hub)"
     # RT-PULLROOT: no downloadRoot on purpose. Null is the hub's own library
     # root, and jobs._subdir_for() drops a proxied item into Tor/ beneath it.
     # The first version of this verb hard-coded "Downloads", and because the
@@ -2097,9 +2182,20 @@ def verb_pull(base: str, token: Optional[str], out, url, name=None) -> int:
         return EXIT_NO_HUB
     rows = body.get("items") or []
     row = rows[0] if rows else {}
+    # RT-PULLVIA: the folder is READ off the hub's answer instead of asserted. "into the
+    # library root" was a guess about routing that RT-PROXYCOL had already made false:
+    # on a hidden-pull hub every clearnet row rides the exit and lands in Tor/, while
+    # this line kept saying root — so the one number the operator could not see without
+    # opening the folder was the one the CLI stated as fact. An older hub that answers
+    # without partPath gets "folder not reported", which is true, not the old guess.
+    part = str(row.get("partPath") or "").strip()
+    folder = re.sub(r"[\\/][^\\/]*$", "", part) if part else ""
+    landing = f"into {folder}" if folder else "folder not reported by this hub"
     out(f"queued {item_id}  {target}")
+    if exit_note:
+        out(f"  {exit_note}")
     out(f"  as {row.get('finalName') or '(name pending)'} · status {row.get('status') or '?'} · "
-        f"into the library root{' · duplicate' if body.get('duplicate') else ''}"
+        f"{landing}{' · duplicate' if body.get('duplicate') else ''}"
         f"{'' if stem else ' · named from the URL (pass [name] to choose the stem)'}")
     out("  watch it with `hub tail`, the attempt trail with `hub attempts <itemId>`")
     return EXIT_OK

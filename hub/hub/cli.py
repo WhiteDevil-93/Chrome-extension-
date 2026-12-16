@@ -1071,31 +1071,15 @@ def _curl_line(row) -> str:
 FIND_SCAN = 250   # rows the id resolver reads when a pasted id is not an exact match
 
 
-def find_item(base: str, token: Optional[str], fragment, scan: int = FIND_SCAN):
-    """Resolve a pasted id fragment to exactly one row — RT-FINDID.
-
-    Both id-taking verbs were told to type what `hub tail` printed, and the tail
-    prints a 41-wide column with trailing padding plus an `item-` prefix nobody
-    remembers. Measured on the live hub 2026-12-16: `hub attempts h2tor001` and
-    `hub attempts item-h2tor` both answered "no try recorded yet" while the row
-    `item-h2tor001` had a recorded try — a wrong all-clear in the one card whose
-    job is to say whether anything was tried. `hub replay` did say "is not in
-    this hub", but about a row that IS in the hub.
+def _match_ids(ids, value):
+    """One fragment against a list of itemIds: (kind, payload), pure.
 
     Three tiers, first one with a candidate wins, so a prefix never degrades into
     a substring flood: exact, prefix (with or without the `item-` prefix),
     substring. More than one candidate is a refusal, not a guess — the hub has
-    657 rows and hex ids collide. It answers the honest question when nothing
-    matches: how many of the newest rows were actually searched.
+    657 rows and hex ids collide. `not-found` carries how many ids were searched,
+    because "not in this hub" is only true of what was read.
     """
-    value = str(fragment or "").strip().lower()
-    if not value:
-        return "not-found", 0
-    code, rows = get(base, token, f"/api/jobs?limit={int(scan)}")
-    if code != 200 or not isinstance(rows, list):
-        return "not-found", 0
-    ids = [str(row.get("itemId") or "") for row in rows if row.get("itemId")]
-    searched = len(ids)
     tiers = (
         [one for one in ids if one.lower() == value],
         [one for one in ids
@@ -1108,7 +1092,45 @@ def find_item(base: str, token: Optional[str], fragment, scan: int = FIND_SCAN):
             return "found", candidates[0]
         if len(candidates) > 1:
             return "ambiguous", candidates
-    return "not-found", searched
+    return "not-found", len(ids)
+
+
+def find_items(base: str, token: Optional[str], values, scan: int = FIND_SCAN):
+    """Resolve several pasted ids with ONE scan of the newest rows, or None.
+
+    None means the scan could not be had (no hub, an old hub, a refusal) and the
+    caller must proceed as if no resolution existed — never as if the ids were
+    wrong. `hub retry` names N ids and mutates, so it cannot afford N scans, and
+    a write to a guessed id is worse than a read from one.
+    """
+    wanted = [str(one).strip().lower() for one in values if str(one).strip()]
+    if not wanted:
+        return {}
+    code, rows = get(base, token, f"/api/jobs?limit={int(scan)}")
+    if code != 200 or not isinstance(rows, list):
+        return None
+    ids = [str(row.get("itemId") or "") for row in rows if row.get("itemId")]
+    return {value: _match_ids(ids, value) for value in wanted}
+
+
+def find_item(base: str, token: Optional[str], fragment, scan: int = FIND_SCAN):
+    """Resolve a pasted id fragment to exactly one row — RT-FINDID.
+
+    Both id-taking verbs were told to type what `hub tail` printed, and the tail
+    prints a 41-wide column with trailing padding plus an `item-` prefix nobody
+    remembers. Measured on the live hub 2026-12-16: `hub attempts h2tor001` and
+    `hub attempts item-h2tor` both answered "no try recorded yet" while the row
+    `item-h2tor001` had a recorded try — a wrong all-clear in the one card whose
+    job is to say whether anything was tried. `hub replay` did say "is not in
+    this hub", but about a row that IS in the hub.
+    """
+    value = str(fragment or "").strip().lower()
+    if not value:
+        return "not-found", 0
+    answers = find_items(base, token, [value], scan=scan)
+    if answers is None:
+        return "not-found", 0
+    return answers.get(value, ("not-found", 0))
 
 
 def _find_report(verb: str, fragment, kind, payload) -> Optional[str]:
@@ -1529,7 +1551,7 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
         # `--failed` / `--expired` name a sweep; anything else is an itemId. A
         # bare `hub retry` is a usage error rather than a silent no-op, because a
         # command that prints nothing looks like a command that did nothing.
-        usage = ("usage: hub retry <itemId> [...] [--failed] [--expired]   "
+        usage = ("usage: hub retry <itemId|fragment> [...] [--failed] [--expired]   "
                  "(re-arms a dead row back to queued; a sweep asks the hub which "
                  "rows are dead, and only failed/expired are re-armable)")
         flags = {"--failed": "failed", "--expired": "expired"}
@@ -1838,6 +1860,37 @@ def verb_retry(base: str, token: Optional[str], out, ids=(), statuses=(),
         out(f"hub retry: {','.join(bad)} is not re-armable "
             f"(allowed: {', '.join(RETRYABLE)})")
         return EXIT_BAD_ARGS
+
+    # RT-FINDID: retry is the id-taking verb that WRITES, so it gets the resolver
+    # as well — and it gets it BEFORE the POST, because re-arming a row the operator
+    # did not mean is a mutation no message can undo. Ambiguity is a refusal with
+    # nothing spent; an id that is nowhere is left exactly as typed, so the hub's own
+    # `missing` report stays the authority on it.
+    if picked:
+        answers = find_items(base, token, picked)
+        if answers:
+            mapped_ids, mapped_notes, clashes = [], [], []
+            for one in picked:
+                kind, payload = answers.get(one.strip().lower(),
+                                            ("not-found", 0))
+                if kind == "ambiguous":
+                    clashes.append((one, payload))
+                    continue
+                if kind == "found" and payload != one:
+                    mapped_notes.append(f"{one} -> {payload}")
+                    mapped_ids.append(payload)
+                else:
+                    mapped_ids.append(one)
+            if clashes:
+                for one, payload in clashes:
+                    out(f"hub retry: {one} matches {len(payload)} rows - "
+                        f"{', '.join(payload[:5])}"
+                        f"{' ...' if len(payload) > 5 else ''}")
+                out("hub retry: nothing was re-armed - name the row(s) exactly")
+                return EXIT_BAD_ARGS
+            for note in mapped_notes:
+                out(f"resolved: {note}")
+            picked = mapped_ids
 
     resolved: List[str] = list(dict.fromkeys(picked))
     ignored_filter = False

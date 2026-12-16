@@ -171,3 +171,56 @@ def test_replay_refuses_an_ambiguous_fragment(tmp_hub, hub_base):
     code, lines = _run(tmp_hub, hub_base, "replay", "ab")
     assert code == cli.EXIT_BAD_ARGS, lines
     assert "matches 2 rows" in " ".join(lines), lines
+
+
+# ------------------------------------------------------------------- retry
+# The third id-taking verb, and the only one that WRITES: an unconfirmed guess
+# here is a row re-armed that nobody asked about, so the resolver runs before the
+# POST and an ambiguous fragment spends nothing.
+
+
+def _fail(tmp_hub, item_id):
+    tmp_hub.db.update_item(item_id, status="failed",
+                           errorClass="hub-offline", errorCode="connect")
+
+
+def _status(tmp_hub, item_id):
+    return tmp_hub.db.get_item(item_id)["status"]
+
+
+def test_retry_rearms_the_row_a_fragment_points_at(tmp_hub, hub_base):
+    _enqueue(tmp_hub, "item-retry01")
+    _fail(tmp_hub, "item-retry01")
+    code, lines = _run(tmp_hub, hub_base, "retry", "retry01")
+    assert code == cli.EXIT_OK, lines
+    assert lines[0] == "resolved: retry01 -> item-retry01", lines
+    assert "retried 1 row(s)" in " ".join(lines), lines
+    assert _status(tmp_hub, "item-retry01") == "queued", lines
+
+
+def test_an_ambiguous_retry_refuses_before_it_writes(tmp_hub, hub_base):
+    """The falsifiable arm: nothing spent, both rows still failed."""
+    _enqueue(tmp_hub, "item-rt100")
+    _enqueue(tmp_hub, "item-rt200")
+    _fail(tmp_hub, "item-rt100")
+    _fail(tmp_hub, "item-rt200")
+    code, lines = _run(tmp_hub, hub_base, "retry", "rt")
+    assert code == cli.EXIT_BAD_ARGS, lines
+    text = " ".join(lines)
+    assert "rt matches 2 rows" in text, lines
+    assert "nothing was re-armed" in text, lines
+    assert _status(tmp_hub, "item-rt100") == "failed", lines
+    assert _status(tmp_hub, "item-rt200") == "failed", lines
+
+
+def test_retry_still_hands_an_absent_id_to_the_hub(tmp_hub, hub_base):
+    """A fragment that matches nothing is NOT swallowed by the resolver: the hub's
+    own `missing` report stays the authority, and the exit code stays 0 like every
+    other retry that asked for rows it did not have."""
+    _enqueue(tmp_hub, "item-retry01")
+    _fail(tmp_hub, "item-retry01")
+    code, lines = _run(tmp_hub, hub_base, "retry", "zzqq")
+    assert code == cli.EXIT_OK, lines
+    text = " ".join(lines)
+    assert "missing 1" in text, lines
+    assert not any("resolved:" in line for line in lines), lines

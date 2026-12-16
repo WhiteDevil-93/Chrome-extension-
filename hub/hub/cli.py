@@ -13,11 +13,13 @@ read only the credential store, so a hub started with `ABLIERATED_HUB_TOKEN` and
 empty store answered every verb with "no token to ask with" (exit 2) while holding
 that very token. So "just curl it" is not a sentence that survives contact with this hub.
 
-Fourteen verbs, each resolving the token and the port itself, so the shell needs
-nothing beyond a hub already running. Ten only ask; four POST, and every POST
+Fifteen verbs, each resolving the token and the port itself, so the shell needs
+nothing beyond a hub already running. Eleven only ask; five POST, and every POST
 here is a deliberate write rather than a formality — `next` because a dispense
 that does not mark what it handed out dispenses the same three URLs forever,
-`prune` because terminal rows are the queue's memory, `names fix` because the
+`prune` because terminal rows are the queue's memory, `retry` because a row the hub killed by not listening is still a live URL and
+the terminal that counted it should be able to re-arm it, `names fix` because
+the
 file on disk and the name on the row have to agree, and `pull` because it is the
 only verb that puts new work in the library. (`hub names` with no argument is
 the read; only `fix` and `preview` POST.)
@@ -35,6 +37,8 @@ the read; only `fix` and `preview` POST.)
     hub bootlog [N]         the boot lines pythonw threw away
     hub routes              every route stamp, the unstamped count, egress posture
     hub prune [status ...]  clear terminal rows by status (default: expired)
+    hub retry <id> [...]    re-arm dead rows back to queued; [--failed] [--expired]
+    [--failed] [--expired]  sweeps the rows the hub itself names as dead
     hub pull <url> [name]   queue one URL and let the pool run it; [name] is the
                             file stem the library gets
     hub pages [N] [worst]   the source tabs by payloads gained, or by links lost
@@ -67,7 +71,7 @@ from hub.protocol import lane_label
 
 DEFAULT_PORT = 18790
 VERBS = ("status", "lanes", "tail", "attempts", "next", "replay", "bootlog", "routes",
-         "prune", "pull", "pages", "names", "throughput", "probe")
+         "prune", "retry", "pull", "pages", "names", "throughput", "probe")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
@@ -1388,6 +1392,35 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
     if verb == "prune":
         statuses = argv[1:] or ["expired"]
         return verb_prune(base, token, out, statuses)
+    if verb == "retry":
+        # `--failed` / `--expired` name a sweep; anything else is an itemId. A
+        # bare `hub retry` is a usage error rather than a silent no-op, because a
+        # command that prints nothing looks like a command that did nothing.
+        usage = ("usage: hub retry <itemId> [...] [--failed] [--expired]   "
+                 "(re-arms a dead row back to queued; a sweep asks the hub which "
+                 "rows are dead, and only failed/expired are re-armable)")
+        flags = {"--failed": "failed", "--expired": "expired"}
+        ids, statuses = [], []
+        for arg in argv[1:]:
+            text = str(arg).strip()
+            if not text:
+                continue
+            if text.lower() in ("-h", "--help", "help"):
+                out(usage)
+                return EXIT_OK
+            if text.startswith("--"):
+                mapped = flags.get(text.lower())
+                if not mapped:
+                    out(f"hub retry: unknown flag {text} "
+                        "(try --failed or --expired; anything else is an itemId)")
+                    return EXIT_BAD_ARGS
+                statuses.append(mapped)
+            else:
+                ids.append(text)
+        if not ids and not statuses:
+            out(usage)
+            return EXIT_BAD_ARGS
+        return verb_retry(base, token, out, ids, statuses)
     if verb == "pull":
         if len(argv) < 2:
             out("usage: hub pull <url> [name]   (queues one URL and lets the worker "
@@ -1621,6 +1654,101 @@ def verb_prune(base: str, token: Optional[str], out, statuses) -> int:
     out(f"pruned {body.get('itemsPruned', 0)} item row(s) "
         f"({', '.join(body.get('statuses', statuses))}), "
         f"{body.get('jobsPruned', 0)} job(s), ledger kept {body.get('ledgerKept', '?')}")
+    return EXIT_OK
+
+
+# `hub retry --failed` asks /api/jobs who the dead rows are, and the hub's own
+# /api/retry bounces a batch over 1000 (RT-BULK). Ask for at most the cap, so one
+# command cannot build a request the hub will refuse on size.
+RETRY_CAP = 1000
+RETRYABLE = ("failed", "expired")
+
+
+def verb_retry(base: str, token: Optional[str], out, ids=(), statuses=(),
+               cap: int = RETRY_CAP) -> int:
+    """Re-arm dead rows from a bare shell — RT-CLIRETRY.
+
+    `hub retry item-x item-y` or `hub retry --failed [--expired]`. The console has
+    had a Retry since RT-RETRY and the batch route since RT-BULK, but the CLI
+    could only read: VERBS was status/lanes/tail/attempts/next/replay/bootlog/
+    routes/prune/pull/pages/names/throughput/probe, and the only verb that wrote
+    anything was `pull` adding a row and `prune` deleting one. The terminal after a
+    dead-circuit sweep (retry_item's own measurement: 148 failed, 79 of them
+    hub-offline) could count the damage and do nothing about it without a browser.
+
+    Only `failed` and `expired` are offered because only those re-arm —
+    retry_item raises `not-retryable: <status>` for cancelled (a deliberate stop),
+    complete (bytes on disk) and anything non-terminal (already in the pool), and
+    naming one here is a typo worth refusing before a round trip. The status sweep
+    is resolved through `/api/jobs?status=`, and a hub older than that filter
+    IGNORES an unknown query parameter instead of erroring, so the answer is
+    checked rather than trusted: a row of another status in the reply is said out
+    loud, and the worst it can do is re-arm a row the operator would have retried
+    anyway.
+    """
+    picked = [str(one).strip() for one in ids if str(one).strip()]
+    wanted = [str(one).strip().lower() for one in statuses if str(one).strip()]
+    bad = [one for one in wanted if one not in RETRYABLE]
+    if bad:
+        out(f"hub retry: {','.join(bad)} is not re-armable "
+            f"(allowed: {', '.join(RETRYABLE)})")
+        return EXIT_BAD_ARGS
+
+    resolved: List[str] = list(dict.fromkeys(picked))
+    ignored_filter = False
+    for status in dict.fromkeys(wanted):
+        code, payload = get(base, token, f"/api/jobs?status={status}"
+                            + (f"&limit={cap}" if cap else ""))
+        if code == 0:
+            out("hub: not listening")
+            return EXIT_NO_HUB
+        if code in (401, 403):
+            out(f"hub: refused "
+                f"({(payload or {}).get('code') or code}) - is this the hub's token?")
+            return EXIT_NO_TOKEN
+        if code != 200 or not isinstance(payload, list):
+            out(f"hub retry: /api/jobs answered {code}")
+            return EXIT_NO_HUB
+        if any(str(row.get("status")) != status for row in payload):
+            ignored_filter = True
+        for row in payload:
+            item_id = str(row.get("itemId") or "").strip()
+            if item_id and item_id not in resolved:
+                resolved.append(item_id)
+
+    if not resolved:
+        out("retry: nothing to re-arm"
+            + (f" ({', '.join(dict.fromkeys(wanted))})" if wanted else ""))
+        return EXIT_OK
+
+    code, body = post(base, token, "/api/retry", {"itemIds": resolved})
+    if code == 0:
+        out("hub: not listening")
+        return EXIT_NO_HUB
+    if code in (401, 403):
+        out(f"hub: refused ({(body or {}).get('code') or code}) - is this the hub's token?")
+        return EXIT_NO_TOKEN
+    if code != 200:
+        out(f"hub retry: HTTP {code} "
+            f"{body.get('error') or ''} {body.get('code') or body.get('detail') or ''}".strip())
+        return EXIT_NO_HUB
+
+    retried = body.get("retried") or []
+    refused = body.get("refused") or []
+    missing = body.get("missing") or []
+    out(f"retried {len(retried)} row(s) -> queued, refused {len(refused)}, "
+        f"missing {len(missing)}, asked {len(resolved)}")
+    for row in refused[:5]:
+        out(f"  {row.get('itemId')}  {row.get('reason')}")
+    if len(refused) > 5:
+        out(f"  ... {len(refused) - 5} more refused")
+    for item_id in missing[:5]:
+        out(f"  {item_id}  no such row")
+    if ignored_filter:
+        out("  note: this hub answered other statuses too, so it ignored ?status= "
+            "- restart it onto the build that filters")
+    if cap and len(resolved) >= cap:
+        out(f"  note: capped at {cap} row(s) - run it again for the rest")
     return EXIT_OK
 
 

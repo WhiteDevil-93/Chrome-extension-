@@ -1914,8 +1914,12 @@ def make_app(
         # call was taking at 742 rows (measured: 0.820 s full vs 0.018 s lean).
         # ?limit=n asks for the newest n rows instead of the whole history.
         limit = request.query_params.get("limit")
-        items = list(reversed(jobs.db.list_items(latest=int(limit)) if limit else
-                              jobs.db.list_items(lean=True)))
+        # RT-CLIRETRY: `?status=failed` is the row filter that lets a bare shell
+        # ask for the dead rows instead of receiving the table to find them
+        # (`hub retry --failed`). Absent or blank answers exactly as before.
+        only = (request.query_params.get("status") or "").strip() or None
+        items = list(reversed(jobs.db.list_items(latest=int(limit), status=only)
+                              if limit else jobs.db.list_items(lean=True, status=only)))
         # RT-MOVED: one query for the rows about to be answered, not one per row.
         # The tail asks for fifteen; the console asks for the table, where the
         # GROUP BY over attempts (one row per try) is cheaper than 1252 markers.

@@ -613,10 +613,11 @@ def test_help_answers_without_asking_the_hub(monkeypatch):
 # file is the one place a stray backslash turns into a line-ending argument.
 _NUMERALS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
              "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
-             "twelve": 12, "thirteen": 13, "fourteen": 14}
+             "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15}
 # The map has to grow with the docstring, and a missing numeral returns None rather
 # than a wrong number - which is why RT-PROBE's fourteenth verb failed here instead of
-# passing on a stale count.
+# passing on a stale count. RT-CLIRETRY adds the fifteenth (and with it the fifth
+# writer), so the map grows again rather than the count going unproven.
 
 
 def _post_call_targets():
@@ -657,7 +658,10 @@ def test_the_documented_verb_count_is_the_real_count():
 
 def test_the_documented_writer_count_matches_the_post_calls_in_source():
     targets = _post_call_targets()
-    assert sorted(targets) == ["/api/prune", "/enqueue", "/next", "query"], targets
+    # RT-CLIRETRY is the fifth writer (`/api/retry`), which is why the docstring
+    # says "five POST" and names next, prune, retry, names fix and pull.
+    assert sorted(targets) == ["/api/prune", "/api/retry", "/enqueue", "/next",
+                               "query"], targets
     doc = cli.__doc__ or ""
     stated = _stated_count(doc, "POST")
     assert stated == len(targets), (stated, targets)

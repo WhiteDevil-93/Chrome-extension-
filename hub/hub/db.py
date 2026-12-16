@@ -1590,7 +1590,7 @@ class HubDB:
         return self._item_from_row([c[0] for c in cur.description], row)
 
     def list_items(self, jobId: Optional[str] = None, latest: Optional[int] = None,
-                   *, lean: bool = False) -> list[dict]:
+                   *, lean: bool = False, status: Optional[str] = None) -> list[dict]:
         """Items oldest-first, in ONE statement.
 
         RT-JOBS: this used to be `SELECT itemId` followed by get_item() per row.
@@ -1599,12 +1599,24 @@ class HubDB:
         console polls every 5 s. `latest=n` keeps the contract (oldest first)
         while returning only the newest n, so a caller can ask for a page
         without getting the history.
+
+        RT-CLIRETRY adds `status`: a caller that wants the dead rows should not
+        have to receive the whole table to find them (`failed` is 202 of 656 and
+        the console's `/api/jobs` is what the shell reads). With `latest` it means
+        the newest n rows OF THAT STATUS — the LIMIT lands after the WHERE — which
+        is the page a caller wants; without it, the whole status.
         """
         sql = "SELECT * FROM items"
         params: list = []
+        clauses = []
         if jobId:
-            sql += " WHERE jobId=?"
+            clauses.append("jobId=?")
             params.append(jobId)
+        if status:
+            clauses.append("status=?")
+            params.append(status)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
         # created_at is second-resolution and enqueues arrive in bursts (12 rows
         # share one second on the live hub), so the timestamp alone cannot say
         # which of them is newest. rowid is insertion order and makes both the

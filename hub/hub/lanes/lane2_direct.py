@@ -395,8 +395,25 @@ class Lane2Direct:
             # defect, named before the first request — not a codec error at
             # socket send, and not "hub-offline" from the proxy loop below.
             return {"error": "engine-failed", "code": str(error)}
+        sent_open_range = False    # RT-RANGE0: did WE put the open Range on?
         if resume_offset > 0:
             headers["Range"] = f"bytes={resume_offset}-"
+        else:
+            # RT-RANGE0: 497 of 598 rows had no denominator at all (measured on
+            # the live db 2026-12-16: bytesTotal set on 101), because a chunked
+            # origin sends no Content-Length on a plain GET — which is why most
+            # bars could only sweep (RT-UNKNOWNBAR). The size is on the wire
+            # anyway: an open-ended Range makes a Range-honoring origin answer
+            # 206 with `Content-Range: bytes 0-N/SIZE`, and `_declared_total`
+            # already reads Content-Range ahead of Content-Length on any status.
+            # This is not the size probe the hub deliberately refused: it costs
+            # no extra request — it IS the request the lane was already making,
+            # with one header on it. Measured against the live hosts: the gff
+            # pair RT-TOTAL sampled answered 206 + Content-Range to a Range
+            # request. An origin that ignores the header answers 200 exactly as
+            # before, and a fresh pull writes from offset zero either way.
+            headers["Range"] = "bytes=0-"
+            sent_open_range = True
         proxies = _proxies_for(item)
         # A Cloudflare 403 is the exit's problem, not the URL's (measured: the
         # same page answers 200 from a home line). One retry without the proxy,
@@ -477,6 +494,15 @@ class Lane2Direct:
         # 2026-12-14: 32 items failed http-416 because fail_item deleted the
         # .part but left the ack record, so the retry Ranged from a phantom
         # offset at a file that was already complete).
+        if resp.status_code == 416 and sent_open_range and resume_offset == 0:
+            # RT-RANGE0: an origin that refuses an OPEN Range with 416 would
+            # otherwise be filed bad-request for a header WE added — the row
+            # would blame the URL for the lane's own experiment. Ours, our
+            # fault: drop it and ask plainly, once. The plain 200 usually
+            # carries the Content-Length the 206 would have had anyway.
+            attempt_headers.pop("Range", None)
+            sent_open_range = False
+            resp = _confined_get(url, attempt_headers, used_proxies, 60)
         if resp.status_code == 416 and resume_offset > 0:
             resp.close()
             part_size = part_path.stat().st_size if part_path.exists() else 0

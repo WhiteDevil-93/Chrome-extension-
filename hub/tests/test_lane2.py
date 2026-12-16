@@ -345,7 +345,12 @@ class CuttingOrigin(BaseHTTPRequestHandler):
     def do_GET(self):
         type(self).seen_ranges.append(self.headers.get("Range"))
         rng = self.headers.get("Range")
-        if self.honor_range and rng and rng.startswith("bytes="):
+        # RT-RANGE0: an OPEN range is the lane asking for the size, not asking
+        # for a remainder, and an origin that answers 206 can still cut the body
+        # (every 2026-12-15 gff reset happened mid-206). So `bytes=0-` takes the
+        # cutting branch like a Range-less request used to, and this test keeps
+        # exercising a real mid-stream resume instead of quietly vanishing.
+        if self.honor_range and rng and rng.startswith("bytes=") and rng != "bytes=0-":
             start = int(rng.split("=", 1)[1].split("-", 1)[0])
             payload = self.body[start:]
             self.send_response(206)
@@ -401,7 +406,7 @@ def test_a_mid_stream_cut_resumes_with_range(tmp_hub, pair_token, origin_server,
     part = tmp_hub.disk.part_path(tmp_hub.db.get_item("item-lane2")["finalName"], "Downloads")
     assert part.stat().st_size == len(body)
     assert part.read_bytes() == body
-    assert Origin.seen_ranges == [None, f"bytes={cut}-"]
+    assert Origin.seen_ranges == ["bytes=0-", f"bytes={cut}-"]
 
 
 def test_a_dead_proxy_falls_through_to_the_direct_hop(tmp_hub, pair_token, origin_server):

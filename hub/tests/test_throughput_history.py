@@ -9,6 +9,13 @@ rows of 650, so every arm here asserts the denominator beside the number.
 
 Control rule: the first arm is a table nobody timed yet, which must answer with
 zeroes and a NULL rate rather than a median invented from nothing.
+
+RT-THRUALL extends the same verb with the second sample the table cannot hold.
+Teardown zeroes `bytesDone` on a row that did not land, so an items-only rate is
+the rate of the winners — measured 2026-12-16 on the live table: 43 of 261
+cdn.gff.network rows are timed at 1.501 Mbps, while its 219 tries give 1.362
+with a 0.598 floor, and cluster.aaaconnect.info answers `None` from the table
+and 0.001 Mbps from its own trail.
 """
 
 import pytest
@@ -169,3 +176,136 @@ def test_hub_throughput_names_a_hub_without_the_route(tmp_hub, pair_token, monke
 
     assert code == cli.EXIT_NO_HUB
     assert any("/api/throughput" in line and "restart" in line for line in out), out
+
+
+# --------------------------------------------------------------------------
+# RT-THRUALL — the landed rate and the per-try rate are different samples.
+#
+# Measured 2026-12-16 on the live table: of the 84 items rows carrying both
+# bytesDone and durationMs, 84 are status 'complete' — teardown zeroes the
+# bytes of a row that did not land, so the rate above is the rate of the
+# winners — while attempts holds 114 rows with bytes and ms, 28 of them
+# 'failed'. cdn.gff.network measures 1.29 Mbps on landed rows and 1.116 Mbps
+# with its dead tries counted, floor 0.038. These arms pin that gap instead
+# of letting it be averaged away.
+
+def _try(tmp_hub, item_id, *, bytes_done, ms, finished_at, attempt=1,
+         outcome="failed"):
+    """One try in the trail. `finishedAt` is pinned for the same reason
+    `updated_at` is: attempts are read newest-first and the fixture clock
+    otherwise decides which try survives the window."""
+    tmp_hub.db.record_attempt(item_id, attempt=attempt, lane="server-safe",
+                              outcome=outcome, ms=ms, bytesDone=bytes_done,
+                              finishedAt=finished_at)
+
+
+def test_a_dead_try_has_no_rate_in_the_table_but_has_one_in_the_trail(tmp_hub):
+    """The failure the numbers were hiding: a pull that died mid-flight lands
+    no row, so it is invisible to `mbps` and visible to `tryMbps`, and the two
+    must not be merged into one figure."""
+    _enqueue(tmp_hub, "thru-win", "https://cdn.test/win.mp4")
+    _timed(tmp_hub, "thru-win", MB, 1000, "2026-12-16T00:00:01Z")     # 8 Mbps
+    _enqueue(tmp_hub, "thru-died", "https://cdn.test/died.mp4")
+    # What teardown leaves behind: the clock ran, the bytes went back to zero.
+    _timed(tmp_hub, "thru-died", 0, 4000, "2026-12-16T00:00:00Z")
+    # What the trail kept: the same try moved a megabit in that time.
+    _try(tmp_hub, "thru-died", bytes_done=MB, ms=4000, finished_at=100.0)
+    _try(tmp_hub, "thru-win", bytes_done=MB, ms=1000, finished_at=99.0,
+         outcome="complete")
+
+    entry = tmp_hub.db.host_throughput()["hosts"][0]
+
+    assert (entry["timed"], entry["mbps"]) == (1, 8.0)      # winners only
+    assert (entry["timedTries"], entry["tries"]) == (2, 2)  # the dead one too
+    assert entry["tryMbps"] == 5.0                          # median of 8 and 2
+    assert entry["tryMbpsLow"] == 2.0                       # the floor the table cannot see
+    assert entry["mbps"] != entry["tryMbps"]
+
+
+def test_a_host_that_never_landed_still_gets_a_rate_from_its_trail(tmp_hub):
+    """The control for the arm above: this host has NO timed row at all, so the
+    old answer was `None` and the operator read that as "no data"."""
+    _enqueue(tmp_hub, "thru-lost", "https://dies.test/a.mp4")
+    _timed(tmp_hub, "thru-lost", 0, 1000, "2026-12-16T00:00:00Z")
+    _try(tmp_hub, "thru-lost", bytes_done=MB, ms=1000, finished_at=50.0)
+
+    entry = tmp_hub.db.host_throughput()["hosts"][0]
+
+    assert (entry["host"], entry["pulls"], entry["timed"], entry["mbps"]) == (
+        "dies.test", 1, 0, None)
+    assert (entry["tries"], entry["timedTries"]) == (1, 1)
+    assert entry["tryMbps"] == 8.0 and entry["tryMbpsLow"] == 8.0
+
+
+def test_the_trail_can_name_a_host_the_items_window_lost(tmp_hub):
+    """A pruned or scrolled-out row must not make its host read as untried:
+    window=1 keeps only B's row and only A's newest try, and A has no row left
+    in that window — its bytes are zero, so it ranks last and still appears."""
+    _enqueue(tmp_hub, "thru-keep", "https://b.test/new.mp4")
+    _timed(tmp_hub, "thru-keep", 10 * MB, 1000, "2026-12-16T00:00:01Z")   # 80
+    _try(tmp_hub, "thru-keep", bytes_done=10 * MB, ms=1000, finished_at=5.0,
+         outcome="complete")
+    _enqueue(tmp_hub, "thru-gone", "https://a.test/old.mp4")
+    _timed(tmp_hub, "thru-gone", MB, 1000, "2026-12-16T00:00:00Z")        # 8
+    _try(tmp_hub, "thru-gone", bytes_done=MB, ms=1000, finished_at=9.0)
+
+    answer = tmp_hub.db.host_throughput(window=1)
+
+    assert [entry["host"] for entry in answer["hosts"]] == ["b.test", "a.test"]
+    assert answer["windowRows"] == 1 and answer["tryRows"] == 1
+    gone = answer["hosts"][1]
+    assert (gone["pulls"], gone["bytes"], gone["mbps"]) == (0, 0, None)
+    assert (gone["tries"], gone["tryMbps"]) == (1, 8.0)
+
+
+def test_the_trail_denominators_are_reported_beside_the_rows(tmp_hub, pair_token):
+    """Both sample sizes come off the wire, or a 2-of-2 trail reads as the
+    whole table the way the 114-of-650 subset used to."""
+    _enqueue(tmp_hub, "thru-api", "https://cdn.test/a.mp4")
+    _timed(tmp_hub, "thru-api", MB, 500, "2026-12-16T00:00:00Z")
+    _try(tmp_hub, "thru-api", bytes_done=MB, ms=500, finished_at=1.0,
+         outcome="complete")
+    _try(tmp_hub, "thru-api", attempt=2, bytes_done=MB, ms=5000, finished_at=2.0)
+
+    body = tmp_hub.client.get("/api/throughput?window=50&limit=4").json()
+
+    assert (body["windowRows"], body["timedRows"]) == (1, 1)
+    assert (body["tryRows"], body["timedTryRows"]) == (2, 2)
+    entry = body["hosts"][0]
+    assert {"tries", "timedTries", "tryMbps", "tryMbpsLow", "tryMbpsHigh"} <= set(entry)
+    assert entry["timedTries"] == 2 and entry["mbps"] == 16.0
+    # median of 16 and 1.6 = 8.8: the dead try moves the per-try number down,
+    # which is the entire point, and the landed number stays 16.
+    assert entry["tryMbps"] == 8.8 and entry["tryMbpsLow"] == 1.6
+
+
+def test_hub_throughput_prints_the_trail_line_and_a_per_try_rate(tmp_hub, pair_token):
+    _enqueue(tmp_hub, "thru-cli", "https://cdn.test/a.mp4")
+    _timed(tmp_hub, "thru-cli", MB, 1000, "2026-12-16T00:00:00Z")
+    _try(tmp_hub, "thru-cli", bytes_done=MB, ms=1000, finished_at=1.0,
+         outcome="complete")
+
+    out = []
+    code = cli.run(["throughput"], base=f"http://127.0.0.1:{tmp_hub.port}",
+                   token=tmp_hub.config["token"], out=out.append)
+
+    assert code == cli.EXIT_OK
+    joined = "\n".join(out)
+    assert "tried       1 of 1 attempt(s) moved bytes" in joined, joined
+    assert "Mbps per try" in joined and "1 try(s)" in joined, joined
+
+
+def test_hub_throughput_says_so_when_the_trail_is_empty(tmp_hub, pair_token):
+    """A hub that has not finished a try since the attempts table existed must
+    not print a header that implies it has."""
+    _enqueue(tmp_hub, "thru-bare", "https://cdn.test/a.mp4")
+    _timed(tmp_hub, "thru-bare", MB, 1000, "2026-12-16T00:00:00Z")
+
+    out = []
+    code = cli.run(["throughput"], base=f"http://127.0.0.1:{tmp_hub.port}",
+                   token=tmp_hub.config["token"], out=out.append)
+
+    assert code == cli.EXIT_OK
+    joined = "\n".join(out)
+    assert "no attempt rows yet" in joined, joined
+    assert "Mbps per try" not in joined, joined

@@ -1794,6 +1794,12 @@ class HubDB:
         one circuit-drop retry at 4 KB/s should not move the answer a host earns
         over fifty pulls. Host spelling is the hub's own `host_of`, the same one
         the failure cards use, so one host has one name on the screen.
+
+        RT-THRUALL adds the same host's DEAD tries beside the landed rate. The
+        items table can only describe what landed — teardown zeroes `bytesDone`
+        on a row that did not — so a host whose pulls all die at 1 Kbps answers
+        `mbps: None` here while its own trail holds a truthful rate. The two
+        numbers are printed together and never averaged into each other.
         """
         window = max(1, int(window))
         rows_per_host = max(1, int(rows_per_host))
@@ -1806,6 +1812,31 @@ class HubDB:
         rows = self.conn.execute(
             "SELECT url, bytesDone, durationMs FROM items "
             "ORDER BY updated_at DESC LIMIT ?", (window,)).fetchall()
+        # RT-THRUALL. The items table can only report the rate of the winners:
+        # `durationMs` is written for every try by the same clock as the attempt
+        # trail (app.py:1640, RT-DURATION), but teardown zeroes `bytesDone` on
+        # anything that did not land — measured 2026-12-16 on the live table:
+        # 128 rows carry a duration and no bytes, and of the 84 rows carrying
+        # both, 84 of 84 are status 'complete'. The trail keeps the bytes each
+        # try actually reported before the zero, so `attempts` holds 114 timed
+        # rows where `items` holds 84, and it is the only place a host whose
+        # pulls all die has a rate at all. Same window, same rows-per-host cap,
+        # newest-first — both numbers are sampled the same way or they are not
+        # comparable on one line.
+        try_rows = self.conn.execute(
+            "SELECT i.url AS url, a.bytesDone AS bytesDone, a.ms AS ms "
+            "FROM attempts a JOIN items i ON i.itemId = a.itemId "
+            "ORDER BY a.finishedAt DESC LIMIT ?", (window,)).fetchall()
+
+        def _median(values):
+            if not values:
+                return None
+            ordered = sorted(values)
+            mid = len(ordered) // 2
+            if len(ordered) % 2:
+                return ordered[mid]
+            return (ordered[mid - 1] + ordered[mid]) / 2.0
+
         totals: dict = {}
         for url, bytes_done, duration_ms in rows:
             name = host_of(url) or "(no host)"
@@ -1823,16 +1854,35 @@ class HubDB:
                     entry["rates"].append(
                         moved * 8.0 / (int(duration_ms) / 1000.0) / 1_000_000.0)
 
-        def _median(values):
-            if not values:
-                return None
-            ordered = sorted(values)
-            mid = len(ordered) // 2
-            if len(ordered) % 2:
-                return ordered[mid]
-            return (ordered[mid - 1] + ordered[mid]) / 2.0
+        tries: dict = {}
+        for url, bytes_done, ms in try_rows:
+            name = host_of(url) or "(no host)"
+            if want and name.lower() != want:
+                continue
+            entry = tries.setdefault(name, {"tries": 0, "timed": 0, "rates": []})
+            entry["tries"] += 1
+            moved = int(bytes_done or 0)
+            if ms and int(ms) > 0 and moved > 0:
+                entry["timed"] += 1
+                if len(entry["rates"]) < rows_per_host:
+                    entry["rates"].append(
+                        moved * 8.0 / (int(ms) / 1000.0) / 1_000_000.0)
 
-        ranked = [entry for entry in totals.values() if entry["pulls"]]
+        # A host that has only ever died still belongs on the list: its rows may
+        # have scrolled out of the items window while its trail did not, and
+        # "no rate" would then read as "never tried" instead of "never landed".
+        for name, try_entry in tries.items():
+            entry = totals.setdefault(name, {"host": name, "pulls": 0, "timed": 0,
+                                             "bytes": 0, "rates": []})
+            rates = try_entry["rates"]
+            entry["tries"] = try_entry["tries"]
+            entry["timedTries"] = try_entry["timed"]
+            entry["tryMbps"] = (round(_median(rates), 3) if rates else None)
+            entry["tryMbpsLow"] = (round(min(rates), 3) if rates else None)
+            entry["tryMbpsHigh"] = (round(max(rates), 3) if rates else None)
+
+        ranked = [entry for entry in totals.values()
+                  if entry["pulls"] or entry.get("tries")]
         # Bytes first because "why is the library slow" is a volume question;
         # the name only breaks a tie, so the list does not shuffle between polls.
         ranked.sort(key=lambda entry: (-entry["bytes"], entry["host"]))
@@ -1843,13 +1893,21 @@ class HubDB:
                           "timed": entry["timed"], "bytes": entry["bytes"],
                           "mbps": (round(_median(rates), 3) if rates else None),
                           "mbpsLow": (round(min(rates), 3) if rates else None),
-                          "mbpsHigh": (round(max(rates), 3) if rates else None)})
+                          "mbpsHigh": (round(max(rates), 3) if rates else None),
+                          "tries": int(entry.get("tries") or 0),
+                          "timedTries": int(entry.get("timedTries") or 0),
+                          "tryMbps": entry.get("tryMbps"),
+                          "tryMbpsLow": entry.get("tryMbpsLow"),
+                          "tryMbpsHigh": entry.get("tryMbpsHigh")})
         return {"hosts": hosts,
                 "window": window,
                 # The window is the whole window even when `host` narrows the
                 # list, so the coverage line cannot be read as host-wide.
                 "windowRows": len(rows),
                 "timedRows": sum(1 for _, _, d in rows if d and int(d) > 0),
+                "tryRows": len(try_rows),
+                "timedTryRows": sum(1 for _, b, m in try_rows
+                                    if m and int(m) > 0 and int(b or 0) > 0),
                 "rowsPerHost": rows_per_host,
                 "filtered": bool(want),
                 "generatedAt": _utcnow_iso()}

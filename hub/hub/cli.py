@@ -2046,6 +2046,13 @@ def verb_throughput(base: str, token: Optional[str], out, args) -> int:
     timed = int(body.get("timedRows") or 0)
     out(f"throughput  {timed} of {rows} row(s) in the window carry a duration"
         + ("" if timed else "  (the clock starts with V19)"))
+    try_rows = int(body.get("tryRows") or 0)
+    timed_tries = int(body.get("timedTryRows") or 0)
+    if try_rows:
+        out(f"tried       {timed_tries} of {try_rows} attempt(s) moved bytes"
+            "  (dead tries too; each rate below is the median of its own sample)")
+    else:
+        out("tried       no attempt rows yet - every per-try rate below is blank")
     hosts = body.get("hosts") or []
     if not isinstance(hosts, list) or not hosts:
         out("  nothing timed yet - no row in the window has a duration to divide by")
@@ -2060,9 +2067,17 @@ def verb_throughput(base: str, token: Optional[str], out, args) -> int:
             rate = (f"  {float(mbps):.1f} Mbps median"
                     f" ({float(entry.get('mbpsLow') or 0):.1f} low,"
                     f" {float(entry.get('mbpsHigh') or 0):.1f} high)")
+        # RT-THRUALL: the per-try rate carries only its LOW, not the full spread
+        # — the landed row already prints a spread on the same line, and the
+        # floor of a dying host is the number that makes you look at the exit.
+        try_rate = ""
+        if entry.get("tryMbps") is not None:
+            try_rate = (f"  | {float(entry['tryMbps']):.1f} Mbps per try"
+                        f" ({float(entry.get('tryMbpsLow') or 0):.1f} low,"
+                        f" {int(entry.get('tries') or 0)} try(s))")
         out(f"  {name[:46]:46s} {int(entry.get('pulls') or 0):>4} pull(s)"
             f" / {int(entry.get('timed') or 0):>4} timed"
-            f"  {_human_bytes(int(entry.get('bytes') or 0)):>9}{rate}")
+            f"  {_human_bytes(int(entry.get('bytes') or 0)):>9}{rate}{try_rate}")
     if body.get("filtered"):
         out(f"  filtered to {host!r}; the counts above are that host only")
     return EXIT_OK

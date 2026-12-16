@@ -631,7 +631,10 @@ def make_app(
         (`bytesDone` over `durationMs`, V19), so the honest shape of the answer
         includes how few rows carry a clock — `timedRows` beside `windowRows` —
         because an average with no denominator is how a 114-row subset gets read
-        as a 650-row claim.
+        as a 650-row claim. RT-THRUALL adds the attempt trail as a second
+        sample (`tryRows`/`timedTryRows`): a pull that died has its clock on the
+        row but not its bytes, so its rate exists only in `attempts`, and the
+        two medians are reported side by side rather than merged.
         """
         err = _check_auth(request)
         if err:

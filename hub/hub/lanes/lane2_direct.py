@@ -590,6 +590,10 @@ class Lane2Direct:
             if resp.status_code >= 400:
                 verdict = _http_error(resp.status_code)
                 resp.close()
+                # RT-STAMPEARLY: a refused re-GET returned from here, above the
+                # stamp below, so this row died with no record of what it asked for.
+                self.jobs.db.stamp_request(
+                    item_id, _final_request_headers(attempt_headers))
                 return self._attach_fresh_url(item, url, used_proxies, verdict)
         elif resp.status_code >= 400:
             # A 4xx on a media URL is not always a dead URL: a foreign Referer
@@ -599,21 +603,26 @@ class Lane2Direct:
             if healed is None:
                 verdict = _http_error(resp.status_code)
                 resp.close()
+                # RT-STAMPEARLY: this arm is how a dead signed link leaves the
+                # lane, and it left without a recorded request. Measured
+                # 2026-12-16 on the live db, lane2 rows since RT-STAMP (v17):
+                # 12 carry `request` and 41 are NULL, and EVERY one of the 41 is
+                # status expired / errorClass expired-url with bytesDone 0 — the
+                # dead-token rows are precisely the rows an operator re-mints and
+                # replays, and they were the only ones that could not say what
+                # was sent. Stamped before the return; nothing here re-reads it.
+                self.jobs.db.stamp_request(
+                    item_id, _final_request_headers(attempt_headers))
                 return self._attach_fresh_url(item, url, used_proxies, verdict)
             resp = healed
             referer_healed = True
 
         # RT-STAMP: recorded once the response is final, from the header dict
         # that produced it — Range popped if the 416 path restarted the read,
-        # Referer dropped if the hotlink heal won. A copy is stamped rather
-        # than attempt_headers rebound, because line 482's stream-retry copies
-        # that dict: silently unsetting the refused Referer there would be a
-        # behaviour change dressed up as a record.
-        stamped_request = attempt_headers
-        if referer_healed:
-            stamped_request = {k: v for k, v in attempt_headers.items()
-                               if k.lower() != "referer"}
-        self.jobs.db.stamp_request(item_id, stamped_request)
+        # Referer dropped if the hotlink heal won (see _final_request_headers).
+        self.jobs.db.stamp_request(
+            item_id,
+            _final_request_headers(attempt_headers, referer_dropped=referer_healed))
         range_rejected = resp.status_code == 200 and resume_offset > 0
         # RT-TOTAL: this lane used to leave bytesTotal NULL, so every pull it ran
         # rendered "691.9 MB / 0 B" and a 0% bar (measured 2026-12-14: 658 of 710
@@ -956,6 +965,22 @@ def _browser_headers(item, url=None):
                 f'header "{name}" carries a value outside latin-1; '
                 "the wire encodes headers as latin-1") from None
     return headers
+
+
+def _final_request_headers(headers, *, referer_dropped=False):
+    """The dict to record as this item's request: the one that produced the FINAL
+    response, never the one the lane started with (RT-STAMP / RT-STAMPEARLY).
+
+    Range is gone when the 416 path restarted the read without it, Referer is
+    gone when the hotlink heal won. A copy is returned rather than the caller's
+    dict rebound, because line 482's stream-retry copies that dict: silently
+    unsetting the refused Referer there would be a behaviour change dressed up
+    as a record.
+    """
+    source = headers or {}
+    if not referer_dropped:
+        return dict(source)
+    return {k: v for k, v in source.items() if k.lower() != "referer"}
 
 
 def _referer_retry(url, headers, proxies, resp, get=None):

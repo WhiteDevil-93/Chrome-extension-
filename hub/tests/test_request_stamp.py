@@ -104,6 +104,66 @@ def test_an_empty_stamp_writes_nothing(tmp_hub, pair_token):
     assert tmp_hub.db.get_item("item-stamp")["request"] is None
 
 
+class GoneOrigin(BaseHTTPRequestHandler):
+    """A dead signed link: 410, no body. This is the shape of 41 of the 53 live
+    lane2 rows since v17 (status expired, errorClass expired-url, bytesDone 0)
+    and the shape that never reached the stamp."""
+
+    seen = []
+
+    def do_GET(self):
+        type(self).seen.append(dict(self.headers))
+        self.send_response(410)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def test_the_final_request_dict_is_the_one_that_was_sent():
+    """RT-STAMPEARLY control: the helper is pure, so the two rules the lane
+    depends on are pinned without a socket — a copy, and the heal's drop."""
+    from hub.lanes.lane2_direct import _final_request_headers
+
+    sent = {"User-Agent": "ua", "Referer": "https://page.test/1", "Range": "bytes=0-"}
+    assert _final_request_headers(sent) == sent
+    assert _final_request_headers(sent) is not sent, "a copy, never the caller's dict"
+    assert _final_request_headers(sent, referer_dropped=True) == {
+        "User-Agent": "ua", "Range": "bytes=0-"}
+    popped = {"User-Agent": "ua", "Referer": "https://page.test/1"}
+    assert _final_request_headers(popped) == popped
+    assert _final_request_headers(None) == {}
+
+
+def test_a_dead_link_records_the_request_it_was_offered(tmp_hub, pair_token,
+                                                        stamp_origin):
+    """RT-STAMPEARLY. The stamp sat below every early return in lane2, so a row
+    that died before a body arrived recorded nothing at all."""
+    from hub.jobs import JobManager
+    from hub.lanes import Lane2Direct
+
+    url, origin = stamp_origin(b"", cls=GoneOrigin)
+    _enqueue(tmp_hub, url, referer="https://page.test/watch/9", cookies={"sid": "abc"})
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane2 = Lane2Direct(tmp_hub.disk, jobs, tmp_hub.telemetry)
+
+    result = lane2.fetch_item(tmp_hub.db.get_item("item-stamp"))
+
+    # CONTROL: this run really took the dead-link arm, so the assertion below
+    # measures the early return and not a success that stamped on the way past.
+    assert result.get("error") == "expired-url", result
+    assert result.get("code") == "http-410", result
+
+    request = tmp_hub.db.get_item("item-stamp")["request"]
+    assert request is not None, "a dead link must still say what it was asked for"
+    assert request.get("Referer") == "https://page.test/watch/9"
+    assert "User-Agent" in request
+    assert "Cookie" not in request, "the jar stays in its sealed column"
+    # And the recorded dict is the one the origin was actually offered.
+    assert origin.seen[-1].get("Referer") == "https://page.test/watch/9"
+
+
 def test_a_lane2_run_records_the_request_that_fetched_the_bytes(
         tmp_hub, pair_token, stamp_origin):
     from hub.jobs import JobManager

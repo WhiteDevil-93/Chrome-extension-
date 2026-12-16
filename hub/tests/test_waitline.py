@@ -24,6 +24,36 @@ def hub_base(tmp_hub):
     return f"http://127.0.0.1:{tmp_hub.port}"
 
 
+@pytest.fixture(autouse=True)
+def _pump_down_before_the_rows(tmp_hub):
+    """RT-WAITLINERACE: stop the hub's worker pump before these tests make rows.
+
+    Every test here fakes a queue state by stamping rows with
+    `db.update_item(status=...)`, and a stamped `downloading` holds no thread —
+    so a live pump is free to take the one queued waiter, while the two
+    pool-full arms assert an exact count of both halves at once
+    (`statusCounts["downloading"] == width` and `1 URL(s) queued`). Measured
+    2026-12-16 on the full suite: 986 collected, 984 passed, and the only two
+    failures were these two tests. They pass 7/7 in isolation and 2/2 across
+    three repeat runs including one under a six-way CPU load, so the race is
+    real but narrow — and a narrow race in the suite is a defect in the test,
+    not in the hub.
+
+    Setting the event is not enough on its own: `job_worker`
+    (`app.py:1680-1742`) dispatches with `executor.submit`, so a row can be
+    picked by the pass already in flight. Joining the thread is what the
+    fixture's own teardown does (`conftest.py:111-119`), so the wait is bounded,
+    and the loop's `executor.shutdown(..., cancel_futures=True)` drops anything
+    that was still pending.
+    """
+    tmp_hub.app.state.worker_stop.set()
+    thread = tmp_hub.app.state.worker_handle.get("thread")
+    if thread is not None:
+        thread.join(timeout=8)
+    assert thread is None or not thread.is_alive(), "the worker pump never stopped"
+    yield
+
+
 def _lines(collector):
     return [line for line in collector if line]
 

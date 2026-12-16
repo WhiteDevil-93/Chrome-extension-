@@ -59,15 +59,41 @@ function loadConsole(rows, fetchLog, fetchOverride, sandboxExtras) {
     }
     return { ok: true, status: 200, json: async () => ({}) };
   });
+  // RT-FILTERMEM: a real <select> answers `.options`; an auto-created element does not,
+  // and the console only restores a remembered status the shell still offers. Seeded
+  // with the shell's own option values (index.html:87-95), before the script runs.
+  document.getElementById('statusFilter').options = ['all', 'live', 'toPresent',
+    'atBrowser', 'downloading', 'complete', 'expired', 'failed', 'stopped'].map(value => ({ value }));
+  // A real <select> defaults to its first <option>, and a real stat card carries its
+  // data-filter; the auto-elements carried neither, which is why a pressed-card state
+  // and a restored status both had nowhere to land (index.html:50-56, :86-96).
+  document.getElementById('statusFilter').value = 'all';
+  ['cardQueued:toPresent', 'cardAtBrowser:atBrowser', 'cardDownloading:downloading',
+   'cardComplete:complete', 'cardExpired:expired', 'cardFailed:failed',
+   'cardStopped:stopped'].forEach((pair) => {
+    const split = pair.indexOf(':');
+    document.getElementById(pair.slice(0, split)).dataset =
+      { filter: pair.slice(split + 1) };
+  });
   const eventSourceUrls = [];
   const sources = [];
   class EventSource {
     constructor(url) { this.url = url; eventSourceUrls.push(url); sources.push(this); }
     close() {}
   }
+  // RT-FILTERMEM: the store is per-key. The old stub answered 'tok' for EVERY key,
+  // which was true for hubToken and a lie for everything else - the console now keeps
+  // three filter memories beside the token, and a stub returning 'tok' for
+  // 'hubFilterJobSearch' would type an invisible search term into every test.
+  const storage = { hubToken: 'tok' };
   const sandbox = {
     window: { location: { origin: 'http://127.0.0.1:18790', search: '' } },
-    localStorage: { getItem: () => 'tok', setItem: () => {} },
+    localStorage: {
+      getItem: (key) => (Object.prototype.hasOwnProperty.call(storage, key) ? storage[key] : null),
+      setItem: (key, value) => { storage[key] = String(value); },
+      removeItem: (key) => { delete storage[key]; },
+      _store: storage
+    },
     document,
     console: { log: () => {}, error: () => {} },
     fetch: fetchImpl,
@@ -3197,4 +3223,99 @@ test('the lane filter is in the shell with a label that names the box', () => {
   expect(shell).toContain('for="laneFilter"');
   // and it sits where it can be read as belonging to the list, not to the queue
   expect(shell.indexOf('id="laneFilter"')).toBeLessThan(shell.indexOf('id="laneList"'));
+});
+
+// ---------------------------------------------------------------------------
+// RT-FILTERMEM: the console is a 650-row page whose default view is "everything,
+// newest 20", and until now an F5 threw away all three narrowing controls at once.
+// These arms care about WHEN the memory is applied — before the first paint — not
+// only that it survives, because a remembered filter that arrives after the render
+// is a filter the operator has to cause again.
+// ---------------------------------------------------------------------------
+
+function memoryStore(seed) {
+  const store = Object.assign({ hubToken: 'tok' }, seed || {});
+  return {
+    _store: store,
+    getItem: (key) => (Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null),
+    setItem: (key, value) => { store[key] = String(value); },
+    removeItem: (key) => { delete store[key]; }
+  };
+}
+
+test('typing a search remembers it, and clearing forgets it', async () => {
+  const log = [];
+  const storage = memoryStore();
+  const { context, elements } = loadConsole(ROWS, log, null, { localStorage: storage });
+  await context.refreshJobs();
+  const box = elements.get('jobSearch');
+  box.value = 'beta';
+  await box.listeners.input({});
+  expect(storage._store.hubFilterJobSearch).toBe('beta');
+  // and the forgetful case is a removal, not a stored empty string
+  box.value = '   ';
+  await box.listeners.input({});
+  expect('hubFilterJobSearch' in storage._store).toBe(false);
+});
+
+test('a remembered search is in the box before the first paint', async () => {
+  const log = [];
+  const storage = memoryStore({ hubFilterJobSearch: 'beta' });
+  const { context, elements } = loadConsole(ROWS, log, null, { localStorage: storage });
+  await context.refreshJobs();
+  expect(elements.get('jobSearch').value).toBe('beta');
+  // every row in ROWS is on cdn.test, so a remembered 'beta' must already have hidden them
+  const html = elements.get('jobList').innerHTML;
+  expect(html).not.toContain('https://cdn.test/a.mp4');
+});
+
+test('a remembered status selects the row and presses its card', async () => {
+  const log = [];
+  const storage = memoryStore({ hubFilterStatus: 'failed' });
+  const { context, elements } = loadConsole(ROWS, log, null, { localStorage: storage });
+  await context.refreshJobs();
+  expect(elements.get('statusFilter').value).toBe('failed');
+  expect(elements.get('cardFailed').attributes['aria-pressed']).toBe('true');
+  expect(elements.get('cardDownloading').attributes['aria-pressed']).toBe('false');
+  expect(elements.get('jobList').innerHTML).toContain('https://cdn.test/e.mp4');
+  expect(elements.get('jobList').innerHTML).not.toContain('https://cdn.test/a.mp4');
+});
+
+test('a remembered status the shell no longer offers is dropped, not obeyed', async () => {
+  const log = [];
+  // A <select> handed a value it has no <option> for keeps value === '', which would
+  // render an empty list and read as an empty hub. The restore checks the shell first.
+  const storage = memoryStore({ hubFilterStatus: 'garbage' });
+  const { context, elements } = loadConsole(ROWS, log, null, { localStorage: storage });
+  await context.refreshJobs();
+  expect(elements.get('statusFilter').value).toBe('all');
+  expect(elements.get('jobList').innerHTML).toContain('https://cdn.test/a.mp4');
+});
+
+test('pressing a stat card is remembered as the filter it set', async () => {
+  const log = [];
+  const storage = memoryStore();
+  const { context, elements } = loadConsole(ROWS, log, null, { localStorage: storage });
+  await context.refreshJobs();
+  await elements.get('statCards').listeners.click({
+    target: { closest: () => ({ dataset: { filter: 'failed' } }) }
+  });
+  expect(storage._store.hubFilterStatus).toBe('failed');
+  // pressing it again is the documented undo, and the memory follows it
+  await elements.get('statCards').listeners.click({
+    target: { closest: () => ({ dataset: { filter: 'failed' } }) }
+  });
+  expect(storage._store.hubFilterStatus).toBe('all');
+});
+
+test('a remembered lane filter narrows the ledger on the first draw', async () => {
+  const log = [];
+  const storage = memoryStore({ hubFilterLane: 'cdn09' });
+  const { context, elements } = loadConsole(ROWS, log, lookFetcher(log), { localStorage: storage });
+  await context.refreshJobs();
+  const html = elements.get('laneList').innerHTML;
+  expect((String(html).match(/class="lane-host"/g) || [])).toHaveLength(1);
+  expect(html).toContain('cdn09.test');
+  expect(elements.get('laneUpdated').textContent).toContain('match "cdn09"');
+  expect(storage.getItem('hubFilterLane')).toBe('cdn09');
 });

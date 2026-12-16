@@ -1297,6 +1297,7 @@
         // about the hub. A keystroke that refetched would also be a keystroke that
         // could paint a stale census over a host the operator is already looking at.
         document.getElementById('laneFilter').addEventListener('input', () => {
+            rememberFilter('laneFilter', document.getElementById('laneFilter').value);
             paintLaneBlocks();
         });
 
@@ -2377,8 +2378,63 @@
 
         const jobSearch = document.getElementById('jobSearch');
         const statusFilter = document.getElementById('statusFilter');
-        jobSearch.addEventListener('input', () => { jobLimit = 20; renderJobs(allJobs); });
-        statusFilter.addEventListener('change', () => { jobLimit = 20; renderJobs(allJobs); });
+        // RT-FILTERMEM: a reload is not a reason to forget the question. The default
+        // view is "everything, newest 20", so an operator who has narrowed 650 rows to
+        // Failed and presses F5 was landing back on the wide view with an empty search
+        // box — three controls, all three forgotten, on the one page where the operator
+        // spends every minute. The token already lives in localStorage for the same
+        // reason; so does the UI scale.
+        const FILTER_KEYS = {
+            jobSearch: 'hubFilterJobSearch',
+            statusFilter: 'hubFilterStatus',
+            laneFilter: 'hubFilterLane'
+        };
+        function storedFilter(key) {
+            try {
+                return localStorage.getItem(key) || '';
+            } catch (error) {
+                return '';
+            }
+        }
+        function rememberFilter(id, value) {
+            const key = FILTER_KEYS[id];
+            if (!key) return;
+            try {
+                const text = String(value || '').trim();
+                if (text) localStorage.setItem(key, text);
+                else if (localStorage.removeItem) localStorage.removeItem(key);
+            } catch (error) {
+                // Storage unavailable (private mode, quota): the filter still works for
+                // this visit, which is the honest degraded case, not an error to show.
+            }
+        }
+        function restoreFilters() {
+            const search = storedFilter(FILTER_KEYS.jobSearch);
+            if (search) jobSearch.value = search;
+            const laneBox = document.getElementById('laneFilter');
+            const lane = storedFilter(FILTER_KEYS.laneFilter);
+            if (laneBox && lane) laneBox.value = lane;
+            const status = storedFilter(FILTER_KEYS.statusFilter);
+            // A <select> silently keeps `value === ''` when it is handed a word it does
+            // not carry, which would render an empty list and read as "the hub has
+            // nothing". Only restore an option the shell still offers.
+            if (status && status !== 'all'
+                && Array.prototype.some.call(statusFilter.options || [],
+                    (option) => option.value === status)) {
+                statusFilter.value = status;
+            }
+        }
+        restoreFilters();
+        jobSearch.addEventListener('input', () => {
+            rememberFilter('jobSearch', jobSearch.value);
+            jobLimit = 20;
+            renderJobs(allJobs);
+        });
+        statusFilter.addEventListener('change', () => {
+            rememberFilter('statusFilter', statusFilter.value);
+            jobLimit = 20;
+            renderJobs(allJobs);
+        });
         // RT-BULK: the bulk verb follows the filter, so it needs no refresh of its
         // own — renderJobs re-labels and re-arms the button on every search
         // keystroke and every stat-card click, from the same filtered set.
@@ -2399,6 +2455,7 @@
                 if (!card || !card.dataset || !card.dataset.filter) return;
                 statusFilter.value = (card.dataset.filter === statusFilter.value)
                     ? 'all' : card.dataset.filter;
+                rememberFilter('statusFilter', statusFilter.value);
                 jobLimit = 20;
                 renderJobs(allJobs);
             });

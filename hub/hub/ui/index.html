@@ -135,6 +135,11 @@
                 <div class="section-heading"><h2 id="healthTitle">Hub health</h2><span class="health-dot" aria-hidden="true"></span></div>
                 <dl class="health-list">
                     <div><dt>Version</dt><dd id="healthVersion">Unknown</dd></div>
+                    <!-- RT-INSTANCE: version cannot tell a running hub from a stale one (it has read
+                         v0.1.0 for every build so far), so the boot-minted id is the only
+                         field that answers "which hub am I looking at" - and a change in it
+                         is the proof that a restart actually happened. -->
+                    <div title="Minted at boot. Two hubs, or this hub restarted, is a different id."><dt>This hub</dt><dd id="healthInstance">Unknown</dd></div>
                     <div><dt>Uptime</dt><dd id="healthUptime">Unknown</dd></div>
                     <div><dt>Listening port</dt><dd id="healthPort">Unknown</dd></div>
                     <div title="Successful legacy /events?token= authentications"><dt>Legacy SSE token uses</dt><dd id="healthLegacyTokens">Unknown</dd></div>

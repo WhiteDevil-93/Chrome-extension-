@@ -1001,6 +1001,13 @@
                 document.getElementById('healthVersion').textContent = health.version || 'Unknown';
                 document.getElementById('healthUptime').textContent = formatUptime(health.uptime);
                 document.getElementById('healthPort').textContent = String(health.port || 'Unknown');
+                // RT-INSTANCE: an old field name is kept honest the same way the Wire
+                // panel keeps its fallbacks - a hub older than the field says so, rather
+                // than leaving the operator with a blank and no idea which is which.
+                const instanceEl = document.getElementById('healthInstance');
+                if (instanceEl) {
+                    instanceEl.textContent = health.instance || 'Not reported (restart the hub)';
+                }
                 document.getElementById('healthLegacyTokens').textContent = String(health.deprecatedEventTokenUses || 0);
                 const retentionEl = document.getElementById('healthRetention');
                 if (retentionEl) retentionEl.textContent = retentionText(health.retention);

@@ -2771,3 +2771,55 @@ test('a hub with no /api/summary still gets a reason line, built from the rows',
   expect(elements.get('queueWhy').textContent)
     .toContain('2 stored URL(s) are waiting for a browser pass');
 });
+
+// RT-INSTANCE: `version` has read v0.1.0 for every build this session, so it
+// cannot tell a running hub from a stale one. That single ambiguity is what made
+// five shipped surfaces look broken: the console was talking to a process older
+// than the code, and nothing on the screen said which hub was answering. The id
+// is minted at boot, so it also proves a restart happened.
+
+test('the health panel names the hub that answered, because version cannot', async () => {
+  const log = [];
+  const fetcher = async (url) => {
+    log.push({ url });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (String(url).endsWith('/health')) {
+      return { ok: true, status: 200, json: async () => ({
+        version: '0.1.0', uptime: 14981, port: 18790, instance: 'c90c36647563'
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(ROWS, log, fetcher);
+  await context.refreshJobs();
+  // The trap stated as an assertion: two builds of this hub share a version, so
+  // matching versions are not evidence of a current build.
+  expect(elements.get('healthVersion').textContent).toBe('0.1.0');
+  expect(elements.get('healthInstance').textContent).toBe('c90c36647563');
+});
+
+test('a hub older than the instance field says so instead of drawing a blank', async () => {
+  const log = [];
+  const fetcher = async (url) => {
+    log.push({ url });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (String(url).endsWith('/health')) {
+      return { ok: true, status: 200, json: async () => ({
+        version: '0.1.0', uptime: 100, port: 18790
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(ROWS, log, fetcher);
+  await context.refreshJobs();
+  // The house fallback phrase, shared with retention, boot log and the Wire panel.
+  expect(elements.get('healthInstance').textContent).toBe('Not reported (restart the hub)');
+});
+
+test('This hub is listed under Version, where an operator looks for identity', () => {
+  const at = [SHELL.indexOf('id="healthVersion"'), SHELL.indexOf('id="healthInstance"'),
+    SHELL.indexOf('id="healthUptime"')];
+  at.forEach((value) => expect(value).toBeGreaterThan(-1));
+  expect(at[0]).toBeLessThan(at[1]);
+  expect(at[1]).toBeLessThan(at[2]);
+});

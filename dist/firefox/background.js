@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '8fbc98bf3b9f3b97', modules: 31 };
+const ABLIERATED_BUILD = { digest: '626cee68c24e5108', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -16406,6 +16406,30 @@ async function hubEnqueue(downloadTask) {
   const cookies = await mediaCookiesFor(downloadTask.url);
   if (cookies) {
     item.cookies = cookies;
+  }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  const headers = typeof mediaHeadersFor === 'function'
+    ? await mediaHeadersFor(downloadTask.url, downloadTask.pageUrl)
+      .catch((headerError) => {
+        console.warn('Header set for hub enqueue failed:', headerError && headerError.message);
+        return null;
+      })
+    : null;
+  if (headers && Object.keys(headers).length > 0) {
+    item.headers = headers;
   }
 
 

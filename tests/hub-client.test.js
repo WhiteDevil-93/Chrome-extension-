@@ -164,6 +164,7 @@ describe('hub client authenticates both lanes', () => {
     delete global.EventSource;
     delete globalThis.isOnionUrl;
     delete globalThis.currentTorSocks;
+    delete globalThis.mediaHeadersFor;
   });
 
   test('/enqueue carries the bearer token and returns the accepted job', async () => {
@@ -267,6 +268,69 @@ describe('hub client authenticates both lanes', () => {
       site: 'sex.com',
       drmCandidate: true
     });
+  });
+
+  test('the headers the browser would have sent ride the wire (RT-HUBHEADERS)', async () => {
+    const calls = [];
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
+    global.fetch = hubHandler(calls);
+    // header-engine.js shares the worker's inlined scope, so hubEnqueue reaches it
+    // as a bare identifier; this suite loads hub-client.js alone and stubs it the
+    // way hotlinkHeadersFor builds it — origin+pathname Referer (no fragment),
+    // plus Origin because the asset host differs from the page host.
+    const seen = [];
+    globalThis.mediaHeadersFor = async (url, pageUrl) => {
+      seen.push([url, pageUrl]);
+      return {
+        Referer: 'https://www.sex.com/en/videos/1045825',
+        Origin: 'https://www.sex.com'
+      };
+    };
+
+    const { hubEnqueue } = loadClient();
+    await hubEnqueue({
+      id: 'h1',
+      url: 'https://videos2.sex.com/1045825/video.m3u8',
+      filename: 'video.m3u8',
+      pageUrl: 'https://www.sex.com/en/videos/1045825#t=10'
+    });
+
+    const item = JSON.parse(calls.find((call) => call.path.startsWith('/enqueue')).init.body).items[0];
+    expect(item.headers).toEqual({
+      Referer: 'https://www.sex.com/en/videos/1045825',
+      Origin: 'https://www.sex.com'
+    });
+    // Asked with the media URL and the page URL, in that order — same call
+    // session-capture.js:192 makes for the browser lane.
+    expect(seen).toEqual([[
+      'https://videos2.sex.com/1045825/video.m3u8',
+      'https://www.sex.com/en/videos/1045825#t=10'
+    ]]);
+  });
+
+  test('a header engine that throws costs the download nothing', async () => {
+    const calls = [];
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
+    global.fetch = hubHandler(calls);
+    globalThis.mediaHeadersFor = async () => {
+      throw new Error('session capture is not ready');
+    };
+
+    const { hubEnqueue } = loadClient();
+    const result = await hubEnqueue({
+      id: 'h2',
+      url: 'https://cdn.example.test/clip.mp4',
+      filename: 'clip.mp4',
+      pageUrl: 'https://example.test/watch/1'
+    });
+
+    expect(result).not.toBeNull();
+    const item = JSON.parse(calls.find((call) => call.path.startsWith('/enqueue')).init.body).items[0];
+    expect(item.headers).toBeUndefined();
+    // And an empty header set is absent, not `{}`: the hub seals the column, and a
+    // row that sealed an empty object would read as "the sender chose nothing"
+    // rather than "the sender said nothing".
+    expect(Object.keys(item)).not.toContain('headers');
   });
 
   test('an item with neither metadata nor title still sends a bare naming hint', async () => {

@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '5526e729582493fe', modules: 31 };
+const ABLIERATED_BUILD = { digest: 'd97241ddbc19b0e1', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -427,6 +427,49 @@ function hubDownloadId(data) {
 
 
 
+
+
+
+const hubHandoffItems = new Map();
+
+function rememberHubHandoff(itemId, downloadId) {
+  if (!itemId || !downloadId) return;
+
+
+  if (hubHandoffItems.size > 500) hubHandoffItems.clear();
+  hubHandoffItems.set(String(itemId), downloadId);
+}
+
+async function hubEventDownloadId(data) {
+  const naive = hubDownloadId(data);
+  if (!naive) return '';
+  const itemId = String((data && data.itemId) || '');
+  const stamped = hubHandoffItems.get(itemId);
+  if (stamped) return stamped;
+  const record = await downloadEngine.storage.getDownload(naive).catch(() => null);
+  if (record) return naive;
+  const rows = await downloadEngine.storage.getAllDownloads().catch(() => []);
+  const owner = (rows || []).find(row => row && row.hubHandoffItem && row.hubHandoffItem === itemId);
+  if (owner) {
+    rememberHubHandoff(itemId, owner.id);
+    return owner.id;
+  }
+  return naive;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 async function revivePreviewFor(record) {
   if (!record || PREVIEW_URL_PATTERN.test(record.url || '')) return;
   const ownerId = (deriveVideoId(record.url, record.pageUrl) || {}).id;
@@ -520,7 +563,7 @@ async function handleHubStatusUpdate(data) {
 
 
   noteHubJobSettled(data && data.state);
-  const downloadId = hubDownloadId(data);
+  const downloadId = await hubEventDownloadId(data);
   if (!downloadId) return;
   if (data.state === 'complete') {
     await settleHubDownload(downloadId, {
@@ -622,8 +665,8 @@ async function reconcileHubRows() {
   return { checked: parked.length, settled };
 }
 
-function handleHubProgressUpdate(data) {
-  const downloadId = hubDownloadId(data);
+async function handleHubProgressUpdate(data) {
+  const downloadId = await hubEventDownloadId(data);
   if (!downloadId) return;
   const bytesDone = Number(data.bytesDone) || 0;
   const bytesTotal = Number.isFinite(data.bytesTotal) ? data.bytesTotal : null;
@@ -6870,6 +6913,11 @@ class DownloadEngine {
               savedPath: null,
               hubHandoffItem: merged.itemId || null,
             });
+
+
+
+
+            rememberHubHandoff(merged.itemId, downloadTask.id);
             return;
           }
           if (merged.duplicate) {

@@ -162,6 +162,8 @@ const EXPORT_NAMES = [
   'getSiteAuthMap',
   'SITE_AUTH_COOKIE_TTL_MS',
   'hubDownloadId',
+  'hubEventDownloadId',
+  'rememberHubHandoff',
   'handleHubProgressUpdate',
   'handleHubStatusUpdate',
   'isExpiredOrBlocked',
@@ -6775,9 +6777,13 @@ describe('Hub events land on the download record they belong to', () => {
     expect(bg.hubDownloadId({})).toBe('');
   });
 
-  test('a progress tick reports bytes, and never claims completion', () => {
+  test('a progress tick reports bytes, and never claims completion', async () => {
     const { bg, sent } = loadWithMessages();
-    bg.handleHubProgressUpdate({
+    // RT-HUBMERGEID made this handler async: a hub item id is no longer assumed to be
+    // `item-<downloadId>`, so the tick resolves its row (cache, then store) before sending.
+    // Both call sites in the worker fire and forget, and the resolver swallows its own store
+    // errors, so the later send cannot reject unhandled.
+    await bg.handleHubProgressUpdate({
       type: 'progress', jobId: 'job-1', itemId: 'item-d-7', bytesDone: 500, bytesTotal: 1000
     });
     const tick = sent.find((message) => message.action === 'downloadProgress');
@@ -6787,7 +6793,7 @@ describe('Hub events land on the download record they belong to', () => {
     expect(tick.progress).toBe(50);
 
     const { bg: bg2, sent: sent2 } = loadWithMessages();
-    bg2.handleHubProgressUpdate({ itemId: 'item-d-8', bytesDone: 1000, bytesTotal: 1000 });
+    await bg2.handleHubProgressUpdate({ itemId: 'item-d-8', bytesDone: 1000, bytesTotal: 1000 });
     const full = sent2.find((message) => message.action === 'downloadProgress');
     expect(full.progress).toBeLessThanOrEqual(99.9);
   });
@@ -6832,6 +6838,75 @@ describe('Hub events land on the download record they belong to', () => {
     expect(record.patch.error).toBe('expired');
     const failed = sent.find((message) => message.action === 'downloadFailed');
     expect(failed.downloadId).toBe('d-10');
+  });
+
+  // RT-HUBMERGEID. The oversized-merge handoff is the one hub item the worker does NOT name
+  // `item-<downloadId>`: it enqueues with `id: ${downloadId}-merge` (background.js:5369) so a
+  // download can carry a second job, and the hub answers with itemId `item-<downloadId>-merge`.
+  // hubDownloadId then returned `<downloadId>-merge` — an id with no record behind it — so the
+  // terminal patch landed on a phantom (updateDownloadIgnoreMissing is a no-op on a missing
+  // row, which also skipped the dedup receipt, the run-summary settle and the failure marker),
+  // the ticks went to an id no row owns, and the real row stayed `queued` at 0%.
+  function seededHubMessages(records) {
+    const { bg, sent } = loadWithMessages();
+    bg.downloadEngine.storage.useMemoryStorage('test');
+    const store = bg.downloadEngine.storage.memory.downloads;
+    for (const record of records) {
+      store.set(record.id, record);
+    }
+    return { bg, sent, store };
+  }
+
+  test('CONTROL: a normal-lane item still settles the row under its own id', async () => {
+    const { bg, sent } = seededHubMessages([
+      { id: 'plain-1', status: 'hub-queued', url: 'https://cdn.test/p.mp4', hubJobId: 'job-p' }
+    ]);
+    await bg.handleHubStatusUpdate({
+      type: 'status', jobId: 'job-p', itemId: 'item-plain-1', state: 'complete',
+      bytesDone: 10, finalPath: 'C:/Media/p.mp4'
+    });
+    const record = sent.find((message) => message.action === '__record');
+    expect(record.downloadId).toBe('plain-1');
+    expect(record.patch.savedPath).toBe('C:/Media/p.mp4');
+  });
+
+  test('a merge-handoff terminal event lands on the row, not on the phantom id', async () => {
+    const { bg, sent, store } = seededHubMessages([
+      { id: 'm-1', status: 'queued', url: 'https://cdn.test/m.mp4', hubHandoffItem: 'item-m-1-merge' }
+    ]);
+    await bg.handleHubStatusUpdate({
+      type: 'status', jobId: 'job-m', itemId: 'item-m-1-merge', state: 'complete',
+      bytesDone: 4096, finalPath: 'C:/Media/m.mp4'
+    });
+    const record = sent.find((message) => message.action === '__record');
+    expect(record.downloadId).toBe('m-1');                    // pre-fix: 'm-1-merge'
+    expect(record.patch.status).toBe('complete');
+    // The row the popup reads is the one that changed; nothing was patched under the job name.
+    expect(store.get('m-1').status).toBe('queued');            // the harness stubs the write
+    expect(sent.some((message) => message.downloadId === 'm-1-merge')).toBe(false);
+    const done = sent.find((message) => message.action === 'downloadComplete');
+    expect(done.downloadId).toBe('m-1');
+    expect(done.savedPath).toBe('C:/Media/m.mp4');
+  });
+
+  test('a merge-handoff progress tick reaches the row, so it stops reading 0%', async () => {
+    const { bg, sent } = seededHubMessages([
+      { id: 'm-2', status: 'queued', url: 'https://cdn.test/m2.mp4', hubHandoffItem: 'item-m-2-merge' }
+    ]);
+    await bg.handleHubProgressUpdate({
+      type: 'progress', jobId: 'job-m2', itemId: 'item-m-2-merge', bytesDone: 500, bytesTotal: 1000
+    });
+    const tick = sent.find((message) => message.action === 'downloadProgress');
+    expect(tick.downloadId).toBe('m-2');                      // pre-fix: 'm-2-merge'
+    expect(tick.progress).toBe(50);
+  });
+
+  test('the handoff stamp answers from the cache; an unknown id still falls through', async () => {
+    const bg = loadBackground();
+    bg.rememberHubHandoff('item-m-3-merge', 'm-3');
+    expect(await bg.hubEventDownloadId({ itemId: 'item-m-3-merge' })).toBe('m-3');
+    expect(await bg.hubEventDownloadId({ itemId: 'item-nope' })).toBe('nope');
+    expect(await bg.hubEventDownloadId({})).toBe('');
   });
 });
 

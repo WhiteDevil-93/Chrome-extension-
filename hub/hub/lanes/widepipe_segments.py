@@ -169,6 +169,11 @@ class Track:
 class ParsedManifest:
     kind: str
     tracks: tuple[Track, ...] = field(default_factory=tuple)
+    # RT-CENCSNIFF: the encryption markers the playlist declared, METHOD first.
+    # Empty means "nothing here says the bytes are encrypted" — not "plaintext":
+    # a keyless fMP4 manifest is also not plaintext TS, and the two need
+    # different sentences and different remedies.
+    encrypted: tuple[str, ...] = ()
 
 
 def _local(tag: str) -> str:
@@ -302,8 +307,30 @@ def parse_dash(text: str, base_url: str) -> ParsedManifest:
     return ParsedManifest(kind="dash", tracks=tuple(tracks))
 
 
+_KEY_METHOD = re.compile(r"METHOD=([A-Z0-9-]+)")
+_KEY_FORMAT = re.compile(r'KEYFORMAT="([^"]+)"')
+
+
+def _key_marker(line: str) -> str:
+    """`METHOD[/KEYFORMAT]`, the two tokens that decide the remedy."""
+    method = _KEY_METHOD.search(line)
+    keyformat = _KEY_FORMAT.search(line)
+    bits = [m.group(1) for m in (method, keyformat) if m]
+    return "/".join(bits) or "unknown"
+
+
 def parse_hls(text: str, base_url: str) -> ParsedManifest:
     lines = [line.strip() for line in text.splitlines()]
+    markers: list[str] = []
+    for line in lines:
+        if not line.startswith(("#EXT-X-KEY", "#EXT-X-SESSION-KEY")):
+            continue
+        marker = _key_marker(line)
+        if marker.split("/")[0] == "NONE":
+            continue      # METHOD=NONE clears an earlier key; the bytes are clear
+        if marker not in markers:
+            markers.append(marker)
+    encrypted = tuple(markers[:3])
     variants: list[Track] = []
     for index, line in enumerate(lines):
         if not line.startswith("#EXT-X-STREAM-INF"):
@@ -322,7 +349,8 @@ def parse_hls(text: str, base_url: str) -> ParsedManifest:
             playlist_url=urljoin(base_url, uri),
         ))
     if variants:
-        return ParsedManifest(kind="hls-master", tracks=tuple(variants))
+        return ParsedManifest(kind="hls-master", tracks=tuple(variants),
+                              encrypted=encrypted)
 
     init = ""
     segments: list[str] = []
@@ -357,7 +385,8 @@ def parse_hls(text: str, base_url: str) -> ParsedManifest:
         raise SegmentError("engine-failed", "HLS playlist declares no segments")
     return ParsedManifest(kind="hls", tracks=(Track(
         kind="video", height=0, bandwidth=0, init_url=init,
-        segments=tuple(segments), ranges=tuple(ranges)),))
+        segments=tuple(segments), ranges=tuple(ranges)),),
+        encrypted=encrypted)
 
 
 def parse_manifest(text: str, base_url: str, kind: str | None = None) -> ParsedManifest:
@@ -386,6 +415,25 @@ def choose_tracks(parsed: ParsedManifest, max_height: int | None = None,
         # downloads it twice and muxes two audio streams in with no video.
         chosen_audio = None
     return chosen_video, chosen_audio
+
+
+def cenc_requirement(parsed: ParsedManifest, url: str) -> SegmentError | None:
+    """RT-CENCSNIFF: fail on the marker, not on the bytes.
+
+    Measured 2026-12-16: 10 live rows read `engine-missing: manifest is not
+    plaintext TS: a CENC engine is needed for its keys` — and every one of them
+    had downloaded its whole segment ladder first, then thrown it away. The
+    manifest says encryption at line N; the bytes only say "not TS" after the
+    transport has been paid for, and they cannot tell AES-128 from CENC. So read
+    the marker, name it with the host, and stop before a segment is requested.
+    """
+    if not parsed.encrypted:
+        return None
+    host = urlsplit(url).hostname or "manifest"
+    return SegmentError(
+        "engine-missing",
+        f"cenc: {', '.join(parsed.encrypted)} at {host} - segments are encrypted "
+        f"and no engine is configured to decrypt them; nothing fetched")
 
 
 def looks_like_manifest(url: str) -> bool:
@@ -727,6 +775,9 @@ class SegmentDownloader:
                 loaded = self._load(item, video.playlist_url)
                 final_url, text = loaded
                 parsed = parse_hls(text, final_url)
+            requirement = cenc_requirement(parsed, final_url)
+            if requirement is not None:
+                raise requirement
             video, audio = choose_tracks(parsed, item.get("maxHeight"), item.get("preferSd"))
             if not video:
                 raise SegmentError("engine-failed", "manifest has no video track")

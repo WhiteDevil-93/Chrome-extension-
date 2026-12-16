@@ -133,6 +133,20 @@ def widepipe_env(env: dict, item: dict) -> dict:
     return env
 
 
+def _is_mp4(path: Path) -> bool:
+    """CMAF/fMP4 box signature: a box header's type sits at bytes 4..8.
+
+    RT-CENCSNIFF: only consulted so a **keyless** fMP4 ladder is remuxed instead
+    of refused. The old gate called every non-TS "a CENC engine is needed" when no
+    key line was present at all, and ffmpeg remuxes plain fMP4 happily.
+    """
+    try:
+        data = Path(path).read_bytes()[:12]
+    except OSError:
+        return False
+    return len(data) >= 8 and data[4:8] in (b"ftyp", b"styp", b"moof", b"sidx")
+
+
 def _is_mpegts(path: Path) -> bool:
     """TS sync check: 0x47 at 0 and at the first 188-byte boundary."""
     try:
@@ -299,11 +313,11 @@ class Lane3Widepipe:
             return {"error": error.error, "code": error.code}
         input_path = Path(fetched["video"])
         segment_dir = fetched.get("tempDir")
-        if not _is_mpegts(input_path):
+        if not (_is_mpegts(input_path) or _is_mp4(input_path)):
             shutil.rmtree(segment_dir, ignore_errors=True)
             return {"error": "engine-missing",
-                    "code": "manifest is not plaintext TS: a CENC engine is "
-                            "needed for its keys"}
+                    "code": "container: merged segments are neither MPEG-TS nor "
+                            "fragmented MP4, and no key line named an engine"}
         self.jobs.db.update_item(
             item_id, segmentsFetched=int(fetched.get("segments") or 0),
             segmentsSource="hub")

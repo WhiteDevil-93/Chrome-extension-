@@ -26,20 +26,26 @@ import pytest
 from hub import cli
 from hub.cli import _landing_mark, _landing_note
 from hub.disk import (LANDING_EMPTY, LANDING_IMAGE, LANDING_MANIFEST,
-                      LANDING_MEDIA, LANDING_STUB, LANDING_UNKNOWN, STUB_BYTES,
-                      landing_kind)
+                      LANDING_MEDIA, LANDING_PAGE, LANDING_STUB, LANDING_UNKNOWN,
+                      STUB_BYTES, SUSPECT_LANDINGS, landing_kind)
 
 MP4_HEAD = b"\x00\x00\x00\x20ftypisom"
 MANIFEST = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10.0,\nseg-0.ts\n"
 GIF = b"GIF89a\x80\x02\x80\x02"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 TEXT = b"<!DOCTYPE html><html><head>Nothing here</head>"
+# The measured no-signature body: 28 of the live `unknown` rows are 4,096 literal
+# X's written against host 127.0.0.1 (gauntlet fixtures like `gaunt-trav-…-i.mp4`
+# and `CON_`), which is what "the hub cannot read this" actually looks like.
+JUNK = b"XXXXXXXX" * 4
+# The exact first 16 bytes of item-1797239581856 (479,972 B, justthegays.tv).
+PAGE = b"<!doctype html>\n<html la"
 
 
 def _body(kind: str, size: int | None = None) -> bytes:
     head = {
         "mp4": MP4_HEAD, "manifest": MANIFEST, "gif": GIF, "png": PNG,
-        "text": TEXT, "empty": b"",
+        "text": TEXT, "page": PAGE, "junk": JUNK, "empty": b"",
     }[kind]
     if size is None:
         return head + b"\x00" * (STUB_BYTES - len(head))
@@ -107,9 +113,45 @@ def test_zero_bytes_is_its_own_answer(tmp_hub):
 
 
 def test_bytes_with_no_signature_the_hub_delivers_are_unknown(tmp_hub):
+    """RT-SNIFFPAGE moved this arm's body: HTML is a named thing now, so the
+    claim about unrecognised bytes is carried by the shape that is genuinely
+    unrecognised — 4,096 literal X's, the measured shape of 28 live `unknown`
+    rows written against 127.0.0.1."""
     item_id = _enqueue(tmp_hub, "item-land-unknown")
-    path = _finish(tmp_hub, item_id, _body("text"))
+    path = _finish(tmp_hub, item_id, _body("junk"))
     assert landing_kind(path) == LANDING_UNKNOWN
+
+
+def test_a_webpage_is_typed_as_a_page_not_as_unrecognised_bytes(tmp_hub):
+    """Six live rows are a webpage in a media library, and `unknown` was the
+    same word the hub uses for "I could not read this"."""
+    item_id = _enqueue(tmp_hub, "item-land-page")
+    path = _finish(tmp_hub, item_id, _body("page"))
+    assert landing_kind(path) == LANDING_PAGE
+
+
+def test_a_page_is_a_page_at_both_measured_sizes(tmp_hub):
+    """The threshold is about bytes that stopped early, not about pages: the
+    smallest live page body is 25,724 B and the largest 1,532,386 B, and both
+    are the same failure."""
+    small = _finish(tmp_hub, _enqueue(tmp_hub, "item-land-page-small"),
+                    _body("page", 25724))
+    big = _finish(tmp_hub, _enqueue(tmp_hub, "item-land-page-big"),
+                  _body("page", 1_532_386))
+    assert landing_kind(small) == LANDING_PAGE
+    assert landing_kind(big) == LANDING_PAGE
+
+
+def test_a_page_is_suspect_and_media_is_not(tmp_hub):
+    """`hub suspect` tallies from SUSPECT_LANDINGS, so the new word has to be in
+    the set or the six rows stay invisible in the tally it exists to produce."""
+    assert LANDING_PAGE in SUSPECT_LANDINGS
+    assert LANDING_MEDIA not in SUSPECT_LANDINGS
+
+
+def test_the_page_word_prints_as_webpage():
+    from hub.cli import _landing_mark
+    assert _landing_mark({"landing": LANDING_PAGE}) == " ~webpage"
 
 
 def test_a_file_that_is_not_there_makes_no_claim(tmp_hub):

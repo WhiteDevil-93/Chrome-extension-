@@ -101,6 +101,67 @@ def test_a_fragmented_mp4_that_opens_at_the_payload_is_still_mp4(tmp_path):
     assert sniff_container(negative) == ""
 
 
+def test_a_webpage_is_named_html_rather_than_left_unrecognised(tmp_path):
+    """RT-SNIFFPAGE: the live shape `unknown` was hiding.
+
+    Measured 2026-12-16 over the 519 live `complete` rows: 6 bodies open with an
+    HTML doctype — `item-1797239581856` and `item-1797239931711` (justthegays.tv,
+    479,972 B each, no extension at all), `ADULT PORN LINKS.onion` 1,532,386 B,
+    `Knaben Database.onion` 95,307 B, `Tor Browser` 53,521 B and `sicry-bridge
+    selftest` 25,724 B. The sniffer returned "", so rename_part left them
+    extensionless, audit_names had no `wouldBecome` for them, and `landing_kind`
+    typed a webpage with the same word it uses for unreadable bytes.
+    """
+    from hub.disk import (PAGE_CONTAINER, PAGE_SIGNATURES, is_page_head,
+                          sniff_container)
+
+    quoted = [b"<!doctype html>\n<html la",      # justthegays.tv, item-1797239581856
+              b"<!DOCTYPE html>\n<html lan",    # Knaben Database.onion
+              b"<!DOCTYPE html>\n<html lang="]  # ADULT PORN LINKS.onion / Tor Browser
+    for index, head in enumerate(quoted):
+        path = tmp_path / f"page-{index}"
+        path.write_bytes(head + b"\x00" * 32)
+        assert sniff_container(path) == PAGE_CONTAINER, head
+        assert is_page_head(head), head
+
+    # Every member of the class gets its own probe, so the one this corpus has
+    # not proven (`<html` at offset 0) cannot be quietly dropped.
+    for index, sig in enumerate(PAGE_SIGNATURES):
+        path = tmp_path / f"sig-{index}"
+        path.write_bytes(sig + b" rest of the document>" + b"\x00" * 32)
+        assert sniff_container(path) == PAGE_CONTAINER, sig
+
+    # A byte-order mark or a leading newline is still the same page: the hub
+    # called those transfers complete too.
+    for junk_before in (b"\xef\xbb\xbf", b"\n", b"  \t\r\n"):
+        path = tmp_path / f"bom-{len(junk_before)}"
+        path.write_bytes(junk_before + b"<!DOCTYPE html>" + b"\x00" * 32)
+        assert sniff_container(path) == PAGE_CONTAINER, junk_before
+
+    # Negative control, quoted from the library: 4,096 literal X's (the shape of
+    # 28 live `unknown` rows on host 127.0.0.1) stays unnamed, because naming it
+    # would be inventing a container.
+    path = tmp_path / "junk"
+    path.write_bytes(b"XXXXXXXX" * 8)
+    assert sniff_container(path) == ""
+
+
+def test_rename_part_names_a_landing_webpage_after_its_own_bytes(tmp_path):
+    """The rename path is why this is worth a signature at all: a page pulled off
+    an extensionless URL used to land with no name Windows can use, and a body
+    the sniffer cannot name still stays extensionless."""
+    from hub.disk import DiskManager
+
+    disk = DiskManager(tmp_path)
+    page = disk.part_path("index-page", None)
+    page.write_bytes(b"<!doctype html>\n<html lang=\"en\">" + b"\x00" * 64)
+    assert disk.rename_part("index-page", 0).name == "index-page.html"
+
+    junk = disk.part_path("four-x", None)
+    junk.write_bytes(b"XXXXXXXX" * 8)
+    assert disk.rename_part("four-x", 0).name == "four-x"
+
+
 def test_a_fragment_is_typed_by_size_like_any_other_container(tmp_path):
     """The marker forgives the missing header, not the missing bytes: the 216 KB
     fragment is media and the 10.9 KB one is still a stub."""

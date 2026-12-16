@@ -141,6 +141,7 @@ _LANDING_WORDS = {
     hub_disk.LANDING_MANIFEST: "manifest",
     hub_disk.LANDING_IMAGE: "image",
     hub_disk.LANDING_EMPTY: "empty",
+    hub_disk.LANDING_PAGE: "webpage",
     hub_disk.LANDING_UNKNOWN: "no-signature",
 }
 

@@ -148,6 +148,31 @@ def guess_extension(url: str) -> str:
 # its own arm so an unproven one cannot drift silently.
 FRAGMENT_BOX_TYPES = frozenset({b"moof", b"mdat", b"sidx", b"styp"})
 
+# RT-SNIFFPAGE: the body that is not media at all. Measured 2026-12-16 over the
+# live library: 6 `complete` rows open with an HTML doctype — `justthegays.tv`
+# twice at 479,972 B (`item-1797239581856`, `item-1797239931711`, no extension
+# at all), `ADULT PORN LINKS.onion` at 1,532,386 B, `Knaben Database.onion` at
+# 95,307 B, and two torproject.org bodies (`Tor Browser` 53,521 B, `sicry-bridge
+# selftest` 25,724 B). Six transfers the hub called finished, six webpages in a
+# media library, and `landing_kind` had one word for them: `unknown`, the same
+# word it uses for "I could not read this". A page is not unrecognised media, it
+# is a different thing, and `.onion` is not a container.
+#
+# `<!doctype` is proven 6/6 on this corpus at offset 0 (three lowercase, three
+# uppercase); `<html` is the canonical alternative and is unproven here, so it
+# gets its own arm for the same reason `mdat` did — an unproven member must not
+# drift silently. BOM and leading whitespace are stripped because a page may
+# start with either and the hub would still have called it complete.
+PAGE_SIGNATURES = (b"<!doctype", b"<html")
+PAGE_BOM_AND_WS = b"\xef\xbb\xbf \t\r\n"
+PAGE_CONTAINER = ".html"
+
+
+def is_page_head(head: bytes) -> bool:
+    """The 16-byte read's answer for a webpage, before anything reads the file."""
+    low = head.lstrip(PAGE_BOM_AND_WS).lower()
+    return any(low.startswith(sig) for sig in PAGE_SIGNATURES)
+
 
 def sniff_container(path) -> str:
     """Container extension from the first bytes of a finished body, or "" when
@@ -196,6 +221,12 @@ def sniff_container(path) -> str:
         return ".pdf"
     if head[:4] == b"\x00\x00\x01\xba" or head[:4] == b"\x00\x00\x01\xb3":
         return ".mpg"
+    if is_page_head(head):
+        # RT-SNIFFPAGE: named, not unrecognised. Every consumer of this answer
+        # wants a name it can act on: rename_part appends it, audit_names prints
+        # it as `wouldBecome`, and landing_kind would otherwise call the body
+        # `unknown` — which is the word for "unreadable", not for "not media".
+        return PAGE_CONTAINER
     return ""
 
 
@@ -242,12 +273,13 @@ LANDING_STUB = "media-stub"
 LANDING_MANIFEST = "manifest"
 LANDING_IMAGE = "image"
 LANDING_EMPTY = "empty"
+LANDING_PAGE = "page"
 LANDING_UNKNOWN = "unknown"
 # Everything the hub would want a second look at, i.e. every kind that is not a
 # media container of plausible size. `""` (no file to speak about) is excluded:
 # silence is not evidence.
 SUSPECT_LANDINGS = frozenset({LANDING_STUB, LANDING_MANIFEST, LANDING_IMAGE,
-                              LANDING_EMPTY, LANDING_UNKNOWN})
+                              LANDING_EMPTY, LANDING_PAGE, LANDING_UNKNOWN})
 
 
 def landing_kind(path) -> str:
@@ -267,6 +299,11 @@ def landing_kind(path) -> str:
     sniffed = sniff_container(path)
     if sniffed == MANIFEST_CONTAINER:
         return LANDING_MANIFEST
+    if sniffed == PAGE_CONTAINER:
+        # Size is not the question for a page: the measured 25,724 B torproject
+        # body and the 1,532,386 B onion index are the same failure — the lane
+        # was asked for media and the site answered with a webpage.
+        return LANDING_PAGE
     if sniffed in IMAGE_CONTAINERS:
         return LANDING_IMAGE
     if sniffed:

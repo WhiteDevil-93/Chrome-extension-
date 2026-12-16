@@ -211,9 +211,10 @@ def test_no_hop_at_all_still_answers_with_the_plain_word(tmp_hub, monkeypatch):
     assert row["errorCode"] == "no-response", row
 
 
-def test_the_segment_lane_names_the_tunnel_before_calling_it_a_transport_error(tmp_path):
+def test_the_segment_lane_names_the_tunnel_before_calling_it_a_transport_error(tmp_path, monkeypatch):
     """Ordering is the whole fix here: a dead SOCKS tunnel IS a transport error,
     so whichever arm is tested first decides the word the operator reads."""
+    monkeypatch.setattr(widepipe_segments, "SEGMENT_BACKOFF_S", 0)  # RT-TRANSPORTRETRY: retried now
     downloader = _segment_downloader(tmp_path)
 
     def dead_get(*args, **kwargs):
@@ -224,11 +225,17 @@ def test_the_segment_lane_names_the_tunnel_before_calling_it_a_transport_error(t
         downloader.fetch({"itemId": "item-seg", "finalName": "seg-a",
                           "url": "https://cdn.test/a.mpd"})
     assert raised.value.error == "proxy-down", raised.value
-    assert raised.value.code.startswith("segment fetch: ConnectionError:")
+    # RT-TRANSPORTRETRY: the prefix moved, the class did not. Every `_get` dies
+    # here, so the request that actually died is the lane's FIRST one — the
+    # manifest — and "segment fetch:" was the guess the new prefix removes. The
+    # ledger word is read from the exception wording after the prefix, which is
+    # why `proxy-down` is unchanged and the demotion gate does not move.
+    assert raised.value.code.startswith("manifest fetch: ConnectionError:")
 
 
-def test_the_segment_lane_still_calls_a_plain_socket_a_transport_error(tmp_path):
+def test_the_segment_lane_still_calls_a_plain_socket_a_transport_error(tmp_path, monkeypatch):
     """Control for the same arm: no proxy wording, so hub-offline still answers."""
+    monkeypatch.setattr(widepipe_segments, "SEGMENT_BACKOFF_S", 0)  # RT-TRANSPORTRETRY: retried now
     downloader = _segment_downloader(tmp_path)
 
     def reset_get(*args, **kwargs):

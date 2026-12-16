@@ -35,6 +35,7 @@ from .lane2_direct import (
 
 SEGMENT_ATTEMPTS = 3
 SEGMENT_BACKOFF_S = 1.0
+MANIFEST_ATTEMPTS = SEGMENT_ATTEMPTS  # RT-TRANSPORTRETRY: same budget, same backoff
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 # RT-SEGTIMEOUT: the segment lane's read budget when nobody pins it, and how
 # much wider it goes while the pull rides a proxy. See SegmentDownloader._timeout.
@@ -431,12 +432,44 @@ class SegmentDownloader:
         return requests.get(url, headers=headers, proxies=proxies,
                             timeout=self._timeout(proxies), allow_redirects=allow_redirects)
 
+    def _transport_retry(self, attempts: int, request):
+        """Run one request, retrying only a silence. RT-TRANSPORTRETRY.
+
+        The lane's documented `SEGMENT_ATTEMPTS` budget used to be reachable only
+        by a `SegmentError`, and a dead socket does not raise one: `_download_one`
+        re-raises requests' own exception. Probed against the real code —
+        `SEGMENT_ATTEMPTS = 3`, requests issued = **1**.
+
+        `request` is a zero-arg callable so each caller keeps its own arguments
+        (the manifest's URL moves with each redirect, so it is closed over).
+        The final failure is re-raised unchanged so `segment_failure_name` still
+        sees the original exception type and no ledger word moves. A refusal never
+        reaches here: a 4xx is returned as a status and turned into a SegmentError
+        by the caller, so asking it three times is impossible by construction.
+        """
+        for attempt in range(1, attempts + 1):
+            try:
+                return request()
+            except Exception as error:
+                if not _is_transport_error(error) or attempt == attempts:
+                    raise
+                time.sleep(SEGMENT_BACKOFF_S * attempt)
+
     def _fetch_manifest(self, item: dict, url: str, allowed_redirects: int = 5):
         headers = _browser_headers(item)
         proxies = _proxies_for(item)
         current = url
         for _ in range(allowed_redirects + 1):
-            response = self._get(current, headers, proxies, allow_redirects=False)
+            # RT-TRANSPORTRETRY: the manifest was the lane's only request with no
+            # retry at all — and it is the FIRST request the lane makes. Measured
+            # 2026-12-16, all 36 rows this lane filed as `segment fetch: <Exc>`
+            # carried bytesDone=0 AND segmentsFetched=0, so not one had finished a
+            # segment when it died; the manifest was a legal suspect for every one
+            # of them and never got asked twice.
+            response = self._transport_retry(
+                MANIFEST_ATTEMPTS,
+                lambda u=current: self._get(u, headers, proxies,
+                                            allow_redirects=False))
             if response.status_code in (301, 302, 303, 307, 308):
                 location = response.headers.get("Location")
                 response.close()
@@ -578,7 +611,15 @@ class SegmentDownloader:
         init_path = directory / f"{name}-init.m4s"
         pieces: list[Path] = []
         if track.init_url:
-            self._download_one(track.init_url, init_path, headers, proxies)
+            # RT-TRANSPORTRETRY: the init is NOT inside the attempt loop below, so
+            # a socket that died on it died for the whole item on its first byte —
+            # and in this lane the init is the first byte request a track makes.
+            # Found by the test for the loop arm: with the loop retried but not the
+            # init, a dying _download_one still issued exactly ONE request.
+            self._transport_retry(
+                SEGMENT_ATTEMPTS,
+                lambda: self._download_one(track.init_url, init_path,
+                                           headers, proxies))
             pieces.append(init_path)
         for index, url in enumerate(track.segments, 1):
             path = directory / f"{name}-{index:04d}.m4s"
@@ -627,6 +668,27 @@ class SegmentDownloader:
                         # is engine-failed; only a 403 is signing-expired.
                         raise SegmentError(error.error, error.code) from None
                     time.sleep(SEGMENT_BACKOFF_S * attempt)
+                except Exception as error:
+                    # RT-TRANSPORTRETRY: the arm above catches SegmentError, but a
+                    # dead socket does not raise SegmentError — `_download_one`
+                    # re-raises requests' own exception, so the whole attempt loop
+                    # was stepped over. Probed against the real code: with
+                    # SEGMENT_ATTEMPTS=3 configured, a ConnectionError on the first
+                    # segment issued exactly ONE request. This hands the class that
+                    # actually kills these items (ChunkedEncodingError,
+                    # ConnectionError, SSLError, ReadTimeout — all 36 live rows) the
+                    # budget the docstring already promised, and attempt two resumes
+                    # from the .part RT-SEGMENT kept rather than re-paying it.
+                    # The last attempt re-raises the ORIGINAL exception, not a
+                    # SegmentError, so the catch-all in fetch() names the death
+                    # exactly as it does today (`proxy-down` / `hub-offline` via
+                    # segment_failure_name) and no ledger word moves.
+                    # `_is_transport_error` also answers True for a plain OSError,
+                    # so a local write error is retried too; it costs one second and
+                    # two, then raises unchanged.
+                    if not _is_transport_error(error) or attempt == SEGMENT_ATTEMPTS:
+                        raise
+                    time.sleep(SEGMENT_BACKOFF_S * attempt)
             else:
                 raise SegmentError("engine-failed", f"segment failed: {_redact(url)}")
             pieces.append(path)
@@ -649,6 +711,12 @@ class SegmentDownloader:
             shutil.rmtree(temp)
         temp.mkdir(parents=True, exist_ok=True)
         try:
+            # RT-TRANSPORTRETRY: which request died. The catch-all below wraps the
+            # WHOLE block — manifest fetch included — and hardcoded "segment fetch:",
+            # so the one field that could have told the operator where the item died
+            # was a guess: 36/36 live rows read "segment fetch" while carrying
+            # segmentsFetched=0, and the label could not be falsified either way.
+            stage = "manifest"
             loaded = self._load(item, item["url"])
             final_url, text = loaded
             parsed = parse_manifest(text, final_url)
@@ -662,6 +730,7 @@ class SegmentDownloader:
             video, audio = choose_tracks(parsed, item.get("maxHeight"), item.get("preferSd"))
             if not video:
                 raise SegmentError("engine-failed", "manifest has no video track")
+            stage = "segment"
             video_path, count = self._download_track(
                 item, video, "video", temp, on_progress=on_progress)
             audio_path = None
@@ -684,11 +753,13 @@ class SegmentDownloader:
             # RT-SEGMENT: no status was answered, so the hub did not reach the
             # origin — hub-offline — rather than the decrypting engine failing.
             # Only the label and the Failed card move: the ledger word is read
-            # from the CODE ("segment fetch: ConnectionError: ..."), unchanged.
+            # from the CODE ("<stage> fetch: ConnectionError: ..."). The stage
+            # prefix is RT-TRANSPORTRETRY; no hint table keys on the word
+            # "segment", so widening it to "manifest" moves no ledger verdict.
             # RT-PROXYDOWN first: a dead SOCKS tunnel IS a transport error, so
             # ordering decides the word - the hop before the origin or not.
             # RT-CIRCUITDROP moved the three arms into segment_failure_name so
             # the routing can be tested without a manifest, an engine and a
             # dead circuit all at once.
             name = segment_failure_name(error, item)
-            raise SegmentError(name, f"segment fetch: {type(error).__name__}: {error}") from error
+            raise SegmentError(name, f"{stage} fetch: {type(error).__name__}: {error}") from error

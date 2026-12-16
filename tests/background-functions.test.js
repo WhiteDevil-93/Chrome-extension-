@@ -7612,7 +7612,10 @@ describe('cancel-all (one worker pass over the live rows)', () => {
     bg.chrome.storage.local.get = async (keys) => (
       Array.isArray(keys) && keys.includes('useHub') ? { useHub: true } : realGet(keys));
     const result = await bg.reconcileHubRows();
-    expect(result).toEqual({ checked: 1, settled: 1 });
+    // Whole-object equality is the point, not sloppiness: RT-PULLING added
+    // `pulling` to the return shape, and this assertion is what makes a future
+    // key a decision instead of a silent pass.
+    expect(result).toEqual({ checked: 1, settled: 1, pulling: 0 });
     const row = store.get('hand-a');
     expect(row.status).toBe('complete');
     expect(row.savedPath).toBe('C:/Media/hand-a.mp4');
@@ -7634,7 +7637,7 @@ describe('cancel-all (one worker pass over the live rows)', () => {
     bg.chrome.storage.local.get = async (keys) => (
       Array.isArray(keys) && keys.includes('useHub') ? { useHub: true } : realGet(keys));
     const result = await bg.reconcileHubRows();
-    expect(result).toEqual({ checked: 1, settled: 1 });
+    expect(result).toEqual({ checked: 1, settled: 1, pulling: 0 });
     const row = store.get('park-a');
     expect(row.status).toBe('complete');
     expect(row.savedPath).toBe('C:/Media/a.mp4');
@@ -7686,7 +7689,9 @@ describe('cancel-all (one worker pass over the live rows)', () => {
       { id: 'live-d', status: 'downloading', url: 'https://cdn.test/d.mp4' }
     ], { hubItemStates: async () => { asked = true; return []; } });
     const result = await bg.reconcileHubRows();
-    expect(result).toEqual({ checked: 0, settled: 0 });
+    // pulling is a NUMBER even on the path that never asked the hub — the shape
+    // RT-PULLING pinned, and the reason the pill never renders "undefined".
+    expect(result).toEqual({ checked: 0, settled: 0, pulling: 0 });
     expect(asked).toBe(false);
   });
 

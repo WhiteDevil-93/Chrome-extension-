@@ -29,7 +29,8 @@ the read; only `fix` and `preview` POST.)
                             just worked (the host list comes from the newest rows)
     hub lanes census [N]    the whole ledger in one ask: records, hosts, and every
                             lane the hub has demoted, worst streak first
-    hub tail [N]            the newest N rows with their hop, one per line (default 15)
+    hub tail [N] [status]   the newest N rows with their hop, one per line (default 15;
+                            [status] filters, e.g. `hub tail failed` or `hub tail 5 queued`)
     hub attempts <itemId>   every try this item had, oldest first, with ms and reason
     hub next [browser] [N]  dispense the next bounded batch (marks them presented)
     hub replay <itemId>     one card: hop, page, request stamp, and the curl that
@@ -67,12 +68,15 @@ import urllib.request
 from typing import Iterable, List, Optional, Tuple
 
 from hub.__main__ import HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, _keychain_get, load_config
-from hub.protocol import lane_label
+from hub.protocol import ItemState, lane_label
 
 DEFAULT_PORT = 18790
 VERBS = ("status", "lanes", "tail", "attempts", "next", "replay", "bootlog", "routes",
          "prune", "retry", "pull", "pages", "names", "throughput", "probe")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
+# The words `hub tail` accepts as a row filter, straight off the state machine so the
+# CLI cannot drift ahead of the schema (ItemState is what the hub writes).
+TAIL_STATUSES = tuple(state.value for state in ItemState)
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
 EXIT_NO_HUB = 4
@@ -805,18 +809,34 @@ def verb_lanes_census(base: str, token: Optional[str], out, limit: int = 10) -> 
     return EXIT_OK
 
 
-def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
+def verb_tail(base: str, token: Optional[str], out, count: int = 15,
+              status: Optional[str] = None) -> int:
+    """The newest N rows, optionally of ONE status (RT-TAILSTATUS).
+
+    `status` is the row filter and `code` is the HTTP answer — they were one
+    variable in the first draft of this function, which is the kind of bug a
+    rename in place does not survive, so the names stay apart here.
+    """
     # Bounded on purpose: pulling the whole history to print fifteen lines was
     # 546 KB at 742 rows, and a terminal at 2am should not wait for the archive.
-    status, rows = get(base, token, f"/api/jobs?limit={count}")
-    if status == 0:
+    #
+    # RT-TAILSTATUS: `?status=` is RT-CLIRETRY's filter, and the question it buys
+    # here is the one `hub tail` could not ask — "the newest fifteen FAILURES",
+    # because the newest fifteen rows of a table that has been idle for an hour are
+    # whatever was enqueued last, not what went wrong. Same rule as the retry
+    # sweep: a hub older than the filter IGNORES the parameter, so the answer is
+    # checked, and the footer names the filtered population from the summary it
+    # already asks for instead of implying a slice of the whole table.
+    path = f"/api/jobs?limit={count}" + (f"&status={status}" if status else "")
+    code, rows = get(base, token, path)
+    if code == 0:
         out("tail: hub not listening")
         return EXIT_NO_HUB
-    if status in (404, 405):
+    if code in (404, 405):
         out("tail: this hub has no /api/jobs - restart it onto the current build")
         return EXIT_NO_HUB
-    if status != 200 or not isinstance(rows, list):
-        out(f"tail: refused ({status})")
+    if code != 200 or not isinstance(rows, list):
+        out(f"tail: refused ({code})")
         return EXIT_NO_TOKEN
     # RT-TAILID: the id is the first column, not a footnote. `hub tail` has been
     # the documented source of the id for both `attempts` and `replay` since
@@ -834,6 +854,12 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
     # Tor" is not "Tor carried it" — the same discipline `_row_error` applies to a
     # complete row's error scar. A row with neither prints `-`, never `home`: an unstamped
     # row is silence, not evidence of the clearnet line (RT-ROUTE's `(unstamped)` bucket).
+    # An old hub answers the filtered path with the unfiltered table, because an
+    # unknown query parameter is ignored rather than refused. Detect it from the
+    # rows themselves — a row of another status in the reply is the proof — and
+    # say it, so nobody reads a page of complete rows as "these are your failures".
+    ignored_filter = bool(status) and any(
+        str(row.get("status")) != status for row in rows)
     unstamped = 0
     planned_only = 0
     for row in rows[:count]:
@@ -867,11 +893,30 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
         dialect.append(f"{planned_only} planned, not yet proven")
     if unstamped:
         dialect.append(f"{unstamped} with no hop")
-    hop_note = ("hop column - " + ", ".join(dialect) if dialect
-                else "hop column all proven")
+    if not rows[:count]:
+        # "all proven" over an empty page is a claim about nothing.
+        hop_note = "no rows to stamp"
+    elif dialect:
+        hop_note = "hop column - " + ", ".join(dialect)
+    else:
+        hop_note = "hop column all proven"
+    if status and not rows[:count]:
+        out(f"tail: no {status} rows in this hub")
     if summary_status == 200 and isinstance(summary, dict) and "total" in summary:
-        out(f"(newest {len(rows[:count])} of {summary['total']} rows in the table; "
+        # The denominator follows the page that was actually printed: a filtered
+        # tail counts the filtered population, which is the number the operator is
+        # deciding about ("202 failed, I am looking at the newest 15"). An ignored
+        # filter gets the table total back, because that is what was answered.
+        counts = summary.get("statusCounts") or {}
+        if status and not ignored_filter:
+            population = f"{counts.get(status, 0)} {status} rows"
+        else:
+            population = f"{summary['total']} rows in the table"
+        out(f"(newest {len(rows[:count])} of {population}; "
             f"{hop_note}; bare = carried it, ? = chosen at enqueue)")
+        if ignored_filter:
+            out("  note: this hub answered other statuses too, so it ignored ?status= "
+                "- restart it onto the build that filters")
     else:
         # A hub older than /api/summary also ignores ?limit, so len(rows) here is
         # the whole table — say that instead of implying the tail was short.
@@ -1429,14 +1474,26 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
             return EXIT_BAD_ARGS
         return verb_pull(base, token, out, argv[1],
                          " ".join(argv[2:]) if len(argv) > 2 else None)
-    count = 15
-    if len(argv) > 1:
-        try:
-            count = max(1, int(argv[1]))
-        except ValueError:
-            out(f"hub tail: {argv[1]!r} is not a number")
-            return EXIT_BAD_ARGS
-    return verb_tail(base, token, out, count=count)
+    # RT-TAILSTATUS: the tail's own argument parse. `N` and a status word in either
+    # order, validated against ItemState rather than passed through — a typo'd status
+    # that reaches the hub is a 200 with the whole table in it, which is the loudest
+    # possible way to be wrong. Only one of each is honoured; a second number wins.
+    count, status = 15, None
+    for arg in argv[1:]:
+        word = str(arg).strip()
+        if not word:
+            continue
+        if word.isdigit():
+            count = max(1, int(word))
+            continue
+        candidate = word.lower()
+        if candidate in TAIL_STATUSES:
+            status = candidate
+            continue
+        out(f"hub tail: {word!r} is not a number or a status "
+            f"({', '.join(TAIL_STATUSES)})")
+        return EXIT_BAD_ARGS
+    return verb_tail(base, token, out, count=count, status=status)
 
 
 def verb_routes(base: str, token: Optional[str], out) -> int:

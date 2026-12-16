@@ -606,11 +606,13 @@
         "widevineDeviceMemory": "writable",
         // RT-LINTGREEN: the card/listing crawl lanes moved into lib/msg-detection.js and
         // reference the worker's crawl scope, which per-file lint cannot see — the same
-        // shape as every name above. Each of these 19 is declared exactly once in
-        // background.js, which is the invariant tests/lib-surface.test.js pins for a
-        // listed name. hubEnqueue is deliberately NOT listed: it is declared twice in the
-        // bundle (background.js:16278 and lib/hub-client.js:527), so it gets a targeted
-        // disable at its msg-detection call site instead of a pass.
+        // shape as every name above. Each of these 20 is declared exactly once in lib/ or
+        // the worker, which is the invariant tests/lib-surface.test.js pins for a listed
+        // name. hubEnqueue is in that set: its only declaration is lib/hub-client.js:527
+        // and the hit at background.js:16278 is inside that module's inlined region
+        // (15751-16538), i.e. the same declaration, not a second one — an earlier note
+        // here called it a duplicate and that was a grep of the bundle and its source.
+        "hubEnqueue": "readonly",
         "CARD_CRAWL_COLLECTION_TIMEOUT_MS": "readonly",
         "CARD_CRAWL_MAX_ALL": "readonly",
         "CARD_CRAWL_MAX_LIMIT": "readonly",

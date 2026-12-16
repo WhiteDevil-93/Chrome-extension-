@@ -244,6 +244,18 @@ class JobManager:
         if resolved_name != finalName:
             self.reserved.add(resolved_name)
             writeback["finalName"] = resolved_name
+        # RT-DONETOTAL: a finished pull's denominator IS its size. Asked directly
+        # and measured 2026-12-16, two live `cdn.gff.network/p/…` links answered
+        #     status=200  Content-Length=None  Transfer-Encoding=chunked
+        # and ignored the request's Range outright (ranged: 200, Content-Range=None)
+        # — so RT-RANGE0's open Range cannot produce a denominator for this host
+        # and the `/?` in `hub tail` was going to stay unresolved even on a
+        # completed file. Stamping the size at completion is not a guess: the
+        # bytes are on disk, hashed, and about to be the file. Declared totals are
+        # left exactly as the sender said them, and a zero-byte completion is not
+        # stamped (a `0 B` denominator would be a number nobody pulled).
+        if not bytes_total and bytes_done:
+            writeback["bytesTotal"] = bytes_done
         self.db.update_item(
             itemId,
             status="complete",

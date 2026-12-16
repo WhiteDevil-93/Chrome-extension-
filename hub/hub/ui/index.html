@@ -58,28 +58,11 @@
         <div class="stat-card stat-totals" title="Bytes received across the current queue"><div id="statBytes" class="value bytes">0 B</div><div class="label">Received</div><div id="noteBytes" class="stat-note"></div></div>
     </section>
 
-    <section class="plans-box" aria-labelledby="plansTitle">
-        <div class="section-heading">
-            <div><h2 id="plansTitle">Crawl plans</h2><span class="muted">Stage a batch as paused items, review it in Downloads, then release</span></div>
-        </div>
-        <div class="plan-create">
-            <input id="planName" type="text" placeholder="Plan name — e.g. onion catalog sweep" aria-label="Plan name" spellcheck="false">
-            <textarea id="planTargets" rows="3" placeholder="One URL per line" aria-label="Target URLs, one per line" spellcheck="false"></textarea>
-            <button id="planCreate" type="button">Create plan</button>
-            <span id="planState" class="enqueue-state" role="status"></span>
-        </div>
-        <div class="site-picker">
-            <div class="site-chips" id="siteChips" role="group" aria-label="Pre-verified sites"><span class="empty compact">Loading sites…</span></div>
-            <div class="site-form hidden" id="siteForm"></div>
-            <details class="surveyed-box">
-                <summary>Surveyed sites — no premade method yet</summary>
-                <div id="surveyedList" class="surveyed-list"></div>
-            </details>
-        </div>
-        <div id="planList" aria-live="polite">
-            <div class="empty compact">No plans yet</div>
-        </div>
-    </section>
+    <!-- RT-PANELORDER: the cards answer "how many"; this line answers the question
+         that actually gets asked out loud - "why is nothing downloading?". One
+         sentence, built from the /api/summary the page already polls, so it costs
+         no request and no second place to look. -->
+    <p id="queueWhy" class="queue-why" role="status" aria-live="polite"></p>
 
     <div class="dashboard-grid">
         <section class="jobs" aria-labelledby="downloadsTitle">
@@ -103,7 +86,7 @@
                 <select id="statusFilter" aria-label="Filter downloads by status">
                     <option value="all">All statuses</option>
                     <option value="live">In flight</option>
-                    <option value="toPresent">Waiting for a browser</option>
+                    <option value="toPresent">To present (no browser yet)</option>
                     <option value="atBrowser">At browser</option>
                     <option value="downloading">Downloading</option>
                     <option value="complete">Complete</option>
@@ -125,11 +108,6 @@
         </section>
 
         <aside class="sidebar">
-            <section class="panel" aria-labelledby="laneTitle">
-                <div class="section-heading"><h2 id="laneTitle">Lane learning</h2><span id="laneUpdated" class="muted">Not loaded</span></div>
-                <p class="help">Observed outcomes by host, from the whole ledger — not only the current queue. Recent failures demote a lane; a later success resets its fail count.</p>
-                <div id="laneList"><div class="empty compact">No hosts yet</div></div>
-            </section>
             <section class="panel" aria-labelledby="wireTitle">
                 <div class="section-heading"><h2 id="wireTitle">Wire</h2><span class="muted">From the summary</span></div>
                 <dl class="health-list">
@@ -139,6 +117,12 @@
                     <div title="engine, home and bypassed are hops that cannot say which network carried the bytes, so a hop count is not an exit proof. This is the attributed volume that rides one."><dt>Exit proof</dt><dd id="wireProof">Unknown</dd></div>
                 </dl>
                 <p class="help">The hub's own record of where its bytes went, not its configuration. The health panel's Egress line is what the hub means to do; this is what it did.</p>
+            </section>
+
+            <section class="panel" aria-labelledby="laneTitle">
+                <div class="section-heading"><h2 id="laneTitle">Lane learning</h2><span id="laneUpdated" class="muted">Not loaded</span></div>
+                <p class="help">Observed outcomes by host, from the whole ledger — not only the current queue. Recent failures demote a lane; a later success resets its fail count.</p>
+                <div id="laneList"><div class="empty compact">No hosts yet</div></div>
             </section>
 
             <section class="panel" aria-labelledby="ratesTitle">
@@ -162,6 +146,35 @@
             </section>
         </aside>
     </div>
+
+    <!-- RT-PANELORDER: plans moved below the queue. It is an input surface - a
+         name field, a three-row textarea, a chip tray and its own list - and it
+         was sitting between the counters and the list they describe, pushing the
+         answer to "what is happening" off the fold. Reading order is now
+         counters -> why -> the queue itself -> the staging tool. -->
+    <section class="plans-box" aria-labelledby="plansTitle">
+        <div class="section-heading">
+            <div><h2 id="plansTitle">Crawl plans</h2><span class="muted">Stage a batch as paused items, review it in Downloads, then release</span></div>
+        </div>
+        <div class="plan-create">
+            <input id="planName" type="text" placeholder="Plan name — e.g. onion catalog sweep" aria-label="Plan name" spellcheck="false">
+            <textarea id="planTargets" rows="3" placeholder="One URL per line" aria-label="Target URLs, one per line" spellcheck="false"></textarea>
+            <button id="planCreate" type="button">Create plan</button>
+            <span id="planState" class="enqueue-state" role="status"></span>
+        </div>
+        <div class="site-picker">
+            <div class="site-chips" id="siteChips" role="group" aria-label="Pre-verified sites"><span class="empty compact">Loading sites…</span></div>
+            <div class="site-form hidden" id="siteForm"></div>
+            <details class="surveyed-box">
+                <summary>Surveyed sites — no premade method yet</summary>
+                <div id="surveyedList" class="surveyed-list"></div>
+            </details>
+        </div>
+        <div id="planList" aria-live="polite">
+            <div class="empty compact">No plans yet</div>
+        </div>
+    </section>
+
     </main>
 
     <script src="/console.js"></script>

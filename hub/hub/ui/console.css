@@ -51,6 +51,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
    on it would have put every card in its own column. */
 .stats { display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; margin-bottom: 20px; }
 .stat-cards { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 12px; flex: 1 1 480px; min-width: 0; }
+/* RT-PANELORDER: the why-line sits under the counters, not inside them, so the
+   card row keeps its 7-column grid and the sentence never reflows the cards. */
+.queue-why { margin: -8px 0 16px; color: var(--muted); font-size: 0.9rem; min-height: 1.2em; }
 .stat-card { display: block; background: var(--surface); border: 1px solid var(--border); padding: 14px 10px; border-radius: 9px; text-align: center; line-height: 1.25; }
 button.stat-card { width: 100%; min-width: 0; transition: border-color .12s ease, background .12s ease; }
 button.stat-card:hover { border-color: var(--accent); }

@@ -2622,3 +2622,152 @@ test('a hop the hub cannot name is printed as stored, not called tor', async () 
     expect(elements.get('probe-item-4').textContent).toContain(claimed);
   }
 });
+
+// RT-PANELORDER: the console grew one panel at a time (queue, cards, lanes,
+// host rates, wire, plans, throughput, probe) and nobody ever asked what one
+// honest screen looks like. These arms pin the decision, not the decoration:
+// the page must read counters -> the reason -> the queue -> the staging tool,
+// the sidebar must answer "where did my bytes go" before it answers "what did
+// we learn about this host", the card and the select must use ONE word for the
+// same state, and the reason line must be derived from numbers the page already
+// has — never from a value this test invents.
+
+const SHELL = fs.readFileSync(
+  path.join(__dirname, '..', 'hub', 'hub', 'ui', 'index.html'), 'utf8');
+
+function inOrder(needles) {
+  const at = needles.map((needle) => SHELL.indexOf(needle));
+  at.forEach((value, i) => {
+    if (value < 0) throw new Error(`index.html has no ${needles[i]}`);
+  });
+  return at;
+}
+
+test('the console reads counters, then the reason, then the queue, then the staging tool', () => {
+  const at = inOrder(['id="statCards"', 'id="queueWhy"', 'id="jobList"', 'class="plans-box"']);
+  expect(at[0]).toBeLessThan(at[1]);
+  expect(at[1]).toBeLessThan(at[2]);
+  expect(at[2]).toBeLessThan(at[3]);
+});
+
+test('Crawl plans no longer sits between the counters and the queue it stages into', () => {
+  // The failure this pins: a name field, a three-row textarea, a chip tray and
+  // a details block pushed the answer to "what is happening" off the fold. The
+  // claim is the whole dashboard first, so an arm that only checks "after the
+  // cards" is not enough — the old layout already satisfied that.
+  const at = inOrder(['class="dashboard-grid"', 'id="jobList"', 'class="plans-box"']);
+  expect(at[0]).toBeLessThan(at[2]);
+  expect(at[1]).toBeLessThan(at[2]);
+});
+
+test('the sidebar answers where the bytes went before what was learned about them', () => {
+  const at = inOrder(['id="wireTitle"', 'id="laneTitle"', 'id="ratesTitle"', 'id="healthTitle"']);
+  expect(at[0]).toBeLessThan(at[1]);
+  expect(at[1]).toBeLessThan(at[2]);
+  expect(at[2]).toBeLessThan(at[3]);
+});
+
+test('the To present state uses one word in the card and in the filter', () => {
+  // RT-CARDS made the card the primary filter and #statusFilter the single
+  // source of truth; a card labelled "To present" that opened a select reading
+  // "Waiting for a browser" was the same state under two names.
+  expect(SHELL).toContain('<div class="label">To present</div>');
+  expect(SHELL).toMatch(/<option value="toPresent">To present/);
+  expect(SHELL).not.toContain('Waiting for a browser</option>');
+});
+
+test('the reason line names the browser pass when nothing is pulling', async () => {
+  const log = [];
+  const summary = {
+    total: 214,
+    statusCounts: { downloading: 0, complete: 180, failed: 12, expired: 4 },
+    toPresent: 18, atBrowser: 0, oldestUnpresentedAgeSec: 600, bytesDone: 4000000000
+  };
+  const fetcher = async (url) => {
+    log.push({ url });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => [] };
+    if (String(url).endsWith('/api/summary')) return { ok: true, status: 200, json: async () => summary };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole([], log, fetcher);
+  expect(await context.refreshSummary()).toBe(true);
+  expect(elements.get('queueWhy').textContent)
+    .toBe('Nothing pulling — 18 stored URL(s) are waiting for a browser pass; '
+      + 'only a browser can mint the signed link');
+});
+
+test('the reason line counts what is moving and never states a zero', async () => {
+  const log = [];
+  const summary = {
+    total: 200,
+    statusCounts: { downloading: 4, complete: 180 },
+    toPresent: 0, atBrowser: 0, bytesDone: 4000000000
+  };
+  const fetcher = async (url) => {
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => [] };
+    if (String(url).endsWith('/api/summary')) return { ok: true, status: 200, json: async () => summary };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole([], log, fetcher);
+  await context.refreshSummary();
+  expect(elements.get('queueWhy').textContent).toBe('4 pulling now');
+  expect(elements.get('queueWhy').textContent).not.toContain(' 0');
+});
+
+test('the reason line keeps the backlog in sight while bytes are moving', async () => {
+  const log = [];
+  const summary = {
+    total: 200,
+    statusCounts: { downloading: 3, complete: 180 },
+    toPresent: 61, atBrowser: 2, bytesDone: 4000000000
+  };
+  const fetcher = async (url) => {
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => [] };
+    if (String(url).endsWith('/api/summary')) return { ok: true, status: 200, json: async () => summary };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole([], log, fetcher);
+  await context.refreshSummary();
+  expect(elements.get('queueWhy').textContent)
+    .toBe('3 pulling now · 61 stored URL(s) still waiting for a browser pass');
+});
+
+test('an idle library reads as idle, not as a fault', async () => {
+  const log = [];
+  const summary = {
+    total: 196,
+    statusCounts: { complete: 190, failed: 6 },
+    toPresent: 0, atBrowser: 0, bytesDone: 4000000000
+  };
+  const fetcher = async (url) => {
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => [] };
+    if (String(url).endsWith('/api/summary')) return { ok: true, status: 200, json: async () => summary };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole([], log, fetcher);
+  await context.refreshSummary();
+  expect(elements.get('queueWhy').textContent).toBe('Nothing in flight');
+});
+
+test('a hub with no /api/summary still gets a reason line, built from the rows', async () => {
+  // The old live hub answers 404 on /api/summary, and the row path is what it
+  // gets. The reason is not a summary-only luxury: the three counts it needs
+  // are already in the row tally.
+  const log = [];
+  const rows = [
+    { itemId: 'r-1', url: 'https://cdn.test/1.mp4', status: 'queued' },
+    { itemId: 'r-2', url: 'https://cdn.test/2.mp4', status: 'queued' },
+    { itemId: 'r-3', url: 'https://cdn.test/3.mp4', status: 'complete' }
+  ];
+  const fetcher = async (url) => {
+    log.push({ url });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    if (String(url).endsWith('/api/summary')) return { ok: false, status: 404, json: async () => ({ error: 'not-found' }) };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(rows, log, fetcher);
+  await context.refreshJobs();
+  expect(await context.refreshSummary()).toBe(false);
+  expect(elements.get('queueWhy').textContent)
+    .toContain('2 stored URL(s) are waiting for a browser pass');
+});

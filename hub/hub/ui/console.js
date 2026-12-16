@@ -205,6 +205,29 @@
             el.setAttribute('title', body.title || '');
         }
 
+        // RT-PANELORDER: the cards answer "how many"; this answers "why is nothing
+        // moving?". Built only from the /api/summary the page already polls, so
+        // the sentence costs no request. It never states a zero, so an idle
+        // library reads as idle and not as a fault, and it names the browser pass
+        // as the blocker because that is the one thing the hub cannot do itself.
+        function whyLine(downloading, toPresent, atBrowser) {
+            const pulling = Number(downloading) || 0;
+            const waiting = Number(toPresent) || 0;
+            const handed = Number(atBrowser) || 0;
+            if (pulling > 0) {
+                return waiting > 0
+                    ? `${pulling} pulling now \u00b7 ${waiting} stored URL(s) still waiting for a browser pass`
+                    : `${pulling} pulling now`;
+            }
+            if (waiting > 0) {
+                return `Nothing pulling \u2014 ${waiting} stored URL(s) are waiting for a browser pass; only a browser can mint the signed link`;
+            }
+            if (handed > 0) {
+                return `Nothing pulling \u2014 ${handed} handed to a browser, no mint back yet`;
+            }
+            return 'Nothing in flight';
+        }
+
         function updateStats(data) {
             // RT-PRESENT: the Queued card answers "how many URLs are still waiting
             // for a browser?", which is the number the operator actually plans
@@ -233,6 +256,7 @@
             setNote('noteToPresent', data.noteToPresent ?? oldestWait(data.waitingRows || []));
             setMix('mixFailed', data.mixFailed);
             setMix('mixExpired', data.mixExpired);
+            setNote('queueWhy', data.why || '');
         }
 
         // The statuses a settled row can be in: nothing left to cancel.
@@ -631,7 +655,8 @@
                 mixFailed: mixFor(summary, 'failed'),
                 mixExpired: mixFor(summary, 'expired'),
                 noteToPresent: Number.isFinite(waiting) && waiting > 0
-                    ? `oldest ${formatUptime(waiting)}` : ''
+                    ? `oldest ${formatUptime(waiting)}` : '',
+                why: whyLine(counts.downloading, summary.toPresent, summary.atBrowser)
             });
             renderWire(summary);
         }
@@ -1691,9 +1716,15 @@
                         }
                     }
                     if (!summaryLive) {
+                        // RT-PANELORDER: the why-line is not a summary-only
+                        // luxury. This branch is what an older hub with no
+                        // /api/summary gets, and it already holds the three
+                        // counts the sentence needs, so the line is drawn from
+                        // the rows in hand instead of staying blank.
                         updateStats({ queued, toPresent, atBrowser, downloading, complete,
                                       failed, expired, stopped, received,
-                                      failedRows, expiredRows, waitingRows });
+                                      failedRows, expiredRows, waitingRows,
+                                      why: whyLine(downloading, toPresent, atBrowser) });
                     }
                     document.getElementById('lastUpdated').textContent =
                         `Updated ${new Date().toLocaleTimeString()}`;

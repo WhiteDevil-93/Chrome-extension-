@@ -99,3 +99,34 @@ def test_a_hub_that_reports_no_window_still_prints_the_census(tmp_hub,
     line = _hosts_line(tmp_hub)
     assert "cdn.gff.network x7" in line, line
     assert "per status" not in line and "census" not in line, line
+
+
+def _lines(tmp_hub):
+    out = []
+    code = cli.run(["status"], base=_base(tmp_hub),
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK, out
+    return out
+
+
+def _boot_lines(lines):
+    return [line for line in lines if line.startswith("build   booted")]
+
+
+def test_control_a_real_total_still_prints_the_build_line(tmp_hub):
+    """Control first: an int total, and RT-BUILDTAG's line is unchanged."""
+    lines = _boot_lines(_lines(tmp_hub))
+    assert len(lines) == 1, lines
+    assert "row(s)" in lines[0], lines
+
+
+def test_a_non_numeric_total_no_longer_crashes_the_screen(tmp_hub, monkeypatch):
+    """The ValueError at cli.py:808, one stub away from the operator's terminal."""
+    _stub(tmp_hub, monkeypatch, dict(_census(), hostWindow=1500, total="?"))
+    assert _boot_lines(_lines(tmp_hub)) == [], _lines(tmp_hub)
+
+
+def test_a_missing_total_does_not_claim_a_zero_denominator(tmp_hub, monkeypatch):
+    """`total` absent used to become 0: "wrote 117 of 0 row(s); 0 predate it"."""
+    _stub(tmp_hub, monkeypatch, dict(_census(), hostWindow=1500, total=None))
+    assert _boot_lines(_lines(tmp_hub)) == [], _lines(tmp_hub)

@@ -805,10 +805,21 @@ def verb_status(base: str, token: Optional[str], out) -> int:
         boot_at = summary.get("bootAt")
         since_boot = summary.get("rowsSinceBoot")
         if boot_at and since_boot is not None:
-            table_total = int(summary.get("total") or 0)
-            out(f"build   booted {boot_at} - this build wrote {int(since_boot)} of "
-                f"{table_total} row(s); {max(0, table_total - int(since_boot))} "
-                f"predate it")
+            # RT-BUILDDENOM: the denominator is parsed, not assumed. `hub status`
+            # itself prints `table ?` when a hub omits `total`, and that same
+            # string fed back in raised ValueError at this line (measured
+            # 2026-12-16 via a stub); an omitted total used to become 0, which
+            # printed "this build wrote 117 of 0 row(s); 0 predate it" - a
+            # denominator that contradicts its own numerator. No usable total, no
+            # line: an unmeasured denominator earns silence, not a zero.
+            try:
+                table_total = int(summary.get("total"))
+            except (TypeError, ValueError):
+                table_total = None
+            if table_total is not None:
+                out(f"build   booted {boot_at} - this build wrote {int(since_boot)} "
+                    f"of {table_total} row(s); "
+                    f"{max(0, table_total - int(since_boot))} predate it")
         counts = summary.get("statusCounts") or {}
         order = ["queued", "connecting", "downloading", "resuming", "paused",
                  "complete", "expired", "failed", "cancelled"]

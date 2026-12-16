@@ -2971,15 +2971,26 @@ function renderDownloads(downloads) {
 
   // Rows parked on the hub whose settle could not be confirmed say why, instead of
   // sitting at "Queued on download hub..." with no explanation.
-  const parked = lastDownloads.filter(d => d.status === 'hub-queued');
-  if (parked.length > 0 && lastHubReconcile && lastHubReconcile.reason) {
+  // RT-PARKEDNOTE: two ways this note went silent on the rows that need it most.
+  // (1) A hub-handoff row parks as `queued` + hubHandoffItem (background.js:6858), not
+  // `hub-queued`, so a store of nothing but handoff rows matched zero parked rows and
+  // the note never rendered — while reconcileHubRows had just reported
+  // {checked: 149, settled: 0, reason: 'hub-unreachable'} for those exact rows.
+  // (2) The count came from lastDownloads, which is capped at 8 finished rows, so the
+  // line could only ever claim "8 row(s) still parked". The worker counts the whole
+  // store, so its `checked` is the honest number and the visible list is the fallback.
+  const parked = lastDownloads.filter(d =>
+    d.status === 'hub-queued' || (d.status === 'queued' && d.hubHandoffItem));
+  const parkedCount = (lastHubReconcile && typeof lastHubReconcile.checked === 'number'
+    && lastHubReconcile.checked > 0) ? lastHubReconcile.checked : parked.length;
+  if (parkedCount > 0 && lastHubReconcile && lastHubReconcile.reason) {
     const reason = lastHubReconcile.reason;
     const line = el('div', 'hub-reconcile-note');
     line.textContent = reason === 'hub-unreachable'
-      ? `Hub unreachable — ${parked.length} row(s) still parked. Check the hub (tray/log) or cancel them here.`
+      ? `Hub unreachable — ${parkedCount} row(s) still parked. Check the hub (tray/log) or cancel them here.`
       : reason === 'hub-off'
-        ? `Hub is off — ${parked.length} row(s) parked. Turn the hub back on in options, or cancel them here.`
-        : `Hub could not settle ${parked.length} parked row(s) (${reason}).`;
+        ? `Hub is off — ${parkedCount} row(s) parked. Turn the hub back on in options, or cancel them here.`
+        : `Hub could not settle ${parkedCount} parked row(s) (${reason}).`;
     downloadList.appendChild(line);
   }
 
@@ -3267,9 +3278,16 @@ function updateDownloadRow(item, download) {
         folder.title = dir || download.savedPath;
         actions.appendChild(folder);
       }
-      const del = el('button', 'action-btn clear-btn', 'Delete');
+      // RT-PARKEDNOTE: the row's last button is the same 'cancel' action for every
+      // terminal status, but it is not the same verb. On a finished row it removes a
+      // record ("Delete"). On a hub-handoff row the download is still live and parked
+      // on the hub, so clicking it stops a running pull — "Delete" reads as though the
+      // file will be thrown away, which it is not (nothing has landed yet).
+      const stillLive = download.status === 'queued' || download.status === 'awaiting-session';
+      const del = el('button', 'action-btn clear-btn', stillLive ? 'Cancel' : 'Delete');
       del.dataset.action = 'cancel';
       del.dataset.id = download.id;
+      del.title = stillLive ? 'Cancel this download on the hub' : 'Remove this row';
       actions.appendChild(del);
       item.appendChild(actions);
     }

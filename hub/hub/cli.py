@@ -411,8 +411,25 @@ def verb_status(base: str, token: Optional[str], out) -> int:
                  if name not in order and count]
         out(f"table {summary.get('total', '?')}: " + (", ".join(bits) or "empty"))
         backlog = summary.get("activeBacklog")
-        out(f"backlog {backlog}  to present {summary.get('toPresent', '?')}  "
-            f"at browser {summary.get('atBrowser', '?')}")
+        to_present = summary.get("toPresent")
+        at_browser = summary.get("atBrowser")
+        # RT-DISPENSED: `to present` and `at browser` are a split of the queued
+        # rows, not three independent meters, and until a browser actually calls
+        # /next the split is degenerate — every queued URL is unpresented, so
+        # `to present` repeats `backlog` and `at browser` is a permanent 0 that
+        # reads as "the browser is free" instead of "no browser has ever asked".
+        # Measured: 1 row in the live 650 has ever carried presentedAt, and that
+        # one has since gone terminal, so `at browser 0` has never once been a
+        # measurement on this hub. Print the triple only when it splits;
+        # otherwise say which side is empty and name the lever.
+        if not backlog:
+            out("backlog 0  nothing queued, nothing in flight")
+        elif at_browser == 0 and to_present == backlog:
+            out(f"backlog {backlog}  none of it handed to a browser yet "
+                f"(hub next starts the dispense)")
+        else:
+            out(f"backlog {backlog}  to present {to_present if to_present is not None else '?'}  "
+                f"at browser {at_browser if at_browser is not None else '?'}")
         # RT-WAITING: "no browser has opened it yet" is the actual claim; the
         # backlog line above already carries the counts, so this one carries the
         # clock. Absent means either nothing is queued or every queued URL is

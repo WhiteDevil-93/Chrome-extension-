@@ -2924,37 +2924,43 @@ function renderDownloads(downloads) {
   }
 
   const finished = list.filter(d => ['complete', 'complete-no-path', 'failed', 'cancelled', 'skipped'].includes(d.status));
+  // RT-GROUPTALLY. One denominator was used for both groups — `finished.length` — so the
+  // In progress group compared its own row count against the FINISHED total and printed
+  // a subtraction nobody could do: with the hub on, 149 hub-queued rows and 6 finished
+  // ones rendered "In progress (149 of 6)" over a list of 149 rows, because this branch
+  // also capped only the finished group. Each group now carries its own total and its own
+  // cap, and the shared limit is one number on purpose (documented at the click handler)
+  // so a single Show-more gesture cannot leave one group at 8 and the other at 24.
+  const inProgress = list.filter(d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session' || d.status === 'awaiting-browser' || d.status === 'hub-queued');
   const groups = [
-    {
-      title: 'In progress',
-      rows: list.filter(d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session' || d.status === 'awaiting-browser' || d.status === 'hub-queued')
-    },
-    {
-      title: 'Recently finished',
-      rows: finished.slice(0, downloadListLimit)
-    }
+    { title: 'In progress', all: inProgress },
+    { title: 'Recently finished', all: finished }
   ];
 
   for (const group of groups) {
-    if (group.rows.length === 0) {
+    if (group.all.length === 0) {
       continue;
     }
+    const shown = group.all.slice(0, downloadListLimit);
     downloadList.appendChild(el('div', 'download-group-title',
-      `${group.title} (${group.rows.length === finished.length ? group.rows.length : `${group.rows.length} of ${finished.length}`})`));
-    for (const download of group.rows) {
+      `${group.title} (${shown.length === group.all.length ? group.all.length : `${shown.length} of ${group.all.length}`})`));
+    for (const download of shown) {
       appendRow(download);
     }
-  }
-
-  if (finished.length > downloadListLimit) {
-    const more = el('button', 'text-action show-more',
-      `Show ${Math.min(8, finished.length - downloadListLimit)} more (${finished.length - downloadListLimit} remaining)`);
-    more.type = 'button';
-    more.addEventListener('click', () => {
-      downloadListLimit += 8;
-      renderDownloads(lastDownloads);
-    });
-    downloadList.appendChild(more);
+    if (group.all.length > shown.length) {
+      const remaining = group.all.length - shown.length;
+      const more = el('button', 'text-action show-more',
+        `Show ${Math.min(8, remaining)} more ${group.title.toLowerCase()} (${remaining} remaining)`);
+      more.type = 'button';
+      more.addEventListener('click', () => {
+        // One counter for both groups: it is reset to 8 with the rest of the view at the
+        // top of the refresh (popup.js:1591), and two counters would let one group scroll
+        // away under the other's button.
+        downloadListLimit += 8;
+        renderDownloads(lastDownloads);
+      });
+      downloadList.appendChild(more);
+    }
   }
 
   // Rows parked on the hub whose settle could not be confirmed say why, instead of

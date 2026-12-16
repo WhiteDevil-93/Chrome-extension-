@@ -771,6 +771,38 @@ def verb_status(base: str, token: Optional[str], out) -> int:
         else:
             out(f"backlog {backlog}{split}  to present {to_present if to_present is not None else '?'}  "
                 f"at browser {at_browser if at_browser is not None else '?'}")
+        # RT-POOLLINE: the pump's width was printed by exactly one branch of one
+        # line, and only when saturation was already provable. Measured live
+        # 2026-12-16: `waiting  10 URL(s) queued behind a full worker pool (4 of 4
+        # busy)`. Free one thread and the same hub answers `waiting  oldest URL no
+        # browser has opened: 9m 49s` — no width anywhere on the screen. That is
+        # the number the operator's own experiment was about (RT-WIDENESS: "try 2
+        # then 4" via ABL_HUB_MAX_WORKERS, clamped 1..8 in app.py:_max_workers_from_env),
+        # and it was visible only while the answer was already obvious; verifying a
+        # restart meant recalling a GET. The line is unconditional on any hub that
+        # reports the width, and `busy` is the hub's own in-flight set
+        # (db.ACTIVE_BACKLOG_STATUSES minus queued; the same three names
+        # db.py:2775 selects), not `downloading` alone. Measured: connecting and
+        # resuming have NO writer in this build — grep for CONNECTING/RESUMING
+        # outside their protocol.py declarations returns nothing, and 0 of 813 rows
+        # carry either — so today the number is identical and the shared
+        # definition only closes the trap.
+        try:
+            width = int(summary.get("maxWorkers"))
+        except (TypeError, ValueError):
+            width = None
+        busy = moving
+        # One definition of "full", used by both lines: the pool line and the
+        # waiting line must never disagree about it.
+        full = width is not None and busy >= width
+        if width is not None:
+            source = summary.get("workersSource")
+            pool = (f"pool   {width} wide"
+                    + (f" ({source})" if source else "")
+                    + f"  {busy} busy")
+            if full and waiting:
+                pool += "  - full, the queue waits here"
+            out(pool)
         # RT-WAITING: "no browser has opened it yet" is the actual claim; the
         # backlog line above already carries the counts, so this one carries the
         # clock. Absent means either nothing is queued or every queued URL is
@@ -785,11 +817,9 @@ def verb_status(base: str, token: Optional[str], out) -> int:
         age = summary.get("oldestUnpresentedAgeSec")
         if age is not None:
             queued = int(counts.get("queued") or 0)
-            busy = int(counts.get("downloading") or 0)
-            width = summary.get("maxWorkers")
-            if width is not None and queued and busy >= int(width):
+            if full and queued:
                 out(f"waiting  {queued} URL(s) queued behind a full worker pool "
-                    f"({busy} of {int(width)} busy): oldest "
+                    f"({busy} of {width} busy): oldest "
                     f"{_human_uptime(age)}")
             else:
                 out(f"waiting  oldest URL no browser has opened: "

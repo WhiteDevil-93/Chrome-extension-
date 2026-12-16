@@ -196,12 +196,16 @@ def test_help_answers_the_verb_without_a_request(tmp_hub, pair_token, hub_base,
     assert any(line.startswith("usage: hub retry") for line in out), out
 
 
-def test_a_hub_that_ignored_the_filter_is_told_not_trusted(tmp_hub, pair_token,
-                                                           hub_base, monkeypatch):
+def test_a_hub_that_ignored_the_filter_is_sifted_not_trusted(tmp_hub, pair_token,
+                                                             hub_base, monkeypatch):
     """An older hub never heard of `?status=` and ignores an unknown query
     parameter rather than erroring, so the reply can carry any status at all.
-    The verb checks the rows it was handed and says so; the worst case stays a
-    refusal, not a wrong re-arm."""
+
+    RT-RETRYSIFT changed what the verb DOES about it. The row used to be re-armed
+    anyway and the hub answered `refused 1` — a round trip and a refusal to do
+    nothing. Now the CLI keeps only the status it asked for, so `--failed` on a
+    table of complete rows asks for nothing at all, and the note carries both
+    numbers so the operator can see the sift happened rather than inferring it."""
     _enqueue(tmp_hub, "item-mixed")
     _settle(tmp_hub, "item-mixed", "complete")
     real_get = cli.get
@@ -216,9 +220,43 @@ def test_a_hub_that_ignored_the_filter_is_told_not_trusted(tmp_hub, pair_token,
     code, out = _run(tmp_hub, hub_base, "retry", "--failed")
 
     assert code == cli.EXIT_OK, out
-    assert any("ignored ?status=" in line for line in out), out
-    assert any("refused 1" in line for line in out), out
+    text = " ".join(out)
+    assert "ignored ?status=" in text, out
+    assert "kept 0 that are failed" in text, out
+    assert "nothing to re-arm" in text, out
+    # No POST went out at all, so there is no refusal to read.
+    assert "retried" not in text, out
     assert tmp_hub.db.get_item("item-mixed")["status"] == "complete"
+
+
+def test_sifting_keeps_the_rows_that_match_and_drops_the_rest(tmp_hub, pair_token,
+                                                              hub_base, monkeypatch):
+    """The sift must not be a veto: a mixed answer still re-arms its failed half.
+    This is the shape the live hub produces — 867 rows answered, 33 kept."""
+    _enqueue(tmp_hub, "item-sift-a")
+    _enqueue(tmp_hub, "item-sift-b")
+    _settle(tmp_hub, "item-sift-a", "failed", errorClass="not-found")
+    _settle(tmp_hub, "item-sift-b", "complete")
+    real_get = cli.get
+
+    def old_hub_get(base, token, path, *args, **kwargs):
+        if "status=" in path:
+            return 200, [
+                {"itemId": "item-sift-a", "status": "failed", "errorClass": "not-found"},
+                {"itemId": "item-sift-b", "status": "complete"},
+            ]
+        return real_get(base, token, path, *args, **kwargs)
+
+    monkeypatch.setattr(cli, "get", old_hub_get)
+
+    code, out = _run(tmp_hub, hub_base, "retry", "--failed")
+    text = " ".join(out)
+    assert code == cli.EXIT_OK, out
+    assert "kept 1 that are failed" in text, out
+    assert "retried 1 row(s)" in text, out
+    assert "classes: not-found x1" in text, out
+    assert tmp_hub.db.get_item("item-sift-a")["status"] == "queued"
+    assert tmp_hub.db.get_item("item-sift-b")["status"] == "complete"
 
 
 # ------------------------------------------------- the filter underneath it

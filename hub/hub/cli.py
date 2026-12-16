@@ -2557,6 +2557,51 @@ RETRY_CAP = 1000
 RETRYABLE = ("failed", "expired")
 
 
+def _class_census(rows: List[dict], limit: int = 4) -> str:
+    """RT-RETRYSIFT: which error classes the sweep is about to re-arm.
+
+    The preview shows ten rows and `... N more`, so on the live table the operator
+    read `would re-arm 863 row(s)` with no way to know that 154 of them are
+    `expired-url` — a dead link, not a lost circuit. Counted by class, never
+    class+code: the codes carry whole signed URLs (one measured code runs past 150
+    characters) and a census that wraps is not a census.
+    """
+    counts: dict = {}
+    for row in rows:
+        name = str(row.get("errorClass") or "").strip()
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+    if not counts:
+        return ""
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    bits = ", ".join(f"{name} x{count}" for name, count in ordered[:limit])
+    rest = len(ordered) - limit
+    return f"classes: {bits}" + (f" (+{rest} more class(es))" if rest > 0 else "")
+
+
+def _rearm_history(rows: List[dict]) -> str:
+    """What this hub's own rows say about re-arming — measured, not asserted.
+
+    Measured live 2026-12-16 over 863 rows: 159 carry `retryAttempt >= 1` and only
+    **36** of them completed; **121 are terminal again** (66 expired-url/http-410,
+    25 signing-expired, 20 hub-offline/yt-dlp-exit-1, 4 not-found, 2
+    engine-missing). That is luffy's rule — "after a timeout, check jobs before
+    retrying" — as a number, and it is why the sweep has to say what it is
+    sweeping: a re-arm is a re-fetch of a URL that may already be gone, not a
+    repair.
+
+    Empty string for no population, and `again` counts only failed/expired on
+    purpose: a re-armed row the operator then cancelled is a decision, not a death.
+    """
+    if not rows:
+        return ""
+    again = sum(1 for row in rows
+                if str(row.get("status") or "") in ("failed", "expired"))
+    done = sum(1 for row in rows if str(row.get("status") or "") == "complete")
+    return (f"re-arm history: {len(rows)} row(s) in this answer already carry "
+            f"retryAttempt >= 1 - {again} terminal again, {done} completed")
+
+
 def verb_retry(base: str, token: Optional[str], out, ids=(), statuses=(),
                cap: int = RETRY_CAP, preview: bool = False) -> int:
     """Re-arm dead rows from a bare shell — RT-CLIRETRY.
@@ -2623,6 +2668,20 @@ def verb_retry(base: str, token: Optional[str], out, ids=(), statuses=(),
 
     resolved: List[str] = list(dict.fromkeys(picked))
     ignored_filter = False
+    # RT-RETRYSIFT: the reply was already "checked rather than trusted", but the
+    # check only ever spoke. Measured live 2026-12-16 on hub c90c36647563:
+    # `/api/jobs?status=failed` and `/api/jobs?status=expired` each answered the
+    # WHOLE table — 863 rows, mix {'complete': 563, 'expired': 180, 'cancelled':
+    # 68, 'queued': 15, 'failed': 33, 'downloading': 4} — so `hub retry preview
+    # --failed` said "would re-arm 863 row(s)" when 33 are failed, and the write
+    # POSTed all of them and took the refusals on the chin (the same shape
+    # HERETIC-2 measured: retried 116, refused 540, asked 656). `--failed` means
+    # failed, so the rows that are not the status asked for are dropped HERE, and
+    # the drop is said out loud with both numbers.
+    answered = 0
+    kept = 0
+    kept_rows: List[dict] = []
+    rearm_rows: dict = {}
     for status in dict.fromkeys(wanted):
         code, payload = get(base, token, f"/api/jobs?status={status}"
                             + (f"&limit={cap}" if cap else ""))
@@ -2638,19 +2697,47 @@ def verb_retry(base: str, token: Optional[str], out, ids=(), statuses=(),
             return EXIT_NO_HUB
         if any(str(row.get("status")) != status for row in payload):
             ignored_filter = True
+        answered = max(answered, len(payload))
         for row in payload:
             item_id = str(row.get("itemId") or "").strip()
             if not item_id:
                 continue
+            # The re-arm population is read from the WHOLE answer, not from the
+            # sifted rows: the whole point of the line is that a re-armed row can
+            # complete, and `--failed` sifts the completed ones out before they get
+            # to say so. Keyed by itemId so asking two statuses cannot count one row
+            # twice when the hub ignores the filter and answers everything twice.
+            if int(row.get("retryAttempt") or 0) >= 1:
+                rearm_rows.setdefault(item_id, row)
+            if str(row.get("status") or "") != status:
+                continue
+            kept += 1
+            kept_rows.append(row)
             row_index.setdefault(item_id, row)
             if item_id not in resolved:
                 resolved.append(item_id)
+
+    # The note goes BEFORE the "nothing to re-arm" exit, not after it: a hub that
+    # ignored the filter can sift itself into an empty answer, and that is exactly
+    # the case where `nothing to re-arm` is otherwise indistinguishable from a
+    # table with no dead rows in it.
+    if ignored_filter:
+        names = "/".join(dict.fromkeys(wanted))
+        out(f"  note: this hub ignored ?status= (it answered {answered} row(s) per "
+            f"request); kept {kept} that are {names} - restart it onto the build "
+            "that filters")
 
     if not resolved:
         out("retry: nothing to re-arm"
             + (f" ({', '.join(dict.fromkeys(wanted))})" if wanted else ""))
         return EXIT_OK
 
+    census = _class_census(kept_rows)
+    # The history line is only defensible when the answer actually spans statuses
+    # — a hub that filters hands back failed rows alone, where "36 completed" is
+    # unobservable rather than false.
+    history = (_rearm_history(list(rearm_rows.values()))
+               if ignored_filter else "")
     # RT-RETRYDRY: the sweep could only spend what it named. `hub names` grew a
     # preview before its `fix`, and retry is the bigger write of the two -- the
     # measurement that motivated this verb was 148 dead rows, 79 of them hub-offline,
@@ -2670,6 +2757,10 @@ def verb_retry(base: str, token: Optional[str], out, ids=(), statuses=(),
             out(f"  {item_id:<41} {state:<11} {err} {size}")
         if len(resolved) > len(shown):
             out(f"  ... {len(resolved) - len(shown)} more")
+        if census:
+            out(f"  {census}")
+        if history:
+            out(f"  {history}")
         if cap and len(resolved) >= cap:
             out(f"  note: capped at {cap} row(s) - the write is capped the same way")
         out("  note: nothing was re-armed - drop `preview` to write")
@@ -2698,9 +2789,10 @@ def verb_retry(base: str, token: Optional[str], out, ids=(), statuses=(),
         out(f"  ... {len(refused) - 5} more refused")
     for item_id in missing[:5]:
         out(f"  {item_id}  no such row")
-    if ignored_filter:
-        out("  note: this hub answered other statuses too, so it ignored ?status= "
-            "- restart it onto the build that filters")
+    if census:
+        out(f"  {census}")
+    if history:
+        out(f"  {history}")
     if cap and len(resolved) >= cap:
         out(f"  note: capped at {cap} row(s) - run it again for the rest")
     return EXIT_OK

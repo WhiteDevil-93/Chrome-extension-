@@ -1839,6 +1839,25 @@ class HubDB:
             "SELECT finalName FROM items "
             "WHERE finalName IS NOT NULL AND finalName <> ''").fetchall()]
 
+    def name_repair_candidates(self, limit: int = 200) -> list:
+        """Complete rows whose landed name carries no extension.
+
+        RT-NAMEFIX. `complete` only: a `failed` row's file may be a `.part` that
+        never got renamed, and renaming that would strand it away from
+        `partPath`. Ordered oldest first because the residue is a dated artifact
+        (every live one predates the 2026-12-14 sniffer) and a partial run should
+        still be the same set. Columns are listed by hand, as the rest of this
+        module does — there is no row factory on the connection.
+        """
+        rows = self.conn.execute(
+            "SELECT itemId, finalName, jobId, bytesDone FROM items "
+            "WHERE status = 'complete' AND finalName IS NOT NULL "
+            "AND finalName <> '' AND finalName NOT LIKE '%.%' "
+            "ORDER BY created_at ASC, rowid ASC LIMIT ?",
+            (max(1, int(limit)),)).fetchall()
+        return [{"itemId": row[0], "finalName": row[1], "jobId": row[2],
+                 "bytesDone": int(row[3] or 0)} for row in rows]
+
     def page_rollup(self, limit: int = 20, order: str = "payloads") -> dict:
         """Payloads grouped by the page they were scraped from.
 

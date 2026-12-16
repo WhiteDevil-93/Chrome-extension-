@@ -974,7 +974,11 @@ def verb_bootlog(base: str, token: str, out=print, count: Optional[int] = None) 
     if status == 403:
         out("hub bootlog: the hub refused this token (bad-token)")
         return EXIT_NO_TOKEN
-    if status == 404:
+    if status in (404, 405):
+        # 405 too, measured: this hub answers an unknown GET with 405 Method Not
+        # Allowed (a catch-all route takes the path first), so a 404-only guard
+        # would let an old hub fall through to "nothing captured" — an answer about
+        # a capture it never had. Same false-all-clear class as `verb_names`.
         out("hub bootlog: this hub predates the boot log — restart it to capture one")
         return EXIT_NO_HUB
     if not body.get("captured"):
@@ -995,16 +999,49 @@ def verb_bootlog(base: str, token: str, out=print, count: Optional[int] = None) 
     return EXIT_OK
 
 
-def verb_names(base: str, token: str, out=print, limit: int = 3) -> int:
-    """`hub names [N]` — what the library root holds that the operator cannot use.
+def verb_names(base: str, token: str, out=print, limit: int = 3,
+               action: Optional[str] = None) -> int:
+    """`hub names [N] | preview | fix` — what the library root holds that the operator cannot use.
 
-    RT-NAMEAUDIT. Every other verb asks the database; this one asks the disk,
-    because the operator's complaint has always been about the folder. The three
-    classes carry different sentences on purpose: an extensionless file is a
-    naming bug with real bytes behind it, a zero-byte file is a scrape that handed
-    over the wrong link, and an unclaimed file is simply not a hub download —
-    saying "orphan" there would call the extension's own saves trash.
+    RT-NAMEAUDIT / RT-NAMEFIX. Every other verb asks the database; this one asks
+    the disk, because the operator's complaint has always been about the folder.
+    The three classes carry different sentences on purpose: an extensionless file
+    is a naming bug with real bytes behind it, a zero-byte file is a scrape that
+    handed over the wrong link, and an unclaimed file is simply not a hub
+    download — saying "orphan" there would call the extension's own saves trash.
+
+    `preview` runs the repair's own decision path without renaming (same code, so
+    the preview cannot promise a move the repair then refuses); `fix` performs it.
+    Both are explicit — nothing renames the operator's library behind their back.
     """
+    if action in ("fix", "preview"):
+        query = "/api/names/fix?dryRun=1" if action == "preview" else "/api/names/fix"
+        status, reply = post(base, token, query, {})
+        if status in (404, 405):
+            out("hub names fix: this hub has no /api/names/fix - "
+                "restart it onto the current build")
+            return EXIT_NO_HUB
+        if status != 200 or not isinstance(reply, dict):
+            out(f"hub names fix: the hub answered {status} - nothing renamed")
+            return EXIT_NO_HUB
+        verb = "would rename" if reply.get("dryRun") else "renamed"
+        moved = int((reply.get("wouldRepair") if reply.get("dryRun")
+                     else reply.get("repaired")) or 0)
+        mb = int(reply.get("bytes") or 0) / (1024 * 1024)
+        out(f"names  {verb} {moved} file(s), {mb:.1f} MB "
+            f"of {reply.get('candidates', 0)} candidate(s)"
+            + (f"; refused {reply.get('refused', 0)}" if reply.get("refused") else "")
+            + (f"; already named {reply.get('unchanged', 0)}"
+               if reply.get("unchanged") else ""))
+        for move in (reply.get("moves") or [])[:max(1, int(limit))]:
+            out(f"    {move['from'][:52]!s} -> {move['to'][:58]!s}")
+        for refusal in (reply.get("refusals") or [])[:max(1, int(limit))]:
+            out(f"    kept  {refusal['name'][:52]!s}  ({refusal['reason']})")
+        if reply.get("journal"):
+            out(f"  journal {reply['journal']}")
+        elif reply.get("dryRun"):
+            out("  nothing renamed - this was a preview")
+        return EXIT_OK
     status, body = get(base, token, f"/api/names?limit={max(1, int(limit))}")
     if status == 0:
         out("hub names: no hub answering (start it, or check the port in config.json)")
@@ -1121,13 +1158,16 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
             count = max(1, int(argv[1]))
         return verb_bootlog(base, token, out, count=count)
     if verb == "names":
-        # Same rule as `pages`: only a number is the example count, and a
-        # non-number is ignored rather than guessed at.
-        limit = 3
+        # A number is the example count; `fix`/`preview` are the two repair asks.
+        # Anything else is ignored rather than guessed at, as in `pages`.
+        limit, action = 3, None
         for arg in argv[1:]:
-            if str(arg).strip().isdigit():
-                limit = max(1, int(arg))
-        return verb_names(base, token, out, limit=limit)
+            word = str(arg).strip().lower()
+            if word.isdigit():
+                limit = max(1, int(word))
+            elif word in ("fix", "preview", "dry"):
+                action = "preview" if word in ("preview", "dry") else "fix"
+        return verb_names(base, token, out, limit=limit, action=action)
     if verb == "attempts":
         if len(argv) < 2:
             out("usage: hub attempts <itemId>   (ids are the first column of `hub tail`)")

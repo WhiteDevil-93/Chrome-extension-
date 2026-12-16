@@ -5,12 +5,17 @@ Design doc: hub-design.md §H3 (idempotency, cancel semantics, ledger).
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any, Optional
 
 from .disk import CHUNK_SIZE, DiskManager
 from .protocol import EnqueuePayload, ItemState, LedgerEvent, utc_now_iso
+
+# RT-NAMEFIX: the record of every rename `hub names fix` performed. Dot-prefixed
+# so DiskManager.audit_names never reports its own journal as a finding.
+NAMES_REPAIR_JOURNAL = ".names-repair.jsonl"
 
 TERMINAL = {ItemState.COMPLETE, ItemState.FAILED, ItemState.EXPIRED, ItemState.CANCELLED}
 
@@ -332,6 +337,72 @@ class JobManager:
                   errorCode: Optional[str] = None) -> dict:
         """Terminal `failed`: the run did not produce the file."""
         return self._terminate_item(itemId, errorClass, errorCode, "failed")
+
+    def repair_names(self, limit: int = 200, dry_run: bool = False) -> dict:
+        """RT-NAMEFIX: give landed files the extension their bytes already have.
+
+        The audit says 61 completed files have no suffix (71.3 MB; 48 sniffable,
+        13 not), which means Windows cannot open them by name and a dedupe pass
+        cannot type them. This is the repair, and it is called only from an
+        explicit operator ask — `hub names fix` — because it moves files in their
+        library.
+
+        The file and the row move together or the row lies: `finalName` is what
+        `DiskManager.final_path()` resolves, so renaming without updating it (or
+        the reverse) manufactures a missing-file miss for every consumer. Rename
+        first, then write the row — a rename that fails leaves the row untouched,
+        and a row write that fails is reported with the new name in hand.
+
+        Every move is journalled to `.names-repair.jsonl` beside the file, one
+        line per move with itemId/from/to/dir and a timestamp, because a repair
+        nobody can look back up is a hazard. The dot prefix is deliberate:
+        `audit_names` ignores dot-files, so the journal never becomes a finding.
+        """
+        repaired, refused, unchanged = [], [], []
+        for row in self.db.name_repair_candidates(limit=limit):
+            item = self.db.get_item(row["itemId"]) or row
+            subdir = self.item_subdir(item)
+            outcome = self.disk.repair_name(row["finalName"], subdir=subdir,
+                                            dry_run=dry_run)
+            if not outcome.get("ok"):
+                refused.append({"itemId": row["itemId"], "name": row["finalName"],
+                                "reason": outcome.get("reason"),
+                                "note": outcome.get("note")})
+                continue
+            if outcome.get("noop"):
+                # The row carries no suffix but the file does: nothing to move, and
+                # calling that "repaired" would claim a change that did not happen.
+                unchanged.append({"itemId": row["itemId"], "name": row["finalName"],
+                                  "note": f"file already carries {outcome.get('sniff')}"})
+                continue
+            if outcome.get("renamed"):
+                self.db.update_item(row["itemId"], finalName=outcome["to"])
+            record = {"itemId": row["itemId"], "from": outcome["from"],
+                      "to": outcome["to"], "sniff": outcome.get("sniff"),
+                      "bytes": outcome.get("bytes", 0), "dir": outcome.get("dir"),
+                      "at": utc_now_iso()}
+            repaired.append(record)
+        journal_path = None
+        if repaired and not dry_run:
+            journal_path = str(self.disk.root / NAMES_REPAIR_JOURNAL)
+            try:
+                with open(journal_path, "a", encoding="utf-8") as handle:
+                    for record in repaired:
+                        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            except OSError as error:
+                # The moves happened; only the record of them failed. Say so
+                # rather than losing it in a return value that already looks clean.
+                journal_path = f"unwritten: {error}"
+        return {"dryRun": bool(dry_run),
+                "candidates": len(repaired) + len(refused) + len(unchanged),
+                # `repaired` stays 0 on a preview so a caller can never read a
+                # dry-run count as work done; the preview number is `wouldRepair`.
+                "repaired": 0 if dry_run else len(repaired),
+                "wouldRepair": len(repaired),
+                "refused": len(refused), "unchanged": len(unchanged),
+                "bytes": sum(int(rec.get("bytes") or 0) for rec in repaired),
+                "journal": journal_path,
+                "moves": repaired[:20], "refusals": refused[:20]}
 
     def expire_item(self, itemId: str, errorClass: str = "expired-url",
                     errorCode: Optional[str] = None) -> dict:

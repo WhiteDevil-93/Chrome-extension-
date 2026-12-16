@@ -1654,6 +1654,30 @@ def make_app(
         return JSONResponse(status_code=200, content=jobs.disk.audit_names(
             jobs.db.final_names(), limit=limit))
 
+    @app.post("/api/names/fix")
+    async def api_names_fix(request: Request):
+        """Rename the extensionless landed files (RT-NAMEFIX).
+
+        Mutation, so it lives behind an explicit ask rather than a sweep: the CLI
+        only posts here when the operator typed `hub names fix`. The rename and the
+        `finalName` write happen together (jobs.repair_names), and each move is
+        journalled to `.names-repair.jsonl` in the landing root.
+
+        `dryRun=1` answers the same shape without touching anything, so the
+        operator can see the list first on a library of 896 files.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            limit = max(1, min(1000, int(request.query_params.get("limit", 200))))
+        except (TypeError, ValueError):
+            limit = 200
+        dry_run = str(request.query_params.get("dryRun") or "").lower() in (
+            "1", "true", "yes", "on")
+        return JSONResponse(status_code=200, content=jobs.repair_names(
+            limit=limit, dry_run=dry_run))
+
     @app.get("/api/bootlog")
     async def api_bootlog(request: Request):
         """The lines this hub's boot printed (RT-BOOTLOG).

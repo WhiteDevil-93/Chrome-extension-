@@ -336,6 +336,61 @@ class DiskManager:
             },
         }
 
+    def repair_name(self, finalName: str, subdir: Optional[str] = None,
+                    dry_run: bool = False) -> dict:
+        """Give one landed file the extension its bytes already have.
+
+        RT-NAMEFIX: the repair companion to `audit_names`, and deliberately
+        per-item rather than per-folder — placement is `item_subdir()`'s (a job's
+        downloadRoot with a `Tor` leaf for anything on an exit, jobs.py:97-111),
+        the same two names can legitimately exist in two subdirs, and a sweep that
+        globbed the root would rename files it does not own, including the 428
+        clearnet saves the extension wrote there.
+
+        Refuses rather than guesses, and every refusal names its reason:
+        `missing` (the row's file is not on disk), `unknown-type` (sniff found no
+        signature — 13 of the live 61, and an invented extension is worse than
+        none), `target-exists` (never overwrite; a collision is a different file
+        that got there first). An already-suffixed name is a `noop`, not a refusal.
+
+        `dry_run` answers exactly the same verdicts, minus the rename, so the
+        preview and the repair cannot disagree about what will happen — one
+        decision site, which is the discipline `_http_error` (lane2_direct.py:45)
+        exists to keep.
+        """
+        where = self._dir(subdir)
+        path = where / finalName
+        if path.is_dir():
+            return {"ok": False, "reason": "missing", "from": finalName,
+                    "note": "a directory wears the name"}
+        if not path.exists():
+            return {"ok": False, "reason": "missing", "from": finalName}
+        size = path.stat().st_size
+        if path.suffix:
+            return {"ok": True, "noop": True, "renamed": False, "dir": str(where),
+                    "from": finalName, "to": finalName, "sniff": path.suffix,
+                    "bytes": size}
+        sniffed = sniff_container(path)
+        if not sniffed:
+            return {"ok": False, "reason": "unknown-type", "from": finalName,
+                    "bytes": size}
+        target = where / (finalName + sniffed)
+        if target.exists():
+            return {"ok": False, "reason": "target-exists", "from": finalName,
+                    "to": target.name, "bytes": size}
+        if dry_run:
+            return {"ok": True, "renamed": False, "dryRun": True, "dir": str(where),
+                    "from": finalName, "to": target.name, "sniff": sniffed,
+                    "bytes": size}
+        try:
+            path.rename(target)
+        except OSError as error:
+            return {"ok": False, "reason": "rename-failed", "from": finalName,
+                    "to": target.name, "note": str(error)[:120]}
+        return {"ok": True, "renamed": True, "dir": str(where),
+                "from": finalName, "to": target.name, "sniff": sniffed,
+                "bytes": target.stat().st_size}
+
     # ------------------------------------------------------------ .part
 
     def part_path(self, finalName: str, subdir: Optional[str] = None) -> Path:

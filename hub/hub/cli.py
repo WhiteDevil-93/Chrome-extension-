@@ -500,9 +500,16 @@ def verb_pages(base: str, token: Optional[str], out, limit: int = 20) -> int:
             "it was told about on the enqueue")
         return EXIT_OK
     for row in rows:
+        # RT-PAGES-DEAD: an abort is not a loss, so it only shows when it is
+        # true. On the live table 37 of the 112 zero-complete pages are
+        # cancelled on every row; printing them as `dead` alone would blame the
+        # hub for the operator pressing stop.
+        stopped = int(row.get("cancelled") or 0)
         out(f"{int(row.get('payloads') or 0):>4} payload(s)  "
-            f"{int(row.get('completed') or 0)} done / {int(row.get('dead') or 0)} dead  "
-            f"{_human_bytes(int(row.get('bytes') or 0)):>8}  {_short_page(row.get('page'))}")
+            f"{int(row.get('completed') or 0)} done / {int(row.get('dead') or 0)} dead"
+            + (f" / {stopped} stopped" if stopped else "")
+            + f"  {_human_bytes(int(row.get('bytes') or 0)):>8}  "
+            f"{_short_page(row.get('page'))}")
     total = int(body.get("totalPages") or 0)
     if total > len(rows):
         out(f"      ... {total - len(rows)} more page(s) behind this limit "

@@ -1745,20 +1745,28 @@ class HubDB:
         Rows with no page URL collapse into one honest bucket rather than
         vanishing: a tally that silently drops 76 of 633 rows is the kind of
         number this repo has already been bitten by.
+
+        RT-PAGES-DEAD: `cancelled` is reported apart from `dead`, not folded in.
+        Measured 2026-12-16 on the live table, 112 of 315 pages have no
+        completed payload at all, and 37 of those 112 are cancelled on every
+        row — an operator abort, not a site refusing. Counting them as losses
+        would have made a third of the "dead tabs" look like a crawling failure
+        the hub caused, on a corpus where somebody pressed stop.
         """
         rows = self.conn.execute(
             "SELECT COALESCE(NULLIF(pageUrl, ''), '(no page)') AS page,"
             " COUNT(*) AS payloads,"
             " SUM(CASE WHEN status = 'complete' THEN 1 ELSE 0 END) AS completed,"
             " SUM(CASE WHEN status IN ('expired','failed') THEN 1 ELSE 0 END) AS dead,"
+            " SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,"
             " SUM(IFNULL(bytesDone, 0)) AS bytes,"
             " MAX(updated_at) AS lastAt"
             " FROM items GROUP BY page ORDER BY payloads DESC, lastAt DESC LIMIT ?",
             (max(1, int(limit)),)).fetchall()
-        keys = ("page", "payloads", "completed", "dead", "bytes", "lastAt")
+        keys = ("page", "payloads", "completed", "dead", "cancelled", "bytes", "lastAt")
         pages = [dict(zip(keys, tuple(row))) for row in rows]
         for page in pages:
-            for field in ("payloads", "completed", "dead", "bytes"):
+            for field in ("payloads", "completed", "dead", "cancelled", "bytes"):
                 page[field] = int(page.get(field) or 0)
         total = self.conn.execute(
             "SELECT COUNT(DISTINCT COALESCE(NULLIF(pageUrl, ''), '(no page)'))"

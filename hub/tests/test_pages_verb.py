@@ -1,12 +1,12 @@
 """RT-PAGES: the hub has always known which tab each payload came from; nothing
 said it out loud.
 
-Measured 2026-12-17 on the live table: **557 of 633 rows carry a `pageUrl`** (88 %),
-and `presentedAt` is set on **1**. So the page is the only per-tab fact the hub
-holds, and the closest surface — `hosts`, which prints
-`failed cdn.gff.network x51` — groups by CDN instead, which is exactly the wrong
-grain: one host serves thirty tabs, so 51 failures cannot be read as "one bad
-page" or "fifty scattered ones" without this view.
+Measured 2026-12-16 on the live table: **560 of 636 rows carry a `pageUrl`** (88 %),
+spread over **316 distinct pages**, and `presentedAt` is set on **1**. So the page
+is the only per-tab fact the hub holds, and the closest surface — `hosts`, which
+prints `failed cdn.gff.network x51` — groups by CDN instead, which is exactly the
+wrong grain: one host serves thirty tabs, so 51 failures cannot be read as "one
+bad page" or "fifty scattered ones" without this view.
 
 `hub pages` answers the operator's question in one line per tab: how many
 payloads the page produced, how many finished, how many died, how many bytes, and
@@ -125,3 +125,49 @@ def test_a_page_url_is_trimmed_from_the_left_so_the_slug_survives():
     assert short.endswith("-7lml9"), short
     assert len(short) == 40, short
     assert cli._short_page(PAGE_B, width=200) == PAGE_B
+
+
+
+# ------------------------------------------------------- RT-PAGES-DEAD split
+
+
+def test_an_abort_is_counted_separately_from_a_loss(tmp_hub):
+    """cancelled is the operator pressing stop, not the site refusing."""
+    _enqueue(tmp_hub, "pages-dead-1", pageUrl=PAGE_A)
+    _enqueue(tmp_hub, "pages-dead-2", pageUrl=PAGE_A)
+    _enqueue(tmp_hub, "pages-dead-3", pageUrl=PAGE_A)
+    tmp_hub.db.update_item("pages-dead-1", status="complete", bytesDone=9)
+    tmp_hub.db.update_item("pages-dead-2", status="cancelled")
+    tmp_hub.db.update_item("pages-dead-3", status="cancelled")
+    top = tmp_hub.db.page_rollup()["pages"][0]
+    assert (top["payloads"], top["completed"], top["dead"]) == (3, 1, 0), top
+    assert top["cancelled"] == 2, top
+
+
+def test_the_rollup_reports_both_numbers_even_when_both_are_zero(tmp_hub):
+    """A field that disappears when empty is a field the caller cannot read."""
+    _enqueue(tmp_hub, "pages-dead-live", pageUrl=PAGE_B)
+    tmp_hub.db.update_item("pages-dead-live", status="downloading", bytesDone=5)
+    top = tmp_hub.db.page_rollup()["pages"][0]
+    assert top["dead"] == 0 and top["cancelled"] == 0, top
+
+
+def test_the_verb_says_stopped_only_when_something_was_stopped(tmp_hub):
+    """One hub with an abort prints it; one without must not inherit the word."""
+    _enqueue(tmp_hub, "pages-stopped", pageUrl=PAGE_A)
+    tmp_hub.db.update_item("pages-stopped", status="cancelled")
+    out = []
+    code = cli.run(["pages"], base=f"http://127.0.0.1:{tmp_hub.port}",
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK, out
+    assert "stopped" in "\n".join(out), out
+
+    clean = cli.run(["pages"], base=f"http://127.0.0.1:{tmp_hub.port}",
+                    token=tmp_hub.config["token"], out=[].append)
+    assert clean == cli.EXIT_OK
+    tmp_hub.db.update_item("pages-stopped", status="failed")
+    quiet = []
+    code = cli.run(["pages"], base=f"http://127.0.0.1:{tmp_hub.port}",
+                   token=tmp_hub.config["token"], out=quiet.append)
+    assert code == cli.EXIT_OK, quiet
+    assert "stopped" not in "\n".join(quiet), quiet

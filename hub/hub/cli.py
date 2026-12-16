@@ -768,11 +768,35 @@ def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[st
         # operator reading `hub lanes` next to `hub tail` should not need to know
         # that they are the same thing (RT-LANEFACT).
         states = body.get("states") or {}
-        parts = [f"{name}/{lane_label(name)} {state.get('ok', 0)}ok/"
-                 f"{state.get('fail', 0)}fail"
-                 f"{'/' + str(state.get('status')) if state.get('status') else ''}"
-                 f"{'=' + states[name] if states.get(name) else ''}"
-                 for name, state in lanes.items()]
+        # RT-LANECOUNT: `ok`/`fail` count CHARGED outcomes, and RT-LANEBLAME
+        # deliberately refuses to charge a hop or hub death, so the hosts with the
+        # most deaths on the hub can print `0ok/0fail` and read as never tried —
+        # measured 2026-12-16: 10 of 49 ledger pairs sit there, and justthegays.tv
+        # alone has 15 advanced tries behind its bracket, all hub-offline. The
+        # bracket appears only in that case; a lane with a nonzero counter is
+        # already visibly busy and the line has a width budget.
+        trail = body.get("trail") or {}
+
+        def _count(value) -> int:
+            try:
+                return int(value or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        parts = []
+        for name, state in lanes.items():
+            record_state = state if isinstance(state, dict) else {}
+            ok_n, fail_n = _count(record_state.get("ok")), _count(record_state.get("fail"))
+            status = record_state.get("status")
+            text = (f"{name}/{lane_label(name)} {ok_n}ok/{fail_n}fail"
+                    f"{'/' + str(status) if status else ''}"
+                    f"{'=' + states[name] if states.get(name) else ''}")
+            trail_record = trail.get(name) if isinstance(trail, dict) else None
+            tried = (_count(trail_record.get("tries"))
+                     if isinstance(trail_record, dict) else 0)
+            if tried and not (ok_n or fail_n):
+                text += f" ({tried} tried - none charged)"
+            parts.append(text)
         line = f"{host}: " + ";  ".join(parts)
         # RT-LANESTATE: measured cdn.gff.network/Lane2Direct sat at fail=153 with
         # DEMOTE_AFTER=3 and widepipe disabled. A demotion moves a lane to the

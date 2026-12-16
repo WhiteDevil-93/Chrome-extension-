@@ -1202,6 +1202,56 @@ class HubDB:
             for row in rows
         }
 
+    def lane_trail(self, host: str) -> dict:
+        """What each lane actually RAN for one host, from the attempt trail.
+
+        RT-LANECOUNT. `lane_outcomes` counts CHARGED outcomes, and since
+        RT-LANEBLAME an outcome the hop or the hub caused is stamped but not
+        charged (`counts_fail=False`), so a lane can work, die, and work again
+        ten times here and still read `0ok/0fail` in the ledger. Measured
+        2026-12-16 on the live table: 10 of the 49 pairs sit at `0ok/0fail` with
+        `status='unavailable'` — which reads as "never tried" — and joining them
+        to `attempts` on host AND lane finds 39 tries for those exact pairs (38
+        `hub-offline`, 1 `proxy-down`), every one of them `failed`. `justthegays.
+        tv/Lane3Advanced` holds 15 such tries.
+
+        Keyed by the ledger's dialect (the worker class), not the row's, so a
+        caller can index the answer with the same name it already holds. The
+        trail is the worker's own record, so it carries no TTL: the ledger ages
+        out at seven days and this does not, which is the difference between a
+        punishment expiring and the evidence of what ran expiring.
+        """
+        host = normalize_host(host)
+        if not host:
+            return {}
+        want = host.lower()
+        try:
+            from .protocol import LANE_LABELS
+            label_to_class = {label: name for name, label in LANE_LABELS.items()}
+            rows = self.conn.execute(
+                "SELECT i.url AS url, a.lane AS lane, a.outcome AS outcome, "
+                "a.errorClass AS errorClass FROM attempts a "
+                "JOIN items i ON i.itemId = a.itemId").fetchall()
+        except Exception:
+            return {}
+        trail: dict = {}
+        for url, lane, outcome, error_class in rows:
+            if (host_of(url) or "").lower() != want:
+                continue
+            name = label_to_class.get(lane or "", lane or "")
+            if not name:
+                continue
+            entry = trail.setdefault(name, {"tries": 0, "ok": 0, "dead": 0,
+                                            "classes": {}})
+            entry["tries"] += 1
+            if outcome == "complete":
+                entry["ok"] += 1
+            else:
+                entry["dead"] += 1
+                key = str(error_class or "unclassified")
+                entry["classes"][key] = entry["classes"].get(key, 0) + 1
+        return trail
+
     def lane_ledger(self, hosts: int = 50) -> tuple:
         """The whole lane ledger, most-recently-active hosts first.
 
@@ -2042,7 +2092,7 @@ class HubDB:
         """
         clause, params = self._unpresented_where(browser)
         rows = self.conn.execute(
-            "SELECT items.itemId FROM items WHERE items.status = 'queued' "
+            "SELECT items.itemId FROM items WHERE items.status IN ('queued','paused') "
             "AND items.presentedAt IS NULL" + clause +
             " ORDER BY items.created_at ASC LIMIT ?", tuple(params) + (max(1, int(limit)),)
         ).fetchall()
@@ -2054,10 +2104,13 @@ class HubDB:
         return out
 
     def count_unpresented(self, browser=None) -> int:
-        """How many stored URLs are waiting to be presented — the queued tally."""
+        """How many stored URLs are waiting to be presented — the queued tally.
+        Paused (RT-DISPENSE) rows are waiting too; the tally and list_unpresented
+        must answer for the same set or the console counts one queue and the
+        browser is handed another."""
         clause, params = self._unpresented_where(browser)
         row = self.conn.execute(
-            "SELECT COUNT(*) FROM items WHERE status = 'queued' AND presentedAt IS NULL"
+            "SELECT COUNT(*) FROM items WHERE status IN ('queued','paused') AND presentedAt IS NULL"
             + clause, params).fetchone()
         return int(row[0]) if row else 0
 
@@ -2206,9 +2259,11 @@ class HubDB:
         return {"pages": pages, "totalPages": int(total[0] if total else 0)}
 
     def mark_presented(self, item_ids, when=None) -> int:
-        """Stamp the hand-off. Only a queued URL that has never been presented is
-        marked, so a re-enqueue of a failed item is not silently skipped and a
-        double-dispense cannot un-present an in-flight one. Returns rows marked.
+        """Stamp the hand-off. Only a queued or paused URL that has never been
+        presented is marked, so a re-enqueue of a failed item is not silently
+        skipped and a double-dispense cannot un-present an in-flight one. A
+        paused (RT-DISPENSE) row must take the lease stamp too, or the abandoned
+        dispense has no timestamp for reclaim_presented to find.
 
         The stamp is a lease, not a claim: reclaim_presented() below returns a
         batch to the queue when the browser that was handed it never opened it."""
@@ -2217,7 +2272,7 @@ class HubDB:
         for iid in (item_ids or []):
             cur = self.conn.execute(
                 "UPDATE items SET presentedAt = ?, updated_at = ? "
-                "WHERE itemId = ? AND presentedAt IS NULL AND status = 'queued'",
+                "WHERE itemId = ? AND presentedAt IS NULL AND status IN ('queued','paused')",
                 (stamp, stamp, iid))
             marked += int(cur.rowcount or 0)
         self.conn.commit()
@@ -2246,6 +2301,16 @@ class HubDB:
             "WHERE presentedAt IS NOT NULL AND presentedAt < ? AND status = 'queued'",
             (cutoff,))
         reclaimed = int(cur.rowcount or 0)
+        # RT-DISPENSE: a dispensed PAUSED row whose browser never came back with a
+        # fresh link is the same lost hand-off, and parking behind a browser that
+        # stopped polling is the one-way door this function exists to prevent. It
+        # falls back to the queue on the link it already has — worse link, live
+        # download, no row invisible forever.
+        cur = self.conn.execute(
+            "UPDATE items SET presentedAt = NULL, status = 'queued' "
+            "WHERE presentedAt IS NOT NULL AND presentedAt < ? AND status = 'paused'",
+            (cutoff,))
+        reclaimed += int(cur.rowcount or 0)
         if reclaimed:
             self.conn.commit()
         return reclaimed

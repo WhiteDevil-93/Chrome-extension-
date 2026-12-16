@@ -511,11 +511,15 @@ def make_app(
         # so the reading is added beside it rather than folded into it. `rule` is
         # here because the state word is meaningless without the threshold: 153
         # fails says nothing until you know three is the demotion mark.
+        # RT-LANECOUNT adds `trail`: `lanes` is the CHARGE ledger, `trail` is what
+        # ran. A lane whose every death belonged to the hop reads 0ok/0fail in one
+        # and 15 tries in the other, and both statements are true.
         return JSONResponse(status_code=200,
                             content={"host": host,
                                      "lanes": memory,
                                      "states": {name: lane_memory.lane_state(record)
                                                 for name, record in memory.items()},
+                                     "trail": jobs.db.lane_trail(host),
                                      "demotedOnly": lane_memory.demoted_only(memory),
                                      "rule": {"demoteAfter": lane_memory.DEMOTE_AFTER,
                                               "ttlDays": lane_memory.MEMORY_TTL_SEC // 86400}})
@@ -791,11 +795,17 @@ def make_app(
             return err
         try:
             raw = await request.body()
-            payload = EnqueuePayload.model_validate(json.loads(raw))
+            body = json.loads(raw)
+            payload = EnqueuePayload.model_validate(body)
         except Exception:
             return _error_response(400, "bad-request", "enqueue-invalid")
 
-        job, created = jobs.enqueue(payload)
+        # RT-DISPENSE: a deferred enqueue stages the row `paused` so the pool
+        # waits for a browser-minted link; the poller releases it with /remint.
+        job, created = jobs.enqueue(
+            payload,
+            initialStatus="paused"
+            if isinstance(body, dict) and body.get("deferred") else "queued")
         # RT-PULLVIA: `partPath` joins the answer because it is the only field on this
         # response that says WHERE the bytes will land. `jobs._subdir_for` decides the
         # folder at enqueue (a proxied item goes beneath the root in `Tor/`), and a
@@ -1265,6 +1275,43 @@ def make_app(
                        "lane": it.get("lane"), "proxy": it.get("proxy"),
                        "presentedAt": stamp} for it in picked],
         })
+
+    @app.post("/remint")
+    async def remint(request: Request):
+        """RT-DISPENSE: the browser hands the fresh link back.
+
+        Two callers, two meanings: a `paused` row is a deferred mint being
+        released to the pool (no re-mint budget spent), an `expired`/`failed`
+        row is the browser volunteering a new token for a link that died on it
+        (remint_item's single-flight budget applies). Anything else is answered
+        honestly as a no-op rather than silently ignored.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            body = json.loads((await request.body()).decode() or "{}")
+        except Exception:
+            return _error_response(400, "bad-request", "remint-invalid")
+        item_id = str((body or {}).get("itemId") or "").strip()
+        fresh = str((body or {}).get("url") or "").strip()
+        if not item_id:
+            return _error_response(400, "bad-request", "itemId required")
+        item = jobs.db.get_item(item_id)
+        if not item:
+            return _error_response(404, "not-found", "item-unknown")
+        status = item.get("status")
+        if status == "paused":
+            event = jobs.release_paused(item_id, fresh)
+        elif status in ("expired", "failed") and fresh:
+            event = jobs.remint_item(item_id, fresh)
+        else:
+            return JSONResponse(status_code=200, content={
+                "type": "REMINT_ACK", "itemId": item_id,
+                "status": status, "released": False})
+        return JSONResponse(status_code=200, content={
+            "type": "REMINT_ACK", "itemId": item_id,
+            "status": "queued", "released": bool(event)})
 
     @app.post("/command")
     async def command(request: Request):

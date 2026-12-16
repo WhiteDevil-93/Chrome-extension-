@@ -217,7 +217,12 @@ def test_status_names_the_host_behind_the_failures(tmp_hub, hub_base):
     host_lines = [line for line in _lines(out) if line.startswith("hosts")]
     assert host_lines, "\n".join(_lines(out))
     assert "failed cdn.test x2" in host_lines[0], host_lines[0]
-    assert "last 1500 per status" in host_lines[0], host_lines[0]
+    # RT-HOSTWINDOW: this fixture has two rows, so the window IS the table and the
+    # honest coverage note is the population. The old assertion demanded
+    # `last 1500 per status` on a two-row table, which is the exact truncation
+    # claim the fix withdrew.
+    assert "census over every row (" in host_lines[0], host_lines[0]
+    assert "last 1500" not in host_lines[0], host_lines[0]
     # Expired has no rows, so it must not appear rather than appear as zero.
     assert "expired" not in host_lines[0], host_lines[0]
 

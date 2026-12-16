@@ -164,6 +164,15 @@ def _hub_get(summary, jobs, calls, *, jobs_status=200):
 
 
 def test_status_asks_the_lean_list_only_when_something_is_queued(monkeypatch):
+    """The one arm that goes through `verb_status`, so the clock is pinned here.
+
+    `drain_line` falls back to `time.time()` when no `now_epoch` is passed, and the
+    rows below are stamped against the module's fixed `NOW`. Measured: this arm
+    passed the full suite at ~13:5xZ and has been deterministically red since
+    ~14:2xZ, because a 60-minute wall window slid off 12:00-12:59Z stamps. It was
+    never clock-independent, whatever the module docstring claims.
+    """
+    monkeypatch.setattr(cli.time, "time", lambda: NOW_EPOCH)
     jobs = [_row(updated=m) for m in range(1, 61)]
     calls = []
     monkeypatch.setattr(cli, "get", _hub_get(_summary(12, downloading=4), jobs, calls))

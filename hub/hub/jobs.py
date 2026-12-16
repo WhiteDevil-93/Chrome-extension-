@@ -9,7 +9,9 @@ import json
 import time
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
+from . import egress
 from .disk import CHUNK_SIZE, DiskManager
 from .protocol import EnqueuePayload, ItemState, LedgerEvent, utc_now_iso
 
@@ -59,7 +61,8 @@ class JobManager:
 
         created_items = []
         for it in payload.items:
-            subdir = self._subdir_for(it.proxy, payload.downloadRoot)
+            proxy = self._effective_proxy(it.url, it.proxy)
+            subdir = self._subdir_for(proxy, payload.downloadRoot)
             finalName = self.disk.resolve_final_name(
                 it.namingHint, it.url, it.itemId, self.reserved, subdir=subdir)
             self.reserved.add(finalName)  # enqueue-time reservation
@@ -74,7 +77,7 @@ class JobManager:
                 # reads it -- and it died here because this literal never
                 # mentioned it, so the column (V18) would have sat NULL.
                 "pageUrl": it.pageUrl,
-                "proxy": it.proxy,
+                "proxy": proxy,
                 "cookies": it.cookies,
                 "metadata": it.metadata,
                 "headers": it.headers,
@@ -114,6 +117,34 @@ class JobManager:
         if not proxy:
             return root
         return f"{root}/Tor" if root else "Tor"
+
+    @staticmethod
+    def _effective_proxy(url: Optional[str], proxy: Optional[str]) -> Optional[str]:
+        """RT-PROXYCOL: the exit the lane will ride, decided at enqueue.
+
+        `_subdir_for` put an item in `root/Tor` only when the *client* named a
+        proxy, and clients name one for .onion only — so a hidden-pull hub
+        routed clearnet bytes through the exit and every file into the root
+        (measured 2026-12-16: proxy NULL in 650/650, Tor/ empty since Dec 6,
+        while `hub status` read `(hidden)`). The lane's own `_proxies_for`
+        (lane2_direct.py) is the truth this mirrors: the item's proxy wins,
+        else the hub-wide exit when the name is .onion or hidden_pull is on,
+        else nothing — and ABL_HUB_SOCKS_PROXY is the fallback, exactly as
+        protocol.py's proxy field comment promises. Placement must ask before
+        the first write or the .part and the finished file land in different
+        folders (route is only stamped after the bytes move). Returns the
+        bare `host:port` form the proxy column stores, or None.
+        """
+        if proxy:
+            return proxy
+        posture = egress.posture()
+        socks = posture["socksProxy"]
+        if not socks:
+            return None
+        netloc = urlsplit(url or "").netloc.lower()
+        if netloc.endswith(".onion") or ".onion" in netloc:
+            return socks
+        return socks if posture["hiddenPull"] else None
 
     def set_state(self, itemId: str, state: ItemState, **fields) -> dict:
         """Transition + emit STATUS event. Terminal states are terminal."""

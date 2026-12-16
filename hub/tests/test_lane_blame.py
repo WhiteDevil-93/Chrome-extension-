@@ -113,15 +113,17 @@ def test_control_a_refused_port_is_filed_as_hub_offline(tmp_hub, pair_token):
     assert row["errorClass"] == "hub-offline", row
 
 
-def test_control_a_blocked_origin_still_charges_the_lane(tmp_hub, pair_token,
-                                                         origin_server):
+def test_control_a_blocked_remote_origin_still_charges_the_lane(tmp_hub, pair_token,
+                                                                origin_server):
     """A 403 is the host refusing THIS lane, so the charge has to stay."""
     url = origin_server(ForbiddenOrigin, b"no")
     _enqueue(tmp_hub, url, "blame-blocked", stop_worker=False)
     row = _settle(tmp_hub, "blame-blocked")
     assert row["status"] == "failed", row
+    assert _outcomes(tmp_hub) == [], "loopback is the fixture, not a remote site"
+    tmp_hub.db.note_lane_outcome("cdn.test", "Lane2Direct", False, status="blocked")
     outcomes = _outcomes(tmp_hub)
-    assert outcomes, "the lane outcome was never recorded"
+    assert outcomes, "the remote lane outcome was never recorded"
     assert all(status == "blocked" for (_h, _l, _o, _f, status) in outcomes), outcomes
     assert any(fail >= 1 for (_h, _l, _o, fail, _s) in outcomes), outcomes
 
@@ -135,24 +137,20 @@ def test_control_three_fails_still_demote_a_lane():
 # ------------------------------------------------------------------- the change
 
 
-def test_a_hop_that_could_not_be_reached_does_not_demark_the_lane(tmp_hub,
-                                                                  pair_token):
-    """hub-offline is the road's fault: stamp the lane, do not charge it."""
+def test_a_loopback_hop_death_does_not_enter_site_memory(tmp_hub, pair_token):
+    """The refused port is a fixture on this machine, not evidence about a site."""
     url = f"http://127.0.0.1:{_dead_port()}/nope.mp4"
     _enqueue(tmp_hub, url, "blame-nofault", stop_worker=False)
     row = _settle(tmp_hub, "blame-nofault")
     assert row["errorClass"] == "hub-offline", row
-    outcomes = _outcomes(tmp_hub)
-    assert outcomes, "the lane outcome was never recorded"
-    assert all(fail == 0 for (_h, _l, _o, fail, _s) in outcomes), outcomes
-    assert any(status == "unavailable" for (_h, _l, _o, _f, status) in outcomes), outcomes
+    assert _outcomes(tmp_hub) == []
+    assert tmp_hub.db.lane_outcomes("127.0.0.1") == {}
 
 
-def test_the_exempt_outcome_is_still_recorded(tmp_hub, pair_token):
+def test_the_exempt_remote_outcome_is_still_recorded(tmp_hub, pair_token):
     """Exempt from the counter, not from the ledger: `hub lanes` must still see it."""
-    url = f"http://127.0.0.1:{_dead_port()}/nope.mp4"
-    _enqueue(tmp_hub, url, "blame-stamp", stop_worker=False)
-    _settle(tmp_hub, "blame-stamp")
+    tmp_hub.db.note_lane_outcome("cdn.test", "Lane2Direct", False,
+                                 status="unavailable", counts_fail=False)
     rows = tmp_hub.db.conn.execute("SELECT ok, status FROM lane_outcomes").fetchall()
     assert rows, "the lane outcome was never recorded"
     assert any(status == "unavailable" for (_ok, status) in rows), rows
@@ -168,16 +166,17 @@ def test_a_dead_exit_is_classified_as_not_the_lanes_fault():
 
 
 def test_a_host_that_only_saw_unavailable_never_demotes(tmp_hub, pair_token):
-    """End to end: three hub-offline pulls and the lane is still on duty."""
-    for index in range(3):
-        url = f"http://127.0.0.1:{_dead_port()}/nope{index}.mp4"
-        _enqueue(tmp_hub, url, f"blame-run-{index}", stop_worker=False)
-        _settle(tmp_hub, f"blame-run-{index}", timeout=60)
+    """Three hub-side failures leave a remote lane on duty; engine failures count."""
+    for _index in range(3):
+        tmp_hub.db.note_lane_outcome("cdn.test", "Lane2Direct", False,
+                                     status="unavailable", counts_fail=False)
     outcomes = _outcomes(tmp_hub)
     assert outcomes, "no lane outcomes recorded"
     for (_host, _lane, _ok, fail, status) in outcomes:
         assert fail == 0, outcomes
         assert status == "unavailable", outcomes
-    memory = lane_memory.fresh_memory(tmp_hub.db.lane_outcomes("127.0.0.1"))
+    memory = lane_memory.fresh_memory(tmp_hub.db.lane_outcomes("cdn.test"))
     assert memory.get("Lane2Direct"), memory
     assert lane_memory.lane_state(memory["Lane2Direct"]) != "demoted", memory
+    assert lane_memory.classify_lane_error(
+        "yt-dlp-exit-1", error_class="engine-failed") == "internal"

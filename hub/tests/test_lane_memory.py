@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from hub.db import HubDB
-from hub.hostnames import host_of, normalize_host
+from hub.hostnames import host_of, is_loopback_host, normalize_host
 
 from hub import lane_memory
 
@@ -124,6 +124,8 @@ def test_classify_lane_error_separates_the_facts():
     assert lane_memory.classify_lane_error("stream-broken:Timeout on re-GET") == "blocked"
     assert lane_memory.classify_lane_error("hub-offline") == "unavailable"
     assert lane_memory.classify_lane_error("http-503") == "unavailable"
+    assert lane_memory.classify_lane_error("boom", error_class="hub-internal") == "unavailable"
+    assert lane_memory.classify_lane_error("yt-dlp-exit-1", error_class="engine-failed") == "internal"
     assert lane_memory.classify_lane_error("something-else") == "internal"
     assert lane_memory.classify_lane_error(None) == "internal"
 
@@ -222,6 +224,35 @@ def test_ledger_normalizes_host_spellings(tmp_path):
     assert db.lane_outcomes("example.com")["Lane2Direct"]["ok"] == 1
     db.note_lane_outcome("example.com.", "Lane2Direct", True)
     assert db.lane_outcomes("EXAMPLE.COM")["Lane2Direct"]["ok"] == 2
+
+
+@pytest.mark.parametrize("host", [
+    "127.0.0.1", "127.0.0.2:8080", "localhost", "api.localhost",
+    "::1", "[::1]:18790", "::ffff:127.0.0.1",
+])
+def test_loopback_spellings_are_not_remote_hosts(host):
+    assert is_loopback_host(host) is True
+    assert is_loopback_host("cdn.example.com") is False
+
+
+def test_loopback_self_traffic_never_becomes_lane_learning(tmp_path):
+    db = HubDB(tmp_path / "hub.db")
+    db.note_lane_outcome("media.test", "Lane2Direct", True)
+    for host in ("127.0.0.1", "localhost", "[::1]:18790", "127.0.0.2"):
+        db.note_lane_outcome(host, "Lane2Direct", False, status="blocked")
+        assert db.lane_outcomes(host) == {}
+        assert db.lane_trail(host) == {}
+
+    # A pre-fix self-row remains auditable in SQLite but cannot demote a lane or
+    # consume the census. The remote control stays visible and countable.
+    db.conn.execute(
+        "INSERT INTO lane_outcomes(host, lane, ok, fail, status, ts) "
+        "VALUES ('127.0.0.1', 'Lane2Direct', 3, 41, 'internal', 1000)")
+    db.conn.commit()
+    assert db.lane_outcomes("127.0.0.1") == {}
+    rows, total = db.lane_ledger()
+    assert total == 1
+    assert [(row[0], row[2], row[3]) for row in rows] == [("media.test", 1, 0)]
 
 
 # ---------------------------------------------------------------- dispatch

@@ -49,13 +49,10 @@ def classify_lane_error(code, error_class="") -> str:
     code. Unknown codes are internal: the honest default when nothing in the
     string says what happened.
 
-    `error_class` (RT-CIRCUITDROP) is the lane's own verdict, passed by the
-    worker when it has one. It only ever widens the `unavailable` arm, for a
-    code that names the hop's death in the origin's words rather than the
-    proxy's: `segment fetch: ConnectionError: ('Connection aborted.',
-    ConnectionResetError(10054, ...))` carries no PROXY_HINTS phrase at all, so
-    before this the ledger read it as `internal` and charged the lane for a
-    circuit that died under it.
+    `error_class` (RT-CIRCUITDROP) is the worker's verdict, passed when it has
+    one. It only ever widens the `unavailable` arm: a dead hop, a stopped hub,
+    or an exception inside the hub is not evidence that this lane is wrong for
+    the site. Lane-specific engine deaths use `engine-failed` and still charge.
     """
     low = str(code or "").lower()
     # RT-LANEBLAME: the class column is the lane's own verdict and was being
@@ -74,7 +71,7 @@ def classify_lane_error(code, error_class="") -> str:
     if any(hint in low for hint in BLOCKED_HINTS):
         return "blocked"
     if ("hub-offline" in low or "http-5" in low
-            or klass in ("hub-offline", "proxy-down")):
+            or klass in ("hub-offline", "hub-internal", "proxy-down")):
         return "unavailable"
     if any(hint in low for hint in PROXY_HINTS):
         return "unavailable"

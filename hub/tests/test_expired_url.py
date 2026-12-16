@@ -150,7 +150,11 @@ def test_the_worker_files_a_dead_link_as_expired_not_failed(tmp_hub, pair_token,
     assert row["errorCode"] == "http-410", row
     outcomes = tmp_hub.db.conn.execute(
         "SELECT host, lane, ok, fail, status FROM lane_outcomes").fetchall()
-    assert outcomes, "the lane outcome was never recorded"
+    assert outcomes == [], "the loopback fixture is not a remote site's lane record"
+    tmp_hub.db.note_lane_outcome("cdn.test", "Lane2Direct", False,
+                                 status="unavailable", counts_fail=False)
+    outcomes = tmp_hub.db.conn.execute(
+        "SELECT host, lane, ok, fail, status FROM lane_outcomes").fetchall()
     assert all(fail == 0 for (_host, _lane, _ok, fail, _status) in outcomes), outcomes
     assert any(status == "unavailable" for (_h, _l, _o, _f, status) in outcomes), outcomes
 

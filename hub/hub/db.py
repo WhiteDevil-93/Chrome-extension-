@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .hostnames import host_of, normalize_host
+from .hostnames import host_of, is_loopback_host, normalize_host
 from .secret_box import seal_cookies, unseal_cookies
 
 
@@ -1194,6 +1194,11 @@ class HubDB:
         demotion rule live in lane_memory so every caller agrees on them.
         """
         host = normalize_host(host)
+        # Loopback is the harness or the hub itself, never evidence that a remote
+        # site rewards one lane. Returning no memory also makes pre-existing
+        # loopback demotions inert instead of waiting seven days for them to age.
+        if is_loopback_host(host):
+            return {}
         rows = self.conn.execute(
             "SELECT lane, ok, fail, status, ts FROM lane_outcomes WHERE host = ?",
             (host,)).fetchall()
@@ -1222,7 +1227,7 @@ class HubDB:
         punishment expiring and the evidence of what ran expiring.
         """
         host = normalize_host(host)
-        if not host:
+        if not host or is_loopback_host(host):
             return {}
         want = host.lower()
         try:
@@ -1266,14 +1271,17 @@ class HubDB:
         as truncated instead of reading as the whole ledger.
         """
         hosts = max(1, int(hosts or 50))
-        rows = self.conn.execute(
-            "SELECT host, lane, ok, fail, status, ts FROM lane_outcomes "
-            "WHERE host IN (SELECT host FROM lane_outcomes GROUP BY host "
-            "ORDER BY MAX(ts) DESC LIMIT ?) ORDER BY host, lane",
-            (hosts,)).fetchall()
-        total = self.conn.execute(
-            "SELECT COUNT(DISTINCT host) FROM lane_outcomes").fetchone()[0]
-        return rows, int(total or 0)
+        # Historical self-rows stay in SQLite for audit, but they are not site
+        # learning and must not consume the operator's host window or census.
+        by_host = {}
+        for row in self.conn.execute(
+                "SELECT host, lane, ok, fail, status, ts FROM lane_outcomes").fetchall():
+            if not is_loopback_host(row[0]):
+                by_host.setdefault(row[0], []).append(row)
+        selected = sorted(by_host, key=lambda host: -max(row[5] for row in by_host[host]))[:hosts]
+        rows = sorted((row for host in selected for row in by_host[host]),
+                      key=lambda row: (row[0], row[1]))
+        return rows, len(by_host)
 
     def note_lane_outcome(self, host: str, lane: str, ok: bool, status=None,
                           *, counts_fail: bool = True) -> None:
@@ -1289,7 +1297,7 @@ class HubDB:
         demotion — the URL was gone, the lane was fine.
         """
         host = normalize_host(host)
-        if not host or not lane:
+        if not host or not lane or is_loopback_host(host):
             return
         try:
             existing = self.lane_outcomes(host).get(lane) or {}

@@ -296,12 +296,32 @@ def test_hub_attempts_prints_the_trail(tmp_hub, pair_token):
 
 
 def test_hub_attempts_says_so_when_nothing_was_recorded(tmp_hub, pair_token):
+    """RT-FINDID split one sentence into the two facts it was covering.
+
+    Before it, `attempts <id>` printed "no try recorded yet" (exit 0) for BOTH a
+    row that exists and has genuinely never been tried and an id that is nowhere
+    in the hub — so a fragment pasted without its `item-` prefix read as an
+    all-clear from the one card whose job is to say whether anything was tried.
+    """
+    tmp_hub.client.post("/enqueue", json={
+        "jobId": "job-never-tried",
+        "items": [{"itemId": "item-never-tried",
+                   "url": "https://cdn.test/never-tried.mp4"}]})
     out = []
     code = cli.run(["attempts", "item-never-tried"],
                    base=f"http://127.0.0.1:{tmp_hub.port}",
                    token=tmp_hub.config["token"], out=out.append)
-    assert code == cli.EXIT_OK
-    assert "no try recorded yet" in " ".join(out)
+    assert code == cli.EXIT_OK, out
+    assert "no try recorded yet" in " ".join(out), out
+
+    away = []
+    code = cli.run(["attempts", "item-never-existed"],
+                   base=f"http://127.0.0.1:{tmp_hub.port}",
+                   token=tmp_hub.config["token"], out=away.append)
+    assert code == cli.EXIT_BAD_ARGS, away
+    text = " ".join(away)
+    assert "item-never-existed is not in this hub" in text, away
+    assert "rows searched" in text, away
 
 
 def test_hub_attempts_without_an_id_is_a_usage_line_not_an_error(tmp_hub, pair_token):

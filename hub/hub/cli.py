@@ -32,6 +32,7 @@ the read; only `fix` and `preview` POST.)
     hub tail [N] [status]   the newest N rows with their hop, one per line (default 15;
                             [status] filters, e.g. `hub tail failed` or `hub tail 5 queued`)
     hub attempts <itemId>   every try this item had, oldest first, with ms and reason
+                            (<itemId> may be a fragment: `1f0a9b77` finds item-1f0a9b77)
     hub next [browser] [N]  dispense the next bounded batch (marks them presented)
     hub replay <itemId>     one card: hop, page, request stamp, and the curl that
                             repeats exactly what the hub sent
@@ -1067,6 +1068,60 @@ def _curl_line(row) -> str:
     return " ".join(bits)
 
 
+FIND_SCAN = 250   # rows the id resolver reads when a pasted id is not an exact match
+
+
+def find_item(base: str, token: Optional[str], fragment, scan: int = FIND_SCAN):
+    """Resolve a pasted id fragment to exactly one row — RT-FINDID.
+
+    Both id-taking verbs were told to type what `hub tail` printed, and the tail
+    prints a 41-wide column with trailing padding plus an `item-` prefix nobody
+    remembers. Measured on the live hub 2026-12-16: `hub attempts h2tor001` and
+    `hub attempts item-h2tor` both answered "no try recorded yet" while the row
+    `item-h2tor001` had a recorded try — a wrong all-clear in the one card whose
+    job is to say whether anything was tried. `hub replay` did say "is not in
+    this hub", but about a row that IS in the hub.
+
+    Three tiers, first one with a candidate wins, so a prefix never degrades into
+    a substring flood: exact, prefix (with or without the `item-` prefix),
+    substring. More than one candidate is a refusal, not a guess — the hub has
+    657 rows and hex ids collide. It answers the honest question when nothing
+    matches: how many of the newest rows were actually searched.
+    """
+    value = str(fragment or "").strip().lower()
+    if not value:
+        return "not-found", 0
+    code, rows = get(base, token, f"/api/jobs?limit={int(scan)}")
+    if code != 200 or not isinstance(rows, list):
+        return "not-found", 0
+    ids = [str(row.get("itemId") or "") for row in rows if row.get("itemId")]
+    searched = len(ids)
+    tiers = (
+        [one for one in ids if one.lower() == value],
+        [one for one in ids
+         if one.lower().startswith(value)
+         or one.lower().startswith("item-" + value)],
+        [one for one in ids if value in one.lower()],
+    )
+    for candidates in tiers:
+        if len(candidates) == 1:
+            return "found", candidates[0]
+        if len(candidates) > 1:
+            return "ambiguous", candidates
+    return "not-found", searched
+
+
+def _find_report(verb: str, fragment, kind, payload) -> Optional[str]:
+    """One line per resolution outcome, or None when the caller continues silently."""
+    if kind == "ambiguous":
+        more = f" +{len(payload) - 5} more" if len(payload) > 5 else ""
+        return (f"{verb}: {fragment} matches {len(payload)} rows - "
+                f"{', '.join(payload[:5])}{more}")
+    if kind == "found" and payload != fragment:
+        return f"{fragment} -> {payload} (resolved from a fragment)"
+    return None
+
+
 def verb_replay(base: str, token: Optional[str], out, item_id: str) -> int:
     """Print the one-screen truth about a single item, and how to run it again.
 
@@ -1088,7 +1143,19 @@ def verb_replay(base: str, token: Optional[str], out, item_id: str) -> int:
         out(f"replay: refused ({body.get('code') or status}) - is this the hub's token?")
         return EXIT_NO_TOKEN
     if status == 404 and (body.get("code") or "") == "item-unknown":
-        out(f"replay: {item_id} is not in this hub (try `hub tail`)")
+        # RT-FINDID: before declaring the row absent, try to resolve what was
+        # pasted. "is not in this hub" about a row that is in the hub is worse
+        # than the error it replaces, because it closes the inquiry.
+        kind, payload = find_item(base, token, item_id)
+        line = _find_report("replay", item_id, kind, payload)
+        if kind == "ambiguous":
+            out(line)
+            return EXIT_BAD_ARGS
+        if kind == "found" and payload != item_id:
+            out(line)
+            return verb_replay(base, token, out, payload)
+        out(f"replay: {item_id} is not in this hub "
+            f"({payload} rows searched, newest first - try `hub tail`)")
         return EXIT_BAD_ARGS
     if status in (404, 405):
         out("replay: this hub has no /item - restart it onto the current build")
@@ -1149,6 +1216,26 @@ def verb_attempts(base: str, token: Optional[str], out, item_id: str) -> int:
             f"onto the current build")
         return EXIT_OK
     rows = body.get("attempts") or []
+    if not rows:
+        # RT-FINDID: an empty answer used to be the end of the inquiry, and it is
+        # the one shape three different facts share — the row has genuinely never
+        # been tried, the id was pasted without its `item-` prefix, or the row is
+        # not in the hub at all. Resolve before concluding, because "no try
+        # recorded yet" about a row the operator watched fail three times is a
+        # false all-clear. Only the resolution path returns early, so a real row
+        # still gets its lineage line below.
+        kind, payload = find_item(base, token, item_id)
+        line = _find_report("attempts", item_id, kind, payload)
+        if kind == "found" and payload != item_id:
+            out(line)
+            return verb_attempts(base, token, out, payload)
+        if kind == "ambiguous":
+            out(line)
+            return EXIT_BAD_ARGS
+        if kind == "not-found":
+            out(f"attempts: {item_id} is not in this hub "
+                f"({payload} rows searched, newest first - try `hub tail`)")
+            return EXIT_BAD_ARGS
     # RT-LINEAGE: the chain goes first, because a console retry is a NEW row —
     # without this line the card reads "no try recorded yet" over a file the
     # operator has already watched fail three times. A hub older than the column
@@ -1407,14 +1494,15 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
         return verb_names(base, token, out, limit=limit, action=action)
     if verb == "attempts":
         if len(argv) < 2:
-            out("usage: hub attempts <itemId>   (ids are the first column of `hub tail`)")
+            out("usage: hub attempts <itemId>   (ids are the first column of "
+                "`hub tail`; a fragment works - `1f0a9b77` finds item-1f0a9b77)")
             return EXIT_BAD_ARGS
         return verb_attempts(base, token, out, argv[1])
     if verb == "replay":
         if len(argv) < 2:
             out("usage: hub replay <itemId>   (ids are the first column of "
-                "`hub tail`; one card: hop, referer, request stamp, and the curl "
-                "that repeats it)")
+                "`hub tail`; a fragment works; one card: hop, referer, request "
+                "stamp, and the curl that repeats it)")
             return EXIT_BAD_ARGS
         return verb_replay(base, token, out, argv[1])
     if verb == "probe":

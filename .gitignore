@@ -126,3 +126,10 @@ dist/register-host.cmd
 scripts/sast/
 fuzz-*.jsonl
 replay-*.json
+
+# RT-TORDAEMON: the vendored Tor expert bundle, the installers that arrived with
+# it, and the daemon's own state - about 260 MB of binaries, none of it repo
+# content. vendor/SHA256SUMS stays tracked: it is the anchor for which artifact
+# is actually installed.
+vendor/*
+!vendor/SHA256SUMS

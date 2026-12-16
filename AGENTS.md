@@ -182,3 +182,47 @@ read-only by `chmod`; `chmod -R u+w` before deleting one.
 
 `node host.js` reads stdin as length-prefixed JSON frames — 4-byte little-endian
 length, then the body. That is the only way to drive it without a browser.
+
+## Tor is a dependency the repo now owns
+
+The hub dials `socks_proxy` from `hub/config.json` (`127.0.0.1:9055`). Until
+2026-12-16 that port belonged to another project:
+`A:\GoonVault\bin\tor\tor.exe --SocksPort 9055 --DataDirectory A:\GoonVault\tor_data`,
+with two more `tor.exe` alive at the same time - choco's 0.4.9.17 on 9050, and
+Tor Browser's own 0.4.9.18 on 9150 started with `DisableNetwork 1`. Three
+daemons, none of them this repo's, so "is Tor up?" had three answers. Move
+GoonVault and lane2 falls back, stamps `home`, and the console reports a
+direct line nobody chose.
+
+The Tor expert bundle (16.0.4 -> `Tor version 0.4.9.18`, static, no DLLs) is
+vendored under `vendor/tor`, and `scripts/tor-daemon.mjs` is the whole contract:
+
+```bash
+node scripts/tor-daemon.mjs status            # what is on the port, and whose it is
+node scripts/tor-daemon.mjs start [--port N]  # refuses to double up on a live port
+node scripts/tor-daemon.mjs stop
+```
+
+- **Never kill a Tor you did not start.** `start` refuses when the port already
+  listens and the pid file is not ours. It does not "helpfully" launch a second
+  daemon: a second daemon on a second port is a second circuit nobody asked for.
+- **Do not pass the bundle's `torrc-defaults`.** It is the Tor Browser file - its
+  `ClientTransportPlugin` lines exec `TorBrowser\Tor\PluggableTransports\lyrebird.exe`,
+  a path this layout does not have (transports sit in `tor/pluggable_transports/`).
+  The daemon takes explicit flags instead.
+- `SocksPort` is written `127.0.0.1:<port>`, never a bare port: explicit loopback
+  is what keeps a SOCKS socket off the LAN when somebody else edits a torrc.
+- Geoip files are the bundle's own (`vendor/tor/data/geoip{,6}`) passed by
+  absolute path, so the daemon does not care which cwd launched it.
+- `vendor/*` is untracked; `vendor/SHA256SUMS` is tracked. The installers in
+  `vendor/installers/` are **staged, not installed**: an MSI changes machine state,
+  and the hub is a SOCKS client today, not a hidden service, so
+  `OnionShare-win64-2.7.3.msi` has no code path here.
+- Supply chain, measured: the expert bundle verifies - `GOODSIG`/`VALIDSIG` from
+  `316C1FACD62D07D9` "Tor Browser Developers", signed 2026-12-08, key expired in
+  the local trust db. The 64-bit portable browser exe arrived **unsigned**: the
+  `.asc` on disk is for the `i686` build, which was never downloaded (`BADSIG`
+  against the 64-bit file). Checksums live in `vendor/SHA256SUMS`.
+- Tests: `tests/tor-daemon.test.js`. It imports the module inside a spawned node,
+  the same convention as `tests/build-consistency.test.js`, because jest runs in a
+  VM without `--experimental-vm-modules` and a dynamic import throws there.

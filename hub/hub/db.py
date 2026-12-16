@@ -1582,7 +1582,7 @@ class HubDB:
             "hostWindow": int(host_window),
         }
 
-    def route_audit(self) -> dict:
+    def route_audit(self, recent: int = 50) -> dict:
         """How much of the table can say which hop served it, in rows and bytes.
 
         RT-ROUTE-AUDIT. `routes` answers "what did the stamped rows use?" and says
@@ -1629,8 +1629,47 @@ class HubDB:
             " FROM items").fetchone()
         keys = ("stamped", "unstamped", "movedStamped", "movedUnstamped",
                 "bytesStamped", "bytesUnstamped", "rowsUnproxied", "bytesUnproxied")
-        return dict(zip(keys, [int(value or 0) for value in (row or ())])) or {
+        out = dict(zip(keys, [int(value or 0) for value in (row or ())])) or {
             key: 0 for key in keys}
+        # RT-RECENTHOP: every lifetime figure above reads a table that is mostly
+        # older than the fix being reported on. Measured 2026-12-16, live:
+        # `536 unstamped, of which 425 pulled bytes (18.0 GB)` and
+        # `unproxied 3.3 GB on 56 row(s)` — and the newest of the 7 `hub-offline`
+        # /`http-410` cohort is dated 2026-12-14 while RT-ROUTE (the stamp) and
+        # RT-WIDEPIPE-SOCKS (the child's proxy) both merged after it. Those lines
+        # therefore could never go green: a diagnostic that reports history in the
+        # present tense tells the operator nothing about whether the thing they
+        # paid for works. This window answers the live question — of the last
+        # `recent` rows that actually MOVED bytes, how many carry a hop and how
+        # many still ride a hop with no exit proof — and it is a window, not a
+        # redefinition: the lifetime numbers above are untouched.
+        # window answers the live question — of the last `recent` rows that actually
+        # MOVED bytes, how many carry a hop and how many still ride a hop with no
+        # exit proof — and it is a window, not a redefinition: the lifetime numbers
+        # above are untouched.
+        #
+        # Ordered by `rowid`, not `updated_at`, for two reasons. The lifetime query
+        # here only touches `route` and `bytesDone`, and one of its own tests hands
+        # it a three-column hand-built `items` table; a dependency on `updated_at`
+        # turned that tolerance into an OperationalError (caught, not assumed).
+        # `rowid` is insertion order, so "the newest rows" means the newest ITEMS —
+        # which is what the question asks. Ordering by `updated_at` would let one
+        # still-running 266 MB pull keep bumping into the window and crowd the
+        # newest rows out of it.
+        try:
+            recent_row = self.conn.execute(                "SELECT COUNT(*),"
+                " SUM(CASE WHEN IFNULL(route,'') <> '' THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN IFNULL(route,'') IN ('engine','home','direct')"
+                "     THEN 1 ELSE 0 END)"
+                " FROM (SELECT route FROM items WHERE IFNULL(bytesDone,0) > 0"
+                "       ORDER BY rowid DESC LIMIT ?)",
+                (max(1, int(recent)),)).fetchone()
+        except self.conn.Error:
+            recent_row = None
+        for key, value in zip(("recentMoved", "recentStamped", "recentUnproxied"),
+                              tuple(recent_row or ()) + (0, 0, 0)):
+            out[key] = int(value or 0)
+        return out
 
     def list_active_items(self) -> list[dict]:
         """Rows that still hold their final name: everything not terminal."""

@@ -158,6 +158,16 @@ def _route_audit_clause(audit) -> str:
     bytes_moved = int(audit.get("bytesUnstamped") or 0)
     if bytes_moved:
         clause += f" ({_human_bytes(bytes_moved)})"
+    # RT-RECENTHOP: the lifetime figure above is mostly older than the stamp being
+    # audited, so it can never go green. The window says whether the hub is
+    # recording hops NOW, which is the only version of the question the operator
+    # can act on. Absent field (an older /api/summary) keeps the old sentence.
+    recent_moved = int(audit.get("recentMoved") or 0)
+    if recent_moved:
+        recent_unstamped = max(0, recent_moved - int(audit.get("recentStamped") or 0))
+        clause += (f"  |  last {recent_moved} moving rows: "
+                   + ("every one stamped" if not recent_unstamped
+                      else f"{recent_unstamped} unstamped"))
     return clause
 
 
@@ -190,9 +200,23 @@ def _unproxied_line(audit) -> str:
         return ""
     bytes_unproxied = int(audit.get("bytesUnproxied") or 0)
     size = _human_bytes(bytes_unproxied) if bytes_unproxied else "0 B"
+    # RT-RECENTHOP: the causal clause used to be stated in the present tense —
+    # "the widepipe child gets no WIDEPIPE_SOCKS_PROXY" — while `widepipe_env`
+    # (lane3_widepipe.py:112-133) has since handed that child the exit. The row
+    # count was still 56 because it counts history, so the line accused a fix that
+    # had already landed and the operator could not see it work. When the recent
+    # window is available it carries the verdict; the mechanism is only named when
+    # live rows still qualify.
+    recent_moved = int(audit.get("recentMoved") or 0)
+    recent_unproxied = int(audit.get("recentUnproxied") or 0)
+    if recent_moved and not recent_unproxied:
+        tail = f"- none of the last {recent_moved} moving rows"
+    elif recent_moved:
+        tail = f"- {recent_unproxied} of the last {recent_moved} moving rows still do"
+    else:
+        tail = "- the widepipe child gets no WIDEPIPE_SOCKS_PROXY"
     return (f"unproxied  {size} on {rows} row(s) rides a hop with no exit proof "
-            f"(engine/home/bypassed) - the widepipe child gets no "
-            f"WIDEPIPE_SOCKS_PROXY")
+            f"(engine/home/bypassed) {tail}")
 
 
 def _hop_word(route) -> str:

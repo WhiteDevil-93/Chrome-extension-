@@ -122,6 +122,32 @@ def _max_workers_from_env(default: int = 4) -> int:
     return max(1, min(8, width))
 
 
+def _dispatch_ids(queued, futures, width, per_pass_cap):
+    """RT-PUMPCAP: the ids this pass may claim, in the pump's own priority order.
+
+    M-40 bounded the PASS, not the POOL: `MAX_SUBMITS_PER_PASS = MAX_WORKERS * 2`
+    capped how much one pass could hand over, so with width 4 and a queue of a
+    hundred rows a pass claimed 8 and up to 4 of them waited inside the executor's
+    own FIFO. That queue is not the pump's queue: it is sorted by submission time,
+    so a `reprioritize` or a minted link racing an http-410 cannot reorder an item
+    that has already been handed over, and the pump's sort silently stops being
+    the authority once it is. The cap that owns the ordering is live in-flight
+    against width; per-pass is only the backstop.
+
+    `futures` still holds completed futures until the pump reaps them after this
+    loop, so in-flight is counted, not inferred from the map's length.
+    """
+    inflight = sum(1 for future in futures.values() if not future.done())
+    chosen = []
+    for item in queued:
+        if item.get("itemId") in futures:
+            continue
+        if inflight + len(chosen) >= width or len(chosen) >= per_pass_cap:
+            break
+        chosen.append(item)
+    return chosen
+
+
 def _disk_error_code(error: OSError) -> str:
     if error.errno in (errno.ENAMETOOLONG, errno.EINVAL):
         return "name-too-long"
@@ -840,7 +866,8 @@ def make_app(
         counts = {"total": 0, "paused": 0, "queued": 0, "active": 0,
                   "complete": 0, "failed": 0, "stopped": 0,
                   "bytesDone": 0, "bytesTotal": 0}
-        for job_id in _plan_job_ids(plan):
+        job_ids = _plan_job_ids(plan)
+        for job_id in job_ids:
             for item in jobs.db.list_items(job_id):
                 status = item.get("status") or ""
                 counts["total"] += 1
@@ -858,6 +885,16 @@ def make_app(
                     counts["stopped"] += 1
                 counts["bytesDone"] += int(item.get("bytesDone") or 0)
                 counts["bytesTotal"] += int(item.get("bytesTotal") or 0)
+        if not job_ids:
+            # RT-PLANCOUNT: a plan that was never staged has no items to count,
+            # which the card then printed as `0 targets` while its pasted URLs
+            # sat untouched in targets_json — a cancelled draft looked empty
+            # when it was merely untouched. Before staging, the paste count IS
+            # the target count; after staging, the items tell the truth.
+            try:
+                counts["total"] = len(json.loads(plan.get("targets_json") or "[]"))
+            except (TypeError, ValueError):
+                counts["total"] = 0
         return counts
 
     def _plan_dto(plan: dict) -> dict:
@@ -1749,18 +1786,20 @@ def make_app(
                     key=lambda item: (-int(item.get("priority") or 50), item.get("created_at") or ""),
                 )
 
+                # M-40's reason is still valid — a pass that submitted the whole
+                # queue grew the future map without bound and re-listed everything
+                # anyway — but its bound was per-pass, so the pool's excess sat in
+                # the executor's FIFO where the pump could no longer re-order it.
+                # RT-PUMPCAP claims only what the pool can start; the next pass
+                # re-sorts, so priority is decided by the pump every time.
+                dispatch = _dispatch_ids(queued, futures, MAX_WORKERS,
+                                         MAX_SUBMITS_PER_PASS)
                 submitted = 0
-                for item in queued:
+                for item in dispatch:
                     # A quit between the listing above and this loop must not
                     # dispatch a full batch behind the stop event.
                     if worker_stop.is_set():
                         break
-                    # M-40: the pool has MAX_WORKERS threads; submitting the whole
-                    # queue per pass grows the future map without bound and the
-                    # next pass re-lists everything anyway. Submit a bounded
-                    # batch and let the following pass pick up the rest.
-                    if item["itemId"] in futures or submitted >= MAX_SUBMITS_PER_PASS:
-                        continue
                     future = executor.submit(process_item, item)
                     futures[item["itemId"]] = future
                     submitted += 1

@@ -33,7 +33,8 @@ def _base(tmp_hub):
 def test_control_the_summary_carries_an_empty_expiry_split(tmp_hub):
     """Control first: nothing has died, and the shape exists anyway."""
     expiry = tmp_hub.db.expiry_where()
-    assert expiry == {"expired": 0, "afterStart": 0, "whileQueued": 0}, expiry
+    assert expiry == {"expired": 0, "afterStart": 0, "whileQueued": 0,
+                      "dead": 0, "filedElsewhere": 0, "unwitnessed": 0}, expiry
     body = tmp_hub.client.get("/api/summary").json()
     assert body.get("expiry") == expiry, body
 
@@ -44,7 +45,10 @@ def test_a_link_that_died_mid_pull_is_counted_after_start(tmp_hub):
                            startedAt="2026-12-16T02:00:00Z",
                            errorClass="expired-url", errorCode="http-410")
     assert tmp_hub.db.expiry_where() == {
-        "expired": 1, "afterStart": 1, "whileQueued": 0}
+        "expired": 1, "afterStart": 1, "whileQueued": 0,
+        # RT-DEADTOLL: startedAt is stamped, so this death is witnessed; and the
+        # cause population equals the status bucket because nothing was filed else.
+        "dead": 1, "filedElsewhere": 0, "unwitnessed": 0}
 
 
 def test_a_link_that_died_before_anyone_claimed_it_is_counted_queued(tmp_hub):
@@ -52,7 +56,10 @@ def test_a_link_that_died_before_anyone_claimed_it_is_counted_queued(tmp_hub):
     tmp_hub.db.update_item("exp-queued", status="expired",
                            errorClass="expired-url", errorCode="http-410")
     assert tmp_hub.db.expiry_where() == {
-        "expired": 1, "afterStart": 0, "whileQueued": 1}
+        "expired": 1, "afterStart": 0, "whileQueued": 1,
+        # No startedAt and no durationMs: the row says it was queued, but cannot
+        # witness that nobody ran it, so both numbers print. See RT-DEADTOLL.
+        "dead": 1, "filedElsewhere": 0, "unwitnessed": 1}
 
 
 def test_both_ways_of_dying_are_counted_separately(tmp_hub):
@@ -64,7 +71,8 @@ def test_both_ways_of_dying_are_counted_separately(tmp_hub):
                            startedAt="2026-12-16T02:01:00Z")
     tmp_hub.db.update_item("exp-mix-2", status="expired")
     assert tmp_hub.db.expiry_where() == {
-        "expired": 3, "afterStart": 2, "whileQueued": 1}
+        "expired": 3, "afterStart": 2, "whileQueued": 1,
+        "dead": 3, "filedElsewhere": 0, "unwitnessed": 1}
 
 
 def test_only_expired_rows_are_counted(tmp_hub):

@@ -453,6 +453,18 @@ class CursorProxy:
 # and the extension's backpressure gate has counted it that way since it shipped.
 ACTIVE_BACKLOG_STATUSES = ("queued", "connecting", "downloading", "resuming")
 
+# RT-DEADTOLL: the dead signed link, by CAUSE rather than by status. Two writers
+# both fixed on 2026-12-14 filed the same death under different rows — RT-4XX
+# caught an answered 410 being classed `hub-offline`, and before `expire_item`
+# grew a producer nothing wrote `expired` at all, so a correctly-classed 410 still
+# landed `failed`. Measured 2026-12-16: 45 rows say `expired`, and 11 more carry
+# `http-410` under `failed`, which is why the dead-link tally cannot key on the
+# status. `%http-410%` and not `%410%`: the live corpus holds `no widepipe engine
+# configured for ip410264927.ahcdn.com`, an engine complaint wearing a 410 by
+# substring. See expiry_where() for the split and its unwitnessed zero.
+DEAD_LINK_CAUSE_WHERE = ("status = 'expired' OR errorClass IN ('expired-url', "
+                         "'signing-expired') OR errorCode LIKE '%http-410%'")
+
 
 class HubDB:
 
@@ -1767,15 +1779,52 @@ class HubDB:
         present on every row the current build has touched, so a null here means
         genuinely never started, not a missing writer: 0 of the 48 rows created
         since this process started are missing it.
+
+        RT-DEADTOLL: the population is the dead-link CAUSE, not the `expired`
+        status. Measured 2026-12-16 on the live table, 56 rows carry a link that
+        the origin answered Gone — `status='expired'` x45, plus **7 filed
+        `hub-offline` and 4 filed `expired-url` under `status='failed'`**, all
+        with `errorCode` containing `http-410`. Those 11 are the pre-RT-4XX
+        writer, which guessed `hub-offline` for every 4xx (lane2_direct.py:50-54),
+        so the same death arrived under two classes and the tally keyed on the
+        status saw 45. `LIKE '%410%'` is too loose to use here: the live corpus
+        holds `no widepipe engine configured for ip410264927.ahcdn.com`, which is
+        an engine config complaint wearing a 410 by substring. The 11 come from
+        two writers both fixed on 2026-12-14: RT-4XX stopped calling an answered
+        status `hub-offline` (7 rows), and until `expire_item` grew a producer
+        nothing set `expired` at all, so a correctly-classed 410 still filed
+        `failed` (4 rows) — jobs.py:340-345 records that era.
+
+        And `whileQueued` is a zero that needs a witness. `startedAt` and
+        `durationMs` are present on exactly the same **114 of 650** rows, so they
+        are one writer's stamps and either witnesses the other; a dead row with
+        neither has no evidence either way. All 11 of those extra dead rows have
+        neither, so reading `whileQueued == 0` as "none died waiting" was the
+        build-age error again — 45 is a count of stamped deaths, not of all of
+        them, and the pool cannot be cleared on that. `unwitnessed` counts them
+        separately instead of folding them into `whileQueued`, because folding
+        would assert the opposite of what the row supports.
         """
         row = self.conn.execute(
             "SELECT COUNT(*),"
-            " SUM(CASE WHEN IFNULL(startedAt, '') <> '' THEN 1 ELSE 0 END),"
-            " SUM(CASE WHEN IFNULL(startedAt, '') = '' THEN 1 ELSE 0 END)"
-            " FROM items WHERE status = 'expired'").fetchone()
-        return {"expired": int(row[0] or 0),
-                "afterStart": int(row[1] or 0),
-                "whileQueued": int(row[2] or 0)}
+            " SUM(CASE WHEN status = 'expired' THEN 1 ELSE 0 END),"
+            " SUM(CASE WHEN status = 'expired' AND IFNULL(startedAt, '') <> ''"
+            " THEN 1 ELSE 0 END),"
+            " SUM(CASE WHEN status = 'expired' AND IFNULL(startedAt, '') = ''"
+            " THEN 1 ELSE 0 END),"
+            " SUM(CASE WHEN status <> 'expired' THEN 1 ELSE 0 END),"
+            " SUM(CASE WHEN IFNULL(startedAt, '') = '' AND durationMs IS NULL"
+            " THEN 1 ELSE 0 END)"
+            f" FROM items WHERE {DEAD_LINK_CAUSE_WHERE}").fetchone()
+        return {"expired": int(row[1] or 0),
+                "afterStart": int(row[2] or 0),
+                "whileQueued": int(row[3] or 0),
+                # `dead` is the whole cause population; `expired` stays the
+                # status bucket so RT-EXPIREWHERE's existing reading is not
+                # silently redefined. `dead - expired == filedElsewhere`.
+                "dead": int(row[0] or 0),
+                "filedElsewhere": int(row[4] or 0),
+                "unwitnessed": int(row[5] or 0)}
 
     def page_rollup(self, limit: int = 20, order: str = "payloads") -> dict:
         """Payloads grouped by the page they were scraped from.

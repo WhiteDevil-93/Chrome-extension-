@@ -460,13 +460,45 @@ def verb_status(base: str, token: Optional[str], out) -> int:
         # sends no `expiry` and gets no line, rather than a line about a number
         # it never measured.
         expiry = summary.get("expiry")
-        if isinstance(expiry, dict) and int(expiry.get("expired") or 0):
+        # RT-DEADTOLL: two more things the number had to be told with. (1) The
+        # tally used to be `COUNT(*) WHERE status='expired'`, and on the live
+        # table that read 45 while 56 links had actually been answered Gone — 11
+        # of them filed `failed` by writers that were fixed on 2026-12-14, so the
+        # screen under-reported the dead-link toll by 20 % and said nothing about
+        # it. (2) `0 while still queued` was read as "waiting killed none of them"
+        # and used to clear the pool width, but `startedAt`/`durationMs` are
+        # present on exactly the same 114 of 650 rows, so a row with neither
+        # carries no evidence either way; all 11 of the extra rows are like that.
+        # They are printed as a third clause instead of being folded into the
+        # second, because folding them would assert what the row cannot support.
+        expired = int((expiry or {}).get("expired") or 0) if isinstance(expiry, dict) else 0
+        elsewhere = int(expiry.get("filedElsewhere") or 0) if isinstance(expiry, dict) else 0
+        if isinstance(expiry, dict) and (expired or elsewhere):
             after = int(expiry.get("afterStart") or 0)
             in_queue = int(expiry.get("whileQueued") or 0)
-            out(f"expiry   {int(expiry['expired'])} dead link(s): {after} died after "
-                f"the pull started, {in_queue} while still queued"
-                + (" - a wider pool would not have saved them"
-                   if after and not in_queue else ""))
+            dead = int(expiry.get("dead") or 0) or expired
+            unwitnessed = int(expiry.get("unwitnessed") or 0)
+            # One decision for the tail, in order of who is doing the killing: a
+            # queued death is proven, so the pool is on notice and says nothing
+            # more (RT-EXPIREWHERE's settled behaviour); an unwitnessed row is not
+            # proven either way, so the pool cannot be cleared on it; only a clean
+            # sheet — everything claimed, nothing left waiting, nothing dark — earns
+            # "a wider pool would not have saved them".
+            if in_queue:
+                tail = ""
+            elif unwitnessed:
+                tail = (f" - a wider pool is not cleared for the {unwitnessed} "
+                        f"with no run stamp")
+            elif after:
+                tail = " - a wider pool would not have saved them"
+            else:
+                tail = ""
+            out(f"expiry   {dead} dead link(s)"
+                + (f" ({elsewhere} filed under another status)" if elsewhere else "")
+                + f": {after} died after the pull started, "
+                f"{in_queue} while still queued"
+                + (f", {unwitnessed} with no run stamp" if unwitnessed else "")
+                + tail)
         # RT-ROUTE: the privacy tally in one line. '(unstamped)' is kept as its
         # own bucket because a missing stamp is not evidence of the home line —
         # on the live table 1035 of 1037 rows are unstamped, and folding them

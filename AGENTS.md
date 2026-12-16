@@ -117,6 +117,28 @@ small margin rather than compressing code.
   on its retry and terminal records; the popup shows it. Never drop that field
   when editing `finish()`.
 
+## The hub database
+
+`hub/hub.db` is **WAL** mode (`PRAGMA journal_mode` → `wal`), and the running hub
+keeps its recent commits in `hub.db-wal` — measured 2026-12-16, a 4.37 MB WAL
+against a 3.11 MB main file. Consequences:
+
+- Read the live DB as `sqlite3.connect("file:hub.db?mode=ro", uri=True)`.
+  `uri=True` is mandatory or `mode=ro` is treated as a filename.
+- A bare `cp hub.db snapshot.db` silently reads **stale** — it misses whatever is
+  still in the WAL. Take a snapshot with the backup API (`src.backup(dst)`), or
+  copy `hub.db`, `hub.db-wal` and `hub.db-shm` together. This was measured, not
+  assumed: a `cp` snapshot reported 41 expired rows where the live table held 45.
+- `items.created_at` is second-resolution TEXT in `%Y-%m-%dT%H:%M:%SZ` UTC
+  (`protocol.utc_now_iso`). A `since`-style boot filter is a **string** comparison
+  and only holds while both sides keep that shape (RT-BUILDTAG, hub/app.py
+  `BOOT_AT`).
+- Any count on the status screen outlives the build that prints it. `startedAt`
+  and `durationMs` are written by one worker path and are present on exactly the
+  same rows, so either witnesses a run and their joint absence proves nothing
+  (RT-DEADTOLL). Quote the denominator (`hub status` prints it) before calling a
+  missing field a defect.
+
 ## Engagement harness
 
 `scripts/browser_harness.mjs` (npm run harness:browser) starts Chromium over CDP,

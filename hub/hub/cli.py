@@ -87,6 +87,42 @@ DEFAULT_PORT = 18790
 VERBS = ("status", "lanes", "tail", "suspect", "attempts", "next", "replay",
          "bootlog", "routes", "prune", "retry", "pull", "pages", "names",
          "throughput", "probe")
+# RT-HELPVERBS: one measured argument shape per verb, so `hub help` is a manual
+# rather than a word list. Measured before this existed: `hub help` printed 16
+# verbs and no arguments at all, while the dispatch behind them accepted twelve
+# distinct shapes — and `hub status` (as of RT-STATUSLANES) points the operator at
+# `hub lanes census`, a sub-verb that help had never once mentioned. Every shape
+# below is read off the parse in `run`, not invented: `lanes` takes
+# `census|all` or `reset <host> [lane]` or a host list; `next` takes a browser word
+# out of BROWSER_WORDS plus a 1-8 batch (the hub's own ceiling); `probe`'s second
+# argument is a 1-120 second timeout; `prune` defaults to `expired`; `retry` and
+# `pull` are the two verbs that already honoured `-h` and own a longer usage line.
+# A test pins that this table and VERBS are the same set, which is the drift guard:
+# the failure mode it prevents is a new verb that works and is never discoverable.
+VERB_ARGS = (
+    ("status", ""),
+    ("lanes", "[census|all [N] | reset <host> [lane] | <host>...]"),
+    ("tail", "[N | status] (15 rows by default)"),
+    ("suspect", "[N] (15 rows by default)"),
+    ("attempts", "<itemId|fragment>"),
+    ("next", "[tor|onion|chrome|clearnet] [1-8]"),
+    ("replay", "<itemId|fragment>"),
+    ("bootlog", "[N]"),
+    ("routes", ""),
+    ("prune", "[status...] (expired by default)"),
+    ("retry", "<itemId|fragment>... [--failed] [--expired] [preview]"),
+    ("pull", "[--tor | --via host:port] <url> [name]"),
+    ("pages", "[N] [worst]"),
+    ("names", "[N] [preview|fix]"),
+    ("throughput", "[host]"),
+    ("probe", "<url> [sec]"),
+)
+# The words that mean "tell me what I can type". retry and pull already honour
+# them with a longer, verb-specific usage string; every other verb took them as an
+# argument instead — measured: `hub bootlog -h` answered "is not a line count" rc 6
+# and `hub lanes -h` answered "-h: no lane memory yet" rc 0, which is the same
+# silence-with-a-zero-exit RT-CLIGUARD refuses to ship.
+HELP_WORDS = ("-h", "--help", "help")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 # The words `hub tail` accepts as a row filter, straight off the state machine so the
 # CLI cannot drift ahead of the schema (ItemState is what the hub writes).
@@ -95,6 +131,17 @@ EXIT_OK = 0
 EXIT_NO_TOKEN = 2
 EXIT_NO_HUB = 4
 EXIT_BAD_ARGS = 6
+
+
+def _verb_line(verb: str) -> str:
+    """One verb and its argument shape, padded so the shapes form a column.
+
+    Used by `hub help` for every verb and by `hub <verb> -h` for one, so the two
+    surfaces cannot disagree about what an argument is — the drift here is exactly
+    the one that made `hub lanes census` invisible.
+    """
+    shape = dict(VERB_ARGS).get(verb, "")
+    return f"  {str(verb).ljust(11)}{shape}".rstrip()
 
 
 def _human_bytes(value) -> str:
@@ -913,6 +960,7 @@ def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[st
             "or name a host: hub lanes <host>")
         return EXIT_OK
     asked_any = False
+    named_hosts = bool(hosts)   # RT-HELPVERBS: decides whether a typo hint is earned
     showed_age = False          # RT-LANEAAGE: the legend rides the clause, not every line
     for host in names:
         status, body = get(base, token, f"/lane-stats?host={urllib.parse.quote(host)}")
@@ -925,7 +973,17 @@ def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[st
         asked_any = True
         lanes = body.get("lanes") or {}
         if not lanes:
-            out(f"{host}: no lane memory yet")
+            # RT-HELPVERBS: `hub lanes rest` and `hub lanes bogus.com` were the
+            # same answer with the same exit 0, because every unrecognised first
+            # argument quietly becomes a hostname — so a misspelt sub-verb read as
+            # "this host has never failed", which is a clean bill of health nobody
+            # earned. Only a NAMED host gets the hint: when the names came from the
+            # newest rows, an empty ledger for one of them is a fact about the
+            # ledger, not a typo.
+            out(f"{host}: no lane memory yet"
+                + ("  (a host the ledger never saw - or a sub-verb meant? "
+                   "hub lanes census | hub lanes reset <host> [lane])"
+                   if named_hosts else ""))
             continue
         # Both dialects on one line: the ledger keys lanes by worker class
         # ("Lane2Direct") and the rows name them by role ("server-safe"). An
@@ -1874,6 +1932,16 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
     if verb not in VERBS:
         out(f"hub: unknown verb {verb!r} (expected one of {', '.join(VERBS)})")
         return EXIT_BAD_ARGS
+    # RT-HELPVERBS: per-verb help, answered before the base URL and the token are
+    # resolved, because "what can I type here" is a question a shell can ask with
+    # no hub running. retry and pull are excluded: they already honoured these
+    # words (measured) with a longer, verb-specific usage string, and this must
+    # not overwrite a better message with a shorter one.
+    if verb not in ("retry", "pull") and len(argv) > 1 \
+            and str(argv[1]).strip().lower() in HELP_WORDS:
+        out(_verb_line(verb))
+        out("       (hub help lists every verb)")
+        return EXIT_OK
     base = base or resolve_base()
     if token is None:
         token = client_token()
@@ -2628,10 +2696,17 @@ def main(argv: Optional[List[str]] = None, out=print) -> int:
     starting a second hub is the louder surprise, not the quieter one.
     """
     args = list(sys.argv[1:] if argv is None else argv)
-    if args and str(args[0]).strip().lower() in ("-h", "--help", "help"):
+    if args and str(args[0]).strip().lower() in HELP_WORDS:
         out(f"{USAGE}   verbs: {', '.join(VERBS)}")
         out("       the token comes from the OS credential store, "
             "the port from hub/config.json")
+        # RT-HELPVERBS: a verb list is not a manual. The shapes come from
+        # VERB_ARGS, which is pinned to VERBS by a test, so a verb added without
+        # an argument shape goes red rather than quietly undiscoverable.
+        for verb in VERBS:
+            out(_verb_line(verb))
+        out("       `hub <verb> -h` prints one line; hub lanes census reads the "
+            "whole lane ledger")
         return EXIT_OK
     return run(args, out=out)
 

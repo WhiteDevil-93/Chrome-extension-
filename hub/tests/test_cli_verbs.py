@@ -150,7 +150,15 @@ def test_lanes_answers_for_a_named_host(tmp_hub, hub_base):
     code = cli.run(["lanes", "never.seen"], base=hub_base,
                    token=tmp_hub.config["token"], out=out.append)
     assert code == cli.EXIT_OK
-    assert _lines(out) == ["never.seen: no lane memory yet"]
+    lines = _lines(out)
+    assert len(lines) == 1, out
+    assert lines[0].startswith("never.seen: no lane memory yet"), out
+    # RT-HELPVERBS: a NAMED host the ledger never saw is now also told what else
+    # it could have been, because `hub lanes rest` used to answer exactly like
+    # `hub lanes never.seen` with the same exit 0 — a misspelt sub-verb read as a
+    # clean bill of health. Only a named host gets it: when the names came from
+    # the newest rows, an empty ledger is a fact about the ledger, not a typo.
+    assert "hub lanes census | hub lanes reset" in lines[0], out
 
 
 def test_lanes_says_so_when_there_is_nothing_to_ask(tmp_hub, hub_base):

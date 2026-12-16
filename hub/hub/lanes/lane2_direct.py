@@ -110,6 +110,45 @@ class HeaderEncodeError(Exception):
     """
 
 
+# RT-STREAMPROXY: the plain lane named the exception CLASS and dropped the
+# message, while the segment lane has kept its message for months. Measured on
+# the live db 2026-12-16: `attempts` carries 5 rows classed proxy-down and every
+# one of them is lane='widepipe'; lane='server-safe' holds 617 items and zero
+# proxy-down, because the body-phase arm hard-codes hub-offline. So a 148 MB
+# pull that died mid-stream said only `stream-broken:ConnectionResetError after
+# 2 attempt(s)`, and the reset's own words — `[WinError 10054] An existing
+# connection was forcibly closed by the remote host`, the exact phrase
+# protocol.MIDSTREAM_RESET_HINTS looks for — never reached the row at all.
+# The note stays bounded and URL-free: requests puts the pool string in str(e),
+# and a signed link in the code would print the minted token in every console
+# row and in every `hub tail` line.
+_ERROR_NOTE_MAX = 110
+_URL_IN_TEXT_RE = re.compile(r"https?://\S+")
+
+
+def _error_note(exc) -> str:
+    """One bounded, URL-free line from an exception, for a stored error code."""
+    try:
+        text = " ".join(str(exc).split())
+    except Exception:                       # an exception that cannot stringify
+        return ""
+    text = " ".join(_URL_IN_TEXT_RE.sub("", text).split()).strip(" ,;:()-")
+    if len(text) > _ERROR_NOTE_MAX:
+        # Say it is a summary rather than pretending the exception stopped
+        # there. ASCII dots: the worker prints these codes and a non-ASCII
+        # ellipsis can raise on the console's codepage.
+        return text[:_ERROR_NOTE_MAX - 3].rstrip() + "..."
+    return text
+
+
+def _named_error(exc) -> str:
+    """`ConnectionResetError: [WinError 10054] ...`, or the bare class name when
+    the exception has nothing to say. The class alone was the whole record
+    before this, which made a lane-2 row unreplayable."""
+    note = _error_note(exc)
+    return f"{type(exc).__name__}: {note}" if note else type(exc).__name__
+
+
 # M-17/M-114: ceilings for what the wire can hand the worker. The scrape is a
 # regex over text — it reads the first two megabytes, not the whole body — and
 # a media stream past the cap is refused instead of filling the disk.
@@ -408,7 +447,7 @@ class Lane2Direct:
                 return {"error": ("proxy-down" if names_proxy_failure(
                                         e, proxied=bool(attempt_proxies) and not direct)
                                     else "hub-offline"),
-                        "code": type(e).__name__}
+                        "code": _named_error(e)}
             # RT-ROUTE: stamped as soon as a hop answered, before any status
             # classification, so a row that died on a Cloudflare 403 still says
             # which exit was refused. A later hop overwrites it, which is the
@@ -432,7 +471,7 @@ class Lane2Direct:
                                     last_exc,
                                     proxied=bool(attempt_proxies) and not direct)
                                 else "hub-offline"),
-                    "code": type(last_exc).__name__ if last_exc else "no-response"}
+                    "code": _named_error(last_exc) if last_exc else "no-response"}
         # 416 on a Range request: the range start is past the end of the
         # representation. Two shapes, one honest answer each (measured
         # 2026-12-14: 32 items failed http-416 because fail_item deleted the
@@ -551,8 +590,25 @@ class Lane2Direct:
                         item_id, ackedChunks=_acked_from_bytes(landed), bytesDone=landed)
                 no_progress = landed <= landed_before
                 if stream_attempt >= LANE2_STREAM_ATTEMPTS or (no_progress and landed_before > 0):
-                    return {"error": "hub-offline",
-                            "code": f"stream-broken:{type(e).__name__} after {stream_attempt} attempt(s)"}
+                    # RT-STREAMPROXY: bodies die mid-stream far more often than
+                    # connects do, and this was the arm still blaming the hub for
+                    # a hop that cut it. Same gate as the connect arm, computed
+                    # from the same `used_proxies` the stream actually rode, so
+                    # the two arms cannot disagree about one socket. The proxied
+                    # answer drops the `stream-broken` prefix on purpose:
+                    # lane_memory.BLOCKED_HINTS holds that literal and is checked
+                    # before the error_class widening, so keeping it would have
+                    # the ledger read a Tor circuit drop as an origin wall —
+                    # "blocked" — the exact mis-charge RT-CIRCUITDROP closed one
+                    # layer up. `proxy-down` is spelled out in the code rather
+                    # than left to error_class, because the degraded-retry call
+                    # site (app.py) classifies from the code alone.
+                    hop_cut = names_proxy_failure(
+                        e, proxied=bool(used_proxies) and not direct)
+                    return {"error": ("proxy-down" if hop_cut else "hub-offline"),
+                            "code": "{}:{} after {} attempt(s)".format(
+                                "proxy-down" if hop_cut else "stream-broken",
+                                _named_error(e), stream_attempt)}
                 time.sleep(LANE2_STREAM_BACKOFF_S * stream_attempt)
                 landed_before = landed
                 resume_offset = landed
@@ -562,8 +618,16 @@ class Lane2Direct:
                 try:
                     resp = _confined_get(url, retry_headers, used_proxies, 60)
                 except Exception as e2:
-                    return {"error": "hub-offline",
-                            "code": f"stream-broken:{type(e2).__name__} on re-GET"}
+                    # RT-STREAMPROXY: the resume is a fresh connect on the same
+                    # hop, so it earns the same verdict as the first connect. A
+                    # circuit that died between chunks used to return from here
+                    # as hub-offline even when the hop itself was gone.
+                    hop_cut = names_proxy_failure(
+                        e2, proxied=bool(used_proxies) and not direct)
+                    return {"error": ("proxy-down" if hop_cut else "hub-offline"),
+                            "code": "{}:{} on re-GET".format(
+                                "proxy-down" if hop_cut else "stream-broken",
+                                _named_error(e2))}
                 if resp.status_code == 416 and landed > 0:
                     # The range start is past the end: every byte that was
                     # going to land has landed. The stream completed; only the

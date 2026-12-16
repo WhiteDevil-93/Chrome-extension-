@@ -29,7 +29,17 @@ if (!HAS_FFMPEG) {
     'or set ABLIERATED_FFMPEG_PATH to run them'
   );
 }
-const conversionTest = HAS_FFMPEG ? test : test.skip;
+// RT-GIFTIME: each arm spawns Pillow to build the fixture and ffmpeg to
+// convert it, and jest's default per-test timeout is 5000 ms. In isolation
+// the three arms finish in 647-979 ms; inside a full 74-suite run on a box
+// that is also pulling downloads, the animated-PNG arm passed 5 s and
+// reported a timeout that belonged to the machine, not the converter. This
+// is a ceiling, not a speed claim: a conversion that really regressed still
+// fails, it just fails at 20 s instead of being flaky at 5.
+const CONVERSION_TIMEOUT_MS = 20000;
+const conversionTest = HAS_FFMPEG
+  ? (name, fn) => test(name, fn, CONVERSION_TIMEOUT_MS)
+  : test.skip;
 let tempDir;
 
 function runFfmpeg(args) {

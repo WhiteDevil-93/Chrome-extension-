@@ -2358,7 +2358,6 @@ test('one click spends one ask and writes the hub answer into its own row', asyn
   expect(elements.get('probe-item-4').textContent)
     .toBe('404 · size not declared · via tor:9055 · 842 ms');
   expect(button.disabled).toBe(false);
-  expect(button.dataset.busy).toBe('');
 });
 
 test('a declared size is rendered by the page formatter, not a raw byte count', async () => {
@@ -2403,4 +2402,116 @@ test('a double click on a slow exit does not queue a second probe', async () => 
     clickProbe({ elements }, button)
   ]);
   expect(log.filter(entry => String(entry.url).includes('/api/probe')).length).toBe(1);
+});
+
+// RT-PROBEKEEP: the answer used to live in the <span>, and the <span> lived inside
+// jobList, which the five-second poll rebuilds wholesale. On a Tor exit where a
+// probe takes longer than the poll, that meant the answer was painted and then
+// erased without the operator seeing it, and the double-click guard went with it
+// because it sat on a button element the page had already thrown away. These arms
+// pin the map instead: the repaint re-seeds the span from the page's memory, a row
+// nobody probed stays blank, one row's answer never lands in another row's span,
+// and a note that is still true when the paint lands keeps both its text and its
+// guard.
+
+
+function probeBody(over) {
+  return Object.assign({ contentType: 'text/html', bytesTotal: null,
+                         hop: 'socks5h://127.0.0.1:9055',
+                         url: 'https://cdn.test/e.mp4',
+                         finalUrl: 'https://cdn.test/e.mp4' }, over || {});
+}
+
+const DOT = ' \u00b7 ';
+
+test('a probe answer survives the repaint that replaces its row', async () => {
+  // The falsifier for this arm is the whole defect: at HEAD the span is rendered
+  // empty every time, so the second refreshJobs() erases the answer.
+  const log = [];
+  const body = probeBody({ status: 404, ms: 842 });
+  const { context, elements } = loadConsole(ROWS, log, probeFetcher(log, { body }));
+  await context.refreshJobs();
+  await clickProbe({ elements }, probeButton('https://cdn.test/e.mp4', 'item-4'));
+  const answer = elements.get('probe-item-4').textContent;
+  expect(answer).toBe(['404', 'size not declared', 'via tor:9055', '842 ms'].join(DOT));
+  await context.refreshJobs();
+  expect(elements.get('jobList').innerHTML)
+    .toContain('<span class="probe-out" id="probe-item-4">' + answer + '</span>');
+  expect(elements.get('probe-item-4').textContent).toBe(answer);
+});
+
+test('a row nobody probed renders an empty answer', async () => {
+  // Control: the map must not leak a default, or every row reads as probed.
+  const log = [];
+  const body = probeBody({ status: 404, ms: 842 });
+  const { context, elements } = loadConsole(ROWS, log, probeFetcher(log, { body }));
+  await context.refreshJobs();
+  await clickProbe({ elements }, probeButton('https://cdn.test/e.mp4', 'item-4'));
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('<span class="probe-out" id="probe-item-7"></span>');
+  expect(html).not.toContain('undefined');
+});
+
+test('each row keeps its own answer', async () => {
+  // Keyed per itemId, not a single global note: two dead links on one page get two
+  // readings, and the second probe must not overwrite the first.
+  const log = [];
+  let next = null;
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    const u = String(url);
+    if (u.endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (u.includes('/api/probe')) return { ok: true, status: 200, json: async () => next };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(ROWS, log, fetcher);
+  await context.refreshJobs();
+  next = probeBody({ status: 404, ms: 842 });
+  await clickProbe({ elements }, probeButton('https://cdn.test/e.mp4', 'item-4'));
+  next = probeBody({ status: 403, ms: 33, url: 'https://cdn.test/h.mp4',
+                     finalUrl: 'https://cdn.test/h.mp4' });
+  await clickProbe({ elements }, probeButton('https://cdn.test/h.mp4', 'item-7'));
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('<span class="probe-out" id="probe-item-4">'
+    + ['404', 'size not declared', 'via tor:9055', '842 ms'].join(DOT) + '</span>');
+  expect(html).toContain('<span class="probe-out" id="probe-item-7">'
+    + ['403', 'size not declared', 'via tor:9055', '33 ms'].join(DOT) + '</span>');
+});
+
+test('a probe still in flight keeps its note through the paint and spends no second ask', async () => {
+  // The in-flight note is a value in the same map, so the paint re-seeds it AND the
+  // guard survives: this replaces RT-PROBEUI's dataset.busy double-click proof,
+  // which could not survive a button the poll had already replaced.
+  const log = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    const u = String(url);
+    if (u.endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (u.includes('/api/probe')) {
+      await gate;
+      return { ok: true, status: 200,
+               json: async () => probeBody({ status: 403, ms: 33 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(ROWS, log, fetcher);
+  await context.refreshJobs();
+  const button = probeButton('https://cdn.test/e.mp4', 'item-4');
+  const first = clickProbe({ elements }, button);
+  await context.refreshJobs();
+  expect(elements.get('jobList').innerHTML)
+    .toContain('<span class="probe-out" id="probe-item-4">probing...</span>');
+  await clickProbe({ elements }, button);
+  const asked = log.filter((entry) => String(entry.url).includes('/api/probe'));
+  expect(asked.length).toBe(1);
+  release();
+  await first;
+  expect(elements.get('probe-item-4').textContent)
+    .toBe(['403', 'size not declared', 'via tor:9055', '33 ms'].join(DOT));
+  expect(elements.get('jobList').innerHTML)
+    .toContain('<span class="probe-out" id="probe-item-4">probing...</span>');
 });

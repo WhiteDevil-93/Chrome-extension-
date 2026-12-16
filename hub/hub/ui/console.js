@@ -691,6 +691,24 @@
             };
         }
 
+        // RT-PROBEKEEP: the answer belongs to the ROW, but the 5-second poll
+        // rebuilds the row, so the page cannot keep the answer in the element.
+        // One map keyed by itemId is the single writer and the renderer's only
+        // source; the in-flight note is a value in the same map, which is what
+        // lets the double-click guard survive the paint that replaces the button
+        // it was sitting on.
+        const PROBE_ASKING = 'probing...';
+        const probeAnswers = {};
+
+        function probeNote(itemId, text) {
+            if (!itemId) return;
+            if (text === null || text === undefined) {
+                delete probeAnswers[itemId];
+                return;
+            }
+            probeAnswers[itemId] = String(text);
+        }
+
         // RT-PROBE: one request, one line of answer. The hub's own words are
         // used wherever it has them - `hop` goes through hopWord like every
         // other hop in this page, and a size the origin never declared prints
@@ -716,14 +734,18 @@
         async function probeRow(button) {
             const url = button.dataset.probe;
             if (!url) return;
-            const out = document.getElementById(`probe-${button.dataset.probeItem || ''}`);
-            // The flag is the guard, not `disabled`: a disabled button is a
-            // browser courtesy the page cannot observe, and a double-click on a
-            // slow exit would otherwise queue a second probe of the same URL.
-            if (button.dataset.busy === '1') return;
-            button.dataset.busy = '1';
+            const itemId = button.dataset.probeItem || '';
+            const out = document.getElementById(`probe-${itemId}`);
+            // The map is the guard, not `disabled`: a disabled button is a
+            // browser courtesy, and the paint can replace the button while its
+            // request is still in flight - so the note has to outlive the element.
+            if (probeAnswers[itemId] === PROBE_ASKING) return;
             button.disabled = true;
-            if (out) out.textContent = 'probing...';
+            const say = (text) => {
+                probeNote(itemId, text);
+                if (out) out.textContent = text;
+            };
+            say(PROBE_ASKING);
             try {
                 const response = await fetch(
                     `${HUB_URL}/api/probe?url=${encodeURIComponent(url)}`,
@@ -731,17 +753,16 @@
                 if (response.status === 404 || response.status === 405) {
                     // A hub older than the route answers 405 for an unknown GET,
                     // and blank text would read as 'the URL gave nothing'.
-                    if (out) out.textContent = 'hub cannot probe (restart it)';
+                    say('hub cannot probe (restart it)');
                 } else if (!response.ok) {
-                    if (out) out.textContent = `hub answered ${response.status}`;
+                    say(`hub answered ${response.status}`);
                 } else {
-                    if (out) out.textContent = probeLine(await response.json());
+                    say(probeLine(await response.json()));
                 }
             } catch (error) {
-                if (out) out.textContent = 'no hub answer';
+                say('no hub answer');
             } finally {
                 button.disabled = false;
-                button.dataset.busy = '';
             }
         }
 
@@ -1422,7 +1443,7 @@
                             ${historyPanel}
                         </div>
                         <div class="job-actions">${historyBtn}${copyBtn}${retryBtn}${probeBtn}${ctrlBtn}${cancelBtn}
-                            <span class="probe-out" id="probe-${itemAttr}"></span></div>
+                            <span class="probe-out" id="probe-${itemAttr}">${escapeHtml(probeAnswers[job.itemId] || '')}</span></div>
                         ${progress > 0 && progress < 100 ? `<div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-fill" style="width: ${progress}%"></div></div>` : (unknownTotal ? `<div class="progress-track indeterminate" role="progressbar" aria-label="size unknown"><div class="progress-fill"></div></div>` : '')}
                     </article>
                 `;

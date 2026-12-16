@@ -40,7 +40,8 @@ the read; only `fix` and `preview` POST.)
     hub routes              every route stamp, the unstamped count, egress posture
     hub prune [status ...]  clear terminal rows by status (default: expired)
     hub retry <id> [...]    re-arm dead rows back to queued; [--failed] [--expired]
-    [--failed] [--expired]  sweeps the rows the hub itself names as dead
+    [--failed] [--expired]  sweeps the rows the hub itself names as dead, and
+                            [preview] prints the rows it would move without moving them
     hub pull <url> [name]   queue one URL and let the pool run it; [name] is the
                             file stem the library gets
     hub pages [N] [worst]   the source tabs by payloads gained, or by links lost
@@ -1098,19 +1099,23 @@ def _match_ids(ids, value):
 def find_items(base: str, token: Optional[str], values, scan: int = FIND_SCAN):
     """Resolve several pasted ids with ONE scan of the newest rows, or None.
 
-    None means the scan could not be had (no hub, an old hub, a refusal) and the
-    caller must proceed as if no resolution existed — never as if the ids were
-    wrong. `hub retry` names N ids and mutates, so it cannot afford N scans, and
-    a write to a guessed id is worse than a read from one.
+    Returns `(answers, rows_by_id)` where answers maps each lowercased value to
+    its (kind, payload) and rows_by_id maps an itemId to the lean row the scan
+    carried. None means the scan could not be had (no hub, an old hub, a refusal)
+    and the caller must proceed as if no resolution existed — never as if the ids
+    were wrong. `hub retry` names N ids and mutates, so it cannot afford N scans,
+    and a write to a guessed id is worse than a read from one.
     """
     wanted = [str(one).strip().lower() for one in values if str(one).strip()]
     if not wanted:
-        return {}
+        return {}, {}
     code, rows = get(base, token, f"/api/jobs?limit={int(scan)}")
     if code != 200 or not isinstance(rows, list):
         return None
     ids = [str(row.get("itemId") or "") for row in rows if row.get("itemId")]
-    return {value: _match_ids(ids, value) for value in wanted}
+    answers = {value: _match_ids(ids, value) for value in wanted}
+    return answers, {str(row.get("itemId")): row for row in rows
+                     if row.get("itemId")}
 
 
 def find_item(base: str, token: Optional[str], fragment, scan: int = FIND_SCAN):
@@ -1130,7 +1135,7 @@ def find_item(base: str, token: Optional[str], fragment, scan: int = FIND_SCAN):
     answers = find_items(base, token, [value], scan=scan)
     if answers is None:
         return "not-found", 0
-    return answers.get(value, ("not-found", 0))
+    return answers[0].get(value, ("not-found", 0))
 
 
 def _find_report(verb: str, fragment, kind, payload) -> Optional[str]:
@@ -1551,11 +1556,13 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
         # `--failed` / `--expired` name a sweep; anything else is an itemId. A
         # bare `hub retry` is a usage error rather than a silent no-op, because a
         # command that prints nothing looks like a command that did nothing.
-        usage = ("usage: hub retry <itemId|fragment> [...] [--failed] [--expired]   "
+        usage = ("usage: hub retry <itemId|fragment> [...] [--failed] [--expired] [preview]   "
                  "(re-arms a dead row back to queued; a sweep asks the hub which "
-                 "rows are dead, and only failed/expired are re-armable)")
+                 "rows are dead, only failed/expired are re-armable, and `preview` "
+                 "prints the rows without writing them)")
         flags = {"--failed": "failed", "--expired": "expired"}
         ids, statuses = [], []
+        preview = False
         for arg in argv[1:]:
             text = str(arg).strip()
             if not text:
@@ -1563,6 +1570,12 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
             if text.lower() in ("-h", "--help", "help"):
                 out(usage)
                 return EXIT_OK
+            # Checked before the flag branch, because `--dry` has two dashes and is
+            # still this word; checked before the id branch, because an unpicked-up
+            # word here silently becomes an itemId the hub reports as `missing`.
+            if text.lower() in ("preview", "dry", "--preview", "--dry"):
+                preview = True
+                continue
             if text.startswith("--"):
                 mapped = flags.get(text.lower())
                 if not mapped:
@@ -1575,7 +1588,7 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
         if not ids and not statuses:
             out(usage)
             return EXIT_BAD_ARGS
-        return verb_retry(base, token, out, ids, statuses)
+        return verb_retry(base, token, out, ids, statuses, preview=preview)
     if verb == "pull":
         if len(argv) < 2:
             out("usage: hub pull <url> [name]   (queues one URL and lets the worker "
@@ -1832,7 +1845,7 @@ RETRYABLE = ("failed", "expired")
 
 
 def verb_retry(base: str, token: Optional[str], out, ids=(), statuses=(),
-               cap: int = RETRY_CAP) -> int:
+               cap: int = RETRY_CAP, preview: bool = False) -> int:
     """Re-arm dead rows from a bare shell — RT-CLIRETRY.
 
     `hub retry item-x item-y` or `hub retry --failed [--expired]`. The console has
@@ -1866,9 +1879,12 @@ def verb_retry(base: str, token: Optional[str], out, ids=(), statuses=(),
     # did not mean is a mutation no message can undo. Ambiguity is a refusal with
     # nothing spent; an id that is nowhere is left exactly as typed, so the hub's own
     # `missing` report stays the authority on it.
+    row_index: dict = {}
     if picked:
-        answers = find_items(base, token, picked)
-        if answers:
+        pair = find_items(base, token, picked)
+        if pair:
+            answers, scanned = pair
+            row_index.update(scanned)
             mapped_ids, mapped_notes, clashes = [], [], []
             for one in picked:
                 kind, payload = answers.get(one.strip().lower(),
@@ -1911,12 +1927,39 @@ def verb_retry(base: str, token: Optional[str], out, ids=(), statuses=(),
             ignored_filter = True
         for row in payload:
             item_id = str(row.get("itemId") or "").strip()
-            if item_id and item_id not in resolved:
+            if not item_id:
+                continue
+            row_index.setdefault(item_id, row)
+            if item_id not in resolved:
                 resolved.append(item_id)
 
     if not resolved:
         out("retry: nothing to re-arm"
             + (f" ({', '.join(dict.fromkeys(wanted))})" if wanted else ""))
+        return EXIT_OK
+
+    # RT-RETRYDRY: the sweep could only spend what it named. `hub names` grew a
+    # preview before its `fix`, and retry is the bigger write of the two -- the
+    # measurement that motivated this verb was 148 dead rows, 79 of them hub-offline,
+    # all re-armed by one command -- so the same ask-first rule applies: print what
+    # WOULD move, with the error class that decides whether it is worth moving, and
+    # POST nothing.
+    if preview:
+        shown = resolved[:10]
+        out(f"would re-arm {len(resolved)} row(s):")
+        for item_id in shown:
+            row = row_index.get(item_id) or {}
+            state = str(row.get("status") or "(not in the newest rows)")
+            _err = _row_error(row)
+            err = f"{_err:<24}" if _err else " " * 24
+            size = (_size_column(row.get("bytesDone") or 0, row.get("bytesTotal"))
+                    if row else "")
+            out(f"  {item_id:<41} {state:<11} {err} {size}")
+        if len(resolved) > len(shown):
+            out(f"  ... {len(resolved) - len(shown)} more")
+        if cap and len(resolved) >= cap:
+            out(f"  note: capped at {cap} row(s) - the write is capped the same way")
+        out("  note: nothing was re-armed - drop `preview` to write")
         return EXIT_OK
 
     code, body = post(base, token, "/api/retry", {"itemIds": resolved})

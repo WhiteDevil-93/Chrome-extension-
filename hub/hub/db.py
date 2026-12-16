@@ -1678,6 +1678,86 @@ class HubDB:
             "hostWindow": int(host_window),
         }
 
+    def host_throughput(self, window: int = 1500, rows_per_host: int = 20,
+                       limit_hosts: int = 8, host: Optional[str] = None) -> dict:
+        """What each host actually delivered, from the rows that were timed.
+
+        RT-THRUHIST. `throughput_mbps` (telemetry.py:65) is a five-second
+        in-memory deque pruned at telemetry.py:60 and fed by exactly one caller
+        (jobs.py:174, chunk-sized, no host attached), so the hub can say what it
+        is doing right now and nothing about what a host averaged last night —
+        and that window is gone on restart, which is when the question actually
+        gets asked. This is read-side: no hot path, no new table.
+
+        The inputs are already on the row. `bytesDone` and `durationMs` (V19) are
+        written by the worker as RUN time, not queue-plus-run. Only rows carrying
+        both are timed and the subset is disclosed rather than averaged away:
+        measured 2026-12-16 on the live table, **114 of 650 rows carry a
+        duration**, so an average over "every row" would be an average over the
+        timed subset wearing the whole table's clothes. Median, not mean, because
+        one circuit-drop retry at 4 KB/s should not move the answer a host earns
+        over fifty pulls. Host spelling is the hub's own `host_of`, the same one
+        the failure cards use, so one host has one name on the screen.
+        """
+        window = max(1, int(window))
+        rows_per_host = max(1, int(rows_per_host))
+        limit_hosts = max(1, int(limit_hosts))
+        # Accept either spelling: `hub throughput one.test` and
+        # `hub throughput https://one.test/a.mp4` name the same host.
+        want = (normalize_host(host_of(str(host).strip()) or str(host).strip())
+                .lower() if host else "")
+        # LockedConnection hands back a CursorProxy, so fetchall() before looping.
+        rows = self.conn.execute(
+            "SELECT url, bytesDone, durationMs FROM items "
+            "ORDER BY updated_at DESC LIMIT ?", (window,)).fetchall()
+        totals: dict = {}
+        for url, bytes_done, duration_ms in rows:
+            name = host_of(url) or "(no host)"
+            if want and name.lower() != want:
+                continue
+            entry = totals.setdefault(name, {"host": name, "pulls": 0, "timed": 0,
+                                             "bytes": 0, "rates": []})
+            entry["pulls"] += 1
+            moved = int(bytes_done or 0)
+            entry["bytes"] += moved
+            if duration_ms and int(duration_ms) > 0 and moved > 0:
+                entry["timed"] += 1
+                if len(entry["rates"]) < rows_per_host:
+                    # Megabits per second, the unit the operator quotes a link in.
+                    entry["rates"].append(
+                        moved * 8.0 / (int(duration_ms) / 1000.0) / 1_000_000.0)
+
+        def _median(values):
+            if not values:
+                return None
+            ordered = sorted(values)
+            mid = len(ordered) // 2
+            if len(ordered) % 2:
+                return ordered[mid]
+            return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+        ranked = [entry for entry in totals.values() if entry["pulls"]]
+        # Bytes first because "why is the library slow" is a volume question;
+        # the name only breaks a tie, so the list does not shuffle between polls.
+        ranked.sort(key=lambda entry: (-entry["bytes"], entry["host"]))
+        hosts = []
+        for entry in ranked[:limit_hosts]:
+            rates = entry["rates"]
+            hosts.append({"host": entry["host"], "pulls": entry["pulls"],
+                          "timed": entry["timed"], "bytes": entry["bytes"],
+                          "mbps": (round(_median(rates), 3) if rates else None),
+                          "mbpsLow": (round(min(rates), 3) if rates else None),
+                          "mbpsHigh": (round(max(rates), 3) if rates else None)})
+        return {"hosts": hosts,
+                "window": window,
+                # The window is the whole window even when `host` narrows the
+                # list, so the coverage line cannot be read as host-wide.
+                "windowRows": len(rows),
+                "timedRows": sum(1 for _, _, d in rows if d and int(d) > 0),
+                "rowsPerHost": rows_per_host,
+                "filtered": bool(want),
+                "generatedAt": _utcnow_iso()}
+
     def route_audit(self, recent: int = 50) -> dict:
         """How much of the table can say which hop served it, in rows and bytes.
 

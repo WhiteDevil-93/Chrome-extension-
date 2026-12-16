@@ -10,8 +10,8 @@ a legacy token found on disk and migrated OUT of the file, then a fresh
 generation (`__main__.py:83-95`, and a write is only saved back without the
 token). So "just curl it" is not a sentence that survives contact with this hub.
 
-Twelve verbs, each resolving the token and the port itself, so the shell needs
-nothing beyond a hub already running. Eight only ask; four POST, and every POST
+Thirteen verbs, each resolving the token and the port itself, so the shell needs
+nothing beyond a hub already running. Nine only ask; four POST, and every POST
 here is a deliberate write rather than a formality — `next` because a dispense
 that does not mark what it handed out dispenses the same three URLs forever,
 `prune` because terminal rows are the queue's memory, `names fix` because the
@@ -36,6 +36,7 @@ the read; only `fix` and `preview` POST.)
                             file stem the library gets
     hub pages [N] [worst]   the source tabs by payloads gained, or by links lost
     hub names [N] [fix]     the landed-name audit; `preview`/`fix` runs the repair
+    hub throughput [host]   per-host rate from the rows the worker already timed
 
 They deliberately do NOT go through the browser or the extension: the point is
 to ask the running hub a question when the browser is the thing you are trying
@@ -60,7 +61,7 @@ from hub.protocol import lane_label
 
 DEFAULT_PORT = 18790
 VERBS = ("status", "lanes", "tail", "attempts", "next", "replay", "bootlog", "routes",
-         "prune", "pull", "pages", "names")
+         "prune", "pull", "pages", "names", "throughput")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
@@ -1276,6 +1277,8 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
                 "that repeats it)")
             return EXIT_BAD_ARGS
         return verb_replay(base, token, out, argv[1])
+    if verb == "throughput":
+        return verb_throughput(base, token, out, argv[1:])
     if verb == "routes":
         return verb_routes(base, token, out)
     if verb == "prune":
@@ -1380,6 +1383,59 @@ def verb_routes(base: str, token: Optional[str], out) -> int:
                      f"not evidence of the home line)")
         out(line)
     out(f"total   {summary.get('total', '?')} items")
+    return EXIT_OK
+
+
+def verb_throughput(base: str, token: Optional[str], out, args) -> int:
+    """Per-host delivery rate from the rows the worker timed -- RT-THRUHIST.
+
+    `hub throughput [host]`. /health's rate is a five-second window that lives in
+    one process and dies with it; this answers the question that survives a
+    restart -- what does this host actually give me. The denominator is printed
+    first on purpose: most of the table predates V19's clock, and a median
+    computed on a subset has to say so on the same screen as the number.
+    """
+    host = str(args[0]).strip() if args and str(args[0]).strip() else None
+    query = "/api/throughput?window=1500&limit=8"
+    if host:
+        query += "&host=" + urllib.parse.quote(host)
+    status, body = get(base, token, query)
+    if status == 0:
+        out("hub throughput: no hub answering (start it, or check the port in config.json)")
+        return EXIT_NO_HUB
+    if status in (401, 403):
+        refused = body.get("code") if isinstance(body, dict) else status
+        out(f"hub throughput: refused ({refused}) - is this the hub's token?")
+        return EXIT_NO_TOKEN
+    if status in (404, 405):
+        out("hub throughput: this hub has no /api/throughput - restart it onto the current build")
+        return EXIT_NO_HUB
+    if status != 200 or not isinstance(body, dict):
+        out(f"hub throughput: the hub answered {status} - no rate to read")
+        return EXIT_NO_HUB
+    rows = int(body.get("windowRows") or 0)
+    timed = int(body.get("timedRows") or 0)
+    out(f"throughput  {timed} of {rows} row(s) in the window carry a duration"
+        + ("" if timed else "  (the clock starts with V19)"))
+    hosts = body.get("hosts") or []
+    if not isinstance(hosts, list) or not hosts:
+        out("  nothing timed yet - no row in the window has a duration to divide by")
+        return EXIT_OK
+    for entry in hosts:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("host") or "?")
+        mbps = entry.get("mbps")
+        rate = ""
+        if mbps is not None:
+            rate = (f"  {float(mbps):.1f} Mbps median"
+                    f" ({float(entry.get('mbpsLow') or 0):.1f} low,"
+                    f" {float(entry.get('mbpsHigh') or 0):.1f} high)")
+        out(f"  {name[:46]:46s} {int(entry.get('pulls') or 0):>4} pull(s)"
+            f" / {int(entry.get('timed') or 0):>4} timed"
+            f"  {_human_bytes(int(entry.get('bytes') or 0)):>9}{rate}")
+    if body.get("filtered"):
+        out(f"  filtered to {host!r}; the counts above are that host only")
     return EXIT_OK
 
 

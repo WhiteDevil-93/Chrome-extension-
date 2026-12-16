@@ -573,6 +573,35 @@ def make_app(
                                               // 86400},
                                      "generatedAt": utc_now_iso()})
 
+    @app.get("/api/throughput")
+    async def api_throughput(request: Request):
+        """Read-only: what each host actually delivered — RT-THRUHIST.
+
+        `/health` carries a five-second in-memory rate, which answers "right now"
+        and nothing else; after a slow batch the question is per-host and in the
+        past. The answer is computed from the rows the worker already timed
+        (`bytesDone` over `durationMs`, V19), so the honest shape of the answer
+        includes how few rows carry a clock — `timedRows` beside `windowRows` —
+        because an average with no denominator is how a 114-row subset gets read
+        as a 650-row claim.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        params = request.query_params
+        try:
+            window = int(params.get("window") or 1500)
+            limit = int(params.get("limit") or 8)
+        except (TypeError, ValueError):
+            return _error_response(400, "bad-request",
+                                   "window and limit must be numbers")
+        if window < 1 or limit < 1:
+            return _error_response(400, "bad-request",
+                                   "window and limit must be at least 1")
+        return JSONResponse(status_code=200, content=jobs.db.host_throughput(
+            window=window, limit_hosts=limit,
+            host=(params.get("host") or None)))
+
     @app.get("/pages")
     async def pages(request: Request):
         """Read-only: payloads per scraped page. RT-PAGES — the tab-level view

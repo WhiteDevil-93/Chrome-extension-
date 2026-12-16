@@ -1511,7 +1511,14 @@ def make_app(
     lane3_widepipe = lane3_widepipe or Lane3Widepipe(config, disk, jobs, telemetry)
 
     # Start a background worker to process enqueued jobs
-    MAX_WORKERS = _max_workers_from_env()
+    # RT-WIDTHCFG: the width was env-only, so every "3 at a time" meant restarting
+    # with a variable in front of the launcher. config.json now carries it and the
+    # env still overrides (the operator experiment keeps its escape hatch).
+    try:
+        configured_width = int(config.get("maxWorkers") or 4)
+    except (TypeError, ValueError):
+        configured_width = 4
+    MAX_WORKERS = _max_workers_from_env(configured_width)
     # M-40: bounded submissions per pump pass (two waves of the pool).
     MAX_SUBMITS_PER_PASS = MAX_WORKERS * 2
     

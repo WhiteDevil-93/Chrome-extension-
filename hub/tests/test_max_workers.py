@@ -43,3 +43,14 @@ def test_the_width_is_clamped_to_one_box(monkeypatch):
 def test_a_caller_can_supply_its_own_default(monkeypatch):
     monkeypatch.setenv("ABL_HUB_MAX_WORKERS", "nope")
     assert _max_workers_from_env(default=3) == 3
+
+
+def test_the_configured_width_is_the_default(monkeypatch):
+    """RT-WIDTHCFG: config.json's `maxWorkers` arrives as the caller's default."""
+    monkeypatch.delenv("ABL_HUB_MAX_WORKERS", raising=False)
+    assert _max_workers_from_env(3) == 3
+
+
+def test_the_env_still_overrides_the_configured_width(monkeypatch):
+    monkeypatch.setenv("ABL_HUB_MAX_WORKERS", "5")
+    assert _max_workers_from_env(3) == 5

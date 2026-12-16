@@ -79,6 +79,7 @@ from typing import Iterable, List, Optional, Tuple
 
 from hub.__main__ import HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, _keychain_get, load_config
 from hub import disk as hub_disk
+from hub import lane_memory
 from hub.hostnames import host_of
 from hub.protocol import ItemState, lane_label
 
@@ -212,6 +213,93 @@ def _human_clock(value) -> str:
     except (TypeError, ValueError):
         return ""
     return time.strftime("%H:%M:%S", time.gmtime(stamp))
+
+
+def _human_age(seconds) -> str:
+    """An age the way a clause reads it: 40s, 4m, 3h 6m, 20h, 2d 7h, 90d.
+
+    `_human_uptime` is the right shape for a hub that has been up since the boot
+    log, and the wrong shape for an age squeezed into a bracket: it always prints
+    minutes, so 49.5 hours came out as "2d 0h 30m" and the "0h" is noise nobody
+    asked about. Ages over six hours drop the minutes because precision past a
+    part of an hour says nothing about a punishment; days are named at all because
+    the lane ledger's real ages measured 2026-12-16 ran from 4 minutes to 55 hours,
+    and "20h" against "2d 7h" is what separates a live failure from a fossil. Empty
+    for anything unparseable or absent, so a caller can skip the clause entirely —
+    the column is NOT NULL DEFAULT 0, and fresh_memory already drops a 0 stamp as
+    out of window, so an unstamped record never reaches this formatter.
+    """
+    try:
+        n = float(seconds)
+    except (TypeError, ValueError):
+        return ""
+    if n < 0:
+        n = 0.0
+    if n < 60:
+        return f"{int(n)}s"
+    if n < 3600:
+        return f"{int(n // 60)}m"
+    if n < 86400:
+        hours = int(n // 3600)
+        minutes = int(n % 3600 // 60)
+        # A zero remainder is not a measurement. `_human_uptime` prints "1h 0m"
+        # because an uptime line wants a fixed shape; a clause inside a lane line
+        # does not, and "1h 0m ago" reads like a rounding bug.
+        if hours >= 6 or not minutes:
+            return f"{hours}h"
+        return f"{hours}h {minutes}m"
+    days = int(n // 86400)
+    rest_hours = int(n % 86400 // 3600)
+    if days >= 3 or not rest_hours:
+        return f"{days}d"
+    return f"{days}d {rest_hours}h"
+
+
+def _lane_run_clause(record, *, now: Optional[float] = None) -> str:
+    """`[last run 49h ago]` for one lane record — RT-LANEAAGE.
+
+    The ledger's `ts` is the only date on a lane record, and the demotion line
+    never printed it: `hub lanes` said `0ok/46fail/internal=demoted` and an
+    operator could not tell a punishment earned in the last minute from one
+    earned two days ago and never re-earned. Measured on the live ledger the same
+    evening, 16 of 49 records are demoted and their `ts` ages span 4 minutes to
+    55 hours — the twelve oldest are all 45h or more, which is a label, not a
+    signal.
+
+    The wording is the whole point of the helper. `ts` is stamped by
+    `db.note_lane_outcome` on EVERY outcome, charged or not, so "last run" is the
+    only claim it supports; saying "last fail" would be a lie on the row that
+    holds the corpus's biggest streak (`cdn.gff.network/Lane2Direct 37ok/162fail`,
+    `ts` four minutes old, its last charged fail 3.1h back). When that last run
+    was an exonerated one — `lane_memory.status_charges` — the clause says
+    `not counted`, because the counter demonstrably did not move there.
+
+    Empty when the record is not a record or carries no usable stamp, so a hub
+    whose rows predate the column prints the line exactly as it used to.
+    """
+    if not isinstance(record, dict):
+        return ""
+    try:
+        stamp = float(record.get("ts") or 0)
+    except (TypeError, ValueError):
+        return ""
+    if stamp <= 0:
+        return ""
+    age = _human_age((time.time() if now is None else float(now)) - stamp)
+    if not age:
+        return ""
+    if lane_memory.status_charges(record.get("status")):
+        return f"[last run {age} ago]"
+    return f"[last run {age} ago - not counted]"
+
+
+# Printed once per verb output, not once per line, for the same reason the census
+# prints its rule once: the words only mean something alongside a number they
+# qualify, and repeating them under every host makes the line unreadable.
+_LANE_RUN_LEGEND = ("  [last run X ago] is when that lane last ran for the host - "
+                    "not the age of the streak. [not counted] means that run was a "
+                    "dead hop or a hub death, so the fail counter did not move "
+                    "there.")
 
 
 def _row_error(row, dash: str = "-") -> str:
@@ -772,6 +860,7 @@ def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[st
             "or name a host: hub lanes <host>")
         return EXIT_OK
     asked_any = False
+    showed_age = False          # RT-LANEAAGE: the legend rides the clause, not every line
     for host in names:
         status, body = get(base, token, f"/lane-stats?host={urllib.parse.quote(host)}")
         if status == 0:
@@ -818,6 +907,14 @@ def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[st
                      if isinstance(trail_record, dict) else 0)
             if tried and not (ok_n or fail_n):
                 text += f" ({tried} tried - none charged)"
+            # RT-LANEAAGE: only a demotion is a claim about the future — "this lane
+            # is last in line" — so only a demotion has to say how long ago its
+            # evidence is. A proven lane's age is not a question anybody asks.
+            if states.get(name) == "demoted":
+                clause = _lane_run_clause(record_state)
+                if clause:
+                    text += f" {clause}"
+                    showed_age = True
             parts.append(text)
         line = f"{host}: " + ";  ".join(parts)
         # RT-LANESTATE: measured cdn.gff.network/Lane2Direct sat at fail=153 with
@@ -828,6 +925,8 @@ def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[st
         if body.get("demotedOnly"):
             line += "  (all demoted - no other lane recorded for this host)"
         out(line)
+    if showed_age:
+        out(_LANE_RUN_LEGEND)
     return EXIT_OK if asked_any else EXIT_NO_TOKEN
 
 
@@ -886,17 +985,28 @@ def verb_lanes_census(base: str, token: Optional[str], out, limit: int = 10) -> 
             "hub still trusts")
         return EXIT_OK
     worst.sort(key=lambda row: (-row[0], row[1]))
+    showed_age = False
     for streak, host, demoted, demoted_only in worst[:max(1, int(limit))]:
-        parts = [f"{lane} {record.get('ok', 0)}ok/{record.get('fail', 0)}fail"
-                 f"{'/' + str(record.get('status')) if record.get('status') else ''}"
-                 for lane, record in sorted(demoted,
-                                            key=lambda row: -int(row[1].get('fail') or 0))]
+        parts = []
+        for lane, record in sorted(demoted, key=lambda row: -int(row[1].get("fail") or 0)):
+            # RT-LANEAAGE: same clause as `hub lanes <host>`, same reason. The
+            # census is the surface that lists every demotion in the ledger at
+            # once, which is exactly where "46fail" needs its date attached.
+            clause = _lane_run_clause(record)
+            if clause:
+                showed_age = True
+            parts.append(
+                f"{lane} {record.get('ok', 0)}ok/{record.get('fail', 0)}fail"
+                f"{'/' + str(record.get('status')) if record.get('status') else ''}"
+                + (f" {clause}" if clause else ""))
         out(f"  {host}  " + ";  ".join(parts)
             + ("  (nothing else recorded here - the demotion has nowhere to move "
                "the item)" if demoted_only else ""))
     if len(worst) > max(1, int(limit)):
         out(f"  ... {len(worst) - max(1, int(limit))} more host(s) with a demoted "
             f"lane (hub lanes <host> for one)")
+    if showed_age:
+        out(_LANE_RUN_LEGEND)
     return EXIT_OK
 
 

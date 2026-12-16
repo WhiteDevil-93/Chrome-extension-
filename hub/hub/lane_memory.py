@@ -81,6 +81,31 @@ def classify_lane_error(code, error_class="") -> str:
     return "internal"
 
 
+# RT-LANEAAGE: the one status the ledger stamps WITHOUT moving the fail counter.
+# app.py files an outcome with `counts_fail=status != "unavailable"` at both call
+# sites, so "unavailable" is the only stamp that is written and not charged. This
+# constant is the mirror of that rule for READERS — it exists because the stamp
+# and the counter answer different questions and only one of them is dated:
+# measured 2026-12-16 on the live table, `cdn.gff.network/Lane2Direct` sat at
+# 37ok/162fail/unavailable with its `ts` refreshed 4 minutes earlier, while its
+# attempt trail dated the last CHARGED fail at 3.1h — 136 attempt rows for that
+# pair, of which 2 classify as charged. So "the row was written 4 minutes ago" is
+# true and "the lane failed 4 minutes ago" would be false: traffic keeps
+# refreshing `ts` with exonerated hop deaths, which is RT-LANEDOOR's mechanism
+# (the seven-day TTL never ages such a record out) seen from the read side.
+UNCHARGED_STATUS = "unavailable"
+
+
+def status_charges(status) -> bool:
+    """False only for the stamp the writer files without charging the lane.
+
+    A missing or unknown status counts as charging: nothing in the row proves the
+    run was exonerated, and a reader should not be told a punishment was not
+    earned on the strength of a blank field.
+    """
+    return str(status or "").strip().lower() != UNCHARGED_STATUS
+
+
 def fresh_memory(per_host: dict, *, now: float | None = None) -> dict:
     """The memory with expired records dropped. Records that are not dicts go
     with them — a corrupt row is not a lane to learn from."""

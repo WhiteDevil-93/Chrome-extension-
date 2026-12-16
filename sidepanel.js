@@ -161,6 +161,11 @@ function percentOf(download, tick) {
 const WAITING_TEXT = {
   pending: 'Queued',
   'hub-queued': 'Queued on hub',
+  // RT-PANELQUEUEDRATE: `queued` — the hub-handoff re-queue (background.js:6858) — had no entry,
+  // so paintProgress wrote WAITING_TEXT['queued'] || '' and the row's rate slot rendered EMPTY.
+  // A handoff row therefore looked idle whether it was waiting or pulling bytes: nothing in the
+  // panel said which lane held it, while the popup has said "Queued on the hub" since RT-HANDOFFROW.
+  queued: 'Queued on hub',
   paused: 'Paused',
   'awaiting-session': 'Waiting for you to sign in to the site',
   'awaiting-browser': 'Waiting for the browser'
@@ -177,7 +182,13 @@ function paintProgress(row) {
   const done = formatBytes(tick && tick.bytesDone);
   const total = formatBytes((tick && tick.totalBytes) || download.totalSize);
   parts.bytes.textContent = done && total ? `${done} / ${total}` : (done || total);
-  if (download.status !== 'downloading' && !(download.status === 'hub-queued' && tick)) {
+  // RT-PANELQUEUEDRATE: this gate named hub-queued only. A `queued` handoff row with a live tick
+  // (which only started arriving once RT-HUBMERGEID resolved its item id) was thrown away into
+  // the waiting branch, so its speed and ETA never showed even while the hub streamed segments —
+  // and with no WAITING_TEXT entry it showed nothing at all. Both hub lanes now behave alike:
+  // bytes moving shows rate + ETA, no tick yet shows the waiting words.
+  const parkedOnHub = download.status === 'hub-queued' || download.status === 'queued';
+  if (download.status !== 'downloading' && !(parkedOnHub && tick)) {
     parts.rate.textContent = WAITING_TEXT[download.status] || '';
     return;
   }

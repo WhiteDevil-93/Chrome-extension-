@@ -98,6 +98,9 @@ describe('side panel design build', () => {
     }
     expect([...seen.keys()].sort()).toEqual(
       ['awaiting-browser', 'awaiting-session', 'cancelled', 'complete', 'complete-no-path', 'downloading',
-        'failed', 'hub-queued', 'paused', 'pending', 'skipped'].sort());
+        // RT-HANDOFFROW: `queued` is the hub-handoff re-queue (background.js:6858). Added
+        // here the day the panel started routing it; tests/sidepanel-status-coverage.test.js
+        // now derives this vocabulary from the worker so the list cannot fall behind again.
+        'failed', 'hub-queued', 'paused', 'pending', 'queued', 'skipped'].sort());
   });
 });

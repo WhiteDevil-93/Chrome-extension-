@@ -41,7 +41,12 @@ async function send(action, payload) {
 
 const pauseAllButton = document.getElementById('pauseAllButton');
 const retryAllButton = document.getElementById('retryAllButton');
-const IN_PROGRESS = ['downloading', 'pending', 'hub-queued', 'paused', 'awaiting-session', 'awaiting-browser'];
+// RT-HANDOFFROW (parity with popup.js): `queued` is stamped at background.js:6858 when the
+// hub takes a stream units disk-direct and the worker's staged chunks are deleted. It was
+// absent here, so rowFor's default sent a row the hub had just taken over to doneRow -
+// finished-looking, byte note from a size that is null, folder button hidden by a
+// savedPath that is also null - and no tile counted it.
+const IN_PROGRESS = ['downloading', 'pending', 'hub-queued', 'queued', 'paused', 'awaiting-session', 'awaiting-browser'];
 const FAILED = ['failed', 'cancelled'];
 
 // The hub settles a failed row with its error class in `error` (hub/protocol.py
@@ -304,7 +309,7 @@ function renderSummary(counts) {
   // duplicate-content wave drew a red row and a Done row while both tiles stayed at 0.
   document.getElementById('countActive').textContent = sum('downloading');
   document.getElementById('countQueued').textContent =
-    sum('pending', 'hub-queued', 'paused', 'awaiting-session', 'awaiting-browser');
+    sum('pending', 'hub-queued', 'queued', 'paused', 'awaiting-session', 'awaiting-browser');
   document.getElementById('countDone').textContent = sum('complete', 'complete-no-path', 'skipped');
   document.getElementById('countFailed').textContent = sum('failed', 'cancelled');
   retryAllButton.disabled = sum('failed') === 0;

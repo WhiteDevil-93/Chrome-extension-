@@ -7475,6 +7475,52 @@ describe('cancel-all (one worker pass over the live rows)', () => {
     expect(hubCancelItem.mock.calls.map(call => call[0]).sort()).toEqual(['item-hub-a', 'item-hub-b']);
   });
 
+  // RT-HANDOFFCANCEL: `queued` is the hub-handoff re-queue (background.js:6858) - the hub
+  // took the stream units disk-direct, so the row has the hub's item id but no hubJobId,
+  // because the worker never went through the hub lane's enqueue. Before this it was
+  // invisible to cancelAll, to the hub notify and to reconcile, which is the lane that
+  // exists precisely to stop a parked row sitting there forever.
+  test('cancelAll stops a hub-handoff row and cancels the id the hub itself returned', async () => {
+    const hubCancelItem = jest.fn(async () => ({}));
+    const { engine, store } = seededEngine([
+      { id: 'hand-a', status: 'queued', url: 'https://cdn.test/a.mp4', hubHandoffItem: 'item-hand-a' },
+      { id: 'hand-b', status: 'queued', url: 'https://cdn.test/b.mp4' },
+      { id: 'done-c', status: 'complete', url: 'https://cdn.test/c.mp4', savedPath: 'C:/Media/c.mp4' }
+    ], { hubCancelItem });
+    const result = await engine.cancelAll();
+    expect(result.cancelled).toBe(2);
+    // Neither handoff row has a local child, so neither may take the yt-dlp kill.
+    expect(result.ytDlpStopped).toBe(0);
+    expect(store.get('hand-a').status).toBe('cancelled');
+    expect(store.get('hand-b').status).toBe('cancelled');
+    expect(store.get('done-c').status).toBe('complete');
+    // Only the row the hub actually holds is notified, by the id the hub echoed.
+    expect(hubCancelItem.mock.calls.map(call => call[0])).toEqual(['item-hand-a']);
+  });
+
+  test('reconcile settles a hub-handoff row through the id it carries', async () => {
+    const { bg, store } = seededEngine([
+      { id: 'hand-a', status: 'queued', url: 'https://cdn.test/a.mp4', hubHandoffItem: 'item-hand-a' },
+      // A stale 'queued' row with no evidence the hub ever held it stays put: sweeping it
+      // to hub-item-unknown would fail rows the hub never saw.
+      { id: 'stale-b', status: 'queued', url: 'https://cdn.test/b.mp4' }
+    ], {
+      hubItemStates: async (ids) => (ids.includes('item-hand-a') ? [{
+        itemId: 'item-hand-a', jobId: 'job-h', state: 'complete',
+        bytesDone: 4096, finalPath: 'C:/Media/hand-a.mp4'
+      }] : [])
+    });
+    const realGet = bg.chrome.storage.local.get;
+    bg.chrome.storage.local.get = async (keys) => (
+      Array.isArray(keys) && keys.includes('useHub') ? { useHub: true } : realGet(keys));
+    const result = await bg.reconcileHubRows();
+    expect(result).toEqual({ checked: 1, settled: 1 });
+    const row = store.get('hand-a');
+    expect(row.status).toBe('complete');
+    expect(row.savedPath).toBe('C:/Media/hand-a.mp4');
+    expect(store.get('stale-b').status).toBe('queued');
+  });
+
   test('reconcile settles a parked hub row the stream never delivered', async () => {
     const { bg, store } = seededEngine([
       { id: 'park-a', status: 'hub-queued', url: 'https://cdn.test/a.mp4', hubJobId: 'job-a' }

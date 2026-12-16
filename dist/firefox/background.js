@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '7814ff1a5d8b7b36', modules: 31 };
+const ABLIERATED_BUILD = { digest: '5526e729582493fe', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -578,7 +578,16 @@ async function reconcileHubRows() {
 
 
   const rows = await downloadEngine.storage.getAllDownloads().catch(() => []);
-  const parked = (rows || []).filter(row => row && row.status === 'hub-queued' && row.hubJobId);
+
+
+
+
+
+
+  const hubRowId = (row) => row.hubHandoffItem || `item-${row.id}`;
+  const parked = (rows || []).filter(row => row && (
+    (row.status === 'hub-queued' && row.hubJobId)
+    || (row.status === 'queued' && row.hubHandoffItem)));
   if (!parked.length) {
     return { checked: 0, settled: 0 };
   }
@@ -586,7 +595,7 @@ async function reconcileHubRows() {
   if (!settings.useHub) {
     return { checked: parked.length, settled: 0, reason: 'hub-off' };
   }
-  const events = await hubItemStates(parked.map(row => `item-${row.id}`))
+  const events = await hubItemStates(parked.map(hubRowId))
     .catch(() => null);
   if (!events) {
     return { checked: parked.length, settled: 0, reason: 'hub-unreachable' };
@@ -595,7 +604,7 @@ async function reconcileHubRows() {
   const terminal = new Set(['complete', 'failed', 'expired', 'cancelled']);
   let settled = 0;
   for (const row of parked) {
-    const event = byId.get(`item-${row.id}`);
+    const event = byId.get(hubRowId(row));
     if (!event) {
       await settleHubDownload(row.id, {
         patch: { status: 'failed', error: 'hub-item-unknown' },
@@ -8974,12 +8983,17 @@ class DownloadEngine {
 
   async cancelAll() {
     const records = await this.storage.getAllDownloads().catch(() => []);
+
+
+
+
     const live = records.filter(record => record &&
-      ['downloading', 'pending', 'paused', 'awaiting-session', 'awaiting-browser', 'hub-queued']
+      ['downloading', 'pending', 'paused', 'awaiting-session', 'awaiting-browser',
+        'hub-queued', 'queued']
         .includes(record.status));
     const result = { cancelled: 0, ytDlpStopped: 0, errors: [] };
     for (const record of live) {
-      const parkedOnHub = record.status === 'hub-queued';
+      const parkedOnHub = record.status === 'hub-queued' || record.status === 'queued';
       const viaYtDlp = !parkedOnHub && (record.viaYtDlp === true || Boolean(record.jobId));
       try {
         if (viaYtDlp) {
@@ -9063,10 +9077,17 @@ class DownloadEngine {
 
 
 
+
+
+
+
   notifyHubCancel(source, downloadId) {
-    if (!source || !source.hubJobId) return;
+    if (!source) return;
+    const target = source.hubHandoffItem
+      || (source.hubJobId ? `item-${downloadId}` : null);
+    if (!target) return;
     if (typeof hubCancelItem !== 'function') return;
-    hubCancelItem(`item-${downloadId}`).catch(error => {
+    hubCancelItem(target).catch(error => {
       console.warn(`Hub cancel notify failed for ${downloadId}: ${error && error.message}`);
     });
   }

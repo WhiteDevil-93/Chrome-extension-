@@ -1778,7 +1778,7 @@ let cancelAllArmedUntil = 0;
 // deliberately does NOT include `hub-queued` — the hub has no pause — which is the only
 // reason the two buttons do not share this list.
 const CANCELLABLE_STATUSES = ['downloading', 'pending', 'paused', 'awaiting-session',
-  'awaiting-browser', 'hub-queued'];
+  'awaiting-browser', 'hub-queued', 'queued'];
 
 function cancelAllArmedAt() {
   return cancelAllArmedUntil;
@@ -1795,7 +1795,7 @@ function syncToolAvailability() {
   // queue line — the button sat disabled over a hub queue of 149 while the line read
   // "0 of 149 done" with nothing to explain the other 149. Pause/Resume stays as it was:
   // the hub has no pause.
-  const onHub = countByStatus(['hub-queued']);
+  const onHub = countByStatus(['hub-queued', 'queued']);
 
   const pauseResumeButton = document.getElementById('pauseResumeButton');
   if (pauseResumeButton) {
@@ -2650,7 +2650,7 @@ let downloadListLimit = 8;
 
 const DOWNLOAD_FILTERS = {
   all: () => true,
-  active: d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session' || d.status === 'awaiting-browser' || d.status === 'hub-queued',
+  active: d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session' || d.status === 'awaiting-browser' || d.status === 'hub-queued' || d.status === 'queued',
   done: d => d.status === 'complete' || d.status === 'complete-no-path',
   failed: d => d.status === 'failed' || d.status === 'cancelled'
 };

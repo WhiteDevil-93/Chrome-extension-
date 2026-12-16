@@ -75,12 +75,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from typing import Iterable, List, Optional, Tuple
 
 from hub.__main__ import HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, _keychain_get, load_config
 from hub import disk as hub_disk
 from hub import lane_memory
 from hub.hostnames import host_of
+from hub.db import TERMINAL_STATUSES
 from hub.protocol import ItemState, lane_label
 
 DEFAULT_PORT = 18790
@@ -127,6 +129,7 @@ NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just w
 # The words `hub tail` accepts as a row filter, straight off the state machine so the
 # CLI cannot drift ahead of the schema (ItemState is what the hub writes).
 TAIL_STATUSES = tuple(state.value for state in ItemState)
+DRAIN_WINDOW_MIN = 60       # minutes `hub status` projects the queue over
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
 EXIT_NO_HUB = 4
@@ -691,6 +694,79 @@ def _lanes_line(base: str, token: Optional[str]) -> str:
     return line
 
 
+def _iso_epoch(value) -> Optional[float]:
+    """Hub stamps are `2026-12-16T13:08:31Z` — UTC, second resolution.
+
+    None for a missing or malformed stamp: a row with an unreadable clock must
+    not silently count into a rate, and it must not raise in a status screen.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.strptime(value.strip(), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return stamp.replace(tzinfo=timezone.utc).timestamp()
+
+
+def drain_line(base: str, token: Optional[str], queued: int, out,
+               *, window_min: int = DRAIN_WINDOW_MIN,
+               now_epoch: Optional[float] = None) -> None:
+    """RT-DRAIN: how long the queue takes, from what the hub actually retired.
+
+    app.py names the formula — "roughly rank/width x mean service time" — as the
+    reason the pool width matters at all, and nothing on the screen ever computed
+    it. Measured live 2026-12-16, the service-time version is fiction on this
+    corpus: 21 queued, width 4, median pull 19.4 s over the last 50 rows projects
+    **1.7 min**, while the oldest queued row had already waited **17.6 min**. Two
+    reasons, both measured: a service time says nothing about arrival pressure
+    (this hub retired 97 URL(s) in 60 min and took on 113, so the queue grows
+    while every individual pull is quick), and the median is 13x smaller than the
+    mean (19.4 s against 262.4 s) because a 300 MB segment pull and a 4 KB
+    thumbnail share one column — so a mean-based ETA is worse still.
+
+    So project from the observed RETIREMENT rate over a fixed wall window, count a
+    row retired on any terminal status (`db.TERMINAL_STATUSES` — a row leaves the
+    queue when it dies, not only when it succeeds; 44 of the 97 in that hour died
+    on a dead link), and print arrivals against it so the projection cannot be
+    read as a promise. One extra round trip and it is bounded: `/api/jobs` is the
+    lean list (546 KB at 742 rows by app.py's own measurement, 243 ms on
+    loopback), it is asked only when something is actually queued, and it is the
+    fourth trip behind `/health`, `/api/summary` and `/api/lanes`.
+    """
+    status, rows = get(base, token, "/api/jobs")
+    if status != 200 or not isinstance(rows, list) or not rows:
+        return
+    now = time.time() if now_epoch is None else float(now_epoch)
+    cut = now - window_min * 60
+    # 60 s of slack: the CLI and the hub are the same box under the ration, but a
+    # stamp slightly ahead of the CLI's clock is not a reason to drop the row.
+    horizon = now + 60
+    retired = 0
+    arrived = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        created = _iso_epoch(row.get("createdAt"))
+        if created is not None and created >= cut:
+            arrived += 1
+        updated = _iso_epoch(row.get("updatedAt"))
+        if (row.get("status") in TERMINAL_STATUSES and updated is not None
+                and cut <= updated <= horizon):
+            retired += 1
+    if not retired:
+        out(f"drain  nothing retired in the last {window_min} min - no rate to "
+            f"project the {queued} queued URL from")
+        return
+    per_min = retired / float(window_min)
+    trend = f"{retired} retired, {arrived} arrived in {window_min} min"
+    if arrived > retired:
+        trend += " - the queue is growing"
+    # queued/per_min is MINUTES and _human_uptime takes seconds.
+    out(f"drain  ~{_human_uptime(60.0 * queued / per_min)} for {queued} queued URL at "
+        f"{per_min:.2f}/min ({trend})")
+
+
 def verb_status(base: str, token: Optional[str], out) -> int:
     health_status, health = get(base, token, "/health")
     if health_status == 0:
@@ -803,6 +879,8 @@ def verb_status(base: str, token: Optional[str], out) -> int:
             if full and waiting:
                 pool += "  - full, the queue waits here"
             out(pool)
+        if waiting:
+            drain_line(base, token, waiting, out)
         # RT-WAITING: "no browser has opened it yet" is the actual claim; the
         # backlog line above already carries the counts, so this one carries the
         # clock. Absent means either nothing is queued or every queued URL is

@@ -42,7 +42,7 @@ from hub.protocol import lane_label
 
 DEFAULT_PORT = 18790
 VERBS = ("status", "lanes", "tail", "attempts", "next", "replay", "bootlog", "routes",
-         "prune", "pull", "pages")
+         "prune", "pull", "pages", "names")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
@@ -995,9 +995,69 @@ def verb_bootlog(base: str, token: str, out=print, count: Optional[int] = None) 
     return EXIT_OK
 
 
+def verb_names(base: str, token: str, out=print, limit: int = 3) -> int:
+    """`hub names [N]` — what the library root holds that the operator cannot use.
+
+    RT-NAMEAUDIT. Every other verb asks the database; this one asks the disk,
+    because the operator's complaint has always been about the folder. The three
+    classes carry different sentences on purpose: an extensionless file is a
+    naming bug with real bytes behind it, a zero-byte file is a scrape that handed
+    over the wrong link, and an unclaimed file is simply not a hub download —
+    saying "orphan" there would call the extension's own saves trash.
+    """
+    status, body = get(base, token, f"/api/names?limit={max(1, int(limit))}")
+    if status == 0:
+        out("hub names: no hub answering (start it, or check the port in config.json)")
+        return EXIT_NO_HUB
+    if status == 403:
+        out("hub names: the hub refused this token (bad-token)")
+        return EXIT_NO_TOKEN
+    # 405 as well as 404, measured rather than assumed: this hub answers an
+    # unknown GET with 405 Method Not Allowed — a catch-all POST route catches the
+    # path first — so a 404-only guard let an old hub print "clean" for an audit it
+    # never ran, which is a false all-clear on the operator's own library.
+    if status in (404, 405):
+        out("hub names: this hub has no /api/names - restart it onto the current build")
+        return EXIT_NO_HUB
+    if status != 200:
+        out(f"hub names: the hub answered {status} - no audit to read")
+        return EXIT_NO_HUB
+    if not isinstance(body, dict):
+        out(f"hub names: unexpected answer (status {status})")
+        return EXIT_NO_HUB
+    dead = body.get("noExtension") or {}
+    empty = body.get("zeroByte") or {}
+    unclaimed = body.get("orphans") or {}
+    out(f"names  {body.get('root', '?')} - {body.get('scanned', 0)} file(s) "
+        f"scanned, {body.get('claimed', 0)} name(s) claimed by a row")
+    if dead.get("count"):
+        mb = int(dead.get("bytes") or 0) / (1024 * 1024)
+        out(f"  no extension  {dead['count']} file(s), {mb:.1f} MB - real media, "
+            f"unopenable by name"
+            + (f"; {dead['unsniffable']} of unknown type"
+               if dead.get("unsniffable") else ""))
+        for row in (dead.get("examples") or [])[:max(1, int(limit))]:
+            out(f"    {row['name'][:56]!s} -> "
+                f"{row['wouldBecome'] or '(sniff found nothing)'}")
+    if empty.get("count"):
+        out(f"  zero byte       {empty['count']} file(s)")
+        for row in (empty.get("examples") or [])[:max(1, int(limit))]:
+            out(f"    {row['name'][:56]!s}"
+                + ("" if row.get("claimed") else "  (claimed by no row)"))
+    if unclaimed.get("count"):
+        mb = int(unclaimed.get("bytes") or 0) / (1024 * 1024)
+        out(f"  not a hub file  {unclaimed['count']} file(s), {mb:.1f} MB "
+            f"(.json sidecars excluded)")
+        for row in (unclaimed.get("examples") or [])[:max(1, int(limit))]:
+            out(f"    {row['name'][:56]!s}  {int(row['bytes']) / (1024 * 1024):.1f} MB")
+    if not (dead.get("count") or empty.get("count") or unclaimed.get("count")):
+        out("  clean - every file has an extension, none is empty, all are claimed")
+    return EXIT_OK
+
+
 def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None,
         out=print) -> int:
-    """Entry point for `hub status|lanes|tail|attempts|next|replay|bootlog`.
+    """Entry point for `hub status|lanes|tail|attempts|next|replay|bootlog|pages|names`.
     Returns an exit code."""
     verb = argv[0] if argv else "status"
     if verb not in VERBS:
@@ -1060,6 +1120,14 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
                 return EXIT_BAD_ARGS
             count = max(1, int(argv[1]))
         return verb_bootlog(base, token, out, count=count)
+    if verb == "names":
+        # Same rule as `pages`: only a number is the example count, and a
+        # non-number is ignored rather than guessed at.
+        limit = 3
+        for arg in argv[1:]:
+            if str(arg).strip().isdigit():
+                limit = max(1, int(arg))
+        return verb_names(base, token, out, limit=limit)
     if verb == "attempts":
         if len(argv) < 2:
             out("usage: hub attempts <itemId>   (ids are the first column of `hub tail`)")

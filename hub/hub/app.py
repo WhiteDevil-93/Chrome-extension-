@@ -1629,6 +1629,31 @@ def make_app(
         body["maxWorkers"] = int(MAX_WORKERS)
         return JSONResponse(status_code=200, content=body)
 
+    @app.get("/api/names")
+    async def api_names(request: Request):
+        """What the library root holds that the operator cannot use (RT-NAMEAUDIT).
+
+        The library is where the operator actually looks, and nothing in the hub
+        read it back: measured 2026-12-16, 1646 files under the root, 53 of them
+        named with no suffix at all (61 rows claim them, all `complete`, 3.3–9.8
+        MB of real MP4/MKV bytes Windows cannot open by name), 1 zero-byte file,
+        and no surface said so. `sniff_container` fixes that at rename time but
+        shipped on 2026-12-14, so it never repaired what had already landed.
+
+        Read-only by design — a repair renames files in the operator's library and
+        must be their decision, not a background sweep's. `.json` sidecars and
+        `.part` bodies are not counted as contents; see DiskManager.audit_names.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            limit = max(1, min(50, int(request.query_params.get("limit", 10))))
+        except (TypeError, ValueError):
+            limit = 10
+        return JSONResponse(status_code=200, content=jobs.disk.audit_names(
+            jobs.db.final_names(), limit=limit))
+
     @app.get("/api/bootlog")
     async def api_bootlog(request: Request):
         """The lines this hub's boot printed (RT-BOOTLOG).

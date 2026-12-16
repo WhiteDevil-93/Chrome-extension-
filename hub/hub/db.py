@@ -1826,6 +1826,19 @@ class HubDB:
                 "filedElsewhere": int(row[4] or 0),
                 "unwitnessed": int(row[5] or 0)}
 
+    def final_names(self) -> list:
+        """Every landed name this table claims, for the disk audit.
+
+        RT-NAMEAUDIT: the audit needs the claim set without shipping 650 rows,
+        and `finalName` is what `DiskManager.final_path()` resolves (disk.py:344),
+        so it — not `partPath` — is the name a file must match to be claimed.
+        Duplicates are kept: two rows may legitimately name the same file in
+        different subdirs, and the audit matches on name, not path.
+        """
+        return [row[0] for row in self.conn.execute(
+            "SELECT finalName FROM items "
+            "WHERE finalName IS NOT NULL AND finalName <> ''").fetchall()]
+
     def page_rollup(self, limit: int = 20, order: str = "payloads") -> dict:
         """Payloads grouped by the page they were scraped from.
 

@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 from urllib.parse import unquote, urlsplit
 
 CHUNK_SIZE = 1024 * 1024  # 1 MiB aligned chunks — H3 §3c
@@ -261,6 +261,80 @@ class DiskManager:
             n += 1
             candidate = f"{base} ({n}){ext}"
         return candidate
+
+    # ------------------------------------------------------------ audit
+
+    def audit_names(self, claimed: Iterable[str], limit: int = 10) -> dict:
+        """What is sitting in the library root that the operator cannot use.
+
+        RT-NAMEAUDIT. Three questions the hub can answer and no surface asked,
+        measured over the live root on 2026-12-16 (1646 files, 29 subdirs):
+
+        • `noExtension` — a file a `complete` row claims, with no suffix on its
+          name. 53 distinct names, claimed by 61 rows, all of them complete,
+          3.3–9.8 MB each, and the bytes are real (`ftypisom` → MP4). These are
+          the residue of the exact bug `sniff_container` fixes: that fix acts at
+          rename time, so it never repairs what already landed — every one of
+          them has an mtime on or before 2026-12-14, the day it shipped, and
+          there are none from 12-15 or 12-16. Windows cannot open them by name
+          and a dedupe pass cannot type them.
+        • `zeroByte` — 1 today (`Gay Gooning 576895548.php`, and a `.php` in a
+          media root says a scrape handed over the wrong link).
+        • `orphans` — files no hub row claims. `.json` is excluded as a
+          deliberate companion, not a stray: the hub writes `<stem>.json`
+          (disk.py:553) and the native host writes the same shape for browser
+          downloads (host.js:590, and db.py:184 says a hub file without one is
+          the anomaly). Unclaimed here means "not a hub download", which includes
+          anything the extension saved — it is NOT a claim of trash.
+
+        `.part` bodies and anything under a dot-directory (the segment lanes'
+        `.<itemId>-segments` workspaces) are excluded: both are in-flight, not
+        library contents.
+        """
+        claimed_set = {str(name) for name in claimed if name}
+        limit = max(1, int(limit))
+        no_extension, zero_byte, orphans = [], [], []
+        scanned = 0
+        for path in sorted(self.root.rglob("*")):
+            if not path.is_file():
+                continue
+            if path.name.startswith(".") or path.suffix == ".part":
+                continue
+            if any(part.startswith(".") for part in path.relative_to(self.root).parts[:-1]):
+                continue
+            scanned += 1
+            size = path.stat().st_size
+            is_claimed = path.name in claimed_set
+            if not path.suffix and is_claimed:
+                sniffed = sniff_container(path)
+                no_extension.append({
+                    "name": path.name, "dir": str(path.parent), "bytes": size,
+                    "sniff": sniffed,
+                    "wouldBecome": (path.name + sniffed) if sniffed else None})
+            if size == 0:
+                zero_byte.append({"name": path.name, "dir": str(path.parent),
+                                  "claimed": is_claimed})
+            elif not is_claimed and path.suffix.lower() != ".json":
+                orphans.append({"name": path.name, "dir": str(path.parent),
+                                "bytes": size})
+        return {
+            "root": str(self.root),
+            "scanned": scanned,
+            "claimed": len(claimed_set),
+            "noExtension": {
+                "count": len(no_extension),
+                "bytes": sum(row["bytes"] for row in no_extension),
+                "unsniffable": sum(1 for row in no_extension
+                                   if not row["sniff"]),
+                "examples": no_extension[:limit],
+            },
+            "zeroByte": {"count": len(zero_byte), "examples": zero_byte[:limit]},
+            "orphans": {
+                "count": len(orphans),
+                "bytes": sum(row["bytes"] for row in orphans),
+                "examples": orphans[:limit],
+            },
+        }
 
     # ------------------------------------------------------------ .part
 

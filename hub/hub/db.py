@@ -358,6 +358,21 @@ ALTER TABLE items ADD COLUMN durationMs INTEGER;
 # third words — the proxy URL verbatim, or 'home' — so there is no fourth word to
 # learn. NULL keeps the meaning route gave it: the row predates the stamp or its
 # lane never reached the wire. It never means home.
+#
+# RT-PROXYWORD correction to the first line, measured 2026-12-16: dc584d2 moved
+# the exit decision to enqueue (`JobManager._effective_proxy`, jobs.py) and stores
+# its result INTO items.proxy, so that column is no longer strictly the sender's
+# ask — it is the exit the row was TOLD to ride, in bare `host:port` form. It has
+# to be that: `item_subdir()` re-reads items.proxy on every later read to place
+# the .part and the final file, so a column that held only the raw ask would put a
+# resumed download's .part and its finished file in different folders. The
+# "empty in 650 of 650" figure above describes the rows that predate dc584d2 and
+# stays true of them — nothing was backfilled. The two columns are then the same
+# exit in two vocabularies, written at two different times: items.proxy at
+# enqueue (before any byte moves, because placement asks first), items.offeredProxy
+# when a lane actually reaches the wire. A row can therefore name its exit with
+# offeredProxy still NULL; that NULL means "no lane ran", never "no exit was
+# offered". Pinned by tests/test_offered.py.
 SCHEMA_V20 = """ALTER TABLE items ADD COLUMN offeredProxy TEXT;
 """
 

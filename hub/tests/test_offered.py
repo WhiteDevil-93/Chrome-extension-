@@ -1,8 +1,13 @@
 """RT-OFFERED — the row names the exit the hub OFFERED, not only the one that served.
 
-items.proxy is the SENDER's ask, and it is empty in 650 of 650 live rows (measured
+items.proxy was the SENDER's ask and it was empty in 650 of 650 live rows (measured
 2026-12-16 on a WAL snapshot): the senders on this machine never name an exit, so
-the exit comes from config.json's socks_proxy through _proxies_for. items.route
+the exit comes from config.json's socks_proxy through _proxies_for. RT-PROXYCOL
+(dc584d2) then moved that decision to enqueue — `JobManager._effective_proxy` writes
+the same exit into items.proxy before the first write, because `item_subdir()` reads
+that column to place the .part — so the column is now "the exit this row was told to
+ride", bare host:port, and only rows older than dc584d2 still read NULL for a hub
+with an exit configured. This suite pins BOTH columns' meanings side by side. items.route
 names the hop that SERVED — 114 stamped rows say 50x socks5h://127.0.0.1:9055, 64x
 'engine', 0x 'direct', 0x 'home' — but the offer itself was nowhere. The moment a
 hop is skipped, route reads 'direct' and the URL of the exit it skipped is gone,
@@ -122,7 +127,9 @@ def test_a_home_pull_names_home_rather_than_leaving_a_blank(
     row = tmp_hub.db.get_item("item-offered")
     assert row["route"] == "home"
     assert row["offeredProxy"] == "home"
-    # The sender's ask is a different column and stays untouched by this stamp.
+    # Nothing on the table and nothing configured (_clear_env), so the enqueue
+    # decision RT-PROXYCOL writes into items.proxy is None as well: on a hub with
+    # no exit, both columns agree that no exit exists.
     assert not row["proxy"]
 
 
@@ -152,9 +159,11 @@ def test_a_skipped_exit_still_names_the_exit_it_skipped(
     assert row["route"] == "direct"
     assert row["proxyBypassed"] == 1
     assert row["offeredProxy"] == f"socks5h://{REFUSED}"
-    # The sender never asked for an exit, so its column stays empty: the offer
-    # came from the hub's own configuration, which is the fact this column keeps.
-    assert not row["proxy"]
+    # RT-PROXYWORD: the sender never asked for an exit, but dc584d2 decides the
+    # exit at enqueue and stores it, so items.proxy now names the SAME exit in
+    # bare host:port form while offeredProxy names it in route's vocabulary. The
+    # offer is not gone from the row when the hop is skipped — it is in both.
+    assert row["proxy"] == REFUSED
 
 
 def test_the_offer_survives_a_wire_that_never_answered(
@@ -202,6 +211,33 @@ def test_the_engine_lane_names_its_offer_before_the_engine_exists(
     row = tmp_hub.db.get_item(item_id)
     assert row["route"] == "engine"
     assert row["offeredProxy"] == f"socks5h://{REFUSED}"
+
+def test_enqueue_names_the_exit_before_any_lane_runs(
+        tmp_hub, monkeypatch):
+    """RT-PROXYWORD: the offer can be older than the lane.
+
+    Since dc584d2 the exit is decided at enqueue, because placement reads
+    items.proxy to choose between the root and root/Tor and must ask before the
+    first write. So a row that never reaches the wire already names its exit —
+    which is the one row shape where items.proxy is populated and offeredProxy is
+    legitimately NULL. An .onion name is offered the exit whether hidden_pull is
+    on or off, which keeps this arm about the ORDER of the two stamps and not
+    about the hub's posture.
+    """
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("ABL_HUB_SOCKS_PROXY", REFUSED)
+
+    _enqueue(tmp_hub, "http://abcdef.onion/v.mp4")
+
+    row = tmp_hub.db.get_item("item-offered")
+    assert row["proxy"] == REFUSED              # decided at enqueue
+    assert row["offeredProxy"] is None          # no lane reached the wire
+    assert row["route"] is None                 # nothing served
+    # ...and the placement that motivated the stamp follows from the same column.
+    # The leaf is what matters, not the file name: finalName comes from the
+    # namingHint, so this asserts the Tor leaf and nothing else.
+    assert "/Tor/" in row["partPath"].replace("\\", "/"), row["partPath"]
+
 
 # ------------------------------------------------------- the read side (RT-OFFEREDREAD)
 

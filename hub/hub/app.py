@@ -518,6 +518,61 @@ def make_app(
                                      "rule": {"demoteAfter": lane_memory.DEMOTE_AFTER,
                                               "ttlDays": lane_memory.MEMORY_TTL_SEC // 86400}})
 
+    @app.get("/api/lanes")
+    async def lanes_ledger(request: Request):
+        """Read-only: the whole lane ledger in one answer — RT-LANESCENSUS.
+
+        `/lane-stats` is one host per request, which is the dispatcher's shape,
+        not a person's. This returns the ledger most-recently-active hosts first
+        with the same per-host fields `/lane-stats` gives, plus a census of the
+        state words over the records actually returned. `allHosts` and
+        `truncated` are here because a list that stops must say it stopped: the
+        table held 31 records over 28 hosts when this was written, and the old
+        answer to "what has the hub learned?" was whatever `hub tail` happened to
+        mention. Expired records are dropped per host by the same
+        `lane_memory.fresh_memory` the dispatcher reads, so a host whose every
+        record aged out disappears here exactly as it disappears there.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        raw = request.query_params.get("limit")
+        try:
+            hosts = int(raw) if raw else 50
+        except (TypeError, ValueError):
+            return _error_response(400, "bad-request", "limit must be a number")
+        if hosts < 1:
+            return _error_response(400, "bad-request", "limit must be at least 1")
+        rows, all_hosts = jobs.db.lane_ledger(hosts)
+        grouped: dict = {}
+        for host, lane, ok, fail, status, ts in rows:
+            grouped.setdefault(host, {})[lane] = {"ok": ok, "fail": fail,
+                                                  "status": status, "ts": ts}
+        entries = []
+        census: dict = {}
+        for host, raw_memory in grouped.items():
+            memory = lane_memory.fresh_memory(raw_memory)
+            if not memory:
+                continue
+            states = {name: lane_memory.lane_state(record)
+                      for name, record in memory.items()}
+            for state in states.values():
+                census[state] = census.get(state, 0) + 1
+            entries.append({"host": host, "lanes": memory, "states": states,
+                            "demotedOnly": lane_memory.demoted_only(memory)})
+        return JSONResponse(status_code=200,
+                            content={"hosts": len(entries),
+                                     "allHosts": all_hosts,
+                                     "records": sum(len(entry["lanes"])
+                                                    for entry in entries),
+                                     "census": census,
+                                     "truncated": all_hosts > len(entries),
+                                     "entries": entries,
+                                     "rule": {"demoteAfter": lane_memory.DEMOTE_AFTER,
+                                              "ttlDays": lane_memory.MEMORY_TTL_SEC
+                                              // 86400},
+                                     "generatedAt": utc_now_iso()})
+
     @app.get("/pages")
     async def pages(request: Request):
         """Read-only: payloads per scraped page. RT-PAGES — the tab-level view

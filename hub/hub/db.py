@@ -1096,6 +1096,29 @@ class HubDB:
             for row in rows
         }
 
+    def lane_ledger(self, hosts: int = 50) -> tuple:
+        """The whole lane ledger, most-recently-active hosts first.
+
+        RT-LANESCENSUS. `/lane-stats` answers one host at a time, which is the
+        right shape for the dispatcher and the wrong shape for a person: measured
+        2026-12-16 the table held 31 rows over 28 hosts, and `hub lanes` — which
+        takes its host list from the newest rows — printed 2 of them and said
+        nothing about the other 26, including 8 more hosts whose plain lane is
+        demoted. Returns `(rows, all_hosts)` where `rows` is at most `hosts`
+        hosts' worth of records as `(host, lane, ok, fail, status, ts)`, and
+        `all_hosts` is the unfiltered host count so a truncated answer is visible
+        as truncated instead of reading as the whole ledger.
+        """
+        hosts = max(1, int(hosts or 50))
+        rows = self.conn.execute(
+            "SELECT host, lane, ok, fail, status, ts FROM lane_outcomes "
+            "WHERE host IN (SELECT host FROM lane_outcomes GROUP BY host "
+            "ORDER BY MAX(ts) DESC LIMIT ?) ORDER BY host, lane",
+            (hosts,)).fetchall()
+        total = self.conn.execute(
+            "SELECT COUNT(DISTINCT host) FROM lane_outcomes").fetchone()[0]
+        return rows, int(total or 0)
+
     def note_lane_outcome(self, host: str, lane: str, ok: bool, status=None,
                           *, counts_fail: bool = True) -> None:
         """Record one lane outcome for one host. bypass.py semantics: a success

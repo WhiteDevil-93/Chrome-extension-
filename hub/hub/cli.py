@@ -22,6 +22,8 @@ the read; only `fix` and `preview` POST.)
     hub status              health + the table-wide shape in one screen
     hub lanes [host ...]    which lanes the hub currently trusts, for the hosts it
                             just worked (the host list comes from the newest rows)
+    hub lanes census [N]    the whole ledger in one ask: records, hosts, and every
+                            lane the hub has demoted, worst streak first
     hub tail [N]            the newest N rows, one per line (default 15)
     hub attempts <itemId>   every try this item had, oldest first, with ms and reason
     hub next [browser] [N]  dispense the next bounded batch (marks them presented)
@@ -677,6 +679,75 @@ def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[st
     return EXIT_OK if asked_any else EXIT_NO_TOKEN
 
 
+def verb_lanes_census(base: str, token: Optional[str], out, limit: int = 10) -> int:
+    """One request for everything the hub has learned about every host.
+
+    RT-LANESCENSUS. `hub lanes` without arguments takes its host list from the
+    newest rows, so on an idle hub it printed 2 of the 28 hosts in the ledger and
+    looked like a complete answer; the demotions the operator actually needs to
+    see were in the 26 it did not mention. This reads `/api/lanes` once, states
+    the census, then lists only the hosts holding a demoted lane — worst streak
+    first, because a demotion that has run 160 times is not the same fact as one
+    that has run three.
+    """
+    status, body = get(base, token, "/api/lanes")
+    if status == 0:
+        out("lanes: hub not listening")
+        return EXIT_NO_HUB
+    # A hub older than this route answers an unknown path with 405, not 404, and
+    # either way the restart is the operator's action - not a broken ledger.
+    if status in (404, 405):
+        out("lanes: this hub has no /api/lanes - restart it onto the current "
+            "build (hub lanes <host> still works)")
+        return EXIT_NO_HUB
+    if status != 200:
+        out("lanes: the hub answered "
+            f"{status}" + (f" ({body.get('code')})" if body.get("code") else ""))
+        return EXIT_NO_HUB
+    entries = body.get("entries") or []
+    rule = body.get("rule") or {}
+    census = body.get("census") or {}
+    if not entries:
+        out("lanes  nothing recorded yet - the ledger fills as pulls finish")
+        return EXIT_OK
+    tally = ", ".join(f"{state} {census[state]}"
+                      for state in ("demoted", "proven", "seen")
+                      if census.get(state))
+    out(f"lanes  {body.get('records', 0)} record(s) over {body.get('hosts', 0)}"
+        f" host(s) - {tally or 'no state named'}"
+        f" (demote at {rule.get('demoteAfter', '?')},"
+        f" forget at {rule.get('ttlDays', '?')}d)"
+        + (f"  [{body.get('allHosts')} hosts in the ledger, newest shown]"
+           if body.get("truncated") else ""))
+    worst = []
+    for entry in entries:
+        lanes = entry.get("lanes") or {}
+        states = entry.get("states") or {}
+        demoted = [(lane, record) for lane, record in lanes.items()
+                   if states.get(lane) == "demoted"]
+        if demoted:
+            streak = max(int(record.get("fail") or 0) for _, record in demoted)
+            worst.append((streak, entry.get("host") or "?", demoted,
+                          bool(entry.get("demotedOnly"))))
+    if not worst:
+        out("  no lane demoted anywhere in the ledger - every host has a lane the "
+            "hub still trusts")
+        return EXIT_OK
+    worst.sort(key=lambda row: (-row[0], row[1]))
+    for streak, host, demoted, demoted_only in worst[:max(1, int(limit))]:
+        parts = [f"{lane} {record.get('ok', 0)}ok/{record.get('fail', 0)}fail"
+                 f"{'/' + str(record.get('status')) if record.get('status') else ''}"
+                 for lane, record in sorted(demoted,
+                                            key=lambda row: -int(row[1].get('fail') or 0))]
+        out(f"  {host}  " + ";  ".join(parts)
+            + ("  (nothing else recorded here - the demotion has nowhere to move "
+               "the item)" if demoted_only else ""))
+    if len(worst) > max(1, int(limit)):
+        out(f"  ... {len(worst) - max(1, int(limit))} more host(s) with a demoted "
+            f"lane (hub lanes <host> for one)")
+    return EXIT_OK
+
+
 def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
     # Bounded on purpose: pulling the whole history to print fifteen lines was
     # 546 KB at 742 rows, and a terminal at 2am should not wait for the archive.
@@ -1126,6 +1197,15 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
     if verb == "status":
         return verb_status(base, token, out)
     if verb == "lanes":
+        first = str(argv[1]).strip().lower() if len(argv) > 1 else ""
+        if first in ("census", "all"):
+            # A number after the word is the line cap; anything else is ignored
+            # rather than guessed at, as in `pages` and `names`.
+            cap = 10
+            for arg in argv[2:]:
+                if str(arg).strip().isdigit():
+                    cap = max(1, int(arg))
+            return verb_lanes_census(base, token, out, limit=cap)
         hosts = argv[1:] or None
         return verb_lanes(base, token, out, hosts=hosts)
     if verb == "pages":

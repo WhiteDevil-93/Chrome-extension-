@@ -40,7 +40,9 @@ async function send(action, payload) {
 }
 
 const pauseAllButton = document.getElementById('pauseAllButton');
+const stopAllButton = document.getElementById('stopAllButton');
 const retryAllButton = document.getElementById('retryAllButton');
+const hubPill = document.getElementById('hubPill');
 // RT-HANDOFFROW (parity with popup.js): `queued` is stamped at background.js:6858 when the
 // hub takes a stream units disk-direct and the worker's staged chunks are deleted. It was
 // absent here, so rowFor's default sent a row the hub had just taken over to doneRow -
@@ -327,6 +329,19 @@ function renderHub(useHub, reconcile) {
   } else if (useHub && reconcile && reconcile.checked > 0 && !reason) {
     text = 'Hub online';
   }
+  // RT-PANELSTOP: the pill was the whole hub story, so "Hub unreachable" over 149 parked rows
+  // read the same as over one. reconcile.checked is the worker's whole-store parked count (a
+  // row the popup list caps at 8 still counts here), and the title states the remedy the new
+  // Stop button offers.
+  const parked = reconcile && typeof reconcile.checked === 'number' ? reconcile.checked : 0;
+  if (useHub && reason && parked > 0) {
+    text = `${text} · ${parked} parked`;
+  }
+  hubPill.title = useHub
+    ? (reason
+      ? `Hub did not answer (${reason}). ${parked} row(s) are parked on it — Stop all cancels them here.`
+      : 'Hub answered on the last refresh.')
+    : 'The hub is off in options; downloads run in the worker instead.';
   document.getElementById('hubText').textContent = text;
   document.getElementById('hubDot').className = `w-1.5 h-1.5 rounded-full ${tone}`;
 }
@@ -350,6 +365,70 @@ async function toggleAll() {
   pauseAllButton.disabled = true;
   for (const download of pausing.length ? pausing : resumableRows()) {
     await send(pausing.length ? 'pauseDownload' : 'resumeDownload', { downloadId: download.id });
+  }
+  await render();
+}
+
+// RT-PANELSTOP: the panel could pause the queue and retry failures, but nothing in it could
+// STOP it. pausableRows() names downloading|pending and resumableRows() names
+// paused|awaiting-session, so a row parked on the hub — `hub-queued`, or a `queued` handoff row
+// — is in neither list: with the hub on and 149 rows parked, Pause all sat disabled over a full
+// screen and the only control that could stop those rows lived in the popup. The worker already
+// answers `cancelAllDownloads` (background.js:18479 → cancelAll, whose live set is the same
+// statuses as IN_PROGRESS — pinned against drift in tests/sidepanel-stop-all.test.js), so the
+// panel needed a button, not a new lane.
+const stoppableRows = () => lastDownloads.filter((d) => IN_PROGRESS.includes(d.status));
+// Two-step arm, same contract as the popup's cancel-all: one stray click over a 149-row queue
+// is not recoverable by Retry (a cancelled row retries, but the operator did not mean it).
+const STOP_ARM_MS = 4000;
+let stopAllArmedUntil = 0;
+let stopAllTimer = null;
+
+function renderStopAll() {
+  const live = stoppableRows().length;
+  const armed = Date.now() < stopAllArmedUntil;
+  const label = armed ? `Confirm: stop ${live}` : (live ? `Stop all (${live})` : 'Stop all');
+  stopAllButton.setAttribute('aria-label', label);
+  stopAllButton.title = armed
+    ? 'Click again to stop them; the hub stops pulling too'
+    : (live
+      ? `Stop all ${live} live row(s), including rows parked on the hub`
+      : 'Nothing live to stop');
+  stopAllButton.disabled = live === 0;
+  stopAllButton.classList.toggle('bg-er', armed);
+}
+
+async function stopAll() {
+  const live = stoppableRows().length;
+  if (live === 0) {
+    return;
+  }
+  if (Date.now() > stopAllArmedUntil) {
+    stopAllArmedUntil = Date.now() + STOP_ARM_MS;
+    renderStopAll();
+    if (stopAllTimer) {
+      clearTimeout(stopAllTimer);
+    }
+    // Unarming is a repaint, not a mystery: the button goes back to its plain label.
+    stopAllTimer = setTimeout(() => {
+      stopAllArmedUntil = 0;
+      renderStopAll();
+    }, STOP_ARM_MS + 100);
+    return;
+  }
+  if (stopAllTimer) {
+    clearTimeout(stopAllTimer);
+    stopAllTimer = null;
+  }
+  stopAllArmedUntil = 0;
+  stopAllButton.disabled = true;
+  const result = await send('cancelAllDownloads');
+  if (!result || !result.success) {
+    showToast((result && result.error) || 'Could not stop the downloads');
+  } else {
+    const engine = result.ytDlpStopped ? `, ${result.ytDlpStopped} engine job(s)` : '';
+    const errors = result.errors && result.errors.length ? `, ${result.errors.length} refused` : '';
+    showToast(`Stopped ${result.cancelled}${engine}${errors}`);
   }
   await render();
 }
@@ -416,6 +495,7 @@ async function render() {
   renderSuccess();
   renderHub(settings.useHub === true, response.hubReconcile);
   renderPauseAll();
+  renderStopAll();
   document.getElementById('concurrency').textContent = `Concurrency ${settings.concurrentDownloads || 3}`;
 }
 
@@ -569,6 +649,7 @@ function onWidepipeProgress(message) {
 
 document.getElementById('refreshButton').addEventListener('click', render);
 pauseAllButton.addEventListener('click', toggleAll);
+stopAllButton.addEventListener('click', stopAll);
 retryAllButton.addEventListener('click', retryAll);
 document.getElementById('successFolder').addEventListener('click', () => {
   if (latestDone) openFolder(latestDone);

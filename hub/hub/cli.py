@@ -27,7 +27,7 @@ the read; only `fix` and `preview` POST.)
                             just worked (the host list comes from the newest rows)
     hub lanes census [N]    the whole ledger in one ask: records, hosts, and every
                             lane the hub has demoted, worst streak first
-    hub tail [N]            the newest N rows, one per line (default 15)
+    hub tail [N]            the newest N rows with their hop, one per line (default 15)
     hub attempts <itemId>   every try this item had, oldest first, with ms and reason
     hub next [browser] [N]  dispense the next bounded batch (marks them presented)
     hub replay <itemId>     one card: hop, page, request stamp, and the curl that
@@ -822,9 +822,28 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
     # a uuid4: 551 of 656 rows were exactly that long on 2026-12-16, the longest
     # then 92). Longer ids widen the line instead of truncating, because a
     # truncated id cannot be pasted back and a column you cannot re-use.
+    # RT-TAILHOP: the hop column. `route` is the stamp of the hop that actually carried
+    # the bytes (RT-ROUTE) and `proxy` is the exit chosen at enqueue (RT-PROXYCOL,
+    # jobs._effective_proxy), so one column has two dialects and they are not the same
+    # claim. A proven stamp prints bare (`tor:9055`); a row that has not moved bytes yet
+    # prints the planned exit with a trailing `?` (`tor:9055?`), because "the hub picked
+    # Tor" is not "Tor carried it" — the same discipline `_row_error` applies to a
+    # complete row's error scar. A row with neither prints `-`, never `home`: an unstamped
+    # row is silence, not evidence of the clearnet line (RT-ROUTE's `(unstamped)` bucket).
+    unstamped = 0
+    planned_only = 0
     for row in rows[:count]:
         item_id = str(row.get("itemId") or "?")
         name = row.get("finalName") or item_id
+        route, proxy = row.get("route"), row.get("proxy")
+        if route:
+            hop = _hop_word(route)
+        elif proxy:
+            hop = _hop_word(proxy) + "?"
+            planned_only += 1
+        else:
+            hop = "-"
+            unstamped += 1
         done, total = row.get("bytesDone") or 0, row.get("bytesTotal")
         size = _size_column(done, total)
         _err = _row_error(row)
@@ -834,15 +853,26 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
         # trail knows; say so only when the disk is empty and the trail is not.
         moved = row.get("lastAttemptBytes") or 0
         burn = f"  moved {_human_bytes(moved)}" if not done and moved > 0 else ""
-        out(f"{item_id:<41} {str(row.get('status')):<11} {size:>18}  "
+        out(f"{item_id:<41} {str(row.get('status')):<11} {hop:>9}  {size:>18}  "
             f"{str(name)[:44]}{error}{burn}")
     summary_status, summary = get(base, token, "/api/summary")
+    # One clause per dialect that actually appeared, so a table of proven hops does not
+    # pay for the explanation of a planned one.
+    dialect = []
+    if planned_only:
+        dialect.append(f"{planned_only} planned, not yet proven")
+    if unstamped:
+        dialect.append(f"{unstamped} with no hop")
+    hop_note = ("hop column - " + ", ".join(dialect) if dialect
+                else "hop column all proven")
     if summary_status == 200 and isinstance(summary, dict) and "total" in summary:
-        out(f"(newest {len(rows)} of {summary['total']} rows in the table)")
+        out(f"(newest {len(rows[:count])} of {summary['total']} rows in the table; "
+            f"{hop_note}; bare = carried it, ? = chosen at enqueue)")
     else:
         # A hub older than /api/summary also ignores ?limit, so len(rows) here is
         # the whole table — say that instead of implying the tail was short.
-        out(f"({len(rows)} rows in /api/jobs - this hub predates /api/summary)")
+        out(f"({len(rows)} rows in /api/jobs - this hub predates /api/summary; "
+            f"{hop_note})")
     return EXIT_OK
 
 

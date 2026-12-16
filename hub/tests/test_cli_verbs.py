@@ -78,7 +78,50 @@ def test_tail_prints_the_newest_rows_and_says_how_many(tmp_hub, hub_base):
     assert lines[0].startswith("tail-"), lines[0]
     # The count is a table fact, not a response length: tail asks for the newest
     # N rows, so the footer has to say how much of the table it did NOT show.
-    assert lines[-1] == "(newest 2 of 3 rows in the table)", lines[-1]
+    assert lines[-1].startswith("(newest 2 of 3 rows in the table;"), lines[-1]
+
+
+def test_tail_prints_the_hop_and_says_which_dialect_it_is(tmp_hub, hub_base):
+    """RT-TAILHOP: `route` (the hop that carried the bytes) and `proxy` (the exit chosen
+    at enqueue, RT-PROXYCOL) are two claims. Printed in one column without a marker they
+    read as one, so a queued row would claim the Tor line for a byte it never pulled -
+    the same false all-clear RT-ROUTE refuses to make with its (unstamped) bucket.
+    """
+    _enqueue(tmp_hub, "hop-proven")
+    _enqueue(tmp_hub, "hop-planned")
+    _enqueue(tmp_hub, "hop-silent")
+    tmp_hub.db.update_item("hop-proven", route="socks5h://127.0.0.1:9055")
+    tmp_hub.db.update_item("hop-planned", proxy="socks5h://127.0.0.1:9150")
+    tmp_hub.db.update_item("hop-silent", proxy=None)   # determinism if the env carries a SOCKS
+    out = []
+    code = cli.run(["tail", "5"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK
+    lines = _lines(out)
+    def hop_of(prefix):
+        line = next(l for l in lines if l.startswith(prefix))
+        # itemId, status, hop are the first three fixed-width fields.
+        return line.split()[2], line
+    proven, planned, silent = hop_of("hop-proven"), hop_of("hop-planned"), hop_of("hop-silent")
+    assert proven[0] == "tor:9055", proven[1]           # bare = it carried the bytes
+    assert planned[0] == "tor:9150?", planned[1]        # ? = planned, not yet proven
+    assert silent[0] == "-", silent[1]                  # silence, never a claimed home line
+    footer = lines[-1]
+    assert "1 planned, not yet proven" in footer, footer
+    assert "1 with no hop" in footer, footer
+    assert "bare = carried it, ? = chosen at enqueue" in footer, footer
+
+
+def test_a_table_of_only_proven_hops_still_says_the_column_is_proven(tmp_hub, hub_base):
+    """The silent case has to be a claim too: without it, a green tail that printed no
+    dialect clause could mean 'all proven' or 'no hop column at all'."""
+    _enqueue(tmp_hub, "hop-only")
+    tmp_hub.db.update_item("hop-only", route="direct", proxy=None)
+    out = []
+    assert cli.run(["tail", "5"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append) == cli.EXIT_OK
+    lines = _lines(out)
+    assert "bypassed" in lines[0], lines[0]
+    assert "hop column all proven" in lines[-1], lines[-1]
 
 
 def test_tail_refuses_a_non_numeric_count(tmp_hub, hub_base):

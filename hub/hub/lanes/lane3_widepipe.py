@@ -153,6 +153,16 @@ class Lane3Widepipe:
         self.jobs = jobs
         self.telemetry = telemetry
         self.segments = SegmentDownloader(jobs, disk, self.config)
+        # RT-SEGTIMEOUT: the read budget is what killed three live segment pulls
+        # ("read timeout=60.0" after 78.0 / 63.1 / 1.8 MB), and until now it lived
+        # only in source. Announced at boot — the only moment the config is read
+        # for it — so `hub bootlog` and the log file carry the number, and the
+        # two shapes are printed apart because the proxied hop (every hidden_pull
+        # item) is deliberately wider than a direct one.
+        direct = self.segments._timeout(None)
+        proxied = self.segments._timeout({"https": "socks5h://127.0.0.1:9055"})
+        print(f"lane3-widepipe: segment read budget {direct:.0f}s direct / "
+              f"{proxied:.0f}s proxied (widepipe.segmentTimeoutSec pins it)")
 
     def available(self) -> bool:
         return True

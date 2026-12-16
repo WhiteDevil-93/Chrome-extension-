@@ -36,6 +36,10 @@ from .lane2_direct import (
 SEGMENT_ATTEMPTS = 3
 SEGMENT_BACKOFF_S = 1.0
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+# RT-SEGTIMEOUT: the segment lane's read budget when nobody pins it, and how
+# much wider it goes while the pull rides a proxy. See SegmentDownloader._timeout.
+SEGMENT_READ_TIMEOUT_SEC = 60
+PROXY_READ_TIMEOUT_MULTIPLIER = 2
 
 # RT-SEGMENT: what a connection says when it dies mid-body. The whole Failed card
 # on the live hub read these on 2026-12-14: 15 rows filed `engine-failed` with a
@@ -401,12 +405,31 @@ class SegmentDownloader:
         self.disk = disk
         self.config = config or {}
 
-    def _timeout(self) -> float:
-        return float(self.config.get("widepipe", {}).get("segmentTimeoutSec") or 60)
+    # RT-SEGTIMEOUT: one scalar covered connect and read, and the read half is
+    # what killed live pulls. Measured 2026-12-16, three segment fetches died in
+    # the same way after delivering real bytes - 63.1 MB, 78.0 MB and 1.8 MB -
+    # each labelled `ReadTimeout: SOCKSHTTPSConnectionPool(host='cache-slc-fbs-
+    # 0{6,7,10}.gff.network', port=443): Read timed out. (read timeout=60.0)`.
+    # Every hub pull here leaves the house through Tor (hidden_pull), and a
+    # 60-second silence from an exit path is a different event from a 60-second
+    # silence on the home line: a circuit can rebuild, a relay can migrate, and
+    # the origin never had to be at fault. Widening the READ budget costs at
+    # most one extra minute per true death and buys back a 78 MB pull, which is
+    # the trade the operator already chose with "safe even if slow".
+    #
+    # The multiplier applies only while the knob is unset, so an operator who
+    # pins widepipe.segmentTimeoutSec in config.json wins outright - the hub
+    # does not silently override a number someone typed.
+    def _timeout(self, proxies=None) -> float:
+        pinned = (self.config.get("widepipe", {}) or {}).get("segmentTimeoutSec")
+        read = float(pinned or SEGMENT_READ_TIMEOUT_SEC)
+        if pinned is None and proxies:
+            read *= PROXY_READ_TIMEOUT_MULTIPLIER
+        return read
 
     def _get(self, url: str, headers: dict, proxies, *, allow_redirects: bool = True):
         return requests.get(url, headers=headers, proxies=proxies,
-                            timeout=self._timeout(), allow_redirects=allow_redirects)
+                            timeout=self._timeout(proxies), allow_redirects=allow_redirects)
 
     def _fetch_manifest(self, item: dict, url: str, allowed_redirects: int = 5):
         headers = _browser_headers(item)

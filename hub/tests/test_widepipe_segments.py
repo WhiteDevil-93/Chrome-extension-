@@ -601,3 +601,81 @@ def test_a_real_engine_failure_keeps_its_own_name(monkeypatch):
         dl._fetch_manifest({"url": "https://cdn.example/v/p.m3u8"},
                            "https://cdn.example/v/p.m3u8")
     assert exc.value.error == "engine-failed", exc.value.error
+
+
+# RT-SEGTIMEOUT: one scalar used to cover connect and read, and the read half is
+# what killed three live segment pulls the same evening - each labelled
+# "ReadTimeout: SOCKSHTTPSConnectionPool(host='cache-slc-fbs-0x.gff.network',
+# port=443): Read timed out. (read timeout=60.0)" after it had already delivered
+# 78.0 MB, 63.1 MB and 1.8 MB. Every hub pull here leaves the house through Tor
+# (hidden_pull), so the read budget widens while a proxy is in play; an operator
+# who pins widepipe.segmentTimeoutSec still wins outright.
+
+PROXY = {"http": "socks5h://127.0.0.1:9055", "https": "socks5h://127.0.0.1:9055"}
+
+
+def test_the_segment_read_budget_is_unchanged_off_a_proxy():
+    """Control first: the flat 60s the lane has always had is still the answer."""
+    assert SegmentDownloader(None, None, {})._timeout() == 60.0
+    assert SegmentDownloader(None, None, {})._timeout(None) == 60.0
+    # ...and only the proxied hop, the one every hidden_pull item rides, gets wider.
+    assert SegmentDownloader(None, None, {})._timeout(PROXY) == 120.0
+
+
+def test_a_pinned_segment_timeout_beats_the_proxy_multiplier():
+    """A number somebody typed is not silently overridden by a default."""
+    dl = SegmentDownloader(None, None, {"widepipe": {"segmentTimeoutSec": 30}})
+    assert dl._timeout(PROXY) == 30.0
+    assert dl._timeout(None) == 30.0
+
+
+def test_a_pinned_timeout_above_the_default_survives_too():
+    dl = SegmentDownloader(None, None, {"widepipe": {"segmentTimeoutSec": 180}})
+    assert dl._timeout(PROXY) == 180.0
+    assert dl._timeout(None) == 180.0
+
+
+def test_the_budget_reaches_the_request_not_just_the_helper(monkeypatch):
+    """_get is the wire: the number has to leave the helper and hit requests."""
+    seen = {}
+
+    class _Response:
+        def __init__(self, url):
+            self.status_code = 200
+            self.headers = {}
+            self.url = url
+
+        def close(self):
+            pass
+
+    def fake_get(url, headers=None, proxies=None, timeout=None, allow_redirects=True):
+        seen.update(timeout=timeout, proxies=proxies, allow_redirects=allow_redirects)
+        return _Response(url)
+
+    monkeypatch.setattr("hub.lanes.widepipe_segments.requests.get", fake_get)
+    downloader = SegmentDownloader(None, None, {})
+    downloader._get("https://origin.test/manifest.m3u8", {"User-Agent": "x"}, PROXY,
+                    allow_redirects=False)
+    assert seen["timeout"] == 120.0, seen
+    assert seen["allow_redirects"] is False, seen
+    assert seen["proxies"] is PROXY, seen
+
+
+def test_the_segment_read_budget_is_announced_at_boot(capsys):
+    """The number that killed three pulls is now visible without opening source.
+
+    Both shapes print, because the proxied hop is wider on purpose and an
+    operator reading one number would otherwise wonder which one they got.
+    """
+    from hub.lanes.lane3_widepipe import Lane3Widepipe
+    Lane3Widepipe({}, None, None, None)
+    printed = capsys.readouterr().out
+    assert "segment read budget 60s direct / 120s proxied" in printed, printed
+    assert "widepipe.segmentTimeoutSec pins it" in printed, printed
+
+
+def test_a_pinned_budget_is_announced_as_the_answer_it_gives(capsys):
+    from hub.lanes.lane3_widepipe import Lane3Widepipe
+    Lane3Widepipe({"widepipe": {"segmentTimeoutSec": 99}}, None, None, None)
+    printed = capsys.readouterr().out
+    assert "segment read budget 99s direct / 99s proxied" in printed, printed

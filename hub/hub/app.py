@@ -25,7 +25,7 @@ import fastapi
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import __version__, bootlog, egress, lane_memory, sites
+from . import __version__, bootlog, egress, lane_memory, resource_reserve, sites
 from .auth import AuthManager
 from .db import HubDB
 from .disk import DiskManager
@@ -1524,6 +1524,8 @@ def make_app(
     
     def process_item(item):
         """Process a single download item."""
+        if not resource_reserve.evaluate(config.get("resourceReserve"))["allowed"]:
+            return
         item_id = item["itemId"]
         # RT-PUMP: the pool hands this a LEAN row — the pump picks work out of
         # list_items(lean=True), which is 0.018 s against 0.820 s at 742 rows.
@@ -1776,6 +1778,7 @@ def make_app(
         print("Worker: starting concurrent job_worker pool")
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS)
         futures = {}
+        reserve_blocked = False
 
         while not worker_stop.is_set():
             try:
@@ -1799,8 +1802,17 @@ def make_app(
                 # the executor's FIFO where the pump could no longer re-order it.
                 # RT-PUMPCAP claims only what the pool can start; the next pass
                 # re-sorts, so priority is decided by the pump every time.
-                dispatch = _dispatch_ids(queued, futures, MAX_WORKERS,
-                                         MAX_SUBMITS_PER_PASS)
+                reserve = resource_reserve.evaluate(config.get("resourceReserve"))
+                blocked = bool(queued) and not reserve["allowed"]
+                if blocked != reserve_blocked:
+                    if blocked:
+                        print("Worker: resource reserve holds queued jobs: "
+                              + ", ".join(reserve["reasons"]))
+                    else:
+                        print("Worker: resource reserve released")
+                    reserve_blocked = blocked
+                dispatch = ([] if blocked else _dispatch_ids(
+                    queued, futures, MAX_WORKERS, MAX_SUBMITS_PER_PASS))
                 submitted = 0
                 for item in dispatch:
                     # A quit between the listing above and this loop must not
@@ -1911,6 +1923,7 @@ def make_app(
         # status line was blaming a browser for a full pool. The DB stays
         # data-only; the width is stamped by the process that chose it.
         body["maxWorkers"] = int(MAX_WORKERS)
+        body["resourceReserve"] = resource_reserve.evaluate(config.get("resourceReserve"))
         return JSONResponse(status_code=200, content=body)
 
     @app.get("/api/names")

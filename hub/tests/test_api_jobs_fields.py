@@ -17,8 +17,9 @@ from pathlib import Path
 
 CONSOLE_JS = Path(__file__).resolve().parent.parent / "hub" / "ui" / "console.js"
 
-# The four fields RT-ROUTE / RT-STAMP / RT-PAGE / RT-CLONE read from the row.
-READ_FIELDS = ("route", "request", "proxy", "pageUrl")
+# The four fields RT-ROUTE / RT-STAMP / RT-PAGE / RT-CLONE read from the row,
+# plus RT-GENMARK's lineage column.
+READ_FIELDS = ("route", "request", "proxy", "pageUrl", "parentItem")
 
 # Columns the console reads off a row that /api/jobs deliberately does not send,
 # each with the reason. An entry here is a decision, not a pass.

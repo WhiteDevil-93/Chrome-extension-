@@ -394,6 +394,17 @@
             return `<span class="rt rt-tor" title="Routed through ${escapeHtml(route)}${escapeHtml(tail)}">${label}</span>`;
         }
 
+        // RT-GENMARK: a retry row names its ancestor by id, and an id here is
+        // item-<uuid> — or retry-item-<uuid>-<ts> for a clone of a clone — which
+        // is 36+ characters in a details line that already carries lane, page,
+        // bytes and duration. The identifying part is the first group after the
+        // prefixes; the full chain stays in the hub, where `hub attempts <id>`
+        // prints every generation by name.
+        function shortId(value) {
+            const text = String(value || '').replace(/^(?:retry-)+/, '').replace(/^item-/, '');
+            return text ? text.slice(0, 8) : '';
+        }
+
         function hostOf(url) {
             try {
                 return new URL(String(url || '')).hostname.replace(/^www\./i, '').replace(/\.$/, '');
@@ -1453,6 +1464,12 @@
                 if (TERMINAL_STATUSES.includes(job.status) && formatDuration(job.durationMs)) {
                     details.push(`took ${formatDuration(job.durationMs)}`);
                 }
+                // RT-GENMARK: `Retry 2` below is the hub's re-arm counter (same row,
+                // another run). This is the other kind — a clone that is a NEW row
+                // whose ancestor is still on the table (measured 2026-12-16: 42 such
+                // rows, nested to three, and until parentItem nothing said it). In a
+                // twenty-row list this is what answers "did I already pull this?".
+                if (job.parentItem) details.push(`retry of ${shortId(job.parentItem)}`);
                 if (job.retryAttempt) details.push(`Retry ${job.retryAttempt}`);
                 if (job.keyCount) details.push(`${job.keyCount} key${job.keyCount === 1 ? '' : 's'}`);
                 if (job.segmentsFetched) details.push(`${job.segmentsFetched} segments${job.segmentsSource ? ` (${job.segmentsSource})` : ''}`);

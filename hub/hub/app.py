@@ -1944,6 +1944,11 @@ def make_app(
                 # exactly what the queued tally is allowed to count.
                 "presentedAt": item.get("presentedAt"),
                 "retryAttempt": int(item.get("retryAttempt") or 0),
+                # RT-GENMARK: the console shows "retry of <id>" from this. Key
+                # present and null is the normal answer — a first-generation row
+                # or any row enqueued before SCHEMA_V21 — and the console renders
+                # nothing for it, so absence never becomes a phantom line.
+                "parentItem": item.get("parentItem"),
                 "priority": int(item.get("priority") or 50),
                 "finalName": item.get("finalName"),
                 "lane": item.get("lane"),

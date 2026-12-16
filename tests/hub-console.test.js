@@ -3319,3 +3319,46 @@ test('a remembered lane filter narrows the ledger on the first draw', async () =
   expect(elements.get('laneUpdated').textContent).toContain('match "cdn09"');
   expect(storage.getItem('hubFilterLane')).toBe('cdn09');
 });
+
+// ---------------------------------------------------------------------------
+// RT-CARDPRESS: the cards became the filter control in RT-CARDS, but one of them
+// still shipped a hard-coded "selected" numeral (`class="value active"` on
+// Downloading). Two selection signals disagreed: the ring followed aria-pressed and
+// the blue numeral never moved. The state colours (.complete/.expired/.failed) are a
+// different kind of information and were never meant to read as selection.
+// ---------------------------------------------------------------------------
+
+const uiShell = () => fs.readFileSync(
+  path.join(__dirname, '..', 'hub', 'hub', 'ui', 'index.html'), 'utf8');
+const uiCss = () => fs.readFileSync(
+  path.join(__dirname, '..', 'hub', 'hub', 'ui', 'console.css'), 'utf8');
+
+test('the shell ships no card as pre-pressed', () => {
+  const shell = uiShell();
+  expect(shell).not.toContain('class="value active"');
+  expect(shell).toContain('<div id="statDownloading" class="value">0</div>');
+  // the classes that stay are state, not selection
+  expect(shell).toContain('<div id="statFailed" class="value failed">0</div>');
+  expect(shell).toContain('<div id="statComplete" class="value complete">0</div>');
+  expect(shell).toContain('<div id="statExpired" class="value expired">0</div>');
+});
+
+test('the stylesheet keeps one selection signal and it is aria-pressed', () => {
+  // Rules only: the RT-CARDPRESS comment names the dead selector on purpose, and an
+  // assertion that trips on prose would be testing my punctuation instead of the CSS.
+  const rules = uiCss().replace(/\/\*[\s\S]*?\*\//g, '');
+  expect(rules).not.toMatch(/\.value\.active/);
+  expect(rules).toMatch(/button\.stat-card\[aria-pressed="true"\]/);
+});
+
+test('pressing a card presses that card alone, in the DOM the shell describes', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  await elements.get('statCards').listeners.click({
+    target: { closest: () => ({ dataset: { filter: 'downloading' } }) }
+  });
+  expect(elements.get('cardDownloading').attributes['aria-pressed']).toBe('true');
+  expect(elements.get('cardFailed').attributes['aria-pressed']).toBe('false');
+  expect(elements.get('cardQueued').attributes['aria-pressed']).toBe('false');
+});

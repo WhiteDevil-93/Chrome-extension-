@@ -64,7 +64,7 @@ button.stat-card[aria-pressed="true"] { border-color: var(--active); background:
 .stat-mix { margin-top: 2px; font-size: 10px; color: var(--muted); opacity: .85; min-height: 0; overflow-wrap: anywhere; }
 .stat-totals { flex: 0 0 132px; }
 .stat-card .value { font-size: 26px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
-.stat-card .value.active { color: var(--active); }
+/* RT-CARDPRESS: selection is aria-pressed's job (console.css:60 gives the pressed card its border, fill and ring). The old `.value.active` numeral colour was a second, weaker selection signal and it was hard-coded onto the Downloading card, so that one numeral sat permanently "selected" while the state colours (.complete/.expired/.failed) kept meaning what they say. */
 .stat-card .value.failed { color: var(--danger); }
 .stat-card .value.expired { color: var(--stale); }
 .stat-card .value.bytes { font-size: 20px; padding: 4px 0; }

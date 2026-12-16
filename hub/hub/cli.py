@@ -974,8 +974,13 @@ def verb_pull(base: str, token: Optional[str], out, url, name=None) -> int:
     stem = str(name).strip() if name else ""
     if stem:
         item["namingHint"] = stem
-    payload = {"jobId": f"cli-{item_id}", "items": [item],
-               "downloadRoot": "Downloads", "source": "cli"}
+    # RT-PULLROOT: no downloadRoot on purpose. Null is the hub's own library
+    # root, and jobs._subdir_for() drops a proxied item into Tor/ beneath it.
+    # The first version of this verb hard-coded "Downloads", and because the
+    # hub treats downloadRoot as a subdir of its root, the first live CLI pull
+    # landed in A:\Downloads\Ablierated\Downloads\ — a folder the operator's
+    # library is not in, and the Tor/ rule never fired (measured 2026-12-16).
+    payload = {"jobId": f"cli-{item_id}", "items": [item], "source": "cli"}
     status, body = post(base, token, "/enqueue", payload)
     if status == 0:
         out("hub: not listening")
@@ -990,7 +995,7 @@ def verb_pull(base: str, token: Optional[str], out, url, name=None) -> int:
     row = rows[0] if rows else {}
     out(f"queued {item_id}  {target}")
     out(f"  as {row.get('finalName') or '(name pending)'} · status {row.get('status') or '?'} · "
-        f"root Downloads{' · duplicate' if body.get('duplicate') else ''}"
+        f"into the library root{' · duplicate' if body.get('duplicate') else ''}"
         f"{'' if stem else ' · named from the URL (pass [name] to choose the stem)'}")
     out("  watch it with `hub tail`, the attempt trail with `hub attempts <itemId>`")
     return EXIT_OK

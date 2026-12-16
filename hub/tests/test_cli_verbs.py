@@ -403,7 +403,11 @@ def test_pull_queues_one_url_and_reports_the_name_the_hub_chose(tmp_hub, hub_bas
     assert row["finalName"].lower().endswith(".mp4"), row
     job = tmp_hub.db.get_job(row["jobId"])
     assert job["source"] == "cli", job
-    assert job["downloadRoot"] == "Downloads", job
+    # RT-PULLROOT: downloadRoot must stay unset. The hub reads it as a SUBDIR of
+    # its own root, so naming it here invented a second-level folder and stopped
+    # jobs._subdir_for() from dropping a proxied item into Tor/. Measured live:
+    # the first CLI pull landed in A:\Downloads\Ablierated\Downloads\.
+    assert job["downloadRoot"] is None, job
 
 
 def test_pull_without_a_name_says_where_the_stem_came_from(tmp_hub, hub_base):

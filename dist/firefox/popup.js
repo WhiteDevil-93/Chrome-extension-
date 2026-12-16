@@ -2722,9 +2722,14 @@ function mergeTick(prev, msg) {
 
 // yt-dlp hands over its own speed and ETA strings; the built-in engine hands over
 // bytes, and the popup works the rate out of two samples itself.
-function formatTick(state) {
+function formatTick(state, lane) {
   const pct = Math.max(0, Math.min(100, Number(state.progress) || 0));
-  const bits = [pct >= 100 ? 'saving' : 'downloading', `${pct.toFixed(1)}%`];
+  // RT-HUBTICKROW: this said "downloading" wherever a tick landed. On a row parked at the hub
+  // it overwrote "Queued on the hub" with a word naming the wrong lane — the worker is not
+  // pulling those bytes, the hub is — and the two lanes have different faults (a hub row dies
+  // on a signed URL or a closed hub; a worker row dies on the page's session).
+  const verb = pct >= 100 ? 'saving' : (lane === 'hub' ? 'hub' : 'downloading');
+  const bits = [verb, `${pct.toFixed(1)}%`];
   const done = formatBytes(state.bytesDone);
   const total = formatBytes(state.totalBytes);
   if (done && total) {
@@ -2775,7 +2780,7 @@ function applyTickRow(downloadId, state) {
   }
   const statusLabel = item.querySelector('.download-status');
   if (statusLabel) {
-    statusLabel.textContent = formatTick(state);
+    statusLabel.textContent = formatTick(state, item.dataset.lane);
   }
   if (/\b(downloading|pending)\b/.test(item.className || '')) {
     tickMaxProgress = Math.max(tickMaxProgress, pct);
@@ -3137,6 +3142,12 @@ function rowSignature(download) {
 function updateDownloadRow(item, download) {
   item.className = `download-item ${download.status}`;
   item.innerHTML = '';
+  // RT-HUBTICKROW: which lane is pulling the bytes decides how a live tick must read, and the
+  // tick flush only has the element to ask — it does not re-read the record. Marked here, at the
+  // one place that knows the record.
+  const hubServed = download.status === 'hub-queued' || download.status === 'queued'
+    || Boolean(download.hubJobId) || Boolean(download.hubHandoffItem);
+  item.dataset.lane = hubServed ? 'hub' : 'worker';
   const isYtDlp = download.viaYtDlp === true || !!download.jobId;
   const progress = isYtDlp
     ? Math.round(download.progress || 0)
@@ -3216,6 +3227,20 @@ function updateDownloadRow(item, download) {
       }
       info.appendChild(el('div', `download-status status-${download.status}`,
         `${statusLabel}${reason}`));
+
+      // RT-HUBTICKROW: a hub-handoff row is live work — the hub is pulling bytes right now — but
+      // this branch built no progress bar, so applyTick (which paints .download-progress-bar on
+      // every tick) found no bar node and updated only the words. A handoff row therefore read
+      // "Queued on the hub" at 0% and then jumped straight to complete with no movement in
+      // between. The bar is seeded from download.progress so a re-render keeps its position.
+      if (download.status === 'queued' || download.status === 'awaiting-session') {
+        const barPct = Math.max(0, Math.min(100, Number(download.progress) || 0));
+        const progressWrap = el('div', 'download-progress');
+        const bar = el('div', 'download-progress-bar');
+        bar.style.width = `${barPct}%`;
+        progressWrap.appendChild(bar);
+        info.appendChild(progressWrap);
+      }
 
       // Provenance: a file fetched off the operator's own IP must not look like
       // one that came through Tor. The matched line explains why, on hover.

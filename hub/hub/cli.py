@@ -8,7 +8,10 @@ client was the extension or the console tab. The token is not in config.json
 either: precedence is `ABLIERATED_HUB_TOKEN`, then the OS credential store, then
 a legacy token found on disk and migrated OUT of the file, then a fresh
 generation (`__main__.py:83-95`, and a write is only saved back without the
-token). So "just curl it" is not a sentence that survives contact with this hub.
+token). RT-CLITOKEN: the CLI resolves in that same order now — until it did, it
+read only the credential store, so a hub started with `ABLIERATED_HUB_TOKEN` and an
+empty store answered every verb with "no token to ask with" (exit 2) while holding
+that very token. So "just curl it" is not a sentence that survives contact with this hub.
 
 Fourteen verbs, each resolving the token and the port itself, so the shell needs
 nothing beyond a hub already running. Ten only ask; four POST, and every POST
@@ -49,6 +52,7 @@ because a verb you cannot test from a script is a print statement.
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import sys
@@ -339,6 +343,29 @@ def resolve_base(port: Optional[int] = None, config_path=None) -> str:
 def _default_config():
     from pathlib import Path
     return Path(__file__).resolve().parent.parent / "config.json"
+
+
+def client_token(environ=None) -> Optional[str]:
+    """The token this process should ask with — RT-CLITOKEN.
+
+    The hub resolves its own token as `ABLIERATED_HUB_TOKEN` > credential store >
+    a legacy on-disk token > fresh generation (`__main__.py:85`), and the CLI used
+    to read only the second of those (`token = _keychain_get()`). Measured
+    2026-12-16 with the env var set and the credential store empty: every verb
+    answered `hub: no token to ask with (credential store empty - ablierated-hub/token)`
+    and exited 2, against a hub that was holding that very env token and would have
+    accepted it. The failure mode that is worse than the loud one is a store holding
+    an OLDER token: the CLI presented it and reported `refused (bad-token)` — a
+    sentence about the operator's credential, when the credential it should have
+    used was sitting in the environment all along. Same class as the hub's own
+    launcher gap recorded in `_effective_proxy`.
+
+    The on-disk source is deliberately absent: `load_config` pops the legacy key and
+    the write at `__main__.py:214` saves `on_disk` without it, so config.json on this
+    machine carries no `token` key at all (measured: 12 keys, none of them token).
+    """
+    env = environ if environ is not None else os.environ
+    return (env.get("ABLIERATED_HUB_TOKEN") or "").strip() or _keychain_get()
 
 
 def newest_hosts(base: str, token: Optional[str], limit: int = 6) -> Optional[List[str]]:
@@ -1215,10 +1242,10 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
         return EXIT_BAD_ARGS
     base = base or resolve_base()
     if token is None:
-        token = _keychain_get()
+        token = client_token()
         if not token:
-            out("hub: no token to ask with (credential store empty - "
-                f"{HUB_TOKEN_SERVICE}/{HUB_TOKEN_ACCOUNT})")
+            out("hub: no token to ask with (ABLIERATED_HUB_TOKEN is unset and the "
+                f"credential store is empty - {HUB_TOKEN_SERVICE}/{HUB_TOKEN_ACCOUNT})")
             return EXIT_NO_TOKEN
     if verb == "status":
         return verb_status(base, token, out)

@@ -1229,6 +1229,26 @@
             await refreshJobs();
         }
 
+        // RT-IDLEPAINT: assigning innerHTML throws away every node the operator
+        // is looking at, and the poll runs every five seconds whether anything
+        // changed or not. At idle - which is where a human actually reads the
+        // list, filters it and copies a filename - the markup it rebuilt was
+        // byte-identical to what was already there, so each poll destroyed the
+        // text selection, the hover and the scroll position inside the list, and
+        // restarted the 1.6 s indeterminate sweep on rows that were merely
+        // waiting (.progress-track.indeterminate .progress-fill, console.css).
+        // Write only when the markup differs. The row buttons keep working
+        // because their click listener sits on the list itself, not on the rows,
+        // so skipping a write skips nothing about them.
+        let jobsPainted = '';
+
+        function paintJobs(list, html) {
+            if (jobsPainted === html) return false;
+            jobsPainted = html;
+            list.innerHTML = html;
+            return true;
+        }
+
         function renderJobs(jobs) {
             allJobs = Array.isArray(jobs) ? jobs : [];
             const list = document.getElementById('jobList');
@@ -1253,7 +1273,7 @@
                 ? `${filtered.length} of ${allJobs.length} loaded, ${summaryTotal} in the table`
                 : `${filtered.length} of ${allJobs.length} item${allJobs.length === 1 ? '' : 's'}`;
             if (!filtered.length) {
-                list.innerHTML = `<div class="empty">${allJobs.length ? 'No downloads match these filters' : 'No downloads'}</div>`;
+                paintJobs(list, `<div class="empty">${allJobs.length ? 'No downloads match these filters' : 'No downloads'}</div>`);
                 return;
             }
 
@@ -1451,7 +1471,7 @@
             if (filtered.length > jobLimit) {
                 html += `<button class="show-more" type="button">Show ${Math.min(20, filtered.length - jobLimit)} more (${filtered.length - jobLimit} remaining)</button>`;
             }
-            list.innerHTML = html;
+            paintJobs(list, html);
         }
 
         function escapeHtml(text) {

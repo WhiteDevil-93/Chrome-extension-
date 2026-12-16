@@ -2515,3 +2515,81 @@ test('a probe still in flight keeps its note through the paint and spends no sec
   expect(elements.get('jobList').innerHTML)
     .toContain('<span class="probe-out" id="probe-item-4">probing...</span>');
 });
+
+// RT-IDLEPAINT: the poll rebuilt jobList every five seconds whether the hub
+// answered with anything new or not. At idle - the state a human actually reads
+// the list in - the markup was byte-identical, so each paint threw away the
+// operator's text selection, the hover, the in-list scroll, and restarted the
+// 1.6 s indeterminate sweep on rows that were merely waiting. The mechanism is
+// one assignment, so these arms count assignments rather than trust the claim.
+
+
+function watchPaints(list) {
+  let writes = 0;
+  let value = list.innerHTML;
+  Object.defineProperty(list, 'innerHTML', {
+    configurable: true,
+    get: () => value,
+    set: (next) => { writes += 1; value = String(next); }
+  });
+  return {
+    reset() { writes = 0; },
+    get writes() { return writes; },
+    get html() { return value; }
+  };
+}
+
+test('an unchanged list is not repainted, so the poll stops eating the page', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  const paint = watchPaints(elements.get('jobList'));
+  await context.refreshJobs();
+  await context.refreshJobs();
+  expect(paint.writes).toBe(0);
+  // The skip must not be a clear: the rows are still the rows.
+  expect(paint.html).toContain('data-item="item-1"');
+});
+
+test('a list that did change repaints exactly once', async () => {
+  // Control for the arm above: a guard that never paints would pass it too.
+  const log = [];
+  let rows = ROWS.map((row) => Object.assign({}, row));
+  const fetcher = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context, elements } = loadConsole(rows, log, fetcher);
+  await context.refreshJobs();
+  const paint = watchPaints(elements.get('jobList'));
+  rows = rows.map((row) => (row.itemId === 'item-3'
+    ? Object.assign({}, row, { progress: 43 }) : row));
+  await context.refreshJobs();
+  expect(paint.writes).toBe(1);
+  await context.refreshJobs();
+  expect(paint.writes).toBe(1);
+});
+
+test('the guard does not swallow a filter change or the empty answer', async () => {
+  // Both jobList writers are guarded, including the one on the early return.
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log);
+  await context.refreshJobs();
+  const paint = watchPaints(elements.get('jobList'));
+  elements.get('statusFilter').value = 'failed';
+  await context.refreshJobs();
+  expect(paint.writes).toBe(1);
+  // data-item only rides a row that carries Cancel, so the settled failed row
+  // is pinned by its probe button and the live row by its Cancel attribute.
+  expect(paint.html).toContain('data-probe-item="item-4"');
+  expect(paint.html).not.toContain('data-item="item-1"');
+  elements.get('statusFilter').value = 'not-a-status';
+  await context.refreshJobs();
+  expect(paint.writes).toBe(2);
+  expect(paint.html).toContain('No downloads match these filters');
+  elements.get('statusFilter').value = 'all';
+  await context.refreshJobs();
+  expect(paint.writes).toBe(3);
+  expect(paint.html).toContain('data-item="item-1"');
+});

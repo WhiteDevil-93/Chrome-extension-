@@ -505,9 +505,21 @@ def verb_pages(base: str, token: Optional[str], out, limit: int = 20) -> int:
     if status == 0:
         out("pages: hub not listening")
         return EXIT_NO_HUB
-    if status != 200:
-        out(f"pages: refused ({body.get('code') or status})")
-        return EXIT_OK
+    # RT-PAGESROUTE: the three answers are three different actions, which is how
+    # every other verb already treats them. Measured live 2026-12-16 against the
+    # running hub, which predates the route: `hub pages` printed
+    # `pages: refused (405)` and exited 0 — "refused" reads as a token problem,
+    # and exit 0 tells a script nothing went wrong. The wrong token was also
+    # arriving at the same line, because pages had no 401 branch at all.
+    if status in (401, 403):
+        out(f"pages: refused ({body.get('code') or status}) - is this the hub's token?")
+        return EXIT_NO_TOKEN
+    if status in (404, 405):
+        out("pages: this hub has no /pages - restart it onto the current build")
+        return EXIT_NO_HUB
+    if status != 200 or not isinstance(body, dict):
+        out(f"pages: hub answered {status} ({body.get('code') or '-'})")
+        return EXIT_NO_HUB
     rows = body.get("pages") or []
     if not rows:
         out("pages: nothing carries a page URL yet - the hub only knows the tab "
@@ -586,6 +598,9 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15) -> int:
     status, rows = get(base, token, f"/api/jobs?limit={count}")
     if status == 0:
         out("tail: hub not listening")
+        return EXIT_NO_HUB
+    if status in (404, 405):
+        out("tail: this hub has no /api/jobs - restart it onto the current build")
         return EXIT_NO_HUB
     if status != 200 or not isinstance(rows, list):
         out(f"tail: refused ({status})")

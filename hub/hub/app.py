@@ -1995,6 +1995,49 @@ def make_app(
             want = 200
         return JSONResponse(status_code=200, content=bootlog.snapshot(want))
 
+    @app.post("/api/delegate")
+    async def api_delegate(request: Request):
+        """Atomically hold one queued row for another machine to run."""
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            body = json.loads(await request.body())
+        except Exception:
+            body = {}
+        item_id = str(body.get("itemId") or "")
+        target = str(body.get("target") or "desktop")
+        item = jobs.get_item(item_id) if item_id else None
+        if not item:
+            return _error_response(404, "not-found", "item-unknown")
+        if item.get("status") != "queued":
+            return _error_response(409, "conflict", "item-not-queued")
+        event = jobs.set_state(item_id, ItemState.PAUSED,
+                               errorClass="delegated", errorCode=target)
+        return JSONResponse(status_code=200, content={"item": item,
+                                                     "delegated": target,
+                                                     "event": event})
+
+    @app.post("/api/delegate/release")
+    async def api_delegate_release(request: Request):
+        """Return a held row to this hub when the other machine refuses it."""
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            body = json.loads(await request.body())
+        except Exception:
+            body = {}
+        item_id = str(body.get("itemId") or "")
+        item = jobs.get_item(item_id) if item_id else None
+        if not item:
+            return _error_response(404, "not-found", "item-unknown")
+        if item.get("status") != "paused" or item.get("errorClass") != "delegated":
+            return _error_response(409, "conflict", "item-not-delegated")
+        event = jobs.set_state(item_id, ItemState.QUEUED,
+                               errorClass=None, errorCode=None)
+        return JSONResponse(status_code=200, content=event)
+
     @app.post("/api/retry")
     async def api_retry(request: Request):
         """Re-arm a batch of terminal rows — RT-BULK.

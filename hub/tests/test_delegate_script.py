@@ -1,0 +1,72 @@
+import importlib.util
+from pathlib import Path
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location(
+    "delegate_to_desktop",
+    Path(__file__).resolve().parents[2] / "scripts" / "delegate_to_desktop.py",
+)
+delegator = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(delegator)
+
+
+def _credentials(service, _account):
+    return "token-for-" + service
+
+
+def test_reserve_refusal_never_touches_the_laptop_queue():
+    with patch.object(delegator.keyring, "get_password", side_effect=_credentials), \
+         patch.object(delegator, "get", return_value=(200, {
+             "resourceReserve": {"enabled": True, "allowed": False,
+                                 "reasons": ["ram-reserved"]}})), \
+         patch.object(delegator, "post") as post:
+        assert delegator.delegate("laptop", "desktop", 2) == 0
+        post.assert_not_called()
+
+
+def test_successful_handoff_uses_the_desktop_tor_port():
+    held = {"item": {"itemId": "item-1", "url": "https://cdn.test/a.mp4",
+                     "proxy": "127.0.0.1:9055"}, "event": {}}
+    calls = []
+
+    def get(base, _token, path, timeout=20):
+        if path == "/api/summary":
+            return 200, {"resourceReserve": {"enabled": True, "allowed": True}}
+        return 200, [{"itemId": "item-1", "jobId": "job-1", "url": "https://cdn.test/a.mp4"}]
+
+    def post(base, _token, path, payload, timeout=20):
+        calls.append((base, path, payload))
+        if path == "/api/delegate":
+            return 200, held
+        return 200, {"ok": True}
+
+    with patch.object(delegator.keyring, "get_password", side_effect=_credentials), \
+         patch.object(delegator, "get", side_effect=get), \
+         patch.object(delegator, "post", side_effect=post):
+        assert delegator.delegate("laptop", "desktop", 1) == 1
+    enqueue = next(call for call in calls if call[0] == "desktop" and call[1] == "/enqueue")
+    assert enqueue[2]["items"][0]["proxy"] == "127.0.0.1:9050"
+    assert enqueue[2]["source"] == "desktop-delegate"
+
+
+def test_failed_desktop_enqueue_releases_the_laptop_hold():
+    calls = []
+
+    def get(base, _token, path, timeout=20):
+        if path == "/api/summary":
+            return 200, {"resourceReserve": {"enabled": True, "allowed": True}}
+        return 200, [{"itemId": "item-1", "jobId": "job-1", "url": "https://cdn.test/a.mp4"}]
+
+    def post(base, _token, path, payload, timeout=20):
+        calls.append((base, path))
+        if path == "/api/delegate":
+            return 200, {"item": {"itemId": "item-1", "url": "https://cdn.test/a.mp4"}}
+        if base == "desktop":
+            return 500, {"error": "full"}
+        return 200, {"status": "queued"}
+
+    with patch.object(delegator.keyring, "get_password", side_effect=_credentials), \
+         patch.object(delegator, "get", side_effect=get), \
+         patch.object(delegator, "post", side_effect=post):
+        assert delegator.delegate("laptop", "desktop", 1) == 0
+    assert ("laptop", "/api/delegate/release") in calls

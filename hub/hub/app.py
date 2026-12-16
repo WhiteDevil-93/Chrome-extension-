@@ -25,7 +25,7 @@ import fastapi
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import __version__, bootlog, egress, lane_memory, resource_reserve, sites
+from . import __version__, bootlog, desktop_worker, egress, lane_memory, resource_reserve, sites
 from .auth import AuthManager
 from .db import HubDB
 from .disk import DiskManager
@@ -1886,6 +1886,15 @@ def make_app(
         from fastapi.responses import PlainTextResponse
         return PlainTextResponse("", status_code=404)
 
+    @app.get("/desktop.js")
+    async def desktop_js():
+        ui_path = Path(__file__).parent / "ui" / "desktop.js"
+        if ui_path.exists():
+            from fastapi.responses import FileResponse
+            return FileResponse(ui_path, media_type="application/javascript")
+        from fastapi.responses import PlainTextResponse
+        return PlainTextResponse("", status_code=404)
+
     @app.get("/console.css")
     async def console_css():
         ui_path = Path(__file__).parent / "ui" / "console.css"
@@ -1896,6 +1905,22 @@ def make_app(
         return PlainTextResponse("", status_code=404)
 
     # Jobs API for UI
+    @app.get("/api/desktop")
+    def api_desktop(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        worker = config.get("desktopWorker") or {}
+        if not worker.get("enabled"):
+            return JSONResponse(status_code=200, content={"online": False,
+                                                         "enabled": False, "jobs": []})
+        base = str(worker.get("base") or "http://127.0.0.1:18791").rstrip("/")
+        if urllib.parse.urlsplit(base).hostname not in ("127.0.0.1", "localhost", "::1"):
+            return _error_response(400, "bad-request", "desktop-not-loopback")
+        body = desktop_worker.snapshot(base)
+        body["enabled"] = True
+        return JSONResponse(status_code=200, content=body)
+
     @app.get("/api/summary")
     async def api_summary(request: Request):
         """Table-wide queue shape: counts, the oldest waiter, top failure reasons.

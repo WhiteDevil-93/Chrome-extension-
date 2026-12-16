@@ -58,6 +58,14 @@
         <div class="stat-card stat-totals" title="Bytes received across the current queue"><div id="statBytes" class="value bytes">0 B</div><div class="label">Received</div><div id="noteBytes" class="stat-note"></div></div>
     </section>
 
+    <section id="desktopPanel" class="jobs" aria-labelledby="desktopTitle">
+        <div class="section-heading">
+            <div><h2 id="desktopTitle">Desktop worker</h2><span id="desktopUpdated" class="muted">Not loaded</span></div>
+        </div>
+        <p id="desktopSummary" class="queue-why" role="status" aria-live="polite">Connecting to the desktop worker…</p>
+        <div id="desktopJobs" aria-live="polite"></div>
+    </section>
+
     <!-- RT-PANELORDER: the cards answer "how many"; this line answers the question
          that actually gets asked out loud - "why is nothing downloading?". One
          sentence, built from the /api/summary the page already polls, so it costs
@@ -184,5 +192,6 @@
     </main>
 
     <script src="/console.js"></script>
+    <script src="/desktop.js"></script>
 </body>
 </html>

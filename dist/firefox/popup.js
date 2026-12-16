@@ -1817,6 +1817,11 @@ function syncToolAvailability() {
     const done = countByStatus(['complete', 'skipped']);
     const running = countByStatus(['downloading', 'pending']);
     const parked = countByStatus(['paused', 'awaiting-session']);
+    // RT-QUEUEDTALLY: with the hub on, a handed-off row is `hub-queued` and landed in
+    // none of these buckets, so a page queued of 149 read as "0 of 149 done" with no
+    // running, no parked and no failed — the waiting count the operator asks for was
+    // invisible, not merely small. It is a bucket of its own now.
+    const onHub = countByStatus(['hub-queued']);
     const failed = countByStatus(['failed', 'cancelled']);
     if (total === 0) {
       queueSummary.hidden = true;
@@ -1825,6 +1830,7 @@ function syncToolAvailability() {
       queueSummary.hidden = false;
       const parts = [`${done} of ${total} done`];
       if (running) parts.push(`${running} running`);
+      if (onHub) parts.push(`${onHub} on the hub`);
       if (parked) parts.push(`${parked} parked`);
       if (failed) parts.push(`${failed} failed`);
       queueSummary.textContent = parts.join(' · ');
@@ -2855,14 +2861,26 @@ function renderDownloads(downloads) {
   const failed = (counts.failed || 0) + (counts.cancelled || 0);
   const done = (counts.complete || 0) + (counts['complete-no-path'] || 0);
   const dupes = counts.skipped || 0;
+  // RT-QUEUEDTALLY: two statuses belonged to no tile and no header branch. `hub-queued`
+  // is the hub's own queue — with the hub on it was every handed-off row, so the header
+  // read "Idle - 6 finished" while 149 URLs waited and no tile counted them; `paused`
+  // rows disappeared the same way the waved-off dupes used to.
+  const queued = counts['hub-queued'] || 0;
+  const paused = (counts.paused || 0) + (counts['awaiting-session'] || 0);
 
   // The header is derived from the list, not from whichever event fired last, so
   // a single failure no longer pins it at "Error" for the rest of the session.
   if (active > 0) {
     const awaitingBrowser = counts['awaiting-browser'] || 0;
-    updateStatusIndicator('running', awaitingBrowser > 0
+    const head = awaitingBrowser > 0
       ? `Active - ${active - awaitingBrowser} downloading, ${awaitingBrowser} awaiting browser`
-      : `Active - ${active} downloading`);
+      : `Active - ${active} downloading`;
+    updateStatusIndicator('running', head + (queued > 0 ? ` · ${queued} queued` : ''));
+  } else if (queued > 0) {
+    // Nothing local is moving but the hub holds work: that is a queue, not an idle
+    // list, and reading it as "Idle" is what sent the operator hunting for a dead hub.
+    updateStatusIndicator('running',
+      `Hub queue - ${queued} waiting${failed > 0 ? ` · ${failed} failed` : ''}`);
   } else if (failed > 0) {
     updateStatusIndicator('failed', `Idle - ${failed} failed`);
   } else {
@@ -2871,7 +2889,7 @@ function renderDownloads(downloads) {
     updateStatusIndicator('completed', `Idle - ${done} finished${dupes > 0 ? `, ${dupes} already in library` : ''}${libraryTarget ? ` -> ${libraryTarget}` : ''}`);
   }
 
-  renderSummary({ active, done, failed, dupes });
+  renderSummary({ active, done, failed, dupes, queued, paused });
 
   if (list.length === 0) {
     downloadList.appendChild(renderEmptyState(downloadFilter));
@@ -2950,7 +2968,7 @@ function renderDownloads(downloads) {
 }
 
 // A one-line tally so the popup answers "what is going on" before you read any row.
-function renderSummary({ active, done, failed, dupes = 0 }) {
+function renderSummary({ active, done, failed, dupes = 0, queued = 0, paused = 0 }) {
   const bar = document.getElementById('downloadSummary');
   if (!bar) {
     return;
@@ -2967,10 +2985,28 @@ function renderSummary({ active, done, failed, dupes = 0 }) {
   if (dupes > 0) {
     parts.push({ label: 'dupes', value: dupes, tone: 'ok' });
   }
+  // RT-QUEUEDTALLY: the hub queue is the largest bucket on a hub run and had no tile at
+  // all, so "0 active" read as "nothing left to do" while every URL still waited. The
+  // chip is dim rather than green: the hub holds these, and the hub being off parks them
+  // just as happily as it drains them.
+  if (queued > 0) {
+    parts.push({
+      label: 'queued',
+      value: queued,
+      tone: 'idle',
+      title: 'On the download hub’s queue — the hub opens them a few at a time.'
+    });
+  }
+  if (paused > 0) {
+    parts.push({ label: 'paused', value: paused, tone: 'idle', title: 'Paused, or waiting for a session.' });
+  }
   for (const part of parts) {
     const chip = el('span', `summary-chip ${part.tone}`);
     chip.appendChild(el('strong', null, String(part.value)));
     chip.appendChild(document.createTextNode(' ' + part.label));
+    if (part.title) {
+      chip.title = part.title;
+    }
     bar.appendChild(chip);
   }
 }

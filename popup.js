@@ -2873,7 +2873,7 @@ function renderDownloads(downloads) {
   // is the hub's own queue — with the hub on it was every handed-off row, so the header
   // read "Idle - 6 finished" while 149 URLs waited and no tile counted them; `paused`
   // rows disappeared the same way the waved-off dupes used to.
-  const queued = counts['hub-queued'] || 0;
+  const queued = (counts['hub-queued'] || 0) + (counts.queued || 0);
   const paused = (counts.paused || 0) + (counts['awaiting-session'] || 0);
 
   // The header is derived from the list, not from whichever event fired last, so
@@ -2931,7 +2931,13 @@ function renderDownloads(downloads) {
   // also capped only the finished group. Each group now carries its own total and its own
   // cap, and the shared limit is one number on purpose (documented at the click handler)
   // so a single Show-more gesture cannot leave one group at 8 and the other at 24.
-  const inProgress = list.filter(d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session' || d.status === 'awaiting-browser' || d.status === 'hub-queued');
+  // RT-HANDOFFROW: `queued` is a second parked status, not a synonym the worker forgot
+  // to rename. background.js:6858 stamps it when the hub takes a stream units disk-direct
+  // (Parity plan Phase 3), after the worker's staged chunks are deleted. It belonged to
+  // neither group, so the default view dropped the row entirely, no tile counted it, and
+  // the filtered view printed the internal string. Same class as RT-QUEUEDTALLY's
+  // hub-queued and the waved-off dupes.
+  const inProgress = list.filter(d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'awaiting-session' || d.status === 'awaiting-browser' || d.status === 'hub-queued' || d.status === 'queued');
   const groups = [
     { title: 'In progress', all: inProgress },
     { title: 'Recently finished', all: finished }
@@ -3174,7 +3180,14 @@ function updateDownloadRow(item, download) {
         'awaiting-session': 'Awaiting session',
         'awaiting-browser': 'Awaiting browser',
         failed: 'Failed',
-        cancelled: 'Cancelled'
+        cancelled: 'Cancelled',
+        // RT-HANDOFFROW: these two printed their internal string. `queued` is the
+        // hub-handoff re-queue (background.js:6858, chunks deleted and the hub serves
+        // the units); `skipped` is a content-hash dupe waved off by the dedupe pass
+        // (background.js:6571). The tiles already call them "queued" and "dupes", so the
+        // row now says the same thing in words instead of kebab-case.
+        queued: 'Queued on the hub',
+        skipped: 'Already in library'
       }[download.status] || download.status;
       // A bare "Error" in the header says something broke but not what, so the
       // reason travels with the row that failed.

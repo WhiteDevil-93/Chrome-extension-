@@ -13,8 +13,8 @@ read only the credential store, so a hub started with `ABLIERATED_HUB_TOKEN` and
 empty store answered every verb with "no token to ask with" (exit 2) while holding
 that very token. So "just curl it" is not a sentence that survives contact with this hub.
 
-Sixteen verbs, each resolving the token and the port itself, so the shell needs
-nothing beyond a hub already running. Ten only ask; six POST, and every POST
+Seventeen verbs, each resolving the token and the port itself, so the shell needs
+nothing beyond a hub already running. Eleven only ask; six POST, and every POST
 here is a deliberate write rather than a formality — `next` because a dispense
 that does not mark what it handed out dispenses the same three URLs forever,
 `prune` because terminal rows are the queue's memory, `retry` because a row the hub killed by not listening is still a live URL and
@@ -53,6 +53,8 @@ the read; only `fix` and `preview` POST.)
     hub pull <url> [name]   queue one URL and let the pool run it; [name] is the
                             file stem the library gets
     hub pages [N] [worst]   the source tabs by payloads gained, or by links lost
+    hub dupes [N]           the URLs pulled more than once, worst first, with what
+                            it cost (bytes) and where the copies landed
     hub names [N] [fix]     the landed-name audit; `preview`/`fix` runs the repair
     hub throughput [host]   per-host rate from the rows the worker already timed
     hub probe <url> [sec]   one request from the hub's own exit: status, what
@@ -87,7 +89,7 @@ from hub.protocol import ItemState, lane_label
 
 DEFAULT_PORT = 18790
 VERBS = ("status", "lanes", "tail", "suspect", "attempts", "next", "replay",
-         "bootlog", "routes", "prune", "retry", "pull", "pages", "names",
+         "bootlog", "routes", "prune", "retry", "pull", "pages", "dupes", "names",
          "throughput", "probe")
 # RT-HELPVERBS: one measured argument shape per verb, so `hub help` is a manual
 # rather than a word list. Measured before this existed: `hub help` printed 16
@@ -115,6 +117,7 @@ VERB_ARGS = (
     ("retry", "<itemId|fragment>... [--failed] [--expired] [preview]"),
     ("pull", "[--tor | --via host:port] <url> [name]"),
     ("pages", "[N] [worst]"),
+    ("dupes", "[N] (10 URLs by default)"),
     ("names", "[N] [preview|fix]"),
     ("throughput", "[host]"),
     ("probe", "<url> [sec]"),
@@ -1562,6 +1565,81 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15,
     return EXIT_OK
 
 
+def verb_dupes(base: str, token: Optional[str], out, limit: int = 10) -> int:
+    """RT-DUPES: which URLs has this hub already pulled, and how many times?
+
+    Measured live 2026-12-16 on hub c90c36647563: **936 rows over 873 distinct URLs**,
+    and the single most-pulled URL is
+    `https://video-nss.xhcdn.com/GPwXQFdvoC8ZHva0iH6IDA==,1797084000/media=hls4/multi=256x144`
+    with **sixteen `complete` rows** — one rendition, sixteen pulls, 63 duplicate rows in
+    aggregate. No surface asked the question: `hub names` audits the LANDED FILE NAMES
+    (and 405s on this hub), `hub suspect` audits what the bytes ARE, and neither asks
+    whether the hub was simply asked twice. That question is the one the operator keeps
+    paying for — the 256x144 rendition is the "120p image" complaint in queue form, and
+    a repeated URL is a pull, an exit circuit and a disk write spent on something the
+    library already has.
+
+    One lean `/api/jobs` read (the same bounded request RT-TAILSIFT and RT-FINDDEEP made
+    cheap), grouped on the exact URL string. No new route, no schema, no server change,
+    so it answers on the hub that is actually running rather than only after a restart.
+    """
+    code, rows = get(base, token, f"/api/jobs?limit={TAIL_SCAN_LIMIT}")
+    if code == 0:
+        out("dupes: hub not listening")
+        return EXIT_NO_HUB
+    if code in (404, 405):
+        out("dupes: this hub has no /api/jobs - restart it onto the current build")
+        return EXIT_NO_HUB
+    if code != 200 or not isinstance(rows, list):
+        out(f"dupes: refused ({code})")
+        return EXIT_NO_TOKEN
+    if not rows:
+        out("dupes  nothing in the table yet - nothing has been asked for twice")
+        return EXIT_OK
+    groups: dict = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "").strip()
+        if url:
+            groups.setdefault(url, []).append(row)
+    dupes = {url: group for url, group in groups.items() if len(group) > 1}
+    extra = sum(len(group) - 1 for group in dupes.values())
+    bound = (f"  [the newest {len(rows)} rows only - the table is longer]"
+             if len(rows) >= TAIL_SCAN_LIMIT else "")
+    out(f"dupes  {len(rows)} row(s) over {len(groups)} URL(s) - {len(dupes)} URL(s) "
+        f"pulled more than once ({extra} extra row(s)){bound}")
+    if not dupes:
+        out("  no URL pulled twice - every row asked for something different")
+        return EXIT_OK
+    ordered = sorted(dupes.items(),
+                     key=lambda kv: (-len(kv[1]), host_of(kv[0]) or kv[0]))
+    cap = max(1, int(limit))
+    for url, group in ordered[:cap]:
+        statuses: dict = {}
+        for row in group:
+            word = str(row.get("status") or "?")
+            statuses[word] = statuses.get(word, 0) + 1
+        words = ", ".join(
+            f"{word}x{count}" if count > 1 else word
+            for word, count in sorted(statuses.items(), key=lambda kv: (-kv[1], kv[0])))
+        names = {str(row.get("finalName") or "") for row in group if row.get("finalName")}
+        pulled = _human_bytes(sum(int(row.get("bytesDone") or 0) for row in group))
+        # The verdict the count alone does not give: N complete rows and one file name is
+        # the same file rewritten N times; N names is N copies on disk.
+        if len(names) <= 1 and statuses.get("complete", 0) > 1:
+            verdict = "same file rewritten"
+        elif len(names) > 1:
+            verdict = f"{len(names)} names on disk"
+        else:
+            verdict = "no file landed"
+        out(f"  {len(group):>3}x  {pulled:>9}  {words:<30} {verdict:<20} {url[:70]}")
+    if len(ordered) > cap:
+        out(f"  ... {len(ordered) - cap} more URL(s) pulled more than once "
+            "(hub tail <status> for the rows)")
+    return EXIT_OK
+
+
 def verb_suspect(base: str, token: Optional[str], out, count: int = 15) -> int:
     """RT-TINYSUSPECT: `hub suspect [N]` — finished rows whose body is not media.
 
@@ -2302,6 +2380,14 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
             elif word.lower() in ("worst", "dead"):
                 order = "dead"
         return verb_pages(base, token, out, limit=limit, order=order)
+    if verb == "dupes":
+        # Same rule as `pages`: only a number is the limit, anything else is
+        # ignored rather than guessed at.
+        limit = 10
+        for arg in argv[1:]:
+            if str(arg).strip().isdigit():
+                limit = max(1, int(arg))
+        return verb_dupes(base, token, out, limit=limit)
     if verb == "next":
         browser, limit = None, 3
         for arg in argv[1:]:

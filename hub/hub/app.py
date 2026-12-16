@@ -520,6 +520,52 @@ def make_app(
                                      "rule": {"demoteAfter": lane_memory.DEMOTE_AFTER,
                                               "ttlDays": lane_memory.MEMORY_TTL_SEC // 86400}})
 
+    @app.post("/lane-reset")
+    async def lane_reset(request: Request):
+        """Expire one lane's demotion for one host by hand — RT-LANERESET.
+
+        Body `{"host": "...", "lane": "Lane3Advanced" (optional, defaults to the
+        plain lane)}`; answer `{"host","lane","cleared","defaulted","before","after",
+        "rule"}`.
+
+        Why the verb exists: `fail` can only be cleared by a run (RT-PROBE), and the
+        run that would clear it is gated on the promotion rule
+        `ok > 0 or fail < DEMOTE_AFTER` (RT-LANEDOOR) — so a lane demoted by failures
+        the CURRENT build would not have counted is stuck behind its own punishment.
+        RT-EXPIRED and RT-LANEBLAME stopped dead links and hub-side deaths feeding the
+        counter, but the running hub's ledger was written by whatever built it that
+        day, and a busy host's `ts` refreshes forever so the seven-day TTL never ages
+        the record out. This is the hand-brake release: it clears `fail` and keeps
+        `ok`, `status` and `ts`, which is exactly the contract
+        `db.reset_lane_fail` already had and no surface could reach.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            return _error_response(400, "bad-request", "lane-reset-body")
+        if not isinstance(body, dict):
+            return _error_response(400, "bad-request", "lane-reset-body")
+        host = normalize_host(body.get("host"))
+        if not host:
+            return _error_response(400, "bad-request", "host required")
+        named = str(body.get("lane") or "").strip()
+        lane = named or lane_memory.PLAIN_LANE
+        # Read before and after rather than trusting the boolean: the operator's
+        # question is "what did that just cost me", and `ok`/`status` are the answer.
+        before = jobs.db.lane_outcomes(host).get(lane)
+        cleared = jobs.db.reset_lane_fail(host, lane)
+        after = jobs.db.lane_outcomes(host).get(lane)
+        return JSONResponse(status_code=200,
+                            content={"host": host, "lane": lane,
+                                     "cleared": bool(cleared),
+                                     "defaulted": not named,
+                                     "before": before, "after": after,
+                                     "rule": {"demoteAfter": lane_memory.DEMOTE_AFTER,
+                                              "ttlDays": lane_memory.MEMORY_TTL_SEC // 86400}})
+
     @app.get("/api/lanes")
     async def lanes_ledger(request: Request):
         """Read-only: the whole lane ledger in one answer — RT-LANESCENSUS.

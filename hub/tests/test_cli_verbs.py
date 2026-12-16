@@ -660,8 +660,10 @@ def test_the_documented_writer_count_matches_the_post_calls_in_source():
     targets = _post_call_targets()
     # RT-CLIRETRY is the fifth writer (`/api/retry`), which is why the docstring
     # says "five POST" and names next, prune, retry, names fix and pull.
-    assert sorted(targets) == ["/api/prune", "/api/retry", "/enqueue", "/next",
-                               "query"], targets
+    # RT-LANERESET is the sixth (`/lane-reset`), so the docstring says "six POST"
+    # and names the lane ledger's release alongside them.
+    assert sorted(targets) == ["/api/prune", "/api/retry", "/enqueue",
+                               "/lane-reset", "/next", "query"], targets
     doc = cli.__doc__ or ""
     stated = _stated_count(doc, "POST")
     assert stated == len(targets), (stated, targets)

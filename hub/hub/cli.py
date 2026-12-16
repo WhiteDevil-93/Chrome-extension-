@@ -14,14 +14,16 @@ empty store answered every verb with "no token to ask with" (exit 2) while holdi
 that very token. So "just curl it" is not a sentence that survives contact with this hub.
 
 Fifteen verbs, each resolving the token and the port itself, so the shell needs
-nothing beyond a hub already running. Eleven only ask; five POST, and every POST
+nothing beyond a hub already running. Nine only ask; six POST, and every POST
 here is a deliberate write rather than a formality — `next` because a dispense
 that does not mark what it handed out dispenses the same three URLs forever,
 `prune` because terminal rows are the queue's memory, `retry` because a row the hub killed by not listening is still a live URL and
 the terminal that counted it should be able to re-arm it, `names fix` because
 the
-file on disk and the name on the row have to agree, and `pull` because it is the
-only verb that puts new work in the library. (`hub names` with no argument is
+file on disk and the name on the row have to agree, `pull` because it is the
+only verb that puts new work in the library, and `lanes reset` because the
+ledger's own exit — clear one lane's fail streak — had never been reachable from
+anywhere a person stands. (`hub names` with no argument is
 the read; only `fix` and `preview` POST.)
 
     hub status              health + the table-wide shape in one screen
@@ -29,6 +31,9 @@ the read; only `fix` and `preview` POST.)
                             just worked (the host list comes from the newest rows)
     hub lanes census [N]    the whole ledger in one ask: records, hosts, and every
                             lane the hub has demoted, worst streak first
+    hub lanes reset <host> [lane]
+                            hand-release one demotion: the fail streak goes to 0 and
+                            ok/status/ts stay (the lane earns it back by running)
     hub tail [N] [status]   the newest N rows with their hop, one per line (default 15;
                             [status] filters, e.g. `hub tail failed` or `hub tail 5 queued`)
     hub attempts <itemId>   every try this item had, oldest first, with ms and reason
@@ -811,6 +816,55 @@ def verb_lanes_census(base: str, token: Optional[str], out, limit: int = 10) -> 
     return EXIT_OK
 
 
+def verb_lanes_reset(base: str, token: Optional[str], out, host: str,
+                     lane: Optional[str] = None) -> int:
+    """Clear one lane's demotion for one host by hand — RT-LANERESET.
+
+    The ledger's own exit was unreachable: `fail` only clears when a run succeeds,
+    and the run that could clear it is gated behind the promotion rule the demotion
+    is blocking (RT-LANEDOOR). This is the hand-brake release, and it prints the
+    before/after the hub answers with, because the operator's question is what the
+    clear cost — `ok`, `status` and `ts` are kept, only the streak goes.
+    """
+    payload = {"host": str(host).strip()}
+    if lane:
+        payload["lane"] = str(lane).strip()
+    code, body = post(base, token, "/lane-reset", payload)
+    if code == 0:
+        out("lanes: hub not listening")
+        return EXIT_NO_HUB
+    if code in (401, 403):
+        out(f"lanes: refused ({body.get('code') or code}) - is this the hub's token?")
+        return EXIT_NO_TOKEN
+    if code in (404, 405):
+        out("lanes: this hub has no /lane-reset - restart it onto the current build")
+        return EXIT_NO_HUB
+    if code != 200 or not isinstance(body, dict):
+        out(f"lanes: hub answered {code} "
+            f"{body.get('error') or ''} {body.get('code') or body.get('detail') or ''}".strip())
+        return EXIT_NO_HUB
+    shown_host, shown_lane = body.get("host") or host, body.get("lane") or lane
+    before, after = body.get("before") or {}, body.get("after") or {}
+    if not before:
+        out(f"lanes: no ledger record for {shown_host}/{shown_lane} - nothing was cleared")
+        return EXIT_OK
+    if not body.get("cleared"):
+        # Reachable only when the streak is already zero: reset_lane_fail clears any
+        # nonzero count, demotion or not, so "not demoted" would be the wrong claim
+        # for a lane sitting at fail=1 or 2.
+        out(f"lanes: {shown_host}/{shown_lane} has no fail streak to clear "
+            f"(ok={before.get('ok')} fail={before.get('fail')})")
+        return EXIT_OK
+    rule = (body.get("rule") or {}).get("demoteAfter")
+    out(f"lanes: {shown_host}/{shown_lane} demotion cleared "
+        f"(ok={before.get('ok')} fail={before.get('fail')} -> fail={after.get('fail')})")
+    out(f"  kept: status={after.get('status') or 'none'}, "
+        f"ok={after.get('ok')}; {rule} fail(s) demote a lane again")
+    if body.get("defaulted"):
+        out(f"  note: lane defaults to {shown_lane} - name a lane to clear another one")
+    return EXIT_OK
+
+
 def verb_tail(base: str, token: Optional[str], out, count: int = 15,
               status: Optional[str] = None) -> int:
     """The newest N rows, optionally of ONE status (RT-TAILSTATUS).
@@ -1461,6 +1515,14 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
                 if str(arg).strip().isdigit():
                     cap = max(1, int(arg))
             return verb_lanes_census(base, token, out, limit=cap)
+        if first == "reset":
+            rest = [str(one).strip() for one in argv[2:] if str(one).strip()]
+            if not rest:
+                out("usage: hub lanes reset <host> [lane]   (clears one lane's "
+                    "demotion; the lane defaults to Lane2Direct)")
+                return EXIT_BAD_ARGS
+            return verb_lanes_reset(base, token, out, rest[0],
+                                    rest[1] if len(rest) > 1 else None)
         hosts = argv[1:] or None
         return verb_lanes(base, token, out, hosts=hosts)
     if verb == "pages":

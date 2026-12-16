@@ -526,7 +526,12 @@ def make_app(
             limit = int(raw) if raw else 20
         except (TypeError, ValueError):
             return _error_response(400, "bad-request", "limit must be a number")
-        return JSONResponse(status_code=200, content=jobs.db.page_rollup(limit=limit))
+        # RT-PAGESBAD: `?order=dead` asks the other question — which tab lost the
+        # most, not which tab was biggest. Anything else is the default order, so
+        # a typo cannot 500 and cannot silently mean something else.
+        order = (request.query_params.get("order") or "payloads").strip()
+        return JSONResponse(status_code=200,
+                            content=jobs.db.page_rollup(limit=limit, order=order))
 
     @app.get("/attempts")
     async def attempts(request: Request):

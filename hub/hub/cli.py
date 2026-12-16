@@ -491,7 +491,8 @@ def _short_page(url, width: int = 64) -> str:
     return "..." + text[-(width - 3):]
 
 
-def verb_pages(base: str, token: Optional[str], out, limit: int = 20) -> int:
+def verb_pages(base: str, token: Optional[str], out, limit: int = 20,
+               order: str = "payloads") -> int:
     """Which pages were scraped, and how many payloads each produced.
 
     RT-PAGES. The operator asked, more than once, how to know which tabs got
@@ -501,7 +502,8 @@ def verb_pages(base: str, token: Optional[str], out, limit: int = 20) -> int:
     `hosts` answers by CDN, so `failed cdn.gff.network x51` cannot tell a single
     bad page from fifty scattered ones.
     """
-    status, body = get(base, token, f"/pages?limit={int(limit)}")
+    status, body = get(base, token,
+                       f"/pages?limit={int(limit)}&order={order}")
     if status == 0:
         out("pages: hub not listening")
         return EXIT_NO_HUB
@@ -525,6 +527,11 @@ def verb_pages(base: str, token: Optional[str], out, limit: int = 20) -> int:
         out("pages: nothing carries a page URL yet - the hub only knows the tab "
             "it was told about on the enqueue")
         return EXIT_OK
+    if order == "dead":
+        # A re-sorted list has to say what it was sorted by, or `hub pages worst`
+        # is indistinguishable from `hub pages` on a screen and the operator has
+        # to trust the shell history for the ordering.
+        out("pages: worst first - tabs that lost the most payloads")
     for row in rows:
         # RT-PAGES-DEAD: an abort is not a loss, so it only shows when it is
         # true. On the live table 37 of the 112 zero-complete pages are
@@ -949,12 +956,16 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
     if verb == "pages":
         # Only a number is read as the limit; anything else is ignored rather
         # than guessed at, because a silent fallback is how a flag lies.
-        limit = 20
+        # RT-PAGESBAD adds one word: `worst` (or `dead`) orders the tabs by how
+        # many payloads they lost instead of how many they produced.
+        limit, order = 20, "payloads"
         for arg in argv[1:]:
             word = str(arg).strip()
             if word.isdigit():
                 limit = max(1, int(word))
-        return verb_pages(base, token, out, limit=limit)
+            elif word.lower() in ("worst", "dead"):
+                order = "dead"
+        return verb_pages(base, token, out, limit=limit, order=order)
     if verb == "next":
         browser, limit = None, 3
         for arg in argv[1:]:

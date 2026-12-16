@@ -171,3 +171,66 @@ def test_the_verb_says_stopped_only_when_something_was_stopped(tmp_hub):
                    token=tmp_hub.config["token"], out=quiet.append)
     assert code == cli.EXIT_OK, quiet
     assert "stopped" not in "\n".join(quiet), quiet
+
+
+# ------------------------------------------------- RT-PAGESBAD ordering
+
+
+def _seed_two_pages(tmp_hub):
+    """PAGE_A is the bigger scrape; PAGE_B is the one that actually hurt."""
+    for index in range(4):
+        _enqueue(tmp_hub, f"ord-a{index}", pageUrl=PAGE_A)
+    tmp_hub.db.update_item("ord-a0", status="complete", bytesDone=100)
+    tmp_hub.db.update_item("ord-a1", status="complete", bytesDone=100)
+    tmp_hub.db.update_item("ord-a2", status="complete", bytesDone=100)
+    tmp_hub.db.update_item("ord-a3", status="failed", bytesDone=0)
+    for index in range(2):
+        _enqueue(tmp_hub, f"ord-b{index}", pageUrl=PAGE_B)
+    tmp_hub.db.update_item("ord-b0", status="expired")
+    tmp_hub.db.update_item("ord-b1", status="failed")
+
+
+def test_control_the_default_order_is_still_biggest_scrape_first(tmp_hub):
+    _seed_two_pages(tmp_hub)
+    pages = tmp_hub.db.page_rollup()["pages"]
+    assert [page["page"] for page in pages] == [PAGE_A, PAGE_B], pages
+
+
+def test_order_dead_puts_the_worst_tab_first(tmp_hub):
+    """Two losses on a small tab beats three completions on a big one."""
+    _seed_two_pages(tmp_hub)
+    pages = tmp_hub.db.page_rollup(order="dead")["pages"]
+    assert [page["page"] for page in pages] == [PAGE_B, PAGE_A], pages
+    assert pages[0]["dead"] == 2, pages
+
+
+def test_the_route_carries_the_order(tmp_hub):
+    _seed_two_pages(tmp_hub)
+    body = tmp_hub.client.get("/pages?order=dead").json()
+    assert body["pages"][0]["page"] == PAGE_B, body
+    default = tmp_hub.client.get("/pages").json()
+    assert default["pages"][0]["page"] == PAGE_A, default
+
+
+def test_an_unknown_order_falls_back_rather_than_lying(tmp_hub):
+    """The word arrives from a query string, so a typo must not reorder things."""
+    _seed_two_pages(tmp_hub)
+    pages = tmp_hub.db.page_rollup(order="sideways")["pages"]
+    assert [page["page"] for page in pages] == [PAGE_A, PAGE_B], pages
+
+
+def test_the_verb_says_which_order_it_used(tmp_hub):
+    _seed_two_pages(tmp_hub)
+    quiet = []
+    assert cli.run(["pages"], base=f"http://127.0.0.1:{tmp_hub.port}",
+                   token=tmp_hub.config["token"], out=quiet.append) == cli.EXIT_OK
+    assert "worst first" not in "\n".join(quiet), quiet
+
+    loud = []
+    assert cli.run(["pages", "worst"], base=f"http://127.0.0.1:{tmp_hub.port}",
+                   token=tmp_hub.config["token"],
+                   out=loud.append) == cli.EXIT_OK
+    joined = "\n".join(loud)
+    assert "worst first" in joined, joined
+    # The worst tab still has to be the line the operator reads first.
+    assert joined.index("worst first") < joined.index(PAGE_B.rsplit("/", 1)[-1]), joined

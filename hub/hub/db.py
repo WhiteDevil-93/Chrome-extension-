@@ -1761,8 +1761,16 @@ class HubDB:
                 "afterStart": int(row[1] or 0),
                 "whileQueued": int(row[2] or 0)}
 
-    def page_rollup(self, limit: int = 20) -> dict:
+    def page_rollup(self, limit: int = 20, order: str = "payloads") -> dict:
         """Payloads grouped by the page they were scraped from.
+
+        RT-PAGESBAD: `order="dead"` puts the tabs that lost the most first. The
+        default order answers "which scrape was biggest", and on the live table
+        that is a list of successes — the five largest pages are all 100 %
+        complete (thatpervert 21/21, faphouse 17/17, clips4sale 12/12 x3), so the
+        operator asking "which tab went wrong" has to scroll past every page that
+        worked. Unknown order strings fall back to the default rather than
+        raising, because the word arrives from a query string.
 
         RT-PAGES: the operator's standing question is "which tabs got scraped,
         and how many payloads came out of each?", and the hub already holds the
@@ -1791,7 +1799,10 @@ class HubDB:
             " SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,"
             " SUM(IFNULL(bytesDone, 0)) AS bytes,"
             " MAX(updated_at) AS lastAt"
-            " FROM items GROUP BY page ORDER BY payloads DESC, lastAt DESC LIMIT ?",
+            " FROM items GROUP BY page"
+            + (" ORDER BY dead DESC, payloads DESC, lastAt DESC"
+               if order == "dead" else " ORDER BY payloads DESC, lastAt DESC")
+            + " LIMIT ?",
             (max(1, int(limit)),)).fetchall()
         keys = ("page", "payloads", "completed", "dead", "cancelled", "bytes", "lastAt")
         pages = [dict(zip(keys, tuple(row))) for row in rows]

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -57,6 +58,12 @@ def delegate(laptop: str, desktop: str, count: int, dry_run: bool = False) -> in
         print("desktop reserve holds: " + ", ".join(reserve.get("reasons") or [])
               + f" (RAM free {reserve.get('ramFreeGB')} GB; VRAM free {reserve.get('vramFreeGB')} GB)")
         return 0
+    capacity = max(0, int(summary.get("maxWorkers") or 1)
+                   - int(summary.get("activeBacklog") or 0))
+    count = min(count, capacity)
+    if count == 0:
+        print("desktop pool full")
+        return 0
     status, rows = get(laptop, laptop_token, f"/api/jobs?status=queued&limit={count}", timeout=20)
     if status != 200 or not isinstance(rows, list):
         print(f"laptop queue read failed: HTTP {status}")
@@ -98,8 +105,18 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--laptop", default="http://127.0.0.1:18790")
     parser.add_argument("--desktop", default="http://127.0.0.1:18791")
+    parser.add_argument("--watch", type=int, default=0, metavar="SECONDS",
+                        help="delegate whenever capacity opens, at least every 5 seconds")
     args = parser.parse_args()
-    return 0 if delegate(args.laptop, args.desktop, args.count, args.dry_run) else 1
+    if args.watch:
+        if args.watch < 5:
+            parser.error("--watch must be at least 5 seconds")
+        while True:
+            delegate(args.laptop, args.desktop, args.count, args.dry_run)
+            time.sleep(args.watch)
+    if args.dry_run:
+        return 0
+    return 0 if delegate(args.laptop, args.desktop, args.count) else 1
 
 
 if __name__ == "__main__":

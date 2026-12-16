@@ -70,3 +70,14 @@ def test_failed_desktop_enqueue_releases_the_laptop_hold():
          patch.object(delegator, "post", side_effect=post):
         assert delegator.delegate("laptop", "desktop", 1) == 0
     assert ("laptop", "/api/delegate/release") in calls
+
+
+def test_full_desktop_pool_waits_instead_of_queuing_more_work():
+    with patch.object(delegator.keyring, "get_password", side_effect=_credentials), \
+         patch.object(delegator, "get", return_value=(200, {
+             "maxWorkers": 1, "activeBacklog": 1,
+             "resourceReserve": {"enabled": True, "allowed": True}})) as get, \
+         patch.object(delegator, "post") as post:
+        assert delegator.delegate("laptop", "desktop", 4) == 0
+        get.assert_called_once()
+        post.assert_not_called()

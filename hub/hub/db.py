@@ -346,6 +346,20 @@ UPDATE items
 SCHEMA_V19 = """ALTER TABLE items ADD COLUMN startedAt TEXT;
 ALTER TABLE items ADD COLUMN durationMs INTEGER;
 """
+# v20: the exit the hub OFFERED (RT-OFFERED). items.proxy is the SENDER's ask, and
+# it is empty in 650 of 650 live rows — measured 2026-12-16 on a WAL snapshot —
+# because the senders on this machine never name an exit: the exit comes from
+# config.json's socks_proxy through _proxies_for. items.route names the hop that
+# SERVED, and the corpus says so where it was stamped (114 rows: 50 with
+# socks5h://127.0.0.1:9055, 64 'engine', zero 'direct', zero 'home'), but the
+# offer is nowhere. The moment a hop is skipped, route reads 'direct' and the URL
+# of the exit that was skipped is gone; a 'home' row cannot be told apart from "no
+# exit was configured". One column, and route's own vocabulary for its first and
+# third words — the proxy URL verbatim, or 'home' — so there is no fourth word to
+# learn. NULL keeps the meaning route gave it: the row predates the stamp or its
+# lane never reached the wire. It never means home.
+SCHEMA_V20 = """ALTER TABLE items ADD COLUMN offeredProxy TEXT;
+"""
 
 SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
 ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
@@ -949,6 +963,19 @@ class HubDB:
                         pass  # column already present on a hand-migrated DB
             cur.execute(
                 "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (19, ?)",
+                (_utcnow_iso(),),
+            )
+            self.conn.commit()
+        if current < 20:
+            for stmt in SCHEMA_V20.split(";"):
+                stmt = stmt.strip()
+                if stmt:
+                    try:
+                        cur.execute(stmt)
+                    except sqlite3.OperationalError:
+                        pass  # column already present on a hand-migrated DB
+            cur.execute(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (20, ?)",
                 (_utcnow_iso(),),
             )
             self.conn.commit()
@@ -1997,7 +2024,9 @@ class HubDB:
             # the same silent trap that swallowed `lane` (RT-LANEFACT). `route`
             # is the new fact column: the hop that actually served the bytes.
             # RT-STAMP: `request` is the effective request the hub sent.
-            "proxy", "route", "request",
+            # RT-OFFERED: `offeredProxy` is the exit the hub put on the table,
+            # which a 'direct' row otherwise cannot name.
+            "proxy", "route", "request", "offeredProxy",
             # RT-REMINT: `url` was the fourth column to hit this trap. A re-minted
             # signed link has to REPLACE the dead URL on the row, and a field
             # missing here is dropped by the `continue` below — so the re-mint

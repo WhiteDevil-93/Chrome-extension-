@@ -116,6 +116,10 @@ class Lane3Advanced:
         if item.get("referer"):
             self.jobs.db.stamp_request(item_id, {"Referer": item["referer"]})
         proxies = _proxies_for(item)
+        # RT-OFFERED: same stamp as lane 2, same reason — the offer exists before
+        # the subprocess does, and yt-dlp was handed --proxy for one hop only.
+        self.jobs.db.update_item(
+            item_id, offeredProxy=_route_name(proxies, False))
         # Same exit-block rule as lane 2: a 403/429 from Cloudflare names the exit,
         # not the URL. One direct retry, recorded on the item.
         attempts = [(proxies, False)] + ([(None, True)] if proxies else [])

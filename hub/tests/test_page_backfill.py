@@ -173,9 +173,16 @@ def test_an_existing_page_is_never_overwritten_and_a_second_pass_is_quiet(tmp_pa
 
 
 def test_the_migration_runner_backfills_on_reopen(tmp_path):
-    """Not the SQL string alone: drop the v18/v19 columns and their schema_version
-    rows, close, and let HubDB's own _migrate — with its except-pass — put the
-    database back. If the UPDATE raised, the page stays NULL and this fails."""
+    """Not the SQL string alone: drop the v18/v19/v20 columns and their
+    schema_version rows, close, and let HubDB's own _migrate — with its
+    except-pass — put the database back. If the UPDATE raised, the page stays
+    NULL and this fails.
+
+    The DELETE is `>= 18`, not `IN (18, 19)`: _migrate compares one `current`
+    (MAX version) against each block, so a row left above the dropped columns
+    skips them all — the same trap test_lane_memory documents as ">= 12, not
+    = 12". V20 (offeredProxy) is what made that visible here.
+    """
     path = tmp_path / "hub.db"
     db = HubDB(path)
     _item(db, "row-a", metadata={"pageUrl": PAGE}, referer=None)
@@ -184,7 +191,8 @@ def test_the_migration_runner_backfills_on_reopen(tmp_path):
     db.conn.execute("ALTER TABLE items DROP COLUMN pageUrl")
     db.conn.execute("ALTER TABLE items DROP COLUMN startedAt")
     db.conn.execute("ALTER TABLE items DROP COLUMN durationMs")
-    db.conn.execute("DELETE FROM schema_version WHERE version IN (18, 19)")
+    db.conn.execute("ALTER TABLE items DROP COLUMN offeredProxy")
+    db.conn.execute("DELETE FROM schema_version WHERE version >= 18")
     db.conn.commit()
     assert db.conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 17
     db.close()
@@ -196,9 +204,10 @@ def test_the_migration_runner_backfills_on_reopen(tmp_path):
         assert _page(again, "row-c") is None
         versions = {r[0] for r in again.conn.execute(
             "SELECT version FROM schema_version").fetchall()}
-        assert {18, 19} <= versions
-        # The v19 columns came back with the same migration pass.
-        again.conn.execute("SELECT startedAt, durationMs FROM items").fetchall()
+        assert {18, 19, 20} <= versions
+        # The v19 and v20 columns came back with the same migration pass.
+        again.conn.execute(
+            "SELECT startedAt, durationMs, offeredProxy FROM items").fetchall()
     finally:
         again.close()
 

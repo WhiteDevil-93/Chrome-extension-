@@ -466,6 +466,16 @@ class Lane2Direct:
             headers["Range"] = "bytes=0-"
             sent_open_range = True
         proxies = _proxies_for(item)
+        # RT-OFFERED: the offer is known before any hop runs, so it is stamped
+        # outside the loop — a row whose wire died still names the exit that was
+        # on the table. `route` keeps the hop that SERVED (and a later hop
+        # overwrites it, which is the point); this keeps the hop that was
+        # offered, which is the only way a 'direct' row can say what it skipped
+        # and the only way a 'home' row can be told from "no exit was ever
+        # configured". 'home' is route's own word for that, so there is no
+        # fourth vocabulary here.
+        self.jobs.db.update_item(
+            item_id, offeredProxy=_route_name(proxies, False))
         # A Cloudflare 403 is the exit's problem, not the URL's (measured: the
         # same page answers 200 from a home line). One retry without the proxy,
         # recorded so the batch can say which files left the exit. A dead exit

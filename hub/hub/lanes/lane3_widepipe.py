@@ -30,7 +30,7 @@ import urllib.request
 from pathlib import Path
 
 from ..hostnames import host_of, normalize_host
-from .lane2_direct import BROWSER_UA, _cookie_header, _proxies_for
+from .lane2_direct import BROWSER_UA, _cookie_header, _proxies_for, _route_name
 from .widepipe_segments import (
     SegmentDownloader,
     SegmentError,
@@ -355,10 +355,14 @@ class Lane3Widepipe:
         host = host_of(url)
         # RT-ROUTE: stamped before anything touches the wire, so even an
         # engine-missing row says how it would have been fetched. 'engine' is
-        # not a hop the hub chose — widepipe_segments.py has zero proxy
-        # references, so the segment fetcher and the engine both open their own
-        # sockets and, under hidden pull, that is the home line by default.
-        self.jobs.db.update_item(item_id, route="engine")
+        # not a hop the hub chose — the segment fetcher and the engine both open
+        # their own sockets. (The older claim here, that widepipe_segments.py had
+        # zero proxy references, is wrong and RT-WIDEPIPE-SOCKS says so: the
+        # segment downloader passes proxies= to requests.get, and widepipe_env
+        # hands the engine WIDEPIPE_SOCKS_PROXY from the same _proxies_for.)
+        # RT-OFFERED: so the offer this lane names is the offer its child gets.
+        self.jobs.db.update_item(item_id, route="engine",
+                                 offeredProxy=_route_name(_proxies_for(item), False))
         engine = self.engine_for(host)
         if not engine:
             presaved = bool((item.get("metadata") or {}).get("encryptedInput")

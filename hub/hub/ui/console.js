@@ -557,6 +557,28 @@
             return note;
         }
 
+        // RT-DEADCARD: the card's number is the `expired` STATUS count because
+        // clicking the card filters by that status, and a number that does not
+        // match its own filter is worse than a smaller number. The toll the hub
+        // measures is wider: RT-DEADTOLL counted 56 rows whose link the origin
+        // answered Gone, of which only 45 were filed `expired` — the other 11
+        // sit under Failed, and no click on this card finds them. So the number
+        // stays 45 and the note says 56, which is the one place on the screen
+        // the gap can appear. The clause is dropped when the two agree (nothing
+        // to disclose) and when an older hub sends no `expiry` at all.
+        function deadLinkNote(summary) {
+            const base = noteFor(summary, 'expired');
+            const expiry = (summary || {}).expiry;
+            if (!expiry || typeof expiry !== 'object') return base;
+            const dead = Number(expiry.dead || 0);
+            const shown = Number(((summary || {}).statusCounts || {}).expired || 0);
+            if (!(dead > shown)) return base;
+            const elsewhere = Number(expiry.filedElsewhere || 0);
+            let toll = `${dead} dead in all`;
+            if (elsewhere > 0) toll += ` (${elsewhere} filed elsewhere)`;
+            return base ? `${toll} · ${base}` : toll;
+        }
+
         // The class roll-up the hub already sends — top three classes per status,
         // ordered by count. Three is the hub's SQL limit, not the truth of the
         // table, so the remainder is stated in ROWS (statusCounts minus what the
@@ -599,7 +621,7 @@
                     .reduce((sum, name) => sum + (counts[name] || 0), 0),
                 received: summary.bytesDone || 0,
                 noteFailed: noteFor(summary, 'failed'),
-                noteExpired: noteFor(summary, 'expired'),
+                noteExpired: deadLinkNote(summary),
                 mixFailed: mixFor(summary, 'failed'),
                 mixExpired: mixFor(summary, 'expired'),
                 noteToPresent: Number.isFinite(waiting) && waiting > 0

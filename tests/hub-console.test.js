@@ -1866,3 +1866,79 @@ test('a complete row does not wear the scar of an earlier try', async () => {
   expect(html).not.toContain('scar-class');
   expect(html).not.toContain('scar-code');
 });
+
+// RT-DEADCARD: the Expired card's number has to stay the number its own filter
+// returns, so it cannot quietly become the wider dead-link toll the hub
+// measures. Measured 2026-12-16 on the live table: 56 rows had a link the origin
+// answered Gone, 45 of them filed `expired` and 11 filed under Failed — so the
+// card read 45 and a click on it could never show the other 11. The toll belongs
+// in the note, and these pin the four arms of that decision: the gap disclosed,
+// a gap that does not exist staying silent, an older hub with no `expiry`
+// keeping the reason note untouched, and a note with no reason behind it not
+// rendering "undefined".
+function deadTollSummary(overrides) {
+  const expired = overrides.expired === undefined ? 45 : overrides.expired;
+  const summary = {
+    total: 742,
+    statusCounts: { queued: 15, downloading: 4, complete: 401, failed: 188, expired },
+    toPresent: 15, atBrowser: 0, oldestUnpresentedAgeSec: 3723, bytesDone: 22182157045,
+    reasons: [{ status: 'failed', errorClass: 'hub-offline', errorCode: 'http-410', count: 155 },
+      { status: 'expired', errorClass: 'expired-url', errorCode: 'http-410', count: expired }],
+    classCounts: { failed: [{ errorClass: 'hub-offline', count: 168 }],
+      expired: [{ errorClass: 'expired-url', count: expired }] }
+  };
+  if (!overrides.noExpiry) {
+    summary.expiry = { expired, afterStart: expired, whileQueued: 0,
+      dead: overrides.dead === undefined ? 56 : overrides.dead,
+      filedElsewhere: overrides.filedElsewhere === undefined ? 11 : overrides.filedElsewhere,
+      unwitnessed: overrides.filedElsewhere === undefined ? 11 : overrides.filedElsewhere };
+  }
+  return summary;
+}
+
+async function loadWithSummary(summary) {
+  const log = [];
+  const rows = [{ itemId: 'd-1', url: 'https://cdn.test/1.mp4', status: 'expired',
+    errorClass: 'expired-url', errorCode: 'http-410' }];
+  const fetcher = async (url) => {
+    log.push({ url });
+    if (String(url).endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => rows };
+    if (String(url).endsWith('/api/summary')) return { ok: true, status: 200, json: async () => summary };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const loaded = loadConsole(rows, log, fetcher);
+  expect(await loaded.context.refreshSummary()).toBe(true);
+  await loaded.context.refreshJobs();
+  return loaded;
+}
+
+test('the Expired card keeps its filter count while the note carries the toll', async () => {
+  const { elements } = await loadWithSummary(deadTollSummary({}));
+  // Control: the number is still the status count, so the card's own filter
+  // still matches what it prints.
+  expect(elements.get('statExpired').textContent).toBe('45');
+  // The gap and the hidden population, in one clause, ahead of the reason.
+  expect(elements.get('noteExpired').textContent)
+    .toBe('56 dead in all (11 filed elsewhere) · expired-url: http-410 ×45');
+});
+
+test('a toll equal to the card number adds nothing to read', async () => {
+  const { elements } = await loadWithSummary(deadTollSummary({ dead: 45, filedElsewhere: 0 }));
+  expect(elements.get('statExpired').textContent).toBe('45');
+  expect(elements.get('noteExpired').textContent).toBe('expired-url: http-410 ×45');
+});
+
+test('a hub that sends no expiry keeps the reason-only note', async () => {
+  const { elements } = await loadWithSummary(deadTollSummary({ noExpiry: true }));
+  expect(elements.get('statExpired').textContent).toBe('45');
+  expect(elements.get('noteExpired').textContent).toBe('expired-url: http-410 ×45');
+});
+
+test('a dead-link toll with no reason behind it renders alone, not undefined', async () => {
+  const summary = deadTollSummary({ expired: 0 });
+  summary.reasons = [];
+  summary.classCounts = {};
+  const { elements } = await loadWithSummary(summary);
+  expect(elements.get('statExpired').textContent).toBe('0');
+  expect(elements.get('noteExpired').textContent).toBe('56 dead in all (11 filed elsewhere)');
+});

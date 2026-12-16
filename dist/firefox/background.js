@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '638366e22dba9507', modules: 31 };
+const ABLIERATED_BUILD = { digest: '8fbc98bf3b9f3b97', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -390,13 +390,13 @@ function connectHubEvents() {
 
 
 
-    onReconnected: () => reconcileHubRows().catch(() => ({ checked: 0, settled: 0 }))
+    onReconnected: () => reconcileHubRows().catch(() => ({ checked: 0, settled: 0, pulling: 0 }))
   });
 
 
   return Promise.resolve(opened)
     .then(() => reconcileHubRows())
-    .catch(() => ({ checked: 0, settled: 0 }));
+    .catch(() => ({ checked: 0, settled: 0, pulling: 0 }));
 }
 
 
@@ -404,7 +404,7 @@ function connectHubEvents() {
 
 function handleHubEventGap(data) {
   console.warn(`Hub event gap at seq ${(data && data.seq) || '?'}; resyncing hub rows`);
-  reconcileHubRows().catch(() => ({ checked: 0, settled: 0 }));
+  reconcileHubRows().catch(() => ({ checked: 0, settled: 0, pulling: 0 }));
 }
 
 
@@ -632,20 +632,27 @@ async function reconcileHubRows() {
     (row.status === 'hub-queued' && row.hubJobId)
     || (row.status === 'queued' && row.hubHandoffItem)));
   if (!parked.length) {
-    return { checked: 0, settled: 0 };
+    return { checked: 0, settled: 0, pulling: 0 };
   }
   const settings = await chrome.storage.local.get(['useHub']).catch(() => ({}));
   if (!settings.useHub) {
-    return { checked: parked.length, settled: 0, reason: 'hub-off' };
+    return { checked: parked.length, settled: 0, pulling: 0, reason: 'hub-off' };
   }
   const events = await hubItemStates(parked.map(hubRowId))
     .catch(() => null);
   if (!events) {
-    return { checked: parked.length, settled: 0, reason: 'hub-unreachable' };
+    return { checked: parked.length, settled: 0, pulling: 0, reason: 'hub-unreachable' };
   }
   const byId = new Map(events.map(event => [event.itemId, event]));
   const terminal = new Set(['complete', 'failed', 'expired', 'cancelled']);
+
+
+
+
+
+  const pullingStates = new Set(['connecting', 'downloading', 'resuming']);
   let settled = 0;
+  let pulling = 0;
   for (const row of parked) {
     const event = byId.get(hubRowId(row));
     if (!event) {
@@ -657,12 +664,13 @@ async function reconcileHubRows() {
       settled++;
       continue;
     }
+    if (pullingStates.has(event.state)) pulling++;
     if (terminal.has(event.state)) {
       await handleHubStatusUpdate(event).catch(() => {});
       settled++;
     }
   }
-  return { checked: parked.length, settled };
+  return { checked: parked.length, settled, pulling };
 }
 
 async function handleHubProgressUpdate(data) {

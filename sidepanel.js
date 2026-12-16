@@ -348,10 +348,20 @@ function renderHub(useHub, reconcile) {
   if (useHub && reason && parked > 0) {
     text = `${text} · ${parked} parked`;
   }
+  // RT-PULLING: checked said how many rows were parked on the hub; nothing said how many the hub had
+  // actually taken. The hub's own vocabulary separates a row waiting for a worker slot (state 'queued')
+  // from one a worker holds ('connecting' | 'downloading' | 'resuming'), and the panel's Active tile
+  // sums only its local 'downloading' status — so a queue being pulled at width 4 drew "Active 0" while
+  // bytes moved. The pill names the lane rather than inventing a fifth tile the tiles test would have
+  // to route a status into that is not a status the worker stamps.
+  const pulling = reconcile && typeof reconcile.pulling === 'number' ? reconcile.pulling : 0;
+  if (useHub && pulling > 0) {
+    text = `${text} · ${pulling} pulling`;
+  }
   hubPill.title = useHub
     ? (reason
       ? `Hub did not answer (${reason}). ${parked} row(s) are parked on it — Stop all cancels them here.`
-      : 'Hub answered on the last refresh.')
+      : `Hub answered on the last refresh.${pulling > 0 ? ` ${pulling} row(s) are being pulled now; the rest wait for a worker slot.` : ''}`)
     : 'The hub is off in options; downloads run in the worker instead.';
   document.getElementById('hubText').textContent = text;
   document.getElementById('hubDot').className = `w-1.5 h-1.5 rounded-full ${tone}`;

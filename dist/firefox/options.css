@@ -124,6 +124,18 @@ header h1 {
   font-weight: 300;
 }
 
+/* Static note under a control: states a limit the control itself cannot show
+   (an enforced engine cap, a proxy that halves the width). No id, so it is
+   never counted as a control by the options surface tests. */
+.setting-hint {
+  color: var(--muted-faint);
+  font-size: 11px;
+  font-weight: 300;
+  line-height: 1.4;
+  display: block;
+  margin-top: 4px;
+}
+
 .setting-item input[type="checkbox"] {
   margin-top: 8px;
   cursor: pointer;

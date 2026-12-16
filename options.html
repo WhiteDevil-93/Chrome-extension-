@@ -170,9 +170,10 @@
           <label class="setting-item">
             <span class="setting-label">Maximum Concurrent Downloads</span>
             <div class="slider-container">
-              <input type="range" id="concurrentDownloads" min="1" max="10" value="3" class="slider">
+              <input type="range" id="concurrentDownloads" min="1" max="8" value="3" class="slider">
               <span class="slider-value" id="concurrentDownloadsValue">3</span>
             </div>
+            <span class="setting-hint">The engine caps at 8. With the Tor proxy on, it runs at half this width.</span>
           </label>
 
           <label class="setting-item">

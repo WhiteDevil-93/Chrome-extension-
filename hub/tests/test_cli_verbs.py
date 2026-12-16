@@ -9,6 +9,10 @@ nothing listening, and the wrong token. They are different exit codes because
 they are different actions.
 """
 
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from hub import cli
@@ -493,3 +497,58 @@ def test_tail_marks_a_pull_that_has_no_denominator(tmp_hub, hub_base):
     cli.run(["tail"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
     fresh = [line for line in _lines(out) if line.startswith("unk-3")]
     assert fresh and "0 B" in fresh[0] and "/?" not in fresh[0], fresh
+
+
+# RT-CLIGUARD: `python -m hub.cli` was import-only -- no main(), no
+# `if __name__ == "__main__"` -- so it printed nothing and exited 0. A status
+# tool that answers silence with success reads as "the hub said empty", which is
+# how a broken route becomes an operator's wrong conclusion. These four pin both
+# the entry point existing (the subprocess arms, which no in-process call can
+# prove) and `help` costing no request at all.
+def _cli_module(*args):
+    """Run the module as a script from the package's parent directory."""
+    root = Path(cli.__file__).resolve().parents[1]
+    return subprocess.run([sys.executable, "-m", "hub.cli", *args],
+                          cwd=str(root), capture_output=True, text=True, timeout=120)
+
+
+def test_the_cli_module_answers_when_run_as_a_script():
+    proc = _cli_module("help")
+    assert proc.returncode == cli.EXIT_OK, proc
+    # Control: the guard fires at all -- at HEAD this was 0 bytes of stdout.
+    assert proc.stdout.strip(), proc
+    for verb in cli.VERBS:
+        assert verb in proc.stdout, proc.stdout
+
+
+def test_an_unknown_word_run_as_a_script_exits_six_loudly():
+    proc = _cli_module("bogusword")
+    joined = proc.stdout + proc.stderr
+    assert proc.returncode == cli.EXIT_BAD_ARGS, (proc.returncode, joined)
+    assert "unknown verb" in joined, joined
+
+
+def test_main_forwards_its_argv_to_run(monkeypatch):
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = argv
+        seen["kwargs"] = kwargs
+        return cli.EXIT_OK
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    assert cli.main(["tail", "5"]) == cli.EXIT_OK
+    assert seen["argv"] == ["tail", "5"]
+    assert seen["kwargs"].get("out") is print
+
+
+def test_help_answers_without_asking_the_hub(monkeypatch):
+    def boom(argv, **kwargs):
+        raise AssertionError("help must not spend a request")
+
+    monkeypatch.setattr(cli, "run", boom)
+    out = []
+    assert cli.main(["--help"], out=out.append) == cli.EXIT_OK
+    joined = " ".join(out)
+    for verb in cli.VERBS:
+        assert verb in joined, joined

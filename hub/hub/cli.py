@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -1330,3 +1331,34 @@ def verb_pull(base: str, token: Optional[str], out, url, name=None) -> int:
         f"{'' if stem else ' · named from the URL (pass [name] to choose the stem)'}")
     out("  watch it with `hub tail`, the attempt trail with `hub attempts <itemId>`")
     return EXIT_OK
+USAGE = "usage: python -m hub.cli <verb> [args]"
+
+
+def main(argv: Optional[List[str]] = None, out=print) -> int:
+    """Entry point for `python -m hub.cli`.
+
+    RT-CLIGUARD. The module was import-only: it ended at the last verb function
+    with no `main()` and no `if __name__ == "__main__"`, so `python -m hub.cli
+    status` imported the file, ran nothing, printed NOTHING and exited **0**
+    (measured: 0 bytes of stdout, rc 0, for a verb and for a bare call alike).
+    Silence with a zero exit is the worst answer a status tool can give — an
+    operator reads it as "the hub answered, and the answer is empty". The `hub`
+    console script never showed this because it points at `hub.__main__:main`,
+    which intercepts a verb before argparse.
+
+    Bare `python -m hub.cli` asks the default question (`status`) instead of
+    booting a server, and that is the one difference from a bare `hub`: the
+    server and its argparse flags belong to `hub.__main__`, and a client module
+    starting a second hub is the louder surprise, not the quieter one.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and str(args[0]).strip().lower() in ("-h", "--help", "help"):
+        out(f"{USAGE}   verbs: {', '.join(VERBS)}")
+        out("       the token comes from the OS credential store, "
+            "the port from hub/config.json")
+        return EXIT_OK
+    return run(args, out=out)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

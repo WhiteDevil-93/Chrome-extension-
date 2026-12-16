@@ -356,16 +356,21 @@ def test_replay_prints_the_hop_the_page_and_a_pasteable_curl(tmp_hub, hub_base):
 
 
 def test_replay_says_when_a_row_predates_the_stamps(tmp_hub, hub_base):
-    """1035 of 1037 live rows were stamped by neither RT-ROUTE nor RT-STAMP. The
-    card has to say 'not stamped' and not print a hop the hub never recorded."""
+    """A row the hub never stamped must read as unstamped, not as a hop or a
+    request the hub did not make. RT-REPLAYWHY changed the wording, not the
+    fact: measured 2026-12-16 on the live table (707 rows), only 214 carry a
+    route stamp and 132 of the unstamped ones MOVED BYTES while postdating the
+    first stamped row (2026-12-14T05:52:58Z) -- so "row predates RT-ROUTE" was a
+    false cause for 132 cards, and the row's own date replaced it."""
     _enqueue(tmp_hub, "rp-old")
     out = []
     code = cli.run(["replay", "rp-old"], base=hub_base,
                    token=tmp_hub.config["token"], out=out.append)
     assert code == cli.EXIT_OK
     text = "\n".join(_lines(out))
-    assert "not stamped (row predates RT-ROUTE)" in text, text
-    assert "no request recorded (row predates RT-STAMP)" in text, text
+    assert "not stamped (row " in text, text
+    assert "no request recorded (row " in text, text
+    assert "predates RT-" not in text, text
     assert "page    none recorded" in text, text
 
 

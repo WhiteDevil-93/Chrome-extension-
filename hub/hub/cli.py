@@ -1320,6 +1320,30 @@ def _find_report(verb: str, fragment, kind, payload) -> Optional[str]:
     return None
 
 
+def _absent_hint(body: dict) -> str:
+    """RT-REPLAYWHY: the only cause the replay card is allowed to name for a
+    missing stamp — the row's own date.
+
+    The card used to explain every absence with a schema change:
+    `not stamped (row predates RT-ROUTE)`, `not timed (row predates RT-DURATION)`,
+    `no request recorded (row predates RT-STAMP)`. That is a cause the CLI cannot
+    observe: it does not know when the running hub grew each column, and the claim
+    is measurably false. Measured 2026-12-16 on the live table: the first
+    route-stamped row is 2026-12-14T05:52:58Z, yet **132 rows that moved bytes
+    have no route stamp and were created after that instant** (the newest at
+    21:42:19 the same day), and **135 rows postdate the first timed row with no
+    durationMs**. For those, the card asserted a history that is not theirs.
+
+    The row's date is always true, and it is the one datum an operator can
+    compare against what the hub does now — so the card prints that and stops
+    telling a story.
+    """
+    created = str(body.get("createdAt") or "").strip()
+    if not created:
+        return "(no date on the row)"
+    return f"(row {created[:19].replace('T', ' ')})"
+
+
 def verb_replay(base: str, token: Optional[str], out, item_id: str) -> int:
     """Print the one-screen truth about a single item, and how to run it again.
 
@@ -1373,19 +1397,22 @@ def verb_replay(base: str, token: Optional[str], out, item_id: str) -> int:
 
     page = body.get("pageUrl") or body.get("referer")
     out(f"  page    " + (str(page)[:100] if page else "none recorded"))
+    # RT-REPLAYWHY: every absence below is stated as a fact about the row, never
+    # as a schema story the CLI cannot prove from here.
+    hint = _absent_hint(body)
     route = body.get("route")
-    out("  hop     " + (_hop_word(route) if route else "not stamped (row predates RT-ROUTE)"))
+    out("  hop     " + (_hop_word(route) if route else f"not stamped {hint}"))
     # RT-DURATION: the run clock, not queue-plus-run. Spelled out when absent
     # because "no duration" and "zero duration" are different claims, and the
     # row cannot tell them apart from the CLI otherwise.
     ms = body.get("durationMs")
-    out("  ran     " + (_human_ms(ms) if ms else "not timed (row predates RT-DURATION)"))
+    out("  ran     " + (_human_ms(ms) if ms else f"not timed {hint}"))
     request = _request_dict(body)
     if request:
         stamp = ", ".join(f"{k}={str(v)[:60]}" for k, v in sorted(request.items()))
         out(f"  sent    {stamp[:160]}")
     else:
-        out("  sent    no request recorded (row predates RT-STAMP)")
+        out(f"  sent    no request recorded {hint}")
     done, total = body.get("bytesDone") or 0, body.get("bytesTotal")
     out("  bytes   " + _size_column(done, total))
     out(f"  curl    {_curl_line(body)}")

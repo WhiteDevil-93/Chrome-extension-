@@ -13,9 +13,16 @@
     async function loadDesktop() {
         try {
             const endpoint = new URL('/api/desktop', window.location.origin);
-            endpoint.search = window.location.search;
-            const response = await fetch(endpoint, { credentials: 'same-origin' });
+            const token = new URLSearchParams(window.location.search).get('token')
+                || localStorage.getItem('hubToken') || '';
+            const response = await fetch(endpoint, {
+                credentials: 'same-origin',
+                headers: token ? { authorization: `Bearer ${token}` } : {},
+            });
             const body = await response.json();
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status} ${body.code || body.error || ''}`.trim());
+            }
             if (!body.enabled) {
                 summary.textContent = 'Desktop worker is not configured.';
                 jobs.replaceChildren();

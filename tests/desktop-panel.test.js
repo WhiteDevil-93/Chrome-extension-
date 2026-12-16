@@ -20,8 +20,10 @@ function boot(body) {
       createElement: () => ({ className: '', textContent: '' }),
     },
     window: { location: { origin: 'http://127.0.0.1:18790', search: '?token=laptop-only' } },
-    fetch: async () => ({ json: async () => body }),
+    localStorage: { getItem: () => 'laptop-only' },
+    fetch: async () => ({ ok: true, status: 200, json: async () => body }),
     URL,
+    URLSearchParams,
     Date,
     setInterval: () => {},
   };

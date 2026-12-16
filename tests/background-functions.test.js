@@ -7451,6 +7451,30 @@ describe('cancel-all (one worker pass over the live rows)', () => {
     expect(hubCancelItem).toHaveBeenCalledWith('item-hub-a');
   });
 
+  // RT-CANCELHUB: cancelAll's filter named neither hub-queued nor awaiting-browser, so
+  // the bulk stop skipped exactly the rows a hub run is made of, and a hub row that
+  // carries a crawl jobId must not be routed to the yt-dlp kill — it has no local child.
+  test('cancelAll stops the hub queue and tells the hub, without touching yt-dlp', async () => {
+    const hubCancelItem = jest.fn(async () => ({}));
+    const { engine, store } = seededEngine([
+      { id: 'hub-a', status: 'hub-queued', url: 'https://cdn.test/a.mp4', hubJobId: 'job-1' },
+      { id: 'hub-b', status: 'hub-queued', url: 'https://cdn.test/b.mp4', hubJobId: 'job-2', jobId: 'crawl-9' },
+      { id: 'hub-c', status: 'hub-queued', url: 'https://cdn.test/c.mp4' },
+      { id: 'wait-d', status: 'awaiting-browser', url: 'https://cdn.test/d.mp4' },
+      { id: 'done-e', status: 'complete', url: 'https://cdn.test/e.mp4', savedPath: 'C:/Media/e.mp4' }
+    ], { hubCancelItem });
+    const result = await engine.cancelAll();
+    expect(result.cancelled).toBe(4);
+    expect(result.ytDlpStopped).toBe(0);
+    expect(result.errors).toEqual([]);
+    for (const id of ['hub-a', 'hub-b', 'hub-c', 'wait-d']) {
+      expect(store.get(id).status).toBe('cancelled');
+    }
+    expect(store.get('done-e').status).toBe('complete');
+    // Only rows the hub actually holds are notified; a row with no hubJobId never was.
+    expect(hubCancelItem.mock.calls.map(call => call[0]).sort()).toEqual(['item-hub-a', 'item-hub-b']);
+  });
+
   test('reconcile settles a parked hub row the stream never delivered', async () => {
     const { bg, store } = seededEngine([
       { id: 'park-a', status: 'hub-queued', url: 'https://cdn.test/a.mp4', hubJobId: 'job-a' }

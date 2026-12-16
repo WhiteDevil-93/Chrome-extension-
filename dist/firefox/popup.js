@@ -327,7 +327,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // level because syncToolAvailability reads it too.
   if (cancelAllButton) {
     cancelAllButton.addEventListener('click', async () => {
-      const live = countByStatus(['downloading', 'pending', 'paused', 'awaiting-session']);
+      const live = countByStatus(CANCELLABLE_STATUSES);
       if (live === 0) {
         syncToolAvailability();
         return;
@@ -1773,6 +1773,13 @@ function pauseButtonOffersResume() {
 // availability sync can leave an armed label alone instead of flattening it.
 let cancelAllArmedUntil = 0;
 
+// RT-CANCELHUB: the statuses Cancel-all stops, named once so the arm label, the disabled
+// predicate and the worker's cancelAll filter cannot drift apart again. Pause/Resume
+// deliberately does NOT include `hub-queued` — the hub has no pause — which is the only
+// reason the two buttons do not share this list.
+const CANCELLABLE_STATUSES = ['downloading', 'pending', 'paused', 'awaiting-session',
+  'awaiting-browser', 'hub-queued'];
+
 function cancelAllArmedAt() {
   return cancelAllArmedUntil;
 }
@@ -1783,6 +1790,12 @@ function cancelAllArmedAt() {
 function syncToolAvailability() {
   const active = countByStatus(['downloading', 'pending']);
   const paused = countByStatus(['paused', 'awaiting-session']);
+  // RT-CANCELHUB / RT-QUEUEDTALLY: a row parked on the hub is not active and not paused,
+  // so it belonged to neither half of the cancel-all predicate and to no bucket in the
+  // queue line — the button sat disabled over a hub queue of 149 while the line read
+  // "0 of 149 done" with nothing to explain the other 149. Pause/Resume stays as it was:
+  // the hub has no pause.
+  const onHub = countByStatus(['hub-queued']);
 
   const pauseResumeButton = document.getElementById('pauseResumeButton');
   if (pauseResumeButton) {
@@ -1792,11 +1805,11 @@ function syncToolAvailability() {
       : '⏸ Pause downloads';
   }
 
-  // Cancel-all rides the same predicate as pause: nothing live and nothing
-  // parked means the button has nothing to stop.
+  // Cancel-all rides the same predicate as pause, plus the hub queue: nothing live,
+  // nothing parked and nothing waiting on the hub means the button has nothing to stop.
   const cancelAllButton = document.getElementById('cancelAllButton');
   if (cancelAllButton) {
-    cancelAllButton.disabled = active === 0 && paused === 0;
+    cancelAllButton.disabled = active === 0 && paused === 0 && onHub === 0;
     if (!cancelAllArmedAt()) {
       cancelAllButton.textContent = '⏹ Cancel all';
     }
@@ -1817,11 +1830,6 @@ function syncToolAvailability() {
     const done = countByStatus(['complete', 'skipped']);
     const running = countByStatus(['downloading', 'pending']);
     const parked = countByStatus(['paused', 'awaiting-session']);
-    // RT-QUEUEDTALLY: with the hub on, a handed-off row is `hub-queued` and landed in
-    // none of these buckets, so a page queued of 149 read as "0 of 149 done" with no
-    // running, no parked and no failed — the waiting count the operator asks for was
-    // invisible, not merely small. It is a bucket of its own now.
-    const onHub = countByStatus(['hub-queued']);
     const failed = countByStatus(['failed', 'cancelled']);
     if (total === 0) {
       queueSummary.hidden = true;

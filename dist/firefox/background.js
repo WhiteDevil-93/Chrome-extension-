@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '6a64384979233ced', modules: 31 };
+const ABLIERATED_BUILD = { digest: 'a4c62078f4a05ee6', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -8961,13 +8961,22 @@ class DownloadEngine {
 
 
 
+
+
+
+
+
+
+
   async cancelAll() {
     const records = await this.storage.getAllDownloads().catch(() => []);
     const live = records.filter(record => record &&
-      ['downloading', 'pending', 'paused', 'awaiting-session'].includes(record.status));
+      ['downloading', 'pending', 'paused', 'awaiting-session', 'awaiting-browser', 'hub-queued']
+        .includes(record.status));
     const result = { cancelled: 0, ytDlpStopped: 0, errors: [] };
     for (const record of live) {
-      const viaYtDlp = record.viaYtDlp === true || Boolean(record.jobId);
+      const parkedOnHub = record.status === 'hub-queued';
+      const viaYtDlp = !parkedOnHub && (record.viaYtDlp === true || Boolean(record.jobId));
       try {
         if (viaYtDlp) {
           await stopYtDlpJob(record.jobId || '', record.id);

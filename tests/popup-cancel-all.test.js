@@ -63,7 +63,8 @@ function loadPopup(downloads, messages) {
         }
         if (message.action === 'cancelAllDownloads') {
           const live = downloads.filter(row =>
-            ['downloading', 'pending', 'paused', 'awaiting-session'].includes(row.status));
+            ['downloading', 'pending', 'paused', 'awaiting-session', 'awaiting-browser', 'hub-queued']
+              .includes(row.status));
           for (const row of live) {
             const at = downloads.indexOf(row);
             downloads.splice(at, 1);
@@ -180,4 +181,48 @@ test('retry-failed is one click and re-queues every failed row', async () => {
   expect(messages).toContain('retryAllFailed');
   expect(elements.get('toast').textContent).toMatch(/Retried 1 failed download/);
   expect(button.disabled).toBe(true);
+});
+
+// RT-CANCELHUB. With the hub on, a handed-off row is `hub-queued`: not active, not
+// paused, and named by neither half of the cancel-all predicate — so the button that
+// exists to stop the whole list sat disabled over a hub queue of 149, and the worker's
+// cancelAll filter would have stopped none of it either. Pause/Resume keeps the old
+// statuses on purpose: the hub has no pause.
+test('a hub-queued-only list still offers cancel-all and arms with the hub rows counted', async () => {
+  const downloads = [
+    { id: 'q1', status: 'hub-queued', url: 'https://cdn.test/q1.mp4' },
+    { id: 'q2', status: 'hub-queued', url: 'https://cdn.test/q2.mp4' },
+    { id: 'q3', status: 'hub-queued', url: 'https://cdn.test/q3.mp4' },
+    { id: 'd', status: 'complete', url: 'https://cdn.test/d.mp4', savedPath: 'C:/Media/d.mp4' }
+  ];
+  const messages = [];
+  const { ready, elements } = loadPopup(downloads, messages);
+  await ready[0]();
+  await new Promise(resolve => setImmediate(resolve));
+
+  const button = elements.get('cancelAllButton');
+  // Before RT-CANCELHUB this was disabled: 0 active, 0 paused, three rows waiting.
+  expect(button.disabled).toBe(false);
+
+  await button.listeners.click();
+  expect(button.textContent).toContain('Cancel all 3?');
+  await button.listeners.click();
+  expect(messages).toContain('cancelAllDownloads');
+  expect(elements.get('toast').textContent).toMatch(/Cancelled 3 downloads/);
+  // History again survives: only the parked rows were spent.
+  expect(downloads.map(row => row.id)).toEqual(['d']);
+});
+
+test('the popup names the same statuses as the worker it calls', () => {
+  const popup = fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8');
+  const worker = fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
+  const listed = (src) => {
+    // Both halves must hand back the SAME kind of thing: a capture group. A regex with no
+    // group returns match[1] === undefined, which is how this arm first "failed" open.
+    const match = /const CANCELLABLE_STATUSES = \[([^\]]*)\]/.exec(src) ||
+      /\[('downloading'[^\]]*)\]/.exec(src);
+    return match ? match[1] : '';
+  };
+  const normalise = (text) => (text || '').split(',').map((name) => name.trim().replace(/'/g, '')).filter(Boolean).sort();
+  expect(normalise(listed(popup))).toEqual(normalise(listed(worker)));
 });

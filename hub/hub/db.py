@@ -361,6 +361,27 @@ ALTER TABLE items ADD COLUMN durationMs INTEGER;
 SCHEMA_V20 = """ALTER TABLE items ADD COLUMN offeredProxy TEXT;
 """
 
+# v21: which row this row is a retry OF (RT-LINEAGE). A console retry does not
+# re-arm in place — it enqueues a NEW row whose itemId is built from the old one
+# (`retry-${parent}-${Date.now()}`, ui/console.js), so the lineage exists only as
+# a string: measured 2026-12-16 on the live table, 42 rows start with `retry-`,
+# nested to three deep (`retry-retry-retry-e1f0ae92…-1797231910898-1797236663114`),
+# and disk.py:68 + media-naming.js carry a `(?:retry-)+item-…` junk regex purely
+# so the chain never reaches a filename. Two consequences, both measured: a
+# console retry leaves the previous row's trail stranded (attempts' PK is
+# (itemId, attempt, lane) and the new try is a different itemId — 121 rows for 121
+# distinct items, one each), and `hub replay` on the fourth generation cannot name
+# the first. Nothing was backfilled, deliberately: stripping `retry-` and the
+# trailing numeric component yields a string that names a row in items for only 4
+# of the 42, and for the other 38 that string appears in items AND across the
+# 973-row ledger exactly zero times — so it is a bad rule, not a pruned ancestor
+# (the senders build these ids from their own base strings, not from a hub
+# itemId). An invented ancestor is worse than a NULL that says "not recorded", and
+# NULL means exactly that: a first-generation row, or a row from before this
+# column.
+SCHEMA_V21 = """ALTER TABLE items ADD COLUMN parentItem TEXT;
+"""
+
 SCHEMA_V8 = """ALTER TABLE items ADD COLUMN engine TEXT;
 ALTER TABLE items ADD COLUMN executed INTEGER DEFAULT 0;
 ALTER TABLE items ADD COLUMN keyCount INTEGER DEFAULT 0;
@@ -979,6 +1000,19 @@ class HubDB:
                 (_utcnow_iso(),),
             )
             self.conn.commit()
+        if current < 21:
+            for stmt in SCHEMA_V21.split(";"):
+                stmt = stmt.strip()
+                if stmt:
+                    try:
+                        cur.execute(stmt)
+                    except sqlite3.OperationalError:
+                        pass  # column already present on a hand-migrated DB
+            cur.execute(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (21, ?)",
+                (_utcnow_iso(),),
+            )
+            self.conn.commit()
 
     # ---------------------------------------------------------------- attempts
 
@@ -1069,6 +1103,36 @@ class HubDB:
     def attempt_count(self) -> int:
         """Rows in attempts — 0 on a hub that has not finished a try since upgrading."""
         return int(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] or 0)
+
+    def lineage(self, itemId: str, limit: int = 8) -> list[dict]:
+        """This row and the rows it is a retry OF, oldest generation first
+        (RT-LINEAGE).
+
+        Read with two columns instead of get_item() for the same reason as
+        item_route(): the full row costs a cookie/header unseal this answer does
+        not need. One hop per read, capped at `limit` generations, and cycle-safe
+        — a parent that names itself, or an ancestor that names a descendant, ends
+        the walk instead of looping it forever. `missing` True means the id is
+        known but the row is not (pruned, or never enqueued here); the first entry
+        is the OLDEST ROW FOUND, which is not a claim that it is the root.
+        """
+        chain: list[dict] = []
+        seen: set[str] = set()
+        current = itemId
+        while current and current not in seen and len(chain) < limit:
+            seen.add(current)
+            row = self.conn.execute(
+                "SELECT itemId, parentItem, status FROM items WHERE itemId = ?",
+                (current,)).fetchone()
+            if row is None:
+                chain.append({"itemId": current, "status": None, "missing": True})
+                break
+            chain.append({"itemId": row[0], "status": row[2], "missing": False})
+            current = row[1]
+        chain.reverse()
+        for generation, entry in enumerate(chain):
+            entry["generation"] = generation
+        return chain
 
     def last_attempt_bytes(self, item_ids=None) -> dict:
         """itemId -> bytesDone on that item's newest recorded try (RT-MOVED).
@@ -1360,9 +1424,9 @@ class HubDB:
 
                 " errorClass, errorCode, retryAttempt, partPath, checksum, finalName, ackedChunks, proxy,"
 
-                " cookies, metadata, priority, referer, pageUrl, headers, created_at, updated_at)"
+                " cookies, metadata, priority, referer, pageUrl, parentItem, headers, created_at, updated_at)"
 
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 
                 (
 
@@ -1412,6 +1476,11 @@ class HubDB:
                     # that re-reads its row can still find the page -- that is
                     # the only reason widepipe's refresh path has a page branch.
                     item.get("pageUrl"),
+
+                    # RT-LINEAGE: which row this row is a retry of. NULL is a
+                    # claim, not a gap-filler: nothing was derived from the
+                    # `retry-` id string (SCHEMA_V21 names the measurement).
+                    item.get("parentItem"),
 
                     # M-116: item headers ride sealed like the jar — the dict
                     # can carry Cookie/Authorization/csrf, not just decoration.
@@ -2130,6 +2199,10 @@ class HubDB:
             # cookies/headers/metadata arrive as the caller's dict and are
             # encoded on the way in (RT-COERCE), not passed raw to sqlite.
             "referer", "pageUrl", "cookies", "headers", "metadata",
+            # RT-LINEAGE: in the set from its first version, because the trap
+            # above is documented twice in this file and cost two columns before
+            # it cost anyone a debug session.
+            "parentItem",
             # RT-LANEFACT: `lane` used to be missing from this set, so a
             # write-back of the lane that actually ran was silently dropped by
             # the `continue` below — the row kept whatever lane the dispatcher

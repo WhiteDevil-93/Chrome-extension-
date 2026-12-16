@@ -77,6 +77,8 @@ class JobManager:
                 # reads it -- and it died here because this literal never
                 # mentioned it, so the column (V18) would have sat NULL.
                 "pageUrl": it.pageUrl,
+                # RT-LINEAGE: the same drop point that swallowed pageUrl once.
+                "parentItem": it.parentItem,
                 "proxy": proxy,
                 "cookies": it.cookies,
                 "metadata": it.metadata,

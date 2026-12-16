@@ -261,6 +261,11 @@ class ItemInput(BaseModel):
     ttlEstimate: Optional[int] = None
     priority: int = 50
     pageUrl: Optional[str] = None
+    # RT-LINEAGE: which row this one is a retry of. A console retry enqueues a
+    # NEW row (retry_item re-arms in place; the console button clones), so without
+    # this the ancestor lives only inside the `retry-<parent>-<ts>` id string.
+    # NULL means first-generation, or a sender that never said.
+    parentItem: Optional[str] = None
     totalBytes: Optional[int] = None  # advisory; null when unknown
 
 

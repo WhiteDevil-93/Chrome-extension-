@@ -672,7 +672,13 @@ def make_app(
             return _error_response(400, "bad-request", "itemId required")
         return JSONResponse(status_code=200,
                             content={"itemId": item_id,
-                                     "attempts": jobs.db.list_attempts(item_id)})
+                                     "attempts": jobs.db.list_attempts(item_id),
+                                     # RT-LINEAGE: the chain this row belongs to,
+                                     # oldest first. A console retry is a NEW row,
+                                     # so earlier generations' tries live on OTHER
+                                     # itemIds and this is the only way this card
+                                     # can say so.
+                                     "lineage": jobs.db.lineage(item_id)})
 
     @app.get("/item")
     async def api_item(request: Request):

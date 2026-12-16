@@ -1100,6 +1100,15 @@ def verb_attempts(base: str, token: Optional[str], out, item_id: str) -> int:
             f"onto the current build")
         return EXIT_OK
     rows = body.get("attempts") or []
+    # RT-LINEAGE: the chain goes first, because a console retry is a NEW row —
+    # without this line the card reads "no try recorded yet" over a file the
+    # operator has already watched fail three times. A hub older than the column
+    # sends no lineage key, and silence is the right answer there.
+    chain = body.get("lineage") or []
+    if len(chain) > 1 or (chain and chain[0].get("missing")):
+        out("lineage: " + " -> ".join(
+            f"{entry.get('itemId')}{' [gone]' if entry.get('missing') else ''}"
+            for entry in chain))
     if not rows:
         out(f"{item_id}: no try recorded yet (the hub records a try only from the "
             f"build that added /attempts)")

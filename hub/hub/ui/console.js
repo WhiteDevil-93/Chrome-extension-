@@ -1818,6 +1818,12 @@
                         jobId: `console-retry-${Date.now()}`,
                         items: [{
                             itemId: `retry-${retry.dataset.retry}-${Date.now()}`,
+                            // RT-LINEAGE: the ancestor is in the id string and
+                            // nowhere else, which is why `hub attempts` on the
+                            // fourth generation could not name the first. Name it
+                            // as a field so the trail survives any future change
+                            // to how the id is spelled.
+                            parentItem: retry.dataset.retry || undefined,
                             url: retry.dataset.retryUrl,
                             namingHint: retry.dataset.retryHint || undefined,
                             // RT-CLONE: the clone inherits the row's context, not

@@ -17,6 +17,9 @@ import time
 
 MEMORY_TTL_SEC = 7 * 24 * 3600
 DEMOTE_AFTER = 3
+# The lane every demotion is about: the dispatcher only ever demotes the plain
+# lane in favour of another one, and `reset_lane_fail` is called with this name.
+PLAIN_LANE = "Lane2Direct"
 
 # The lane's bare error code becomes a word — the hub mirror of bypass.py's
 # classify. A members-only wall and a bot wall are different facts: one needs
@@ -130,6 +133,54 @@ def demoted_only(per_host: dict) -> bool:
     states = [lane_state(record) for record in (per_host or {}).values()]
     states = [state for state in states if state]
     return bool(states) and all(state == "demoted" for state in states)
+
+
+def plain_streak_outlived(per_host: dict, *, plain: str = PLAIN_LANE) -> bool:
+    """True when another lane has been delivering this host SINCE the plain
+    lane's last failure, which is the state where a demotion streak stops being
+    evidence and becomes a label.
+
+    RT-LANEDOOR. The exit RT-PROBE added could not be reached on the corpus's
+    main host. Measured 2026-12-16 from a snapshot of the live ledger:
+    `cdn.gff.network` held `Lane2Direct ok=37 fail=160` (demoted),
+    `Lane3Advanced ok=0 fail=3` and `Lane3Widepipe ok=113 fail=0`, whose last
+    success is 974 s NEWER than the plain lane's last outcome. The promotion gate
+    (app.py) sends items to the advanced lane only while it is worthwhile —
+    `ok > 0 or fail < DEMOTE_AFTER` — and that row has spent its three probes
+    without a success, so advanced is disqualified, so the only call to
+    `reset_lane_fail` never runs, so the plain lane stays demoted for as long as
+    traffic keeps refreshing its `ts` and the seven-day TTL never ages it out.
+    One-way door: the demotion is permanent while the host is busy, and it is
+    permanent on the lane that pulled 5.9 GB of this library.
+
+    The rule is deliberately about ordering, not about blame: a lane with
+    successes and no live demotion, whose last outcome is newer than the plain
+    lane's, means the host is serving media now. That does not prove the plain
+    lane is good — it proves the punishment has stopped measuring anything, which
+    is what an expiry is for. `reset_lane_fail` keeps `ok` and `status`, so the
+    evidence survives and only the streak is cleared.
+    """
+    fresh = fresh_memory(per_host)
+    record = fresh.get(plain)
+    if not isinstance(record, dict):
+        return False
+    if counts(record)[1] < DEMOTE_AFTER:
+        return False
+    try:
+        plain_ts = float(record.get("ts") or 0)
+    except (TypeError, ValueError):
+        return False
+    for lane, other in fresh.items():
+        if lane == plain or not isinstance(other, dict):
+            continue
+        ok_n, fail_n = counts(other)
+        try:
+            other_ts = float(other.get("ts") or 0)
+        except (TypeError, ValueError):
+            continue
+        if ok_n > 0 and fail_n < DEMOTE_AFTER and other_ts > plain_ts:
+            return True
+    return False
 
 
 def lane_order(host: str, lanes: list, per_host: dict, *,

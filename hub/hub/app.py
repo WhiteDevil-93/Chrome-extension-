@@ -1429,6 +1429,20 @@ def make_app(
                 if (lane_name == Lane3Advanced.__name__
                         and str(item.get("lane") or "") != "advanced"):
                     jobs.db.reset_lane_fail(host, "Lane2Direct")
+                elif (lane_name != "Lane2Direct"
+                      and str(item.get("lane") or "") != lane_label(lane_name)):
+                    # RT-LANEDOOR: the same exit, reachable from the lane that
+                    # actually delivers this corpus. Only the ledger or the bytes
+                    # may put a lane here — a caller-tagged item proves the tag
+                    # works, not that the plain lane is innocent, which is
+                    # RT-PROBE's rule kept intact — and the predicate refuses to
+                    # clear anything unless another lane has been succeeding on
+                    # this host NEWER than the plain lane's last failure. On
+                    # cdn.gff.network that is 113 successes to the plain lane's
+                    # 160-fail streak, and without this arm the streak can never
+                    # end while the host stays busy.
+                    if lane_memory.plain_streak_outlived(jobs.db.lane_outcomes(host)):
+                        jobs.db.reset_lane_fail(host, lane_memory.PLAIN_LANE)
                 attempt_fact.update(outcome="complete", errorClass=None,
                                     errorCode=result.get("code"), lane=lane_name)
         except Exception as e:

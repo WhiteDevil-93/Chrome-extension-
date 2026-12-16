@@ -552,3 +552,60 @@ def test_help_answers_without_asking_the_hub(monkeypatch):
     joined = " ".join(out)
     for verb in cli.VERBS:
         assert verb in joined, joined
+
+# RT-DOCVERBS: the module docstring had drifted from the code it describes --
+# "Six verbs, all resolving the token themselves. Five are read-only; `next`
+# writes" while VERBS held 12 entries and FOUR verbs POST (the call sites are
+# /next, /api/prune, /enqueue, plus /api/names/fix built at runtime as `query`),
+# and it promised `curl /health` returns 401 when the hub answers 403
+# `bad-token` for a bad host, origin, token or nonce alike (app.py:331,354,385).
+# A lying docstring is worse than a missing one at 2am, so these make the prose
+# fail a test instead of fail an expectation. Written without regex escapes: this
+# file is the one place a stray backslash turns into a line-ending argument.
+_NUMERALS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+             "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+             "twelve": 12, "thirteen": 13}
+
+
+def _post_call_targets():
+    """Every `post(base, token, ...)` call site in cli.py, as its path argument.
+
+    The fourth writer builds its path at runtime (`/api/names/fix?dryRun=1` held
+    in `query`), so counting quoted literals alone reads 3 and disagrees with the
+    docstring's "four POST" -- which is the drift this test exists to catch.
+    """
+    source = Path(cli.__file__).read_text(encoding="utf-8")
+    targets = []
+    for chunk in source.split("post(base, token, ")[1:]:
+        targets.append(chunk.splitlines()[0].split(",")[0].strip().strip('"'))
+    return targets
+
+
+def _stated_count(doc, noun):
+    """The numeral word the docstring puts directly in front of `noun`."""
+    for word, value in _NUMERALS.items():
+        if (word + " " + noun) in doc or (word.capitalize() + " " + noun) in doc:
+            return value
+    return None
+
+
+def test_every_verb_is_listed_in_the_module_docstring():
+    doc = cli.__doc__ or ""
+    # Control: this is the module's own docstring, not an empty string.
+    assert len(doc) > 500, len(doc)
+    missing = [verb for verb in cli.VERBS if ("hub " + verb + " ") not in doc]
+    assert not missing, missing
+
+
+def test_the_documented_verb_count_is_the_real_count():
+    doc = cli.__doc__ or ""
+    stated = _stated_count(doc, "verbs")
+    assert stated == len(cli.VERBS), (stated, len(cli.VERBS))
+
+
+def test_the_documented_writer_count_matches_the_post_calls_in_source():
+    targets = _post_call_targets()
+    assert sorted(targets) == ["/api/prune", "/enqueue", "/next", "query"], targets
+    doc = cli.__doc__ or ""
+    stated = _stated_count(doc, "POST")
+    assert stated == len(targets), (stated, targets)

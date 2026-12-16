@@ -2,23 +2,36 @@
 
 Every hub route except the shell itself is bearer-gated, which is the right
 answer to a shared loopback and the wrong answer for a terminal: `curl
-/health` from a shell returns 401 `bad-token`, so the operator's only working
+/health` from a shell returns 403 `bad-token` — not 401; this hub answers 403
+for a bad host, origin, token and nonce alike — so the operator's only working
 client was the extension or the console tab. The token is not in config.json
 either — it lives in the OS credential store — so "just curl it" is not a
 sentence that survives contact with this hub.
 
-Six verbs, all resolving the token themselves. Five are read-only; `next` writes
-on purpose, because a dispense that does not mark what it handed out dispenses
-the same three URLs forever.
+Twelve verbs, each resolving the token and the port itself, so the shell needs
+nothing beyond a hub already running. Eight only ask; four POST, and every POST
+here is a deliberate write rather than a formality — `next` because a dispense
+that does not mark what it handed out dispenses the same three URLs forever,
+`prune` because terminal rows are the queue's memory, `names fix` because the
+file on disk and the name on the row have to agree, and `pull` because it is the
+only verb that puts new work in the library. (`hub names` with no argument is
+the read; only `fix` and `preview` POST.)
 
     hub status              health + the table-wide shape in one screen
     hub lanes [host ...]    which lanes the hub currently trusts, for the hosts it
                             just worked (the host list comes from the newest rows)
-    hub tail [N]            the newest N rows, one per line
+    hub tail [N]            the newest N rows, one per line (default 15)
     hub attempts <itemId>   every try this item had, oldest first, with ms and reason
     hub next [browser] [N]  dispense the next bounded batch (marks them presented)
     hub replay <itemId>     one card: hop, page, request stamp, and the curl that
                             repeats exactly what the hub sent
+    hub bootlog [N]         the boot lines pythonw threw away
+    hub routes              every route stamp, the unstamped count, egress posture
+    hub prune [status ...]  clear terminal rows by status (default: expired)
+    hub pull <url> [name]   queue one URL and let the pool run it; [name] is the
+                            file stem the library gets
+    hub pages [N] [worst]   the source tabs by payloads gained, or by links lost
+    hub names [N] [fix]     the landed-name audit; `preview`/`fix` runs the repair
 
 They deliberately do NOT go through the browser or the extension: the point is
 to ask the running hub a question when the browser is the thing you are trying
@@ -1286,10 +1299,12 @@ def verb_prune(base: str, token: Optional[str], out, statuses) -> int:
 
 
 def verb_pull(base: str, token: Optional[str], out, url, name=None) -> int:
-    """Queue one URL from a bare shell — RT-PULL, the CLI's only write verb.
+    """Queue one URL from a bare shell — RT-PULL, the only verb that adds work.
 
-    Every other verb asks the hub a question, because the token lives in the OS
-    credential store and the shell could at least read. Putting a URL IN has only
+    Every other verb asks the hub a question, or writes about a row that is
+    already there (`next` marks, `prune` clears, `names fix` renames), because
+    the token lives in the OS credential store and the shell could at least
+    read. Putting a URL IN has only
     ever been reachable through the extension or a browser tab, so a shell could
     ask anything but tell the hub nothing. This POSTs /enqueue with one item and
     reports what the hub decided to call the file — it does not wait for the

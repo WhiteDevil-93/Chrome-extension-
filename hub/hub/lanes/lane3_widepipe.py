@@ -38,6 +38,7 @@ from .widepipe_segments import (
 )
 
 DEFAULT_TIMEOUT_SEC = 3600
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 DEFAULT_ROOT = Path(__file__).resolve().parents[2] / "widepipe"
 # W3: HTTP answers that mean "this link is dead", not "no engine".
 _DEAD_LINK_STATUSES = frozenset({401, 403, 404, 410})
@@ -231,13 +232,13 @@ class Lane3Widepipe:
             first = subprocess.run(
                 [ffmpeg, "-y", "-v", "error", "-decryption_key", key,
                  "-i", audio, "-c", "copy", str(audio_dec)],
-                capture_output=True, text=True, timeout=600)
+                capture_output=True, text=True, timeout=600, creationflags=_NO_WINDOW)
             if first.returncode != 0:
                 return False, (first.stderr or "audio decrypt failed")[-300:]
             second = subprocess.run(
                 [ffmpeg, "-y", "-v", "error", "-i", str(video), "-i", str(audio_dec),
                  "-c", "copy", "-movflags", "+faststart", str(muxed)],
-                capture_output=True, text=True, timeout=600)
+                capture_output=True, text=True, timeout=600, creationflags=_NO_WINDOW)
             if second.returncode != 0:
                 return False, (second.stderr or "audio mux failed")[-300:]
             muxed.replace(video)
@@ -259,7 +260,7 @@ class Lane3Widepipe:
         mux += ["-c", "copy", str(tmp_out)]
         try:
             proc = subprocess.run(mux, capture_output=True, text=True,
-                                  timeout=timeout)
+                                  timeout=timeout, creationflags=_NO_WINDOW)
         except subprocess.TimeoutExpired:
             proc = None
         if proc is None or proc.returncode != 0 or not tmp_out.is_file():
@@ -496,7 +497,7 @@ class Lane3Widepipe:
         try:
             proc = subprocess.run(
                 cmd, cwd=str(root), env=env, capture_output=True, text=True,
-                timeout=timeout,
+                timeout=timeout, creationflags=_NO_WINDOW,
             )
         except subprocess.TimeoutExpired:
             tmp_out.unlink(missing_ok=True)

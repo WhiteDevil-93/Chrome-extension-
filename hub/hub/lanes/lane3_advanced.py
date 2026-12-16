@@ -27,6 +27,7 @@ LANE3_POLL_SEC = 2
 # 380 leaves room for the "yt-dlp-timeout: " prefix so the whole code stays
 # inside the same budget the widepipe lane already holds itself to.
 _TIMEOUT_TAIL_CHARS = 380
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _write_cookie_file(jar: dict, url: str, directory: Path) -> Path:
@@ -164,7 +165,9 @@ class Lane3Advanced:
         """
         peak = 0
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
-            proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, text=True)
+            proc = subprocess.Popen(
+                cmd, stdout=log, stderr=subprocess.STDOUT, text=True,
+                creationflags=_NO_WINDOW)
             deadline = time.monotonic() + LANE3_TIMEOUT_SEC
             while proc.poll() is None:
                 if time.monotonic() >= deadline:

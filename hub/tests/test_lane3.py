@@ -1,6 +1,7 @@
 """Lane-3 advanced — yt-dlp subprocess, degrade flag, and the worker's lane pick."""
 
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -280,3 +281,25 @@ def test_advanced_item_routes_to_lane3(tmp_hub, pair_token, origin_server, monke
     assert _wait_for_settled(tmp_hub, "item-lane3-route") == "complete"
     assert calls == ["item-lane3-route"], "advanced item never reached lane 3"
     assert _landed(tmp_hub, tmp_hub.db.get_item("item-lane3-route")) == len(body)
+
+
+def test_yt_dlp_is_launched_without_a_console_window(tmp_hub, pair_token, monkeypatch):
+    seen = {}
+
+    class Immediate:
+        def __init__(self, cmd, **kwargs):
+            seen.update(kwargs)
+            self.returncode = 0
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr("hub.lanes.lane3_advanced.subprocess.Popen", Immediate)
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane3 = Lane3Advanced(tmp_hub.disk, jobs, tmp_hub.telemetry)
+    part = tmp_hub.disk.part_path("hidden.mp4", "Downloads")
+    assert lane3._run(["yt-dlp", "-o", str(part), "u"], part, "item-hidden", None) == (0, "", False)
+    assert seen["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)

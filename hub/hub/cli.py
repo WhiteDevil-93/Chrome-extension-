@@ -1798,6 +1798,7 @@ def _curl_line(row) -> str:
 
 
 FIND_SCAN = 250   # rows the id resolver reads when a pasted id is not an exact match
+FIND_DEEP_SCAN = TAIL_SCAN_LIMIT   # one widening re-read when the first scan came back full
 
 
 def _match_ids(ids, value):
@@ -1846,7 +1847,16 @@ def find_items(base: str, token: Optional[str], values, scan: int = FIND_SCAN):
                      if row.get("itemId")}
 
 
-def find_item(base: str, token: Optional[str], fragment, scan: int = FIND_SCAN):
+def _find_one(base: str, token: Optional[str], value: str, scan: int):
+    """One fragment against one scan of the newest rows; None if the scan failed."""
+    answers = find_items(base, token, [value], scan=scan)
+    if answers is None:
+        return None
+    return answers[0].get(value, ("not-found", 0))
+
+
+def find_item(base: str, token: Optional[str], fragment, scan: int = FIND_SCAN,
+              deep_scan: int = FIND_DEEP_SCAN):
     """Resolve a pasted id fragment to exactly one row — RT-FINDID.
 
     Both id-taking verbs were told to type what `hub tail` printed, and the tail
@@ -1856,14 +1866,44 @@ def find_item(base: str, token: Optional[str], fragment, scan: int = FIND_SCAN):
     `item-h2tor001` had a recorded try — a wrong all-clear in the one card whose
     job is to say whether anything was tried. `hub replay` did say "is not in
     this hub", but about a row that IS in the hub.
+
+    RT-FINDDEEP: the same sentence was still lying about older rows, because the
+    resolver only read the newest 250. Measured live 2026-12-16 on hub
+    c90c36647563: `hub attempts 8f9c3b5c` answered `8f9c3b5c is not in this hub
+    (250 rows searched, newest first)` for a row that exists with **four recorded
+    tries**, because the table held **895** rows — so 645 rows (72 %) were outside
+    the claim. Fix: when the first scan came back FULL and found nothing, read
+    again at `FIND_DEEP_SCAN` before declaring absence. Cost is one extra lean
+    `/api/jobs`, paid only on a fragment miss — an exact id never comes here, a
+    fresh fragment resolves in the first scan, and a small corpus whose first scan
+    was not full has no unread rows to widen over.
     """
     value = str(fragment or "").strip().lower()
     if not value:
         return "not-found", 0
-    answers = find_items(base, token, [value], scan=scan)
-    if answers is None:
+    answer = _find_one(base, token, value, scan)
+    if answer is None:
         return "not-found", 0
-    return answers[0].get(value, ("not-found", 0))
+    kind, payload = answer
+    if kind == "not-found" and scan < deep_scan and int(payload or 0) >= scan:
+        widened = _find_one(base, token, value, deep_scan)
+        if widened is not None:
+            kind, payload = widened
+    return kind, payload
+
+
+def _searched_words(rows_searched) -> str:
+    """How far the resolver actually read, in the sentence that denies the row.
+
+    `not-found` has always carried the count for a reason — "not in this hub" is
+    only true of what was read — so once the bound bites, the sentence has to say
+    it is a newest-N search rather than a whole-table one.
+    """
+    count = int(rows_searched or 0)
+    if count >= FIND_DEEP_SCAN:
+        return (f"the newest {count} rows searched, and the row may predate them "
+                "- try `hub tail <status>`")
+    return f"{count} rows searched, newest first - try `hub tail`"
 
 
 def _find_report(verb: str, fragment, kind, payload) -> Optional[str]:
@@ -1934,7 +1974,7 @@ def verb_replay(base: str, token: Optional[str], out, item_id: str) -> int:
             out(line)
             return verb_replay(base, token, out, payload)
         out(f"replay: {item_id} is not in this hub "
-            f"({payload} rows searched, newest first - try `hub tail`)")
+            f"({_searched_words(payload)})")
         return EXIT_BAD_ARGS
     if status in (404, 405):
         out("replay: this hub has no /item - restart it onto the current build")
@@ -2016,7 +2056,7 @@ def verb_attempts(base: str, token: Optional[str], out, item_id: str) -> int:
             return EXIT_BAD_ARGS
         if kind == "not-found":
             out(f"attempts: {item_id} is not in this hub "
-                f"({payload} rows searched, newest first - try `hub tail`)")
+                f"({_searched_words(payload)})")
             return EXIT_BAD_ARGS
     # RT-LINEAGE: the chain goes first, because a console retry is a NEW row —
     # without this line the card reads "no try recorded yet" over a file the

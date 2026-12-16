@@ -179,6 +179,27 @@ database, so they belong together and expire together:
   table read under HEAD code reports `dead=56, expired=45, filedElsewhere=11,
   unwitnessed=11`. The difference is the build, not the data (RT-DEADTOLL).
 
+### Asking a hub that is older than the code
+
+`/{path}` is registered with **OPTIONS only** (the preflight catch-all), so a GET
+or POST to a path the running build does not have answers **405 Method Not
+Allowed, not 404**. Any tool that decides "this hub is older" from a 404 will
+silently decide the opposite. `hub.cli` already treats 405 as an absent route —
+`hub throughput` on the running instance prints `this hub has no /api/throughput
+- restart it onto the current build` — so the rule is: an unrecognised `/api/*`
+is an old hub, not a bad verb.
+
+Measured on the running instance 2026-12-16 (`/openapi.json`, 34 paths), because
+"the live hub is an old build" was being repeated as a blanket claim while the
+truth is per-surface: it already answers `/api/summary` **with `routes` and
+`routeAudit`** (only `offered` is missing), `/health` with `instance`, `port`,
+`uptime`, `bootlog`, `egress`, `retention`, plus `/api/jobs`, `/api/bootlog`,
+`/lane-stats`, `/attempts`, `/item`, `/link-peek`, `/next`, `/pages`, `/plans*`,
+`/sites`, `/events-ticket`. It does NOT answer `/api/lanes`, `/api/throughput`,
+`/api/names`, `/api/names/fix`, `/api/probe`, or GET `/api/attempts` — so the
+restart buys Host rates, the Probe button and the names audit, and it does not
+buy the Wire panel's Hops or Coverage lines, which already render.
+
 ## Engagement harness
 
 `scripts/browser_harness.mjs` (npm run harness:browser) starts Chromium over CDP,

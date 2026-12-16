@@ -131,6 +131,7 @@ NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just w
 TAIL_STATUSES = tuple(state.value for state in ItemState)
 DRAIN_WINDOW_MIN = 60       # minutes `hub status` projects the queue over
 TAIL_SCAN_LIMIT = 2000      # rows `hub tail` re-reads to sift a status itself
+LEDGER_HOST_SCAN = 50       # hosts `hub lanes census` chases per host without /api/lanes
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
 EXIT_NO_HUB = 4
@@ -1164,6 +1165,122 @@ def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[st
     return EXIT_OK if asked_any else EXIT_NO_TOKEN
 
 
+def _census_worst(out, worst, limit: int) -> None:
+    """Worst streak first, shared by both census dialects.
+
+    A demotion that has run 160 times is not the same fact as one that has run
+    three, so the list is ordered by the streak rather than by the host name; the
+    age clause rides per record because `46fail` without a date reads as now.
+    """
+    if not worst:
+        out("  no lane demoted anywhere in the ledger - every host has a lane the "
+            "hub still trusts")
+        return
+    ordered = sorted(worst, key=lambda row: (-row[0], row[1]))
+    showed_age = False
+    for _streak, host, demoted, demoted_only in ordered[:max(1, int(limit))]:
+        parts = []
+        for lane, record in sorted(demoted, key=lambda row: -int(row[1].get("fail") or 0)):
+            # RT-LANEAAGE: same clause as `hub lanes <host>`, same reason. The
+            # census is the surface that lists every demotion in the ledger at
+            # once, which is exactly where "46fail" needs its date attached.
+            clause = _lane_run_clause(record)
+            if clause:
+                showed_age = True
+            parts.append(
+                f"{lane} {record.get('ok', 0)}ok/{record.get('fail', 0)}fail"
+                f"{'/' + str(record.get('status')) if record.get('status') else ''}"
+                + (f" {clause}" if clause else ""))
+        out(f"  {host}  " + ";  ".join(parts)
+            + ("  (nothing else recorded here - the demotion has nowhere to move "
+               "the item)" if demoted_only else ""))
+    if len(ordered) > max(1, int(limit)):
+        out(f"  ... {len(ordered) - max(1, int(limit))} more host(s) with a demoted "
+            f"lane (hub lanes <host> for one)")
+    if showed_age:
+        out(_LANE_RUN_LEGEND)
+
+
+def _census_from_per_host(base: str, token: Optional[str], out, limit: int) -> int:
+    """RT-LANECENSUSBASE: build the census from routes the running hub has.
+
+    Measured live 2026-12-16 on hub c90c36647563: `hub lanes census` answered
+    `lanes: this hub has no /api/lanes - restart it onto the current build (hub
+    lanes <host> still works)` and exit 4 — the verb whose one job is "what has
+    the hub learned about EVERY host" answered a restart sentence and no data,
+    while the same sentence told the operator that the per-host route works. The
+    ledger it wanted is 49 records over 37 hosts, and 15 of its 16 demotions sit
+    on hosts that do not appear in the newest 80 rows at all (the newest 80 rows
+    held ONE distinct host — a burst crowds the window `hub lanes` reads), so the
+    restart was not a cosmetic wish: without a restart this operator cannot ask
+    the question at all.
+
+    Cost is named and bounded: one lean `/api/jobs` for the host list plus one
+    `/lane-stats` per host (measured ~27 ms each on loopback, so the whole sweep
+    is ~1 s), capped at `LEDGER_HOST_SCAN` hosts. A hub that has `/api/lanes`
+    never comes here and pays nothing.
+    """
+    code, rows = get(base, token, f"/api/jobs?limit={TAIL_SCAN_LIMIT}")
+    if code == 0:
+        out("lanes: hub not listening")
+        return EXIT_NO_HUB
+    if code != 200 or not isinstance(rows, list) or not rows:
+        # Both routes are gone: this is the sentence the verb used to always print.
+        out("lanes: this hub has no /api/lanes and no readable /api/jobs - restart "
+            "it onto the current build (hub lanes <host> still works)")
+        return EXIT_NO_HUB
+    counts: dict = {}
+    for row in rows:
+        host = _row_host(row) if isinstance(row, dict) else ""
+        if host:
+            counts[host] = counts.get(host, 0) + 1
+    # Busiest hosts first: a host with one row in the window is unlikely to hold a
+    # demotion worth reading, and the cap has to cut SOMETHING.
+    hosts = [host for host, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            ][:LEDGER_HOST_SCAN]
+    records = 0
+    asked = 0
+    rule: dict = {}
+    census = {"demoted": 0, "proven": 0, "seen": 0}
+    worst: List[tuple] = []
+    for host in hosts:
+        status, body = get(base, token, f"/lane-stats?host={urllib.parse.quote(host)}")
+        if status != 200 or not isinstance(body, dict):
+            continue
+        asked += 1
+        rule = body.get("rule") or rule
+        lanes = body.get("lanes") or {}
+        states = body.get("states") or {}
+        records += len(lanes)
+        for lane in lanes:
+            state = str(states.get(lane) or "")
+            if state in census:
+                census[state] += 1
+        demoted = [(lane, record) for lane, record in lanes.items()
+                   if states.get(lane) == "demoted"]
+        if demoted:
+            streak = max(int(record.get("fail") or 0) for _, record in demoted)
+            worst.append((streak, host, demoted, bool(body.get("demotedOnly"))))
+    tally = ", ".join(f"{state} {census[state]}"
+                      for state in ("demoted", "proven", "seen") if census.get(state))
+    note = (f"  note: this hub has no /api/lanes - the census was built from {len(rows)} "
+            f"row(s) of /api/jobs ({len(counts)} host(s) seen, at most "
+            f"{LEDGER_HOST_SCAN} chased) and {asked} per-host /lane-stats; restart it "
+            "onto the build that answers /api/lanes in one request")
+    if not records:
+        # An empty ledger is one sentence, not three: no demotion line on top of
+        # "nothing recorded" would claim the census looked and found nothing clean.
+        out("lanes  nothing recorded yet - the ledger fills as pulls finish")
+        out(note)
+        return EXIT_OK
+    out(f"lanes  {records} record(s) over {asked} host(s) - {tally or 'no state named'}"
+        f" (demote at {rule.get('demoteAfter', '?')}, "
+        f"forget at {rule.get('ttlDays', '?')}d)")
+    out(note)
+    _census_worst(out, worst, limit)
+    return EXIT_OK
+
+
 def verb_lanes_census(base: str, token: Optional[str], out, limit: int = 10) -> int:
     """One request for everything the hub has learned about every host.
 
@@ -1179,12 +1296,12 @@ def verb_lanes_census(base: str, token: Optional[str], out, limit: int = 10) -> 
     if status == 0:
         out("lanes: hub not listening")
         return EXIT_NO_HUB
-    # A hub older than this route answers an unknown path with 405, not 404, and
-    # either way the restart is the operator's action - not a broken ledger.
+    # A hub older than this route answers an unknown path with 405, not 404. That
+    # used to be the whole answer; RT-LANECENSUSBASE builds the same census from
+    # the routes the old hub does have, and only falls back to the restart
+    # sentence when those are gone too.
     if status in (404, 405):
-        out("lanes: this hub has no /api/lanes - restart it onto the current "
-            "build (hub lanes <host> still works)")
-        return EXIT_NO_HUB
+        return _census_from_per_host(base, token, out, limit)
     if status != 200:
         out("lanes: the hub answered "
             f"{status}" + (f" ({body.get('code')})" if body.get("code") else ""))
@@ -1214,33 +1331,7 @@ def verb_lanes_census(base: str, token: Optional[str], out, limit: int = 10) -> 
             streak = max(int(record.get("fail") or 0) for _, record in demoted)
             worst.append((streak, entry.get("host") or "?", demoted,
                           bool(entry.get("demotedOnly"))))
-    if not worst:
-        out("  no lane demoted anywhere in the ledger - every host has a lane the "
-            "hub still trusts")
-        return EXIT_OK
-    worst.sort(key=lambda row: (-row[0], row[1]))
-    showed_age = False
-    for streak, host, demoted, demoted_only in worst[:max(1, int(limit))]:
-        parts = []
-        for lane, record in sorted(demoted, key=lambda row: -int(row[1].get("fail") or 0)):
-            # RT-LANEAAGE: same clause as `hub lanes <host>`, same reason. The
-            # census is the surface that lists every demotion in the ledger at
-            # once, which is exactly where "46fail" needs its date attached.
-            clause = _lane_run_clause(record)
-            if clause:
-                showed_age = True
-            parts.append(
-                f"{lane} {record.get('ok', 0)}ok/{record.get('fail', 0)}fail"
-                f"{'/' + str(record.get('status')) if record.get('status') else ''}"
-                + (f" {clause}" if clause else ""))
-        out(f"  {host}  " + ";  ".join(parts)
-            + ("  (nothing else recorded here - the demotion has nowhere to move "
-               "the item)" if demoted_only else ""))
-    if len(worst) > max(1, int(limit)):
-        out(f"  ... {len(worst) - max(1, int(limit))} more host(s) with a demoted "
-            f"lane (hub lanes <host> for one)")
-    if showed_age:
-        out(_LANE_RUN_LEGEND)
+    _census_worst(out, worst, limit)
     return EXIT_OK
 
 

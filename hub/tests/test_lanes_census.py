@@ -120,3 +120,131 @@ def test_an_empty_ledger_verb_says_the_ledger_is_empty(tmp_hub):
     assert cli.verb_lanes_census(f"http://127.0.0.1:{tmp_hub.port}",
                                  tmp_hub.config["token"], out.append) == cli.EXIT_OK
     assert "nothing recorded yet" in " ".join(out), out
+
+
+# ------------------------------------------- RT-LANECENSUSBASE: no /api/lanes
+
+
+def _stub(monkeypatch, routes):
+    """Path-keyed `cli.get` that records every path the verb asked for."""
+    calls = []
+
+    def fake_get(base, token, path, **kw):
+        calls.append(path)
+        return routes.get(path, (405, {}))      # an unknown route on the old hub
+
+    monkeypatch.setattr(cli, "get", fake_get)
+    return calls
+
+
+def _lane(ok=0, fail=0, status="", ts=None):
+    record = {"ok": ok, "fail": fail, "status": status}
+    if ts is not None:
+        record["ts"] = ts
+    return record
+
+
+def _stats(lanes, demoted_only=None):
+    states = {}
+    for name, record in lanes.items():
+        fail = int(record.get("fail") or 0)
+        ok = int(record.get("ok") or 0)
+        states[name] = "demoted" if fail >= DEMOTE_AFTER else (
+            "proven" if ok else "seen")
+    rule = {"demoteAfter": DEMOTE_AFTER, "ttlDays": 7}
+    return {"lanes": lanes, "states": states, "rule": rule,
+            "demotedOnly": (all(state == "demoted" for state in states.values())
+                            if demoted_only is None else demoted_only)}
+
+
+def test_an_older_hub_gets_a_real_census_from_the_routes_it_has(monkeypatch):
+    """The live defect, closed: the census answered a restart sentence and no data.
+
+    Measured 2026-12-16: hub c90c36647563 has 49 records over 37 hosts and 16
+    demotions, and the newest 80 rows of /api/jobs held ONE distinct host — so a
+    burst crowds the window `hub lanes` reads and 15 of 16 demotions were on
+    hosts the verb never mentioned.
+    """
+    calls = _stub(monkeypatch, {
+        "/api/jobs?limit=2000": (200, [
+            {"url": "https://severe.test/a.mp4"}, {"url": "https://severe.test/b.mp4"},
+            {"url": "https://severe.test/c.mp4"}, {"url": "https://mild.test/a.mp4"},
+            {"url": "https://mild.test/b.mp4"}, {"url": "https://calm.test/a.mp4"},
+        ]),
+        "/lane-stats?host=severe.test": (200, _stats(
+            {"Lane2Direct": _lane(1, 9, "internal", ts=1_700_000_000)})),
+        "/lane-stats?host=mild.test": (200, _stats(
+            {"Lane2Direct": _lane(0, 3, "blocked", ts=1_700_000_000),
+             "Lane3Widepipe": _lane(6, 0, "", ts=1_700_000_000)})),
+        "/lane-stats?host=calm.test": (200, _stats(
+            {"Lane2Direct": _lane(3, 0, "", ts=1_700_000_000)})),
+    })
+    out = []
+    code = cli.verb_lanes_census("http://127.0.0.1:1", "tok", out.append)
+    assert code == cli.EXIT_OK, out          # it answers now, instead of exiting 4
+    assert calls[0] == "/api/lanes", calls    # the cheap route is still tried first
+    assert calls[1] == "/api/jobs?limit=2000", calls
+    # Busiest host first, because the cap has to cut something and a host with one
+    # row in the window is unlikely to hold a demotion worth reading.
+    assert calls[2:] == ["/lane-stats?host=severe.test", "/lane-stats?host=mild.test",
+                         "/lane-stats?host=calm.test"], calls
+    head = out[0]
+    assert head.startswith("lanes  4 record(s) over 3 host(s)"), out
+    assert "demoted 2, proven 2" in head and "demote at 3" in head, out
+    body = "\n".join(out[1:])
+    assert "6 row(s) of /api/jobs (3 host(s) seen, at most 50 chased)" in body, out
+    assert "3 per-host /lane-stats" in body, out
+    assert "restart it onto the build that answers /api/lanes in one request" in body, out
+    lines = [line for line in out[1:] if line.startswith("  severe.test")]
+    assert lines and "9fail" in lines[0] and "nowhere to move" in lines[0], out
+    assert any("mild.test" in line for line in out), out
+    assert not any("calm.test  " in line for line in out), out   # nothing demoted
+
+
+def test_the_per_host_census_caps_its_hosts_and_says_so(monkeypatch):
+    monkeypatch.setattr(cli, "LEDGER_HOST_SCAN", 2)
+    calls = _stub(monkeypatch, {
+        "/api/jobs?limit=2000": (200, [
+            {"url": "https://a.test/1.mp4"}, {"url": "https://a.test/2.mp4"},
+            {"url": "https://b.test/1.mp4"}, {"url": "https://c.test/1.mp4"}]),
+        "/lane-stats?host=a.test": (200, _stats({"Lane2Direct": _lane(0, 4, "internal")})),
+        "/lane-stats?host=b.test": (200, _stats({"Lane2Direct": _lane(0, 7, "internal")})),
+    })
+    out = []
+    assert cli.verb_lanes_census("http://127.0.0.1:1", "tok", out.append) == cli.EXIT_OK
+    assert calls[2:] == ["/lane-stats?host=a.test", "/lane-stats?host=b.test"], calls
+    assert "at most 2 chased" in "\n".join(out), out
+    assert "3 host(s) seen" in "\n".join(out), out
+
+
+def test_a_clean_ledger_on_the_per_host_path_says_nothing_is_demoted(monkeypatch):
+    _stub(monkeypatch, {
+        "/api/jobs?limit=2000": (200, [{"url": "https://clean.test/a.mp4"}]),
+        "/lane-stats?host=clean.test": (200, _stats({"Lane2Direct": _lane(4, 0)})),
+    })
+    out = []
+    assert cli.verb_lanes_census("http://127.0.0.1:1", "tok", out.append) == cli.EXIT_OK
+    text = "\n".join(out)
+    assert "lanes  1 record(s) over 1 host(s) - proven 1" in text, out
+    assert "no lane demoted anywhere in the ledger" in text, out
+
+
+def test_an_empty_ledger_stays_one_sentence_on_the_per_host_path(monkeypatch):
+    _stub(monkeypatch, {"/api/jobs?limit=2000": (200, [{"url": "https://x.test/a.mp4"}])})
+    out = []
+    assert cli.verb_lanes_census("http://127.0.0.1:1", "tok", out.append) == cli.EXIT_OK
+    text = "\n".join(out)
+    assert "nothing recorded yet" in text, out
+    assert "no lane demoted" not in text, out      # one sentence, not three
+    assert "0 per-host /lane-stats" in text, out
+
+
+def test_a_hub_with_neither_route_still_asks_for_the_restart(monkeypatch):
+    """The restart sentence survives — it just stops being the only answer."""
+    calls = _stub(monkeypatch, {})                  # every route 405s
+    out = []
+    assert cli.verb_lanes_census("http://127.0.0.1:1", "tok", out.append) \
+        == cli.EXIT_NO_HUB
+    text = " ".join(out)
+    assert "/api/lanes" in text and "/api/jobs" in text and "restart" in text, out
+    assert calls == ["/api/lanes", "/api/jobs?limit=2000"], calls

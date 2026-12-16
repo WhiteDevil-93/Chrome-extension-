@@ -10,8 +10,8 @@ a legacy token found on disk and migrated OUT of the file, then a fresh
 generation (`__main__.py:83-95`, and a write is only saved back without the
 token). So "just curl it" is not a sentence that survives contact with this hub.
 
-Thirteen verbs, each resolving the token and the port itself, so the shell needs
-nothing beyond a hub already running. Nine only ask; four POST, and every POST
+Fourteen verbs, each resolving the token and the port itself, so the shell needs
+nothing beyond a hub already running. Ten only ask; four POST, and every POST
 here is a deliberate write rather than a formality — `next` because a dispense
 that does not mark what it handed out dispenses the same three URLs forever,
 `prune` because terminal rows are the queue's memory, `names fix` because the
@@ -37,6 +37,8 @@ the read; only `fix` and `preview` POST.)
     hub pages [N] [worst]   the source tabs by payloads gained, or by links lost
     hub names [N] [fix]     the landed-name audit; `preview`/`fix` runs the repair
     hub throughput [host]   per-host rate from the rows the worker already timed
+    hub probe <url> [sec]   one request from the hub's own exit: status, what
+                            the origin declares, and which hop answered
 
 They deliberately do NOT go through the browser or the extension: the point is
 to ask the running hub a question when the browser is the thing you are trying
@@ -61,7 +63,7 @@ from hub.protocol import lane_label
 
 DEFAULT_PORT = 18790
 VERBS = ("status", "lanes", "tail", "attempts", "next", "replay", "bootlog", "routes",
-         "prune", "pull", "pages", "names", "throughput")
+         "prune", "pull", "pages", "names", "throughput", "probe")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
@@ -1277,6 +1279,19 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
                 "that repeats it)")
             return EXIT_BAD_ARGS
         return verb_replay(base, token, out, argv[1])
+    if verb == "probe":
+        if len(argv) < 2:
+            out("usage: hub probe <url> [sec]   (one request, from the hub's exit - "
+                "not the shell's, so a probe cannot leak the home line)")
+            return EXIT_BAD_ARGS
+        seconds = None
+        if len(argv) > 2:
+            if not str(argv[2]).isdigit():
+                out(f"hub probe: {argv[2]!r} is not a timeout in seconds (1-120)")
+                return EXIT_BAD_ARGS
+            seconds = max(1, min(120, int(argv[2])))
+        return verb_probe(base, token, out, argv[1], timeout=seconds)
+
     if verb == "throughput":
         return verb_throughput(base, token, out, argv[1:])
     if verb == "routes":
@@ -1383,6 +1398,57 @@ def verb_routes(base: str, token: Optional[str], out) -> int:
                      f"not evidence of the home line)")
         out(line)
     out(f"total   {summary.get('total', '?')} items")
+    return EXIT_OK
+
+
+def verb_probe(base: str, token: Optional[str], out, url: str,
+               timeout: Optional[int] = None) -> int:
+    """Ask the hub to touch one URL and report what came back - RT-PROBE.
+
+    `hub probe <url> [sec]`. The hub does the fetching, not the shell: curl and
+    stock Python are 403 Cf-Mitigated on this stack, and a CLI process that is not
+    proxy-aware would put the residential IP on the very wire it is asking about.
+    An origin's 404 and 410 are ANSWERS, so the verb exits 0 for them; the exit
+    codes stay reserved for the shell's own problems - no hub, wrong token, wrong
+    arguments.
+    """
+    query = "/api/probe?url=" + urllib.parse.quote(url, safe="")
+    if timeout:
+        query += f"&timeoutSec={timeout}"
+    status, body = get(base, token, query)
+    if status == 0:
+        out("hub probe: no hub answering (start it, or check the port in config.json)")
+        return EXIT_NO_HUB
+    if status in (401, 403):
+        refused = body.get("code") if isinstance(body, dict) else status
+        out(f"hub probe: refused ({refused}) - is this the hub's token?")
+        return EXIT_NO_TOKEN
+    if status in (404, 405):
+        out("hub probe: this hub has no /api/probe - restart it onto the current build")
+        return EXIT_NO_HUB
+    if status == 400 and isinstance(body, dict):
+        out(f"hub probe: {body.get('code') or 'the hub refused this URL'}")
+        return EXIT_BAD_ARGS
+    if status != 200 or not isinstance(body, dict):
+        out(f"hub probe: the hub answered {status} - no reading to give")
+        return EXIT_NO_HUB
+    hop = _hop_word(body.get("hop")) if body.get("hop") else "?"
+    ms = body.get("ms")
+    if body.get("error"):
+        out(f"probe    no answer from the wire: {body.get('code')}  via {hop}"
+            + (f"  {ms} ms" if ms is not None else ""))
+        return EXIT_OK
+    declared = body.get("bytesTotal")
+    parts = [str(body.get("status") or "?"),
+             str(body.get("contentType") or "no content type"),
+             _human_bytes(declared) if declared else "size not declared",
+             f"via {hop}"]
+    if ms is not None:
+        parts.append(f"{ms} ms")
+    out("probe    " + "  ".join(parts))
+    final = body.get("finalUrl")
+    if final and final != url:
+        out("         redirected to " + str(final))
     return EXIT_OK
 
 

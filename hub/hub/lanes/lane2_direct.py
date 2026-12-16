@@ -752,6 +752,56 @@ class Lane2Direct:
                 "speedBps": round(total_now / elapsed)}
 
 
+
+def probe_url(url: str, referer=None, timeout: int = 20) -> dict:
+    """One request against one URL, answered without queueing work - RT-PROBE.
+
+    Every other read the hub offers is item-bound: `hub replay` needs a row,
+    `hub tail` reads the table, and the only verb that touches a URL is `pull`,
+    which creates a job, a row, a file and a name. The question that needs no
+    row is the one the operator asks about a dead signed link or a new host: is
+    it alive, what does it declare, and which way did it go from here.
+
+    It goes through this lane's own machinery on purpose - `_confined_get` (the
+    same hand-followed redirect chain, so the jar rule applies), `_browser_headers`
+    (the UA a site expects) and `_proxies_for` (the exit the hub would have used).
+    A probe from a shell would answer a different question: curl gets 403
+    Cf-Mitigated here, and a CLI process that is not proxy-aware puts the home
+    line on the wire and reports a privacy answer it did not earn. No open Range
+    either - `bytes=0-` is this lane's fetch optimisation, not a fact about the
+    URL, and a probe that changes the request changes the answer.
+    """
+    item = {"url": url}
+    if referer:
+        item["referer"] = referer
+    proxies = _proxies_for(item)
+    hop = _route_name(proxies, False)
+    headers = _browser_headers(item)
+    started = time.time()
+    answer = {"url": url, "hop": hop, "proxied": bool(proxies)}
+    try:
+        resp = _confined_get(url, dict(headers), proxies, int(timeout))
+    except (requests.RequestException, OSError) as error:
+        # A dead socket, a timeout and a redirect loop are all ANSWERS about the
+        # wire, named by type rather than flattened into one failure: 45 of the
+        # corpus's rows are http-410 dead links, and the operator needs to tell
+        # "gone" from "no route to it".
+        answer["error"] = "probe-failed"
+        answer["code"] = type(error).__name__
+        answer["ms"] = int(round((time.time() - started) * 1000))
+        return answer
+    try:
+        answer["status"] = int(getattr(resp, "status_code", 0) or 0)
+        declared = _declared_total(resp)
+        answer["bytesTotal"] = declared or None
+        answer["contentType"] = (resp.headers or {}).get("Content-Type")
+        answer["finalUrl"] = str(getattr(resp, "url", None) or url)
+    finally:
+        resp.close()
+    answer["ms"] = int(round((time.time() - started) * 1000))
+    return answer
+
+
 def _declared_total(resp) -> int:
     """The whole-file size the origin just declared, or 0 when it declared none.
 

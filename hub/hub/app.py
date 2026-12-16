@@ -16,6 +16,7 @@ import re
 import secrets
 import threading
 import time
+import urllib.parse
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -31,7 +32,8 @@ from .disk import DiskManager
 from .hostnames import host_of, normalize_host
 from .jobs import JobManager
 from .lanes import Lane1Page, Lane2Direct, Lane3Advanced, Lane3Widepipe
-from .lanes.lane2_direct import DEAD_LINK_ERROR, ESCALATE_MANIFEST
+from .lanes.lane2_direct import (DEAD_LINK_ERROR, ESCALATE_MANIFEST,
+                                        probe_url)
 from .lanes.widepipe_segments import looks_like_manifest
 
 from .protocol import (
@@ -601,6 +603,37 @@ def make_app(
         return JSONResponse(status_code=200, content=jobs.db.host_throughput(
             window=window, limit_hosts=limit,
             host=(params.get("host") or None)))
+    @app.get("/api/probe")
+    def api_probe(request: Request):
+        """Read-only: what one URL does, from the hub's own exit - RT-PROBE.
+
+        Deliberately SYNC: FastAPI runs a non-async handler on the threadpool,
+        and this handler holds a socket for up to `timeoutSec`. An async def
+        here would block the event loop for the whole wait and stall the
+        browser's chunk POSTs behind a probe - the one way a read-only verb can
+        still cost a download.
+        """
+        err = _check_auth(request)
+        if err:
+            return err
+        params = request.query_params
+        url = (params.get("url") or "").strip()
+        if not url:
+            return _error_response(400, "bad-request", "url-required")
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            return _error_response(400, "bad-request", "url-unsupported")
+        try:
+            timeout = int(params.get("timeoutSec") or 20)
+        except (TypeError, ValueError):
+            return _error_response(400, "bad-request",
+                                   "timeoutSec must be a number")
+        if timeout < 1 or timeout > 120:
+            return _error_response(400, "bad-request",
+                                   "timeoutSec must be 1-120")
+        return JSONResponse(status_code=200, content=probe_url(
+            url, referer=(params.get("referer") or None), timeout=timeout))
+
 
     @app.get("/pages")
     async def pages(request: Request):

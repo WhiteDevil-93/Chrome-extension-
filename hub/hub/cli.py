@@ -1847,14 +1847,27 @@ def verb_names(base: str, token: str, out=print, limit: int = 3,
     Both are explicit — nothing renames the operator's library behind their back.
     """
     if action in ("fix", "preview"):
+        # RT-NAMESASK: two asks ride one route and must not print one sentence.
+        # Measured on the live hub, `hub names preview` and `hub names fix`
+        # answered BYTE-IDENTICALLY (`hub names fix: this hub has no
+        # /api/names/fix - restart it onto the current build`, rc 4 both), so the
+        # preview reported itself as the repair it did not run — and on a non-200
+        # "nothing renamed" promised a fact the operator had not asked the hub to
+        # undertake. The route really is `/api/names/fix` for both (a preview is
+        # `?dryRun=1` on the same route, and the server echoes `dryRun` back), so
+        # the fix is to name the ASK while naming the route honestly.
+        ask = "preview" if action == "preview" else "fix"
         query = "/api/names/fix?dryRun=1" if action == "preview" else "/api/names/fix"
         status, reply = post(base, token, query, {})
         if status in (404, 405):
-            out("hub names fix: this hub has no /api/names/fix - "
-                "restart it onto the current build")
+            out(f"hub names {ask}: this hub has no /api/names/fix"
+                + (" (a preview rides that route as a dry run)"
+                   if ask == "preview" else "")
+                + " - restart it onto the current build")
             return EXIT_NO_HUB
         if status != 200 or not isinstance(reply, dict):
-            out(f"hub names fix: the hub answered {status} - nothing renamed")
+            out(f"hub names {ask}: the hub answered {status} - "
+                + ("no preview to read" if ask == "preview" else "nothing renamed"))
             return EXIT_NO_HUB
         verb = "would rename" if reply.get("dryRun") else "renamed"
         moved = int((reply.get("wouldRepair") if reply.get("dryRun")

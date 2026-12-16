@@ -705,6 +705,25 @@
             return port ? `${scheme.slice(0, 12)}:${port[1]}` : name.slice(0, 24);
         }
 
+        // RT-LEAFMARK: placement is a fact about the landed file, not a restatement
+        // of the routing config. jobs._subdir_for puts anything routed through an
+        // exit under a `Tor` leaf, but that rule only reached enqueue with
+        // RT-PROXYCOL, so the live table reads 473 landed rows and exactly ONE
+        // under a Tor leaf (measured 2026-12-16 on hub.db mode=ro:
+        // `A:\Downloads\Ablierated\Tor\HERETIC2 h2 via tor.mp4`; the rest sit in the
+        // root while `hub status` said `(hidden)`). A row that landed there proves
+        // the rule ran; a row that did not says so too, by showing nothing. Only a
+        // landed path may claim it — no `output`, no marker.
+        function torLanded(output) {
+            // Whole path segments, case-insensitive, filename excluded: so a file
+            // named `Tor.mp4` in the root does not match, `...\Tor\x.mp4` does, and
+            // Windows backslashes, POSIX slashes and a file:// URL split alike.
+            const text = String(output || '').trim();
+            if (!text) return false;
+            return text.split(/[\\/]+/).slice(0, -1).some(
+                (segment) => segment.toLowerCase() === 'tor');
+        }
+
         function hopPairs(table, silence) {
             // The silence bucket is pulled out, not rendered as a hop: a missing
             // stamp is evidence of nothing (RT-ROUTE), and folding it into 'home'
@@ -1461,6 +1480,14 @@
                     details.push(`moved ${formatBytes(job.lastAttemptBytes)}`);
                 }
                 if (job.engine) details.push(String(job.engine));
+                // RT-LEAFMARK: the leaf is the only placement fact the row carries,
+                // and the console has never shown it. The hub put 795 files in the
+                // library root while routing said `(hidden)`, because the Tor leaf
+                // used to depend on the client naming a proxy (jobs.py:_subdir_for,
+                // RT-PROXYCOL) — so "did the exit actually change where it landed?"
+                // was unreadable per row. Absent means no landed path yet, or one
+                // that is not under the leaf; both are honest silences, not failures.
+                if (torLanded(job.output)) details.push('Tor leaf');
                 if (TERMINAL_STATUSES.includes(job.status) && formatDuration(job.durationMs)) {
                     details.push(`took ${formatDuration(job.durationMs)}`);
                 }

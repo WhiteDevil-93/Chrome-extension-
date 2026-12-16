@@ -136,6 +136,19 @@ def guess_extension(url: str) -> str:
     return ""
 
 
+# RT-SNIFFFRAG. ISO-BMFF top-level boxes that legally open a file when the writer
+# starts at the payload instead of the header. Measured 2026-12-16: 9 of the 44
+# unsniffable `complete` bodies open with `moof` at offset 4 — all nine are
+# `video-jnb2-1.xx.fbcdn.net/o1/v/t2/f2/m…` fragments pulled off a Tor Project
+# page (10,917–216,067 B, `bytesDone == bytesTotal` on every one, so the CDN
+# served exactly these bytes and the hub fetched all of them). The sniffer only
+# knew `ftyp` at offset 4, so real video bytes were typed `unknown` and `hub
+# suspect` over-counted by nine rows. `styp`/`sidx`/`mdat` join `moof` as the
+# same one-line class; only `moof` is proven on this corpus, and each member gets
+# its own arm so an unproven one cannot drift silently.
+FRAGMENT_BOX_TYPES = frozenset({b"moof", b"mdat", b"sidx", b"styp"})
+
+
 def sniff_container(path) -> str:
     """Container extension from the first bytes of a finished body, or "" when
     the signature is not one this hub delivers.
@@ -155,6 +168,8 @@ def sniff_container(path) -> str:
         return ""
     if head[4:8] == b"ftyp":
         return ".mp4"
+    if head[4:8] in FRAGMENT_BOX_TYPES:
+        return ".mp4"                  # RT-SNIFFFRAG: a fragment, not a text page
     if head[:4] == b"\x1a\x45\xdf\xa3":
         return ".mkv"                      # Matroska / WebM
     if head[:4] == b"RIFF" and head[8:12] == b"AVI ":

@@ -71,6 +71,50 @@ def test_sniff_container_names_only_containers_it_can_prove(tmp_path):
         assert sniff_container(path) == want, head
 
 
+def test_a_fragmented_mp4_that_opens_at_the_payload_is_still_mp4(tmp_path):
+    """RT-SNIFFFRAG: the live shape that made real video look like junk.
+
+    Measured 2026-12-16: 9 of the 44 unsniffable `complete` bodies open with a
+    `moof` box at offset 4 instead of `ftyp` — Facebook CDN fragments
+    (`video-jnb2-1.xx.fbcdn.net/o1/v/t2/f2/m…`, 10,917–216,067 B, bytesDone ==
+    bytesTotal on all nine, so the CDN served exactly these bytes). The sniffer
+    only knew `ftyp` there, so `landing_kind` called video `unknown` and `hub
+    suspect` over-counted by nine rows.
+    """
+    from hub.disk import FRAGMENT_BOX_TYPES, sniff_container
+
+    # First 16 bytes of item-1c95284e… (216,067 B), quoted from the live file.
+    real = b"\x00\x00\x02\xbc" + b"moof" + b"\x00\x00\x00\x10" + b"mfhd"
+    path = tmp_path / "fragment.mp4"
+    path.write_bytes(real + b"\x00" * 32)
+    assert sniff_container(path) == ".mp4"
+
+    for box in sorted(FRAGMENT_BOX_TYPES):
+        probe = tmp_path / f"box-{box.decode()}"
+        probe.write_bytes(b"\x00\x00\x00\x20" + box + b"\x00" * 8)
+        assert sniff_container(probe) == ".mp4", box
+
+    # The class is closed: an unrecognised box is still "no signature at all",
+    # which is the answer that keeps a text error page typed as suspect.
+    negative = tmp_path / "not-a-box"
+    negative.write_bytes(b"\x00\x00\x00\x20junk" + b"\x00" * 8)
+    assert sniff_container(negative) == ""
+
+
+def test_a_fragment_is_typed_by_size_like_any_other_container(tmp_path):
+    """The marker forgives the missing header, not the missing bytes: the 216 KB
+    fragment is media and the 10.9 KB one is still a stub."""
+    from hub.disk import LANDING_MEDIA, LANDING_STUB, landing_kind
+
+    head = b"\x00\x00\x02\xbc" + b"moof" + b"\x00\x00\x00\x10" + b"mfhd"
+    whole = tmp_path / "whole.mp4"
+    whole.write_bytes(head + b"\x00" * 216067)
+    short = tmp_path / "short.mp4"
+    short.write_bytes(head + b"\x00" * 10917)
+    assert landing_kind(whole) == LANDING_MEDIA
+    assert landing_kind(short) == LANDING_STUB
+
+
 def test_rename_part_gives_an_extensionless_file_the_container_it_proves(tmp_path):
     """The field result of a suffix-less URL was a file named
     "Andrewxtyler Suck Eachother Tyxxxdrew 89 playlists-61" with no extension:

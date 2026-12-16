@@ -79,6 +79,7 @@ from typing import Iterable, List, Optional, Tuple
 
 from hub.__main__ import HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, _keychain_get, load_config
 from hub import disk as hub_disk
+from hub.hostnames import host_of
 from hub.protocol import ItemState, lane_label
 
 DEFAULT_PORT = 18790
@@ -144,6 +145,26 @@ _LANDING_WORDS = {
     hub_disk.LANDING_PAGE: "webpage",
     hub_disk.LANDING_UNKNOWN: "no-signature",
 }
+
+# RT-SUSPECTHOME: the hub can be its own origin, and when it is, the body is the
+# hub's own test payload. Measured 2026-12-16 over 552 live `complete` rows: 28
+# of them were fetched from 127.0.0.1 (gauntlet fixtures named `gaunt-trav-…`,
+# `gaunt-dup-…` and `CON_`, each 4,096 literal X's), and those 28 rows were the
+# ENTIRE `no-signature` class — the library's other 524 rows had no unknown
+# bodies at all. So `hub suspect` reported 144 of 552 suspect with 28 rows in a
+# bucket nobody can act on, when the library's real census is 116 of 524 in five
+# named failure classes. The split is by host, never by kind, so a self-test row
+# that really did land as media is excluded exactly like one that did not.
+LOOPBACK_HOSTS = frozenset({"localhost", "::1", "[::1]"})
+
+
+def _row_host(row: dict) -> str:
+    return str(host_of(str(row.get("url") or "")) or "").lower()
+
+
+def _is_self_test(row: dict) -> bool:
+    host = _row_host(row)
+    return host in LOOPBACK_HOSTS or host.startswith("127.")
 
 
 def _landing_mark(row: dict) -> str:
@@ -1069,6 +1090,14 @@ def verb_suspect(base: str, token: Optional[str], out, count: int = 15) -> int:
     RT-TAILSTATUS), and a hub older than the marker answers rows with no
     `landing` key at all — which is "I never typed this corpus", not "nothing is
     suspect", and gets the restart sentence instead of a clean bill.
+
+    RT-SUSPECTHOME: the census is about the library, so the hub's own pulls are
+    counted apart, by HOST and never by kind. Measured 2026-12-16 over the 552
+    live `complete` rows: 28 were fetched from 127.0.0.1 (gauntlet fixtures named
+    `gaunt-trav-…`, `gaunt-dup-…`, `CON_`, each 4,096 literal X's) and those 28
+    WERE the entire `no-signature` class — the other 524 rows had none. Counting
+    them in made the only unnameable bucket in the census belong entirely to the
+    hub testing itself: 144 of 552 -> 116 of 524 library rows.
     """
     code, rows = get(base, token, "/api/jobs?status=complete")
     if code == 0:
@@ -1091,8 +1120,16 @@ def verb_suspect(base: str, token: Optional[str], out, count: int = 15) -> int:
     # old hub answers the filtered path with the unfiltered table.
     complete = [row for row in rows if str(row.get("status")) == "complete"]
     stale = len(complete) != len(rows)
-    bad = [row for row in complete
-          if str(row.get("landing") or "") not in ("", hub_disk.LANDING_MEDIA)]
+    # RT-SUSPECTHOME: the question is about the library, so the hub's own pulls
+    # are counted apart rather than mixed in — and named, never dropped quietly.
+    library = [row for row in complete if not _is_self_test(row)]
+    selftest = [row for row in complete if _is_self_test(row)]
+
+    def _suspect_word(row: dict) -> str:
+        word = str(row.get("landing") or "")
+        return "" if word in ("", hub_disk.LANDING_MEDIA) else word
+
+    bad = [row for row in library if _suspect_word(row)]
     for row in bad[:count]:
         item_id = str(row.get("itemId") or "?")
         name = row.get("finalName") or item_id
@@ -1100,21 +1137,30 @@ def verb_suspect(base: str, token: Optional[str], out, count: int = 15) -> int:
         out(f"{item_id:<41} {str(row.get('landing')):<11} {size:>9}  "
             f"{str(name)[:52]}")
     tally: dict = {}
-    for row in complete:
-        word = str(row.get("landing") or "")
-        if word and word != hub_disk.LANDING_MEDIA:
+    for row in library:
+        word = _suspect_word(row)
+        if word:
             tally[word] = tally.get(word, 0) + 1
     parts = ", ".join(
         f"{n} {_LANDING_WORDS.get(word, word)}"
         for word, n in sorted(tally.items(), key=lambda kv: (-kv[1], kv[0])))
     if not complete:
         out("suspect: no complete rows in this hub")
+    elif not library:
+        out(f"suspect: no library rows to type - all {len(complete)} complete row(s) "
+            "here were fetched from the hub itself")
     elif not bad:
-        out(f"suspect: none of {len(complete)} complete rows - every body is a media "
+        out(f"suspect: none of {len(library)} complete rows - every body is a media "
             "container of plausible size")
     else:
-        out(f"suspect: {len(bad)} of {len(complete)} complete rows are not what the "
+        out(f"suspect: {len(bad)} of {len(library)} complete rows are not what the "
             f"lane was asked for ({parts})")
+    if selftest:
+        hosts = sorted({_row_host(row) for row in selftest}) or ["the hub itself"]
+        here = sum(1 for row in selftest if _suspect_word(row))
+        out(f"self-test  {len(selftest)} complete row(s) fetched from "
+            f"{', '.join(hosts)} - the hub's own pulls, not counted above"
+            + (f" ({here} of them would have been suspect)" if here else ""))
     if bad and len(bad) > count:
         out(f"  newest {count} of {len(bad)}; hub suspect <N> asks for more")
     if stale:

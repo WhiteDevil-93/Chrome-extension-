@@ -26,10 +26,10 @@ MANIFEST = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10.0,\nseg-0.ts\n"
 GIF = b"GIF89a\x80\x02\x80\x02"
 
 
-def _enqueue(tmp_hub, item_id):
+def _enqueue(tmp_hub, item_id, host="cdn.test"):
     response = tmp_hub.client.post("/enqueue", json={
         "jobId": f"job-{item_id}",
-        "items": [{"itemId": item_id, "url": f"https://cdn.test/{item_id}.mp4"}]})
+        "items": [{"itemId": item_id, "url": f"https://{host}/{item_id}.mp4"}]})
     assert response.status_code == 200, response.text
     return item_id
 
@@ -188,3 +188,96 @@ def test_no_hub_and_a_refusal_keep_their_exit_codes(tmp_hub, monkeypatch):
     assert cli.run(["suspect"], base="http://127.0.0.1:1", token="t",
                    out=out.append) == cli.EXIT_NO_TOKEN
     assert any("refused (403)" in str(line) for line in out), out
+
+
+# ------------------------------------------------------ the hub is not a CDN
+#
+# RT-SUSPECTHOME. Measured 2026-12-16 over the live table: 28 of the 552 complete
+# rows were fetched from 127.0.0.1 — the gauntlet fixtures (`gaunt-trav-…`,
+# `gaunt-dup-…`, `CON_`), 4,096 literal X's each — and every one of them typed
+# `unknown`. They were the WHOLE `no-signature` class: the other 524 rows had no
+# unknown body at all. So the census reported one bucket nobody could act on,
+# made entirely of the hub testing itself.
+
+def _selftest(lines):
+    return [line for line in lines if line.startswith("self-test")]
+
+
+def test_the_hub_itself_is_not_counted_as_library_junk(tmp_hub, pair_token):
+    """One junk body from the internet, one junk body the hub served to itself:
+    the census is about the first, and the second is named on its own line."""
+    _finish(tmp_hub, _enqueue(tmp_hub, "item-home-lib"), MANIFEST)
+    _finish(tmp_hub, _enqueue(tmp_hub, "item-home-self", host="127.0.0.1"), MANIFEST)
+
+    code, lines = _suspect(tmp_hub)
+
+    assert code == cli.EXIT_OK, lines
+    assert any("1 of 1 complete rows" in line for line in _census(lines)), lines
+    assert len(_rows(lines)) == 1, lines
+    assert "item-home-lib" in _rows(lines)[0], lines
+    assert len(_selftest(lines)) == 1, lines
+    assert "1 complete row(s) fetched from 127.0.0.1" in _selftest(lines)[0], lines
+    assert "(1 of them would have been suspect)" in _selftest(lines)[0], lines
+
+
+def test_the_split_is_by_host_not_by_kind(tmp_hub, pair_token):
+    """A self-test row that landed as real media is still not library content:
+    excluding it because it is suspect would make the split a way of flattering
+    the count rather than a statement about where the bytes came from."""
+    _finish(tmp_hub, _enqueue(tmp_hub, "item-home-gif"), GIF)
+    _finish(tmp_hub, _enqueue(tmp_hub, "item-home-good", host="127.0.0.1"),
+            MP4_HEAD + b"\x00" * 200000)
+
+    code, lines = _suspect(tmp_hub)
+
+    assert any("1 of 1 complete rows" in line for line in _census(lines)), lines
+    line = _selftest(lines)[0]
+    assert "not counted above" in line, line
+    assert "would have been suspect" not in line, line
+
+
+def test_a_hub_of_only_self_test_rows_says_so_rather_than_a_clean_bill(
+        tmp_hub, pair_token):
+    """"none of 0 complete rows" is a clean bill for a library that is not there."""
+    _finish(tmp_hub, _enqueue(tmp_hub, "item-home-only", host="127.0.0.1"), MANIFEST)
+
+    code, lines = _suspect(tmp_hub)
+
+    assert code == cli.EXIT_OK, lines
+    assert any("no library rows to type" in line for line in _census(lines)), lines
+    assert not any("none of 0 complete rows" in line for line in lines), lines
+    assert len(_selftest(lines)) == 1, lines
+
+
+def test_a_library_with_no_self_test_rows_prints_no_self_test_line(
+        tmp_hub, pair_token):
+    """Control for the three arms above: the extra line is a fact about the rows,
+    not a fixture of the verb."""
+    _finish(tmp_hub, _enqueue(tmp_hub, "item-home-plain"), MANIFEST)
+
+    code, lines = _suspect(tmp_hub)
+
+    assert not _selftest(lines), lines
+    assert any("1 of 1 complete rows" in line for line in _census(lines)), lines
+
+
+def test_every_loopback_spelling_is_the_hub(tmp_hub, monkeypatch):
+    """`localhost`, `[::1]` and `127.0.0.1:18790` are the same origin, and the
+    census must not call two of them library content because the socket differs."""
+    _fake_get(monkeypatch, 200, [
+        {"itemId": "item-home-a", "status": "complete", "landing": "manifest",
+         "url": "http://localhost:18790/a.mp4"},
+        {"itemId": "item-home-b", "status": "complete", "landing": "manifest",
+         "url": "http://[::1]:18790/b.mp4"},
+        {"itemId": "item-home-c", "status": "complete", "landing": "manifest",
+         "url": "http://127.0.0.1:18790/c.mp4"},
+        {"itemId": "item-home-d", "status": "complete", "landing": "manifest",
+         "url": "https://cdn.test/d.mp4"}])
+
+    out = []
+    code = cli.run(["suspect"], base="http://127.0.0.1:1", token="t", out=out.append)
+    lines = [str(line) for line in out]
+
+    assert code == cli.EXIT_OK, lines
+    assert any("1 of 1 complete rows" in line for line in lines), lines
+    assert any("3 complete row(s) fetched from" in line for line in _selftest(lines)), lines

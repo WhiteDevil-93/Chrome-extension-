@@ -237,6 +237,31 @@ def test_lane3_degrades_without_yt_dlp(tmp_hub, pair_token, monkeypatch):
     assert "bytesDone" not in result
 
 
+def test_lane3_names_the_oserror_it_hit_not_just_its_class(tmp_hub, pair_token, monkeypatch):
+    """RT-LANE3NAMED: a subprocess that never launched was filed as bare
+    `FileNotFoundError`, which throws away the only part an operator can act
+    on. Control: test_lane3_degrades_without_yt_dlp above covers the honest
+    missing-binary path (probe says no) and must not move — this is the case
+    where probe said YES and the launch still failed."""
+    monkeypatch.setattr("hub.lanes.lane3_advanced.probe_binaries",
+                        lambda: {"yt-dlp": "yt-dlp"})
+
+    def exploding_popen(*args, **kwargs):
+        raise OSError(2, "The system cannot find the file specified")
+
+    monkeypatch.setattr("hub.lanes.lane3_advanced.subprocess.Popen", exploding_popen)
+
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane3 = Lane3Advanced(tmp_hub.disk, jobs, tmp_hub.telemetry)
+    _enqueue(tmp_hub, "https://lane3.invalid/video.mp4")
+
+    result = lane3.fetch_item(tmp_hub.db.get_item("item-lane3"))
+
+    assert result["error"] == "hub-offline"
+    assert result["code"].startswith("FileNotFoundError: ")
+    assert "system cannot find the file specified" in result["code"]
+
+
 def test_advanced_item_routes_to_lane3(tmp_hub, pair_token, origin_server, monkeypatch, stub_yt_dlp):
     """The worker pool picks lane 3 for an advanced item, not lane 2."""
     calls = []

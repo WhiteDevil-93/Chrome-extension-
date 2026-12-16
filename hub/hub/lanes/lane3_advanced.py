@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..binaries import probe_binaries
-from .lane2_direct import _acked_from_bytes, _proxies_for, _route_name
+from .lane2_direct import _acked_from_bytes, _named_error, _proxies_for, _route_name
 
 LANE3_TIMEOUT_SEC = 3600
 # yt-dlp reports progress on a stream the hub is not reading, so the part file
@@ -136,7 +136,14 @@ class Lane3Advanced:
                 try:
                     code, output, timed_out = self._run(cmd, part_path, item_id, on_progress)
                 except OSError as e:
-                    return {"error": "hub-offline", "code": type(e).__name__}
+                    # RT-LANE3NAMED: `type(e).__name__` alone made a missing
+                    # binary, a sharing violation and a forked-too-many-processes
+                    # all read identically as `OSError`/`FileNotFoundError`, and
+                    # it is the one failure this lane can only see here — the
+                    # subprocess never started, so there is no yt-dlp stderr to
+                    # quote. Lane 2 keeps the exception's words (RT-STREAMPROXY);
+                    # this closes the same gap so all three lanes speak once.
+                    return {"error": "hub-offline", "code": _named_error(e)}
                 # RT-ROUTE: same stamp as lane 2, placed once the subprocess has
                 # actually run, so a yt-dlp failure still names the hop it
                 # failed through. yt-dlp was handed --proxy for this hop only.

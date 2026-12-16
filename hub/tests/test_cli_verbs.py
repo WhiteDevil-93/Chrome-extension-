@@ -356,3 +356,88 @@ def test_the_id_hub_tail_prints_is_the_id_hub_replay_takes(tmp_hub, hub_base):
     assert cli.run(["replay", first_column], base=hub_base,
                    token=tmp_hub.config["token"], out=out.append) == cli.EXIT_OK
     assert any("replay tail-chain" in line for line in _lines(out)), out
+
+
+# RT-PULL: every hub route except the shell is bearer-gated and the token is in
+# the OS credential store, so a bare shell could ASK the hub anything but TELL it
+# nothing -- queueing a URL meant the extension or a browser tab. `hub pull` is
+# the only write verb, and these pins are what make it safe to reach for at 2am.
+
+def test_pull_demands_a_url_before_it_talks_to_the_hub(tmp_hub, hub_base):
+    """No URL is not a question to ask a hub; it is a mistyped command."""
+    out = []
+    code = cli.run(["pull"], base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_BAD_ARGS
+    assert "usage: hub pull" in " ".join(out), out
+    assert tmp_hub.db.list_items() == [], "a usage error must not reach the hub"
+
+
+def test_pull_queues_one_url_and_reports_the_name_the_hub_chose(tmp_hub, hub_base):
+    """Control first: the hub answers the shell's read verbs, then the shell writes.
+
+    The name is asserted on the hint rather than the URL slug because the whole
+    point of the optional [name] argument is that the operator picks the stem --
+    hub smart-naming from the URL is the fallback, not the answer.
+    """
+    control = []
+    assert cli.run(["status"], base=hub_base, token=tmp_hub.config["token"],
+                   out=control.append) == cli.EXIT_OK, control
+    out = []
+    code = cli.run(["pull", "https://cdn.test/seventeen-frames.mp4", "Pull One"],
+                   base=hub_base, token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK, out
+    text = "\n".join(_lines(out))
+    assert "queued item-" in text, text
+    item_id = _lines(out)[0].split()[1]
+    assert item_id.startswith("item-"), item_id
+    stem_line = [line for line in _lines(out) if line.strip().startswith("as ")]
+    assert stem_line, text
+    assert "as Pull One.mp4" in stem_line[0], stem_line[0]
+    assert "seventeen" not in stem_line[0], stem_line[0]
+    assert "named from the URL" not in text, text
+    row = tmp_hub.db.get_item(item_id)
+    assert row is not None, text
+    assert row["url"] == "https://cdn.test/seventeen-frames.mp4", row
+    assert row["status"] == "queued", row
+    assert row["lane"] == "server-safe", row
+    assert row["finalName"].lower().endswith(".mp4"), row
+    job = tmp_hub.db.get_job(row["jobId"])
+    assert job["source"] == "cli", job
+    assert job["downloadRoot"] == "Downloads", job
+
+
+def test_pull_without_a_name_says_where_the_stem_came_from(tmp_hub, hub_base):
+    """The hub still names the file; the verb has to admit it guessed."""
+    out = []
+    code = cli.run(["pull", "https://cdn.test/bare-specimen.mp4"], base=hub_base,
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK, out
+    text = "\n".join(_lines(out))
+    assert "named from the URL" in text, text
+    item_id = _lines(out)[0].split()[1]
+    row = tmp_hub.db.get_item(item_id)
+    assert row is not None, text
+    # The claim is only that the stem came from the URL and not from the
+    # itemId fallback; how slug_from_url reshapes it is disk.py's business.
+    assert row["finalName"].lower().endswith(".mp4"), row
+    assert "item-" not in row["finalName"], row
+
+
+def test_pull_refuses_a_non_http_scheme_without_writing(tmp_hub, hub_base):
+    """Control first so "no row appeared" means something: enqueue one by hand."""
+    _enqueue(tmp_hub, "pull-control")
+    out = []
+    code = cli.run(["pull", "ftp://cdn.test/lost.mp3"], base=hub_base,
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_BAD_ARGS, out
+    assert "not an http(s) URL" in " ".join(out), out
+    assert [r["itemId"] for r in tmp_hub.db.list_items()] == ["pull-control"], out
+
+
+def test_pull_says_the_hub_is_not_listening(hub_base):
+    """A dead hub and a refused token are different exits because they are fixes."""
+    out = []
+    code = cli.run(["pull", "https://cdn.test/dead-hub.mp4"], base="http://127.0.0.1:1",
+                   token="tok", out=out.append)
+    assert code == cli.EXIT_NO_HUB
+    assert _lines(out) == ["hub: not listening"], out

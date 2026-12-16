@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import time
 import urllib.error
 import urllib.parse
@@ -40,7 +41,8 @@ from hub.__main__ import HUB_TOKEN_SERVICE, HUB_TOKEN_ACCOUNT, _keychain_get, lo
 from hub.protocol import lane_label
 
 DEFAULT_PORT = 18790
-VERBS = ("status", "lanes", "tail", "attempts", "next", "replay", "bootlog", "routes", "prune")
+VERBS = ("status", "lanes", "tail", "attempts", "next", "replay", "bootlog", "routes",
+         "prune", "pull")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
@@ -852,6 +854,14 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
     if verb == "prune":
         statuses = argv[1:] or ["expired"]
         return verb_prune(base, token, out, statuses)
+    if verb == "pull":
+        if len(argv) < 2:
+            out("usage: hub pull <url> [name]   (queues one URL and lets the worker "
+                "pool run it; [name] is the file stem — without it the hub names the "
+                "row from the URL and appends the itemId)")
+            return EXIT_BAD_ARGS
+        return verb_pull(base, token, out, argv[1],
+                         " ".join(argv[2:]) if len(argv) > 2 else None)
     count = 15
     if len(argv) > 1:
         try:
@@ -940,4 +950,47 @@ def verb_prune(base: str, token: Optional[str], out, statuses) -> int:
     out(f"pruned {body.get('itemsPruned', 0)} item row(s) "
         f"({', '.join(body.get('statuses', statuses))}), "
         f"{body.get('jobsPruned', 0)} job(s), ledger kept {body.get('ledgerKept', '?')}")
+    return EXIT_OK
+
+
+def verb_pull(base: str, token: Optional[str], out, url, name=None) -> int:
+    """Queue one URL from a bare shell — RT-PULL, the CLI's only write verb.
+
+    Every other verb asks the hub a question, because the token lives in the OS
+    credential store and the shell could at least read. Putting a URL IN has only
+    ever been reachable through the extension or a browser tab, so a shell could
+    ask anything but tell the hub nothing. This POSTs /enqueue with one item and
+    reports what the hub decided to call the file — it does not wait for the
+    pull, because "safe even if slow" is a reason to hand the wait to the worker
+    pool, not a reason to block a command line.
+    """
+    target = str(url or "").strip()
+    if not target.startswith(("http://", "https://")):
+        out(f"hub pull: {target!r} is not an http(s) URL — the hub will not guess "
+            "a scheme, and a .onion name needs no scheme to fail differently")
+        return EXIT_BAD_ARGS
+    item_id = "item-" + secrets.token_hex(4)
+    item = {"itemId": item_id, "url": target, "laneTag": "server-safe", "priority": 50}
+    stem = str(name).strip() if name else ""
+    if stem:
+        item["namingHint"] = stem
+    payload = {"jobId": f"cli-{item_id}", "items": [item],
+               "downloadRoot": "Downloads", "source": "cli"}
+    status, body = post(base, token, "/enqueue", payload)
+    if status == 0:
+        out("hub: not listening")
+        return EXIT_NO_HUB
+    if status in (401, 403):
+        out(f"hub: refused ({body.get('code') or status}) - is this the hub's token?")
+        return EXIT_NO_TOKEN
+    if status != 200:
+        out(f"hub pull: HTTP {status} {body.get('error') or ''} {body.get('detail') or ''}".strip())
+        return EXIT_NO_HUB
+    rows = body.get("items") or []
+    row = rows[0] if rows else {}
+    out(f"queued {item_id}  {target}")
+    out(f"  as {row.get('finalName') or '(name pending)'} · status {row.get('status') or '?'} · "
+        f"root Downloads{' · duplicate' if body.get('duplicate') else ''}"
+        f"{'' if stem else ' · named from the URL (pass [name] to choose the stem)'}")
+    out("  watch it with `hub tail`, the attempt trail with `hub attempts <itemId>`")
     return EXIT_OK

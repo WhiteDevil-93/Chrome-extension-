@@ -13,8 +13,8 @@ read only the credential store, so a hub started with `ABLIERATED_HUB_TOKEN` and
 empty store answered every verb with "no token to ask with" (exit 2) while holding
 that very token. So "just curl it" is not a sentence that survives contact with this hub.
 
-Fifteen verbs, each resolving the token and the port itself, so the shell needs
-nothing beyond a hub already running. Nine only ask; six POST, and every POST
+Sixteen verbs, each resolving the token and the port itself, so the shell needs
+nothing beyond a hub already running. Ten only ask; six POST, and every POST
 here is a deliberate write rather than a formality — `next` because a dispense
 that does not mark what it handed out dispenses the same three URLs forever,
 `prune` because terminal rows are the queue's memory, `retry` because a row the hub killed by not listening is still a live URL and
@@ -36,6 +36,9 @@ the read; only `fix` and `preview` POST.)
                             ok/status/ts stay (the lane earns it back by running)
     hub tail [N] [status]   the newest N rows with their hop, one per line (default 15;
                             [status] filters, e.g. `hub tail failed` or `hub tail 5 queued`)
+    hub suspect [N]         finished rows whose body is not media (manifest, image,
+                            empty, stub, no signature), newest first, with the
+                            table-wide census (default 15)
     hub attempts <itemId>   every try this item had, oldest first, with ms and reason
                             (<itemId> may be a fragment: `1f0a9b77` finds item-1f0a9b77)
     hub next [browser] [N]  dispense the next bounded batch (marks them presented)
@@ -79,8 +82,9 @@ from hub import disk as hub_disk
 from hub.protocol import ItemState, lane_label
 
 DEFAULT_PORT = 18790
-VERBS = ("status", "lanes", "tail", "attempts", "next", "replay", "bootlog", "routes",
-         "prune", "retry", "pull", "pages", "names", "throughput", "probe")
+VERBS = ("status", "lanes", "tail", "suspect", "attempts", "next", "replay",
+         "bootlog", "routes", "prune", "retry", "pull", "pages", "names",
+         "throughput", "probe")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 # The words `hub tail` accepts as a row filter, straight off the state machine so the
 # CLI cannot drift ahead of the schema (ItemState is what the hub writes).
@@ -1026,6 +1030,74 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15,
     return EXIT_OK
 
 
+def verb_suspect(base: str, token: Optional[str], out, count: int = 15) -> int:
+    """RT-TINYSUSPECT: `hub suspect [N]` — finished rows whose body is not media.
+
+    `hub tail` can only annotate the page it printed, so the table-wide question
+    ("how much of my library is actually junk?") had no answer anywhere: the
+    measured census is 137 of 507 complete rows on 2026-12-16, and reading that
+    off the tail would mean paging 507 lines and counting tildes by hand.
+
+    One ask, no new endpoint and no schema: `/api/jobs?status=complete` already
+    types the body (RT-TINYCOMPLETE). Two dialects are named rather than assumed:
+    a hub older than the filter ignores `?status=` (caught from the rows, per
+    RT-TAILSTATUS), and a hub older than the marker answers rows with no
+    `landing` key at all — which is "I never typed this corpus", not "nothing is
+    suspect", and gets the restart sentence instead of a clean bill.
+    """
+    code, rows = get(base, token, "/api/jobs?status=complete")
+    if code == 0:
+        out("suspect: hub not listening")
+        return EXIT_NO_HUB
+    if code in (404, 405):
+        out("suspect: this hub has no /api/jobs - restart it onto the current build")
+        return EXIT_NO_HUB
+    if code != 200 or not isinstance(rows, list):
+        out(f"suspect: refused ({code})")
+        return EXIT_NO_TOKEN
+    if not rows:
+        out("suspect: no complete rows in this hub")
+        return EXIT_OK
+    if not any("landing" in row for row in rows):
+        out(f"suspect: this hub answers {len(rows)} rows but types none of them - "
+            "restart it onto the build that reads the body")
+        return EXIT_OK
+    # The population is decided from the rows, never from the query string: an
+    # old hub answers the filtered path with the unfiltered table.
+    complete = [row for row in rows if str(row.get("status")) == "complete"]
+    stale = len(complete) != len(rows)
+    bad = [row for row in complete
+          if str(row.get("landing") or "") not in ("", hub_disk.LANDING_MEDIA)]
+    for row in bad[:count]:
+        item_id = str(row.get("itemId") or "?")
+        name = row.get("finalName") or item_id
+        size = _human_bytes(row.get("bytesDone") or 0)
+        out(f"{item_id:<41} {str(row.get('landing')):<11} {size:>9}  "
+            f"{str(name)[:52]}")
+    tally: dict = {}
+    for row in complete:
+        word = str(row.get("landing") or "")
+        if word and word != hub_disk.LANDING_MEDIA:
+            tally[word] = tally.get(word, 0) + 1
+    parts = ", ".join(
+        f"{n} {_LANDING_WORDS.get(word, word)}"
+        for word, n in sorted(tally.items(), key=lambda kv: (-kv[1], kv[0])))
+    if not complete:
+        out("suspect: no complete rows in this hub")
+    elif not bad:
+        out(f"suspect: none of {len(complete)} complete rows - every body is a media "
+            "container of plausible size")
+    else:
+        out(f"suspect: {len(bad)} of {len(complete)} complete rows are not what the "
+            f"lane was asked for ({parts})")
+    if bad and len(bad) > count:
+        out(f"  newest {count} of {len(bad)}; hub suspect <N> asks for more")
+    if stale:
+        out("  note: this hub answered other statuses too, so it ignored ?status= "
+            "- restart it onto the build that filters")
+    return EXIT_OK
+
+
 def post(base: str, token: Optional[str], path: str, payload: dict,
          timeout: float = 8.0) -> Tuple[int, dict]:
     """One POST with a JSON body. Same never-raises contract as get()."""
@@ -1744,6 +1816,21 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
         return verb_pull(base, token, out, positional[0],
                          " ".join(positional[1:]) if len(positional) > 1 else None,
                          via=via)
+    if verb == "suspect":
+        # RT-TINYSUSPECT: only a number is honoured, and a second number wins —
+        # the rule `pages` and `names` already follow. A word that is not a
+        # number is refused rather than ignored, because a silent fallback is how
+        # a flag lies.
+        suspect_count = 15
+        for arg in argv[1:]:
+            word = str(arg).strip()
+            if not word:
+                continue
+            if not word.isdigit():
+                out(f"hub suspect: {word!r} is not a number")
+                return EXIT_BAD_ARGS
+            suspect_count = max(1, int(word))
+        return verb_suspect(base, token, out, count=suspect_count)
     # RT-TAILSTATUS: the tail's own argument parse. `N` and a status word in either
     # order, validated against ItemState rather than passed through — a typo'd status
     # that reaches the hub is a 200 with the whole table in it, which is the loudest

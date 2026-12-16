@@ -613,11 +613,13 @@ def test_help_answers_without_asking_the_hub(monkeypatch):
 # file is the one place a stray backslash turns into a line-ending argument.
 _NUMERALS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
              "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
-             "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15}
+             "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+             "sixteen": 16}
 # The map has to grow with the docstring, and a missing numeral returns None rather
 # than a wrong number - which is why RT-PROBE's fourteenth verb failed here instead of
 # passing on a stale count. RT-CLIRETRY adds the fifteenth (and with it the fifth
-# writer), so the map grows again rather than the count going unproven.
+# writer), so the map grows again rather than the count going unproven. RT-TINYSUSPECT
+# adds the sixteenth (`suspect`, a reader, so the writer count stays six).
 
 
 def _post_call_targets():

@@ -404,9 +404,25 @@ def verb_status(base: str, token: Optional[str], out) -> int:
         # backlog line above already carries the counts, so this one carries the
         # clock. Absent means either nothing is queued or every queued URL is
         # already at a browser — both read as "the hub is not waiting on anyone".
-        if summary.get("oldestUnpresentedAgeSec") is not None:
-            out(f"waiting  oldest URL no browser has opened: "
-                f"{_human_uptime(summary['oldestUnpresentedAgeSec'])}")
+        # RT-WAITLINE: with a hub on the current build, a queued URL can be
+        # waiting behind the worker pool instead of a browser, and the two need
+        # different sentences. Measured live 2026-12-16: 4 downloading at the
+        # default width of 4, 2 queued with updated_at still equal to
+        # created_at (never claimed) — the line blamed a browser for a full
+        # pool. An older hub reports no maxWorkers, so it keeps the browser
+        # sentence rather than being told something its own build cannot know.
+        age = summary.get("oldestUnpresentedAgeSec")
+        if age is not None:
+            queued = int(counts.get("queued") or 0)
+            busy = int(counts.get("downloading") or 0)
+            width = summary.get("maxWorkers")
+            if width is not None and queued and busy >= int(width):
+                out(f"waiting  {queued} URL(s) queued behind a full worker pool "
+                    f"({busy} of {int(width)} busy): oldest "
+                    f"{_human_uptime(age)}")
+            else:
+                out(f"waiting  oldest URL no browser has opened: "
+                    f"{_human_uptime(age)}")
         # RT-ROUTE: the privacy tally in one line. '(unstamped)' is kept as its
         # own bucket because a missing stamp is not evidence of the home line —
         # on the live table 1035 of 1037 rows are unstamped, and folding them

@@ -1594,7 +1594,16 @@ def make_app(
             reason_limit = max(1, min(50, int(request.query_params.get("reasons", 12))))
         except (TypeError, ValueError):
             reason_limit = 12
-        return JSONResponse(status_code=200, content=jobs.db.queue_summary(reason_limit))
+        body = jobs.db.queue_summary(reason_limit)
+        # RT-WAITLINE: the pump's width lives in this scope (MAX_WORKERS, from
+        # _max_workers_from_env), not in SQL, and the CLI cannot print what a
+        # queued URL is waiting behind without it. Measured on the live table
+        # 2026-12-16: 4 rows downloading with the default width of 4 and 2 rows
+        # queued whose updated_at still equals created_at — never claimed. The
+        # status line was blaming a browser for a full pool. The DB stays
+        # data-only; the width is stamped by the process that chose it.
+        body["maxWorkers"] = int(MAX_WORKERS)
+        return JSONResponse(status_code=200, content=body)
 
     @app.get("/api/bootlog")
     async def api_bootlog(request: Request):

@@ -1,0 +1,142 @@
+"""RT-WAITLINE: `hub status` blamed a browser for a full worker pool.
+
+The waiting line said "oldest URL no browser has opened" no matter what the
+truth was. Measured on the live table 2026-12-16: 4 rows downloading at the
+default pool width of 4 (`_max_workers_from_env`, `ABL_HUB_MAX_WORKERS`,
+clamped 1..8), and 2 rows queued whose `updated_at` still equalled
+`created_at` — claimed by nobody, because the pump had no free thread. In
+`hidden_pull` mode the hub is the thing that opens the URL, so the sentence
+pointed the operator at a browser that was never going to arrive.
+
+The width was never on the wire, so the CLI could not say it without lying.
+These tests pin the stamp, the two sentences, and the back-compat answer for a
+hub whose build does not report a width at all.
+"""
+
+import pytest
+
+from hub import app as app_module
+from hub import cli
+
+
+@pytest.fixture
+def hub_base(tmp_hub):
+    return f"http://127.0.0.1:{tmp_hub.port}"
+
+
+def _lines(collector):
+    return [line for line in collector if line]
+
+
+def _enqueue(tmp_hub, item_id):
+    response = tmp_hub.client.post("/enqueue", json={
+        "jobId": f"job-{item_id}",
+        "items": [{"itemId": item_id,
+                   "url": f"https://cdn.test/{item_id}.mp4"}]})
+    assert response.status_code == 200, response.text
+    assert response.json().get("duplicate") is False
+
+
+def _summary(tmp_hub):
+    response = tmp_hub.client.get("/api/summary")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_control_the_summary_reports_its_worker_width(tmp_hub):
+    """Control first: the route answers and the width is a real number."""
+    _enqueue(tmp_hub, "wl-1")
+    body = _summary(tmp_hub)
+    width = body.get("maxWorkers")
+    assert isinstance(width, int), body
+    assert 1 <= width <= 8, body
+
+
+def test_the_width_comes_from_the_environment_not_a_literal(monkeypatch):
+    """The pump's width is what the operator set, clamped to one box."""
+    monkeypatch.setenv("ABL_HUB_MAX_WORKERS", "3")
+    assert app_module._max_workers_from_env() == 3
+    monkeypatch.setenv("ABL_HUB_MAX_WORKERS", "garbage")
+    assert app_module._max_workers_from_env() == 4
+    monkeypatch.setenv("ABL_HUB_MAX_WORKERS", "100")
+    assert app_module._max_workers_from_env() == 8
+    monkeypatch.setenv("ABL_HUB_MAX_WORKERS", "0")
+    assert app_module._max_workers_from_env() == 1
+
+
+def test_the_stamp_matches_the_width_the_pump_would_use(tmp_hub):
+    """No second source of truth: the wire value is the function's value."""
+    _enqueue(tmp_hub, "wl-stamp")
+    assert _summary(tmp_hub)["maxWorkers"] == app_module._max_workers_from_env()
+
+
+def test_a_full_pool_names_the_pool_and_stops_blaming_a_browser(tmp_hub, hub_base):
+    """Width many downloading + one queued => the queue is the blocker."""
+    _enqueue(tmp_hub, "wl-wait")
+    width = _summary(tmp_hub)["maxWorkers"]
+    for index in range(width):
+        item_id = f"wl-busy-{index}"
+        _enqueue(tmp_hub, item_id)
+        tmp_hub.db.update_item(item_id, status="downloading")
+    assert _summary(tmp_hub)["statusCounts"].get("downloading") == width
+    out = []
+    code = cli.run(["status"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append)
+    text = "\n".join(_lines(out))
+    assert code == cli.EXIT_OK, text
+    assert "full worker pool" in text, text
+    assert f"1 URL(s) queued" in text, text
+    assert f"({width} of {width} busy)" in text, text
+    assert "no browser has opened" not in text, text
+
+
+def test_a_half_empty_pool_does_not_blame_the_pool(tmp_hub, hub_base):
+    """Width exists but threads are free: the old sentence stays true."""
+    _enqueue(tmp_hub, "wl-idle")
+    out = []
+    code = cli.run(["status"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append)
+    text = "\n".join(_lines(out))
+    assert code == cli.EXIT_OK, text
+    assert "no browser has opened" in text, text
+    assert "full worker pool" not in text, text
+
+
+def test_an_older_hub_that_reports_no_width_keeps_the_browser_sentence(
+        tmp_hub, hub_base, monkeypatch):
+    """Back-compat: a hub predating the stamp must not be lectured about pools."""
+    _enqueue(tmp_hub, "wl-old")
+    width = _summary(tmp_hub)["maxWorkers"]
+    for index in range(width):
+        item_id = f"wl-old-busy-{index}"
+        _enqueue(tmp_hub, item_id)
+        tmp_hub.db.update_item(item_id, status="downloading")
+    real_get = cli.get
+
+    def without_width(base, token, path, *args, **kwargs):
+        status, body = real_get(base, token, path, *args, **kwargs)
+        if isinstance(body, dict) and "maxWorkers" in body:
+            body = {key: value for key, value in body.items()
+                    if key != "maxWorkers"}
+        return status, body
+
+    monkeypatch.setattr(cli, "get", without_width)
+    out = []
+    code = cli.run(["status"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append)
+    text = "\n".join(_lines(out))
+    assert code == cli.EXIT_OK, text
+    assert "no browser has opened" in text, text
+    assert "full worker pool" not in text, text
+
+
+def test_nothing_queued_prints_no_waiting_line(tmp_hub, hub_base):
+    """A hub with no queued row has no waiter to describe."""
+    _enqueue(tmp_hub, "wl-done")
+    tmp_hub.db.update_item("wl-done", status="complete")
+    out = []
+    code = cli.run(["status"], base=hub_base, token=tmp_hub.config["token"],
+                   out=out.append)
+    text = "\n".join(_lines(out))
+    assert code == cli.EXIT_OK, text
+    assert "waiting" not in text, text

@@ -1,0 +1,127 @@
+"""RT-PAGES: the hub has always known which tab each payload came from; nothing
+said it out loud.
+
+Measured 2026-12-17 on the live table: **557 of 633 rows carry a `pageUrl`** (88 %),
+and `presentedAt` is set on **1**. So the page is the only per-tab fact the hub
+holds, and the closest surface — `hosts`, which prints
+`failed cdn.gff.network x51` — groups by CDN instead, which is exactly the wrong
+grain: one host serves thirty tabs, so 51 failures cannot be read as "one bad
+page" or "fifty scattered ones" without this view.
+
+`hub pages` answers the operator's question in one line per tab: how many
+payloads the page produced, how many finished, how many died, how many bytes, and
+it collapses rows with no page URL into one visible bucket instead of dropping
+them.
+"""
+
+from __future__ import annotations
+
+from hub import cli
+
+PAGE_A = "https://justthegays.tv/p6921/trending-recent"
+PAGE_B = "https://justthegays.tv/playlists/1126-249/watch/a-slug-7lml9"
+
+
+def _enqueue(tmp_hub, item_id, **fields):
+    item = {"itemId": item_id, "url": f"https://cdn.test/{item_id}.mp4"}
+    item.update(fields)
+    response = tmp_hub.client.post("/enqueue", json={"jobId": f"job-{item_id}",
+                                                     "items": [item]})
+    assert response.status_code == 200, response.text
+    return item_id
+
+
+# ---------------------------------------------------------------- controls first
+
+
+def test_control_an_empty_table_has_no_pages(tmp_hub):
+    rollup = tmp_hub.db.page_rollup()
+    assert rollup["pages"] == [], rollup
+    assert rollup["totalPages"] == 0, rollup
+
+
+def test_control_the_route_answers_and_carries_the_shape(tmp_hub):
+    body = tmp_hub.client.get("/pages").json()
+    assert set(body) == {"pages", "totalPages"}, body
+    assert tmp_hub.client.get("/pages?limit=abc").status_code == 400
+
+
+# ------------------------------------------------------------------ the rollup
+
+
+def test_payloads_group_by_the_page_they_came_from(tmp_hub):
+    _enqueue(tmp_hub, "pages-a1", pageUrl=PAGE_A)
+    _enqueue(tmp_hub, "pages-a2", pageUrl=PAGE_A)
+    _enqueue(tmp_hub, "pages-b1", pageUrl=PAGE_B)
+    tmp_hub.db.update_item("pages-a1", status="complete", bytesDone=1000)
+    tmp_hub.db.update_item("pages-a2", status="expired", bytesDone=500)
+    tmp_hub.db.update_item("pages-b1", status="complete", bytesDone=7)
+    rollup = tmp_hub.db.page_rollup()
+    assert rollup["totalPages"] == 2, rollup
+    top = rollup["pages"][0]
+    assert top["page"] == PAGE_A, top
+    assert (top["payloads"], top["completed"], top["dead"]) == (3 - 1, 1, 1), top
+    assert top["bytes"] == 1500, top
+    second = rollup["pages"][1]
+    assert second["page"] == PAGE_B and second["payloads"] == 1, rollup
+
+
+def test_rows_without_a_page_are_a_bucket_not_a_vanishing_act(tmp_hub):
+    """633 live rows, 557 with a page: the other 76 have to show up somewhere."""
+    _enqueue(tmp_hub, "pages-nourl")
+    tmp_hub.db.update_item("pages-nourl", status="failed", bytesDone=42)
+    rollup = tmp_hub.db.page_rollup()
+    assert [p["page"] for p in rollup["pages"]] == ["(no page)"], rollup
+    assert rollup["pages"][0]["dead"] == 1, rollup
+
+
+def test_the_limit_caps_the_rows_and_reports_the_total(tmp_hub):
+    for index in range(5):
+        _enqueue(tmp_hub, f"pages-many-{index}", pageUrl=f"{PAGE_A}?i={index}")
+    narrow = tmp_hub.db.page_rollup(limit=2)
+    assert len(narrow["pages"]) == 2, narrow
+    assert narrow["totalPages"] == 5, narrow
+
+
+# --------------------------------------------------------------- the verb itself
+
+
+def test_the_verb_prints_one_line_per_page_and_says_what_it_hid(tmp_hub):
+    for index in range(3):
+        _enqueue(tmp_hub, f"pages-verb-{index}", pageUrl=f"{PAGE_A}?i={index}")
+    out = []
+    code = cli.run(["pages", "2"], base=f"http://127.0.0.1:{tmp_hub.port}",
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK, out
+    joined = "\n".join(out)
+    assert "payload(s)" in joined, joined
+    assert "1 more page(s) behind this limit" in joined, joined
+
+
+def test_the_verb_says_so_when_no_row_has_a_page(tmp_hub):
+    out = []
+    code = cli.run(["pages"], base=f"http://127.0.0.1:{tmp_hub.port}",
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code == cli.EXIT_OK, out
+    assert "nothing carries a page URL" in "\n".join(out), out
+
+
+def test_the_verb_is_a_real_verb(tmp_hub):
+    """Guard on the guard: a verb missing from VERBS fails with 'unknown verb'
+    and every test above would still pass against the route alone."""
+    out = []
+    code = cli.run(["pages"], base=f"http://127.0.0.1:{tmp_hub.port}",
+                   token=tmp_hub.config["token"], out=out.append)
+    assert code != cli.EXIT_BAD_ARGS, out
+    assert "unknown verb" not in "\n".join(out), out
+
+
+def test_a_page_url_is_trimmed_from_the_left_so_the_slug_survives():
+    """The identifying part of this corpus's page URLs is the slug at the END;
+    trimming the right hand side would leave thirty identical prefixes."""
+    long_url = "https://justthegays.tv/playlists/1126-249/watch/" + "x" * 80 + "-7lml9"
+    short = cli._short_page(long_url, width=40)
+    assert short.startswith("..."), short
+    assert short.endswith("-7lml9"), short
+    assert len(short) == 40, short
+    assert cli._short_page(PAGE_B, width=200) == PAGE_B

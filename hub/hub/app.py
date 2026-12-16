@@ -514,6 +514,20 @@ def make_app(
                                      "rule": {"demoteAfter": lane_memory.DEMOTE_AFTER,
                                               "ttlDays": lane_memory.MEMORY_TTL_SEC // 86400}})
 
+    @app.get("/pages")
+    async def pages(request: Request):
+        """Read-only: payloads per scraped page. RT-PAGES — the tab-level view
+        `hosts` cannot give, because a CDN host is not a page."""
+        err = _check_auth(request)
+        if err:
+            return err
+        raw = request.query_params.get("limit")
+        try:
+            limit = int(raw) if raw else 20
+        except (TypeError, ValueError):
+            return _error_response(400, "bad-request", "limit must be a number")
+        return JSONResponse(status_code=200, content=jobs.db.page_rollup(limit=limit))
+
     @app.get("/attempts")
     async def attempts(request: Request):
         """Read-only: every recorded try for one item, oldest first (RT-ATTEMPT).

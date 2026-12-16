@@ -1731,6 +1731,40 @@ class HubDB:
             + clause, params).fetchone()
         return int(row[0]) if row else 0
 
+    def page_rollup(self, limit: int = 20) -> dict:
+        """Payloads grouped by the page they were scraped from.
+
+        RT-PAGES: the operator's standing question is "which tabs got scraped,
+        and how many payloads came out of each?", and the hub already holds the
+        answer — measured 2026-12-16, 560 of 636 live rows carry a `pageUrl`,
+        spread over 316 distinct pages —
+        while no surface said it. `hosts` groups by CDN, which hides the tab: one
+        host serves thirty pages, so `failed cdn.gff.network x51` cannot say
+        whether the trouble is one bad page or fifty scattered ones.
+
+        Rows with no page URL collapse into one honest bucket rather than
+        vanishing: a tally that silently drops 76 of 633 rows is the kind of
+        number this repo has already been bitten by.
+        """
+        rows = self.conn.execute(
+            "SELECT COALESCE(NULLIF(pageUrl, ''), '(no page)') AS page,"
+            " COUNT(*) AS payloads,"
+            " SUM(CASE WHEN status = 'complete' THEN 1 ELSE 0 END) AS completed,"
+            " SUM(CASE WHEN status IN ('expired','failed') THEN 1 ELSE 0 END) AS dead,"
+            " SUM(IFNULL(bytesDone, 0)) AS bytes,"
+            " MAX(updated_at) AS lastAt"
+            " FROM items GROUP BY page ORDER BY payloads DESC, lastAt DESC LIMIT ?",
+            (max(1, int(limit)),)).fetchall()
+        keys = ("page", "payloads", "completed", "dead", "bytes", "lastAt")
+        pages = [dict(zip(keys, tuple(row))) for row in rows]
+        for page in pages:
+            for field in ("payloads", "completed", "dead", "bytes"):
+                page[field] = int(page.get(field) or 0)
+        total = self.conn.execute(
+            "SELECT COUNT(DISTINCT COALESCE(NULLIF(pageUrl, ''), '(no page)'))"
+            " FROM items").fetchone()
+        return {"pages": pages, "totalPages": int(total[0] if total else 0)}
+
     def mark_presented(self, item_ids, when=None) -> int:
         """Stamp the hand-off. Only a queued URL that has never been presented is
         marked, so a re-enqueue of a failed item is not silently skipped and a

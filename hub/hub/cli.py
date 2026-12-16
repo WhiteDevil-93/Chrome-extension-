@@ -42,7 +42,7 @@ from hub.protocol import lane_label
 
 DEFAULT_PORT = 18790
 VERBS = ("status", "lanes", "tail", "attempts", "next", "replay", "bootlog", "routes",
-         "prune", "pull")
+         "prune", "pull", "pages")
 NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just worked
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
@@ -452,6 +452,48 @@ def verb_status(base: str, token: Optional[str], out) -> int:
     return EXIT_OK
 
 
+def _short_page(url, width: int = 64) -> str:
+    """Trim a page URL from the LEFT, because on this corpus the part that
+    identifies the tab is the slug at the END of the path."""
+    text = str(url or "").strip()
+    if len(text) <= width:
+        return text
+    return "..." + text[-(width - 3):]
+
+
+def verb_pages(base: str, token: Optional[str], out, limit: int = 20) -> int:
+    """Which pages were scraped, and how many payloads each produced.
+
+    RT-PAGES. The operator asked, more than once, how to know which tabs got
+    scraped and how many payloads came out of them. The hub has known since the
+    enqueue — 560 of 636 live rows carry a `pageUrl`, over 316 pages — and no
+    surface said it:
+    `hosts` answers by CDN, so `failed cdn.gff.network x51` cannot tell a single
+    bad page from fifty scattered ones.
+    """
+    status, body = get(base, token, f"/pages?limit={int(limit)}")
+    if status == 0:
+        out("pages: hub not listening")
+        return EXIT_NO_HUB
+    if status != 200:
+        out(f"pages: refused ({body.get('code') or status})")
+        return EXIT_OK
+    rows = body.get("pages") or []
+    if not rows:
+        out("pages: nothing carries a page URL yet - the hub only knows the tab "
+            "it was told about on the enqueue")
+        return EXIT_OK
+    for row in rows:
+        out(f"{int(row.get('payloads') or 0):>4} payload(s)  "
+            f"{int(row.get('completed') or 0)} done / {int(row.get('dead') or 0)} dead  "
+            f"{_human_bytes(int(row.get('bytes') or 0)):>8}  {_short_page(row.get('page'))}")
+    total = int(body.get("totalPages") or 0)
+    if total > len(rows):
+        out(f"      ... {total - len(rows)} more page(s) behind this limit "
+            f"(hub pages <n> to widen it)")
+    return EXIT_OK
+
+
 def verb_lanes(base: str, token: Optional[str], out, hosts: Optional[Iterable[str]] = None) -> int:
     if hosts:                                   # the operator named the hosts
         names = list(hosts)
@@ -852,6 +894,15 @@ def run(argv: List[str], base: Optional[str] = None, token: Optional[str] = None
     if verb == "lanes":
         hosts = argv[1:] or None
         return verb_lanes(base, token, out, hosts=hosts)
+    if verb == "pages":
+        # Only a number is read as the limit; anything else is ignored rather
+        # than guessed at, because a silent fallback is how a flag lies.
+        limit = 20
+        for arg in argv[1:]:
+            word = str(arg).strip()
+            if word.isdigit():
+                limit = max(1, int(word))
+        return verb_pages(base, token, out, limit=limit)
     if verb == "next":
         browser, limit = None, 3
         for arg in argv[1:]:

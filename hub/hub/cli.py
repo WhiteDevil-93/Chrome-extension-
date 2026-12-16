@@ -5,8 +5,10 @@ answer to a shared loopback and the wrong answer for a terminal: `curl
 /health` from a shell returns 403 `bad-token` — not 401; this hub answers 403
 for a bad host, origin, token and nonce alike — so the operator's only working
 client was the extension or the console tab. The token is not in config.json
-either — it lives in the OS credential store — so "just curl it" is not a
-sentence that survives contact with this hub.
+either: precedence is `ABLIERATED_HUB_TOKEN`, then the OS credential store, then
+a legacy token found on disk and migrated OUT of the file, then a fresh
+generation (`__main__.py:83-95`, and a write is only saved back without the
+token). So "just curl it" is not a sentence that survives contact with this hub.
 
 Twelve verbs, each resolving the token and the port itself, so the shell needs
 nothing beyond a hub already running. Eight only ask; four POST, and every POST

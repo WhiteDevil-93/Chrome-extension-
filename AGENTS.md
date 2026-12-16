@@ -139,6 +139,30 @@ against a 3.11 MB main file. Consequences:
   (RT-DEADTOLL). Quote the denominator (`hub status` prints it) before calling a
   missing field a defect.
 
+### The corpus as measured, 2026-12-16
+
+Several numbers were carried around as table facts and turned out to be build age
+or an older table. These all come from one `src.backup()` snapshot of the live
+database, so they belong together and expire together:
+
+- `items` **650** rows — 467 complete, 71 failed, 67 cancelled, 45 expired.
+  `jobs` **638** (a job can hold more than one item), `lane_outcomes` **31**,
+  plus `attempts`, `ledger`, `plans`, `config`, `schema_version`.
+- **0** complete rows lack a `checksum` — 467 of 467 carry it. The "254 finished
+  without integrity proof" figure was `713 − 459` against an older, larger table
+  and was always a ROW count, not a file count. The invariant is pinned in code
+  already (`tests/test_done_total.py:49`, `tests/test_chunks.py:105,309`), so the
+  gap is closed and only re-opens if a writer stops stamping.
+- The widepipe cohort is **64** rows and is NOT a failure cohort: `engine-missing`
+  under `cancelled` ×61 and under `complete` ×3, with three further
+  `engine-failed` × `failed`. Zero `engine-missing` rows failed. With
+  `widepipe.enabled:false` and `engines:{}` the routing has cost no downloads, so
+  the DRM decision is not being paid for in failures — the opposite of how it was
+  framed when it was called "9 % of the corpus failing".
+- `hub status` on the running instance prints `expiry 45 dead link(s)`; the same
+  table read under HEAD code reports `dead=56, expired=45, filedElsewhere=11,
+  unwitnessed=11`. The difference is the build, not the data (RT-DEADTOLL).
+
 ## Engagement harness
 
 `scripts/browser_harness.mjs` (npm run harness:browser) starts Chromium over CDP,

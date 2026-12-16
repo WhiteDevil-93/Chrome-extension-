@@ -1003,8 +1003,17 @@ def verb_status(base: str, token: Optional[str], out) -> int:
             # `hostWindow` rows, not the table: "last 1500 per status" keeps the
             # line honest on a 100k-row database.
             window = summary.get("hostWindow")
-            out("hosts  " + ", ".join(parts)
-                + (f"  |  last {window} per status" if window else ""))
+            window_note = ""
+            if window:
+                try:
+                    total = int(summary.get("total"))
+                except (TypeError, ValueError):
+                    total = None
+                if total is not None and int(window) >= total:
+                    window_note = f"  |  census over every row ({total})"
+                else:
+                    window_note = f"  |  last {window} per status"
+            out("hosts  " + ", ".join(parts) + window_note)
         reasons = summary.get("reasons") or []
         for row in reasons[:3]:
             out(f"  {row.get('status')} {row.get('errorClass')}"

@@ -130,6 +130,7 @@ NEWEST_HOSTS_SCAN = 80      # rows `hub lanes` reads to find the hosts it just w
 # CLI cannot drift ahead of the schema (ItemState is what the hub writes).
 TAIL_STATUSES = tuple(state.value for state in ItemState)
 DRAIN_WINDOW_MIN = 60       # minutes `hub status` projects the queue over
+TAIL_SCAN_LIMIT = 2000      # rows `hub tail` re-reads to sift a status itself
 EXIT_OK = 0
 EXIT_NO_TOKEN = 2
 EXIT_NO_HUB = 4
@@ -1343,6 +1344,40 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15,
     # say it, so nobody reads a page of complete rows as "these are your failures".
     ignored_filter = bool(status) and any(
         str(row.get("status")) != status for row in rows)
+    # RT-TAILSIFT: on an old hub the check above only ever SPOKE, and the rows it
+    # complained about were the ones it went on to print. Measured live 2026-12-16
+    # on hub c90c36647563: `hub tail failed` printed 15 rows, every one of them
+    # `queued`, and no failure at all — the hub ignores `?status=` AND applies
+    # `?limit=15` to the unfiltered table, so the answer is "the newest 15 rows of
+    # anything". That is precisely the question this verb's own docstring says the
+    # filter was bought to ask ("the newest fifteen FAILURES"), so the founding
+    # purpose of `?status=` was unmet on the only hub that runs. Fix: ask again
+    # without the filter, sift here, and take the newest N of the status asked
+    # for. Cost is named and bounded — one extra GET of the lean table (~546 KB at
+    # 742 rows measured, 243 ms on loopback), paid ONLY by a hub that ignored the
+    # filter, so a restarted hub pays nothing and behaviour is unchanged.
+    sifted_from = 0
+    sift_note = ""
+    if ignored_filter:
+        code2, wide = get(base, token, f"/api/jobs?limit={TAIL_SCAN_LIMIT}")
+        if code2 == 200 and isinstance(wide, list) and wide:
+            matched = [row for row in wide
+                       if str(row.get("status") or "") == status]
+            sifted_from = len(wide)
+            rows = matched[:count]
+            # The rows printed now really are the status asked for, so the footer
+            # may use the filtered population again.
+            ignored_filter = False
+    if sifted_from:
+        bound = (f"the newest {TAIL_SCAN_LIMIT} rows it has"
+                 if sifted_from >= TAIL_SCAN_LIMIT else f"its {sifted_from} rows")
+        sift_note = (f"  note: this hub ignores ?status= - /api/jobs was read again "
+                     f"without it and the newest {len(rows[:count])} {status} "
+                     f"row(s) sifted out of {bound}; restart it onto the build "
+                     "that filters")
+    elif ignored_filter:
+        sift_note = ("  note: this hub answered other statuses too, so it ignored "
+                     "?status= - restart it onto the build that filters")
     unstamped = 0
     planned_only = 0
     landing_words: List[str] = []
@@ -1403,14 +1438,15 @@ def verb_tail(base: str, token: Optional[str], out, count: int = 15,
             population = f"{summary['total']} rows in the table"
         out(f"(newest {len(rows[:count])} of {population}; "
             f"{hop_note}; bare = carried it, ? = chosen at enqueue)")
-        if ignored_filter:
-            out("  note: this hub answered other statuses too, so it ignored ?status= "
-                "- restart it onto the build that filters")
     else:
         # A hub older than /api/summary also ignores ?limit, so len(rows) here is
         # the whole table — say that instead of implying the tail was short.
         out(f"({len(rows)} rows in /api/jobs - this hub predates /api/summary; "
             f"{hop_note})")
+    # Printed after whichever summary dialect answered, so the explanation of what
+    # was actually shown survives a hub with no /api/summary at all.
+    if sift_note:
+        out(sift_note)
     # RT-TINYCOMPLETE: printed after both summary dialects so the annotation is
     # never the line that disappears when an old hub answers without /api/summary.
     landing_note = _landing_note(landing_words)

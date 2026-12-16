@@ -2153,3 +2153,138 @@ test('the host-rate panel exists in the shell with its tally and its help line',
   const help = shell.match(/<p class="help">([^<]*timed[^<]*)<\/p>/);
   expect(help).not.toBeNull();
 });
+
+
+// RT-WIREPANEL: the sidebar had the hub's Egress POSTURE (what it means to do
+// with its IP) and no OUTCOME line (where its bytes actually went), so
+// "hidden" could read green while the table said the bytes never rode an exit.
+// The panel is drawn from the /api/summary the page already polls, so it must
+// not spend a request. These arms pin the shared hop vocabulary, the silence
+// buckets that are not hops, the coverage denominator, the exit-proof tail, the
+// two honest empties, and the shell that makes the render visible.
+
+function wireSummary(over) {
+  const body = {
+    total: 650,
+    statusCounts: { complete: 467, failed: 71 },
+    routes: {
+      engine: 64, 'socks5h://127.0.0.1:9055': 50, weird: 3, '(unstamped)': 536
+    },
+    offered: {
+      'socks5h://127.0.0.1:9055': 40, home: 10, '(unoffered)': 600
+    },
+    routeAudit: {
+      stamped: 114, unstamped: 536, movedStamped: 42, movedUnstamped: 425,
+      bytesStamped: 6332052889, bytesUnstamped: 19327352832,
+      rowsUnproxied: 56, bytesUnproxied: 3543348224,
+      recentMoved: 50, recentStamped: 42, recentUnproxied: 8
+    }
+  };
+  Object.assign(body, over || {});
+  return body;
+}
+
+function wireFetcher(log, body) {
+  return async (url, options) => {
+    log.push({ url, options });
+    const u = String(url);
+    if (u.endsWith('/api/jobs')) return { ok: true, status: 200, json: async () => ROWS };
+    if (u.endsWith('/api/summary')) return { ok: true, status: 200, json: async () => body };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+}
+
+test('the wire panel says which hop served, in the CLI vocabulary, with the stored value behind it', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, wireFetcher(log, wireSummary()));
+  await context.refreshSummary();
+  const hops = elements.get('wireHops');
+  // Ranked by count, silence separated, and `weird` keeps the documented
+  // _hop_word fallback rather than becoming a home line by default.
+  expect(hops.textContent).toBe('engine 64, tor:9055 50, tor 3  |  536 unstamped');
+  // The word is shorthand; the title is what the hub actually stored.
+  expect(hops.title).toBe('engine 64, socks5h://127.0.0.1:9055 50, weird 3');
+});
+
+test('the offered line separates what was on the table from what served', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, wireFetcher(log, wireSummary()));
+  await context.refreshSummary();
+  const offers = elements.get('wireOffers');
+  expect(offers.textContent).toBe('tor:9055 40, home 10  |  600 unoffered');
+  expect(offers.title).toBe('socks5h://127.0.0.1:9055 40, home 10');
+});
+
+test('coverage carries its denominator and the recent window carries the verdict', async () => {
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, wireFetcher(log, wireSummary()));
+  await context.refreshSummary();
+  expect(elements.get('wireAudit').textContent).toBe(
+    '114 stamped / 536 unstamped, of which 425 pulled bytes (18.0 GB)'
+    + '  |  last 50 moving rows: 8 unstamped');
+  // RT-EGRESS-TRUTH wording: no exit proof, not "never touched the exit", and
+  // the live window - not the mechanism - decides the tail.
+  expect(elements.get('wireProof').textContent).toBe(
+    '3.3 GB on 56 row(s) rides a hop with no exit proof (engine/home/bypassed)'
+    + ' - 8 of the last 50 moving rows still do');
+});
+
+test('a clean recent window says so instead of naming a fixed mechanism', async () => {
+  const log = [];
+  const audit = Object.assign({}, wireSummary().routeAudit,
+                              { recentUnproxied: 0, rowsUnproxied: 4, bytesUnproxied: 1024 });
+  const { context, elements } = loadConsole(ROWS, log, wireFetcher(log, wireSummary({ routeAudit: audit })));
+  await context.refreshSummary();
+  expect(elements.get('wireProof').textContent).toContain('none of the last 50 moving rows');
+  expect(elements.get('wireProof').textContent).not.toContain('WIDEPIPE_SOCKS_PROXY');
+});
+
+test('an attributed corpus with no unattributed bytes says so rather than going blank', async () => {
+  const log = [];
+  const audit = Object.assign({}, wireSummary().routeAudit, { rowsUnproxied: 0 });
+  const { context, elements } = loadConsole(ROWS, log, wireFetcher(log, wireSummary({ routeAudit: audit })));
+  await context.refreshSummary();
+  expect(elements.get('wireProof').textContent)
+    .toBe('Every attributed byte rode a hop that can prove an exit');
+});
+
+test('an older hub that never heard of routes or offers says so, twice', async () => {
+  // The migration window again: a blank panel would read as "this hub moved no
+  // bytes", which is a different and much calmer claim than "this build cannot
+  // tell you where they went".
+  const log = [];
+  const body = wireSummary();
+  delete body.routes;
+  delete body.offered;
+  delete body.routeAudit;
+  const { context, elements } = loadConsole(ROWS, log, wireFetcher(log, body));
+  await context.refreshSummary();
+  expect(elements.get('wireHops').textContent).toBe('Not reported (restart the hub)');
+  expect(elements.get('wireOffers').textContent).toBe('Not reported (restart the hub)');
+  expect(elements.get('wireAudit').textContent).toBe('No coverage reported (restart the hub)');
+  expect(elements.get('wireProof').textContent).toBe('Nothing attributed yet - no hop to prove');
+});
+
+test('the wire panel spends no request - it rides the summary the page already polls', async () => {
+  // The guard half alone would pass with no panel at all, so the render is
+  // asserted in the same arm: the lines must be filled AND nothing new was asked.
+  const log = [];
+  const { context, elements } = loadConsole(ROWS, log, wireFetcher(log, wireSummary()));
+  await context.refreshSummary();
+  expect(elements.get('wireHops').textContent).toContain('tor:9055 50');
+  const urls = log.map(entry => String(entry.url));
+  expect(urls.some(u => /\/api\/(routes|offers|wire|hop)$/.test(u))).toBe(false);
+  expect(urls.filter(u => u.endsWith('/api/summary')).length).toBeGreaterThan(0);
+});
+
+test('the wire panel exists in the shell with all four lines and its heading', () => {
+  // A renderer that writes into ids nobody shipped passes every arm above and
+  // still shows an operator nothing.
+  const shell = fs.readFileSync(
+    path.join(__dirname, '..', 'hub', 'hub', 'ui', 'index.html'), 'utf8');
+  ['wireHops', 'wireOffers', 'wireAudit', 'wireProof'].forEach((id) => {
+    expect(shell).toContain(`id="${id}"`);
+  });
+  expect(shell).toContain('id="wireTitle"');
+  expect(shell).toContain('>Wire</h2>');
+});

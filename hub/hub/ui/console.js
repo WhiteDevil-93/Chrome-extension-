@@ -633,6 +633,124 @@
                 noteToPresent: Number.isFinite(waiting) && waiting > 0
                     ? `oldest ${formatUptime(waiting)}` : ''
             });
+            renderWire(summary);
+        }
+
+        // RT-WIREPANEL: Hub health says what the hub MEANS to do with its IP
+        // (Egress: hidden, from config) while the table said the bytes had not
+        // gone out an exit at all (measured 2026-12-16 with hidden_pull on:
+        // 99.93 % of attributed bytes rode a hop that cannot prove an exit).
+        // This is the outcome line. It is drawn from the /api/summary the page
+        // already polls, so the panel costs no request and no second round trip
+        // on a serial browser. hopWord is _hop_word (cli.py:241) verbatim,
+        // fallback included — one vocabulary between the terminal and the page —
+        // and every line carries the raw stored value in its title so the
+        // shorthand never hides what the hub wrote.
+        function hopWord(route) {
+            const name = String(route || '').trim();
+            if (!name) return '?';
+            if (name === 'home' || name === 'engine') return name;
+            if (name === 'direct') return 'bypassed';
+            const port = name.match(/:(\d+)\/?$/);
+            return port ? `tor:${port[1]}` : 'tor';
+        }
+
+        function hopPairs(table, silence) {
+            // The silence bucket is pulled out, not rendered as a hop: a missing
+            // stamp is evidence of nothing (RT-ROUTE), and folding it into 'home'
+            // would print a privacy claim the database cannot support.
+            const pairs = [];
+            Object.keys(table || {}).forEach((name) => {
+                const count = Number(table[name]) || 0;
+                if (!count || name === silence) return;
+                pairs.push([name, count]);
+            });
+            pairs.sort((left, right) => right[1] - left[1]);
+            return pairs;
+        }
+
+        function hopSentence(table, silence, silenceWord) {
+            if (!table || typeof table !== 'object') {
+                return { text: 'Not reported (restart the hub)', raw: '' };
+            }
+            const pairs = hopPairs(table, silence);
+            const quiet = Number(table[silence] || 0);
+            const raw = pairs.map((pair) => `${pair[0]} ${pair[1]}`).join(', ');
+            const words = pairs.slice(0, 4)
+                .map((pair) => `${hopWord(pair[0])} ${pair[1]}`).join(', ');
+            if (!words) {
+                return {
+                    text: quiet ? `no hop stamped  |  ${quiet} ${silenceWord}`
+                                : 'Nothing recorded yet',
+                    raw
+                };
+            }
+            return {
+                text: quiet ? `${words}  |  ${quiet} ${silenceWord}` : words,
+                raw
+            };
+        }
+
+        function wireAuditText(audit) {
+            if (!audit || typeof audit !== 'object') return '';
+            const stamped = Number(audit.stamped || 0);
+            const unstamped = Number(audit.unstamped || 0);
+            if (!stamped && !unstamped) return '';
+            let text = `${stamped} stamped / ${unstamped} unstamped`;
+            const moved = Number(audit.movedUnstamped || 0);
+            if (moved) {
+                text += `, of which ${moved} pulled bytes `
+                    + `(${formatBytes(audit.bytesUnstamped)})`;
+            }
+            const movedRecent = Number(audit.recentMoved || 0);
+            if (movedRecent) {
+                const quiet = Math.max(0, movedRecent - Number(audit.recentStamped || 0));
+                text += `  |  last ${movedRecent} moving rows: `
+                    + (quiet ? `${quiet} unstamped` : 'every one stamped');
+            }
+            return text;
+        }
+
+        function wireProofText(audit) {
+            // RT-EGRESS-TRUTH in the page's own words. The lifetime count reads
+            // in the present tense over history, which is how the CLI came to
+            // accuse a fix that had already landed, so the recent window carries
+            // the verdict when it exists and the mechanism is only named when
+            // live rows still qualify.
+            if (!audit || typeof audit !== 'object') return '';
+            const rows = Number(audit.rowsUnproxied || 0);
+            if (!rows) {
+                return Number(audit.stamped || 0)
+                    ? 'Every attributed byte rode a hop that can prove an exit' : '';
+            }
+            const movedRecent = Number(audit.recentMoved || 0);
+            const quietRecent = Number(audit.recentUnproxied || 0);
+            let tail = 'the widepipe child gets no WIDEPIPE_SOCKS_PROXY';
+            if (movedRecent && !quietRecent) {
+                tail = `none of the last ${movedRecent} moving rows`;
+            } else if (movedRecent) {
+                tail = `${quietRecent} of the last ${movedRecent} moving rows still do`;
+            }
+            return `${formatBytes(audit.bytesUnproxied)} on ${rows} row(s) rides a hop `
+                + `with no exit proof (engine/home/bypassed) - ${tail}`;
+        }
+
+        function renderWire(summary) {
+            const answer = summary || {};
+            const hops = hopSentence(answer.routes, '(unstamped)', 'unstamped');
+            const offers = hopSentence(answer.offered, '(unoffered)', 'unoffered');
+            const set = (id, text, title) => {
+                const element = document.getElementById(id);
+                if (!element || !text) return;
+                element.textContent = text;
+                if (title) element.title = title;
+            };
+            set('wireHops', hops.text, hops.raw);
+            set('wireOffers', offers.text, offers.raw);
+            set('wireAudit', wireAuditText(answer.routeAudit)
+                || 'No coverage reported (restart the hub)');
+            set('wireProof', wireProofText(answer.routeAudit)
+                || 'Nothing attributed yet - no hop to prove');
         }
 
         async function refreshSummary() {

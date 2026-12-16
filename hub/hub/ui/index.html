@@ -130,6 +130,17 @@
                 <p class="help">Observed outcomes by host, from the whole ledger — not only the current queue. Recent failures demote a lane; a later success resets its fail count.</p>
                 <div id="laneList"><div class="empty compact">No hosts yet</div></div>
             </section>
+            <section class="panel" aria-labelledby="wireTitle">
+                <div class="section-heading"><h2 id="wireTitle">Wire</h2><span class="muted">From the summary</span></div>
+                <dl class="health-list">
+                    <div title="Which hop actually served each pull. The stored value is the literal proxy URL; the word keeps its port, because the port is what tells two exits apart on one machine. Hover for the stored value. A missing stamp is never counted as home."><dt>Hops</dt><dd id="wireHops">Unknown</dd></div>
+                    <div title="Which exit the hub put on the table, as opposed to the one that served. This is the only way to tell a pull that skipped the exit from a pull that never had one."><dt>Offered</dt><dd id="wireOffers">Unknown</dd></div>
+                    <div title="How much of the table can say which hop served it. Rows that never touched the network are not a gap in the audit, so the bytes line counts only rows that moved."><dt>Coverage</dt><dd id="wireAudit">Unknown</dd></div>
+                    <div title="engine, home and bypassed are hops that cannot say which network carried the bytes, so a hop count is not an exit proof. This is the attributed volume that rides one."><dt>Exit proof</dt><dd id="wireProof">Unknown</dd></div>
+                </dl>
+                <p class="help">The hub's own record of where its bytes went, not its configuration. The health panel's Egress line is what the hub means to do; this is what it did.</p>
+            </section>
+
             <section class="panel" aria-labelledby="ratesTitle">
                 <div class="section-heading"><h2 id="ratesTitle">Host rates</h2><span id="ratesUpdated" class="muted">Not loaded</span></div>
                 <p class="help">Median run rate per host, from the pulls this hub timed — ranked by bytes, because "why is the library slow" is a volume question. Most rows predate the run clock, so the tally beside the title says how many pulls the answer actually covers.</p>

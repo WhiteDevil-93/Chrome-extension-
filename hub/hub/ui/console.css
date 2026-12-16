@@ -110,6 +110,23 @@ button.stat-card[aria-pressed="true"] { border-color: var(--active); background:
 .job-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .progress-track { width: 100%; height: 5px; background: var(--surface-2); border-radius: 999px; overflow: hidden; margin-top: 8px; }
 .progress-fill { height: 100%; background: var(--active); transition: width .3s; }
+/* RT-UNKNOWNBAR: a chunked origin declares no length, so a fresh pull has no
+   denominator — and the finite bar's own render condition (0 < progress < 100)
+   failed, leaving the row with NO bar at all while 142.8 MB was on the wire.
+   An indeterminate sweep says "moving, size unknown" without inventing a
+   percentage the hub never learned. The hub deliberately does not probe for the
+   size instead: measured 2026-12-16, a minted `cdn.gff.network` URL that a live
+   hub pull was streaming from answered `410 Gone` to a fresh second request
+   minutes later, so a 1-byte Range probe is a second request on a signed link —
+   a cost, not a freebie. */
+.progress-track.indeterminate .progress-fill { width: 35%; animation: hub-unknown-sweep 1.6s ease-in-out infinite alternate; }
+@keyframes hub-unknown-sweep {
+    from { transform: translateX(-8%); }
+    to { transform: translateX(185%); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .progress-track.indeterminate .progress-fill { animation: none; width: 100%; opacity: .4; }
+}
 .empty { text-align: center; padding: 40px 12px; color: var(--muted); }
 .empty.compact { padding: 12px; }
 .cancel-btn, .retry-btn, .ctrl-btn { background: transparent; border-radius: 5px; cursor: pointer; padding: 4px 10px; font-size: 11px; }

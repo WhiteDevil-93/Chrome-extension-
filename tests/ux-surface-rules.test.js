@@ -185,4 +185,34 @@ describe('ux surface rules — hub console', () => {
   test('keyboard focus stays visible while rows update', () => {
     expect(read(path.join('hub', 'hub', 'ui', 'console.css'))).toMatch(/:focus-visible/);
   });
+
+  test('a live pull with no declared size still shows motion', () => {
+    // RT-UNKNOWNBAR: a chunked origin declares no Content-Length, so progress is
+    // 0 and the finite bar's own condition (0 < progress < 100) hid the bar
+    // entirely. Measured on the live hub: four rows downloading with bytesTotal
+    // NULL and bytesDone up to 142,762,124 B, drawn as a bar-less row.
+    const css = read(path.join('hub', 'hub', 'ui', 'console.css'));
+    expect(css).toMatch(/@keyframes hub-unknown-sweep/);
+    expect(css).toMatch(
+      /\.progress-track\.indeterminate \.progress-fill\s*\{[^}]*animation:\s*hub-unknown-sweep/,
+    );
+    // The sweep must actually travel, not just pulse in place.
+    expect(css).toMatch(/@keyframes hub-unknown-sweep\s*\{[^]*?translateX\(-\d+%\)[^]*?translateX\(\d+%\)/);
+    // And respect reduced motion, or it is a permanent animation on a polled page.
+    expect(css).toMatch(
+      /prefers-reduced-motion:\s*reduce[^]*?\.progress-track\.indeterminate \.progress-fill\s*\{[^}]*animation:\s*none/,
+    );
+
+    // The JS side has to earn the class: unknown denominator, bytes actually
+    // moved, and not a terminal row (a dead 410 is not moving).
+    expect(js).toMatch(/const unknownTotal = !Number\(job\.bytesTotal\)/);
+    expect(js).toMatch(/Number\(job\.bytesDone\) > 0/);
+    expect(js).toMatch(/!TERMINAL_STATUSES\.includes\(job\.status\)/);
+    expect(js).toMatch(/progress-track indeterminate/);
+    // role=progressbar with no aria-valuenow needs a text alternative, or the
+    // row announces a progress bar with no value and no name.
+    expect(js).toMatch(/progress-track indeterminate" role="progressbar" aria-label="[^"]+"/);
+    // The finite track is unchanged — no fabricated percentage.
+    expect(js).toMatch(/aria-valuenow="\$\{progress\}"/);
+  });
 });

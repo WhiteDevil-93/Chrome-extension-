@@ -871,6 +871,18 @@
                 const statusClass = escapeHtml(statusRaw).replace(/[^a-zA-Z0-9_-]/g, '');
                 const statusText = escapeHtml(statusRaw);
                 const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
+                // RT-UNKNOWNBAR: a chunked origin sends no Content-Length, so a fresh
+                // server-safe pull has no denominator at all. Measured 2026-12-16 on
+                // the live hub: four rows downloading with bytesTotal NULL while
+                // bytesDone was 142,762,124 / 38,126,776 / 24,190,900 / 36,760,016 B.
+                // progress was therefore 0, the bar's own render condition failed, and
+                // the row sat at "downloading" with 136 MB on the wire and no bar —
+                // indistinguishable from a hang. Sweep the fill for a live row of
+                // unknown size instead of hiding it; do not invent a percentage, and
+                // do not sweep a terminal row (a dead 410 is not moving).
+                const unknownTotal = !Number(job.bytesTotal)
+                    && Number(job.bytesDone) > 0
+                    && !TERMINAL_STATUSES.includes(job.status);
                 const title = job.finalName || job.url || 'Unknown download';
                 const url = job.url || '';
                 const urlAttr = escapeHtml(url).replace(/"/g, '&quot;');
@@ -1025,7 +1037,7 @@
                             ${historyPanel}
                         </div>
                         <div class="job-actions">${historyBtn}${copyBtn}${retryBtn}${ctrlBtn}${cancelBtn}</div>
-                        ${progress > 0 && progress < 100 ? `<div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-fill" style="width: ${progress}%"></div></div>` : ''}
+                        ${progress > 0 && progress < 100 ? `<div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-fill" style="width: ${progress}%"></div></div>` : (unknownTotal ? `<div class="progress-track indeterminate" role="progressbar" aria-label="size unknown"><div class="progress-fill"></div></div>` : '')}
                     </article>
                 `;
             }

@@ -112,6 +112,8 @@ def download(url: str, config: dict, part_path: Path) -> int:
             if os.environ.get("BROWSER_CDP_DEBUG"):
                 print("CDP", method or f"response-{message.get('id')}")
             if stream_request is not None and message.get("id") == stream_request:
+                if os.environ.get("BROWSER_CDP_DEBUG"):
+                    print("CDP_STREAM_RESPONSE", message)
                 if "error" in message:
                     raise BrowserDownloadError("chrome-stream-unavailable")
                 stream = message["result"]["stream"]

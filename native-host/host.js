@@ -791,7 +791,7 @@ function runProcess(tool, args, onLine, env, cwd, owner) {
     let pending = '';
     let settled = false;
     let timer = null;
-    const finish = (code) => {
+    const finish = async (code) => {
       if (settled) return;
       settled = true;
       if (timer !== null) {
@@ -2233,7 +2233,7 @@ async function handleDownload(message) {
   // this only in finish() is what lets a download outlive the service worker.
   const jobFinished = new Promise((resolve) => { settleJob = resolve; });
 
-  const finish = (code) => {
+  const finish = async (code) => {
     if (settled) return;
     settled = true;
     settleJob();
@@ -2281,6 +2281,29 @@ async function handleDownload(message) {
           ...provenance
         });
         return;
+      }
+      const hard = /(403|410|416|401)/.test(stderr) || /sign in to confirm|bot|forbidden|expired/i.test(stderr);
+      if (hard) {
+        // require, not await import: defence.js is CJS like every other lib/
+        // module, and jest's VM has no dynamic-import callback — the await
+        // form crashed native-host-proxy-fallback.test.js with
+        // ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG.
+        const { verified } = require('../lib/defence.js');
+        for (const target of targets) {
+          const r = await verified(target, {
+            proxy: socksUrl || undefined,
+            identity: message.identity,
+            headers: message.headers || {},
+          });
+          if (r.status === 'VERIFIED' && r.file) {
+            progress({
+              state: 'done', success: true, code: 0, files: [r.file], title: lastTitle,
+              technique: 'dte', decisive: r.decisive, sha256: r.sha256,
+              ...provenance
+            });
+            return;
+          }
+        }
       }
       progress({
         state: 'failed',

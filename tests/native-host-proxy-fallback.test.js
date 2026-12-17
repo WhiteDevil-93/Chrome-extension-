@@ -6,6 +6,16 @@
 //
 // Control first: a clean run must show no fallback at all.
 
+// The 403 fixtures below trip host.js's hard-failure branch, which hands the
+// target to the Defence Transition Engine. The engine lives outside this repo
+// and its dynamic import has no callback in jest's VM, so the bridge is mocked
+// to a BLOCKED verdict: the hard branch falls through to the ordinary failure
+// record, exactly the behaviour these tests pinned before the branch existed.
+jest.mock('../lib/defence.js', () => ({
+  verified: async () => ({ status: 'BLOCKED', decisive: false, blocked: 'test-mock' }),
+  identityPort: () => null
+}));
+
 const { EventEmitter } = require('events');
 const fs = require('fs');
 const net = require('net');

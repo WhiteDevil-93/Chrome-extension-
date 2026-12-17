@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 import urllib.request
@@ -87,6 +88,8 @@ def download(url: str, config: dict, part_path: Path) -> int:
         while time.monotonic() < deadline:
             message = json.loads(ws.recv())
             method = message.get("method")
+            if os.environ.get("BROWSER_CDP_DEBUG"):
+                print("CDP", method or f"response-{message.get('id')}")
             if method == "Network.responseReceived":
                 response = message["params"]["response"]
                 if response.get("url") == url and int(response.get("status") or 0) >= 400:

@@ -1342,7 +1342,9 @@ test('clicking Re-open page opens the page and spends no hub call', async () => 
   await listener({ target: { closest: (sel) => (sel === '.retry-btn' ? button : null) } });
   expect(opens).toHaveLength(1);
   expect(opens[0].url).toBe('https://justthegays.tv/p6921/trending-recent');
-  expect(String(opens[0].features)).toContain('noopener');
+  // No 'noopener' feature: it makes window.open return null even when the tab
+  // opened, and this row reads that return value to say "opened" vs "blocked".
+  expect(String(opens[0].features)).not.toContain('noopener');
   // The falsifier for the old behaviour: no re-arm, so no guaranteed 410.
   expect(log.filter((entry) => String(entry.url).endsWith('/command'))).toHaveLength(0);
   expect(button.textContent).toBe('opened');

@@ -115,6 +115,24 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  // The header gear: one tap from any scroll position opens Settings & tools.
+  // The section itself now sits at the top of the popup — it used to be the
+  // bottom, below the download list — so the common case is already in sight;
+  // this is the deep-list case. Expand if closed, then bring the section into
+  // view (scroll-margin-top in the CSS keeps the sticky header off it).
+  const settingsJump = document.getElementById('settingsJump');
+  const toolsSection = document.getElementById('toolsSection');
+  if (settingsJump && toolsSection && settingsJump.dataset.wired !== 'true') {
+    settingsJump.dataset.wired = 'true';
+    settingsJump.addEventListener('click', () => {
+      if (toolsToggle && toolsBody && toolsToggle.getAttribute('aria-expanded') !== 'true') {
+        toolsToggle.setAttribute('aria-expanded', 'true');
+        toolsBody.hidden = false;
+      }
+      toolsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+
   // The failure log names the code path that threw (initialize, startDownload,
   // message:<action>…) with the stack. The worker persists the last 100 entries
   // in storage.local, which survives the worker restarts that are exactly what
@@ -122,6 +140,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const failureToggle = document.getElementById('failureToggle');
   const failureLogBody = document.getElementById('failureLogBody');
   const failureCount = document.getElementById('failureCount');
+  const headerFailureCount = document.getElementById('headerFailureCount');
   const failureStatus = document.getElementById('failureStatus');
   const failureList = document.getElementById('failureList');
 
@@ -139,6 +158,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (failureCount) {
       failureCount.hidden = entries.length === 0;
       failureCount.textContent = String(entries.length);
+    }
+    // The header gear mirrors the same count: while the section is collapsed
+    // or scrolled out of sight, the red badge in the sticky header is the sign
+    // that something broke. One count, two places, no drift.
+    if (headerFailureCount) {
+      headerFailureCount.hidden = entries.length === 0;
+      headerFailureCount.textContent = String(entries.length);
     }
     if (!expand || !failureList || !failureStatus) {
       return entries;
@@ -3105,6 +3131,42 @@ function downloadStatusReason(download) {
   return '';
 }
 
+// The row's frame: the sniffer's poster or the listing thumbnail that travels
+// with the record (background.js hands both to the row). M-66: http(s) only —
+// a page-controlled scheme (data:, file:, javascript:) is not fetched from the
+// extension origin. A row without a frame gets the same kind glyph the
+// detected list uses, so "no frame" reads as no frame, not as a broken image.
+function downloadThumbGlyph(download) {
+  const kind = String((download && download.kind) || '').toLowerCase();
+  if (kind === 'audio') return '♪';
+  if (kind === 'image' || kind === 'gif') return '▦';
+  const name = String((download && download.filename) || (download && download.url) || '');
+  if (/\.(mp3|m4a|aac|ogg|opus|flac|wav)([?#]|$)/i.test(name)) return '♪';
+  if (/\.(jpe?g|png|webp|avif|bmp)([?#]|$)/i.test(name)) return '▦';
+  return '▶';
+}
+
+function buildDownloadThumb(download) {
+  const src = download && download.thumbnail ? String(download.thumbnail) : '';
+  if (src && /^https?:\/\//i.test(src)) {
+    const img = document.createElement('img');
+    img.className = 'download-item-thumb';
+    img.src = src;
+    img.alt = '';
+    img.loading = 'lazy';
+    return img;
+  }
+  const placeholder = el('span', 'download-item-thumb download-item-thumb-empty', downloadThumbGlyph(download));
+  if (typeof placeholder.setAttribute === 'function') {
+    placeholder.setAttribute('aria-hidden', 'true');
+  } else {
+    // Test DOMs carry no attribute surface; the flag still rides the node so
+    // the row's semantics do not depend on the engine.
+    placeholder.ariaHidden = 'true';
+  }
+  return placeholder;
+}
+
 function renderDownloadRow(download) {
   const item = document.createElement('div');
   item.dataset.id = download.id;
@@ -3173,6 +3235,7 @@ function updateDownloadRow(item, download) {
       progressWrap.appendChild(bar);
       info.appendChild(progressWrap);
       item.prepend(el('span', 'status-dot'));
+      item.appendChild(buildDownloadThumb(download));
       item.appendChild(info);
 
       const actions = el('div', 'download-actions');
@@ -3262,6 +3325,7 @@ function updateDownloadRow(item, download) {
         info.appendChild(pathLine);
       }
       item.prepend(el('span', 'status-dot'));
+      item.appendChild(buildDownloadThumb(download));
       item.appendChild(info);
 
       const actions = el('div', 'download-actions');

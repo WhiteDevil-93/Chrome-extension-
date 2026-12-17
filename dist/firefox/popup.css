@@ -233,6 +233,25 @@ header h1 {
   color: var(--text-dim);
   background: rgba(0, 0, 0, 0.3);
 }
+/* The download row's frame: the poster or listing thumbnail that travels with
+   the record, sized to the row — three-quarters of the detected card's 84px. */
+.download-item-thumb {
+  flex-shrink: 0;
+  width: 64px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.download-item-thumb-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  color: var(--text-dim);
+  background: rgba(0, 0, 0, 0.3);
+}
 
 .detected-media-info {
   flex: 1;
@@ -805,6 +824,33 @@ header h1 {
   white-space: nowrap;
 }
 
+/* The header's settings gear: Settings & tools moved to the top of the popup,
+   and this is the tap that reaches it from any scroll position. The failure
+   count mirrors the log's badge, so a break stays visible in the sticky header
+   while the section is closed and scrolled out of sight. */
+.header-gear {
+  position: relative;
+  background: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1;
+  padding: 4px 8px;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.header-gear:hover {
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+.header-gear .failure-count {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  margin: 0;
+}
+
 .hub-dot {
   width: 7px;
   height: 7px;
@@ -974,9 +1020,12 @@ header h1 {
 
 /* Settings and tools fold away so the popup opens on the actions that matter.
    A plain button plus the hidden attribute, because a styled <details> can lose its
-   native collapse and silently render its contents anyway. */
+   native collapse and silently render its contents anyway. The section now sits at
+   the top of the popup, above the media lists; scroll-margin-top is the clearance
+   the header gear's scrollIntoView leaves for the sticky header. */
 .tools-section {
   padding: 0;
+  scroll-margin-top: 64px;
 }
 
 .tools-toggle {

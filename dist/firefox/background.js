@@ -1,7 +1,8 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '65ecd76ae45bb588', modules: 31 };
+const ABLIERATED_BUILD = { digest: '233b54b0b16adef9', modules: 31 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
+
 
 
 
@@ -9885,6 +9886,7 @@ function recordMediaResponse(details) {
     }
   }
 
+  mintMatch(details.tabId, details.url);
   scheduleDetectedMediaPersist();
 }
 
@@ -12879,6 +12881,13 @@ if (chrome.omnibox) {
 }
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === 'hubMint') {
+    try {
+      await hubMintPass();
+    } catch (error) {
+      console.warn('Hub mint pass failed:', error && error.message);
+    }
+  }
   if (alarm.name === 'storageQuotaCheck') {
 
 
@@ -12954,6 +12963,9 @@ async function initialize() {
     await adFilterEngine.syncWithSettings();
 
     chrome.alarms.create('storageQuotaCheck', { periodInMinutes: 5 });
+
+
+    chrome.alarms.create('hubMint', { periodInMinutes: 0.5 });
 
 
 
@@ -16219,7 +16231,10 @@ function hubPostEnqueue(session, jobId, item, downloadRoot) {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${session.token}`
     },
-    body: JSON.stringify(downloadRoot ? { jobId, items: [item], downloadRoot } : { jobId, items: [item] })
+
+
+
+    body: JSON.stringify({ ...(downloadRoot ? { downloadRoot } : {}), jobId, items: [item], deferred: true })
   });
 }
 
@@ -16624,6 +16639,125 @@ function hubGateAccount(gate, outcome) {
 
 
 
+
+
+
+
+
+
+
+
+const MINT_LEASE_MS = 20000;
+const MINT_BATCH = 3;
+const mintPending = new Map();
+
+function mintPathKey(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.host}${parsed.pathname}`;
+  } catch (error) {
+    return '';
+  }
+}
+
+function mintMatch(tabId, url) {
+  const list = mintPending.get(tabId);
+  if (!list || !list.length) return;
+  const key = mintPathKey(url);
+  if (!key) return;
+  const hit = list.find(entry => entry.key === key);
+  if (!hit) return;
+  clearTimeout(hit.timer);
+  list.splice(list.indexOf(hit), 1);
+  if (!list.length) mintPending.delete(tabId);
+  hit.resolve(url);
+}
+
+function mintWait(tabId, key) {
+  return new Promise((resolve) => {
+    const entry = { key, resolve };
+    const list = mintPending.get(tabId) || [];
+    list.push(entry);
+    mintPending.set(tabId, list);
+    entry.timer = setTimeout(() => {
+      const current = mintPending.get(tabId) || [];
+      const index = current.indexOf(entry);
+      if (index >= 0) current.splice(index, 1);
+      resolve(null);
+    }, MINT_LEASE_MS);
+  });
+}
+
+async function hubRemint(session, itemId, url) {
+  const send = typeof fetchWithTimeout === 'function' ? fetchWithTimeout : fetch;
+  return send(`${session.hubUrl}/remint`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
+    body: JSON.stringify({ itemId, url })
+  }).catch(() => null);
+}
+
+async function hubMintOne(session, item) {
+  const key = mintPathKey(item.url);
+  if (!key) return false;
+  let tab = null;
+  try {
+    const tabs = await chrome.tabs.query({});
+    tab = tabs.find(candidate => candidate.url && mintPathKey(candidate.url) === key) || null;
+  } catch (error) {
+    tab = null;
+  }
+  if (!tab) {
+    tab = await chrome.tabs.create({ url: item.referer || item.url, active: false })
+      .catch(() => null);
+  }
+  if (!tab || tab.id == null) return false;
+  const fresh = await mintWait(tab.id, key);
+  if (!fresh) return false;
+  await hubRemint(session, item.itemId, fresh);
+  return true;
+}
+
+let hubMintBusy = false;
+
+async function hubMintPass() {
+  if (hubMintBusy) return;
+  const settings = await chrome.storage.local.get(['useHub', 'hubUrl', 'hubToken']);
+
+
+
+
+
+
+  if (!settings.useHub) return;
+  const session = await hubSession(settings);
+  if (!session) {
+
+
+    const why = hubFailureSummary();
+    if (why) console.warn('Hub mint pass: no hub answered —', why);
+    return;
+  }
+  const send = typeof fetchWithTimeout === 'function' ? fetchWithTimeout : fetch;
+  hubMintBusy = true;
+  try {
+    const response = await send(`${session.hubUrl}/next`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
+      body: JSON.stringify({ limit: MINT_BATCH, browser: 'chrome' })
+    }).catch(() => null);
+    if (!response || !response.ok) return;
+    const body = await response.json().catch(() => null);
+    for (const item of (body && body.items) || []) {
+      await hubMintOne(session, item);
+    }
+  } finally {
+    hubMintBusy = false;
+  }
+}
+
+
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     hubSession,
@@ -16640,6 +16774,8 @@ if (typeof module !== 'undefined' && module.exports) {
     HUB_ACTIVE_STATUSES,
     hubCancelItem,
     hubItemStates,
+    hubMintPass,
+    mintMatch,
     hubLinkPeek,
     hubFailureSummary,
     HUB_DEFAULT_URL

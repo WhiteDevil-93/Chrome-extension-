@@ -14,6 +14,14 @@
     <span class="hub-pill" id="hubPill" role="status" title="Local hub connection">
       <span class="hub-dot" id="hubDot" aria-hidden="true"></span><span id="hubText">Hub …</span>
     </span>
+    <!-- Settings & tools moved out of the popup's bottom: the operator was
+         scrolling down through the download list to reach a toggle. The section
+         now opens at the top, and this gear — always visible in the sticky
+         header — expands it and scrolls to it from any list position. The red
+         count mirrors the failure log so a silent break cannot hide under it. -->
+    <button id="settingsJump" type="button" class="header-gear" title="Settings & tools" aria-label="Settings and tools">
+      ⚙<span class="failure-count" id="headerFailureCount" hidden></span>
+    </button>
   </header>
 
   <!-- Surface actions: they were a footer row at the bottom of the popup; the
@@ -47,6 +55,77 @@
   </div>
 
   <p class="toast" id="toast" hidden aria-live="polite"></p>
+
+  <!-- Settings & tools live above the media lists: the toggles, the queue
+       controls and the failure log were the bottom of the popup, so reaching
+       them meant scrolling past every download row. One collapsed line at the
+       top when closed; the header gear opens it from anywhere. Same ids, same
+       handlers — only the position moved. -->
+  <section class="popup-section tools-section" id="toolsSection">
+    <button type="button" class="tools-toggle" id="toolsToggle" aria-expanded="false" aria-controls="toolsBody">
+      Settings &amp; tools
+    </button>
+    <div class="tools-body" id="toolsBody" hidden>
+      <div class="settings-group">
+        <label class="setting-item">
+          <input type="checkbox" id="adBlockingToggle">
+          <span class="setting-label">Block ads</span>
+        </label>
+        <label class="setting-item">
+          <input type="checkbox" id="trackersToggle">
+          <span class="setting-label">Block trackers</span>
+        </label>
+        <label class="setting-item">
+          <input type="checkbox" id="autoDownloadToggle" checked>
+          <span class="setting-label">Download new media automatically</span>
+        </label>
+        <label class="setting-item">
+          <input type="checkbox" id="autoScrollFeedToggle">
+          <span class="setting-label" title="Only during a This page / All pages download">Auto-scroll during bulk downloads</span>
+        </label>
+      </div>
+
+      <div class="setting-row">
+        <span class="setting-label">Interface size</span>
+        <span class="ui-scale" id="uiScale" role="group" aria-label="Interface size">
+          <button type="button" id="uiSmaller" title="Smaller">A-</button>
+          <button type="button" id="uiLarger" title="Larger">A+</button>
+        </span>
+      </div>
+
+      <div class="quick-actions">
+        <!-- One pause/resume button: it says what the NEXT click does, so nobody
+             wonders which of a Pause/Resume pair applies. Clear finished sits in
+             the Downloads header, beside the rows it clears. -->
+        <button id="pauseResumeButton" type="button" class="action-button" disabled>⏸ Pause downloads</button>
+        <!-- Cancel-all sits beside pause/resume: the list could always be stopped
+             one row at a time, never in one click. Two-step by design — the first
+             click arms the button with the live row count, the second spends it. -->
+        <button id="cancelAllButton" type="button" class="action-button" disabled
+                title="Stops every downloading, queued, paused and session-parked row. Finished rows stay until you clear them.">⏹ Cancel all</button>
+        <button id="retryFailedButton" type="button" class="action-button" disabled
+                title="Re-queues every failed row in one pass. A dead session is fixed by capturing it again; retry waits for nothing.">↻ Retry failed</button>
+        <button id="testHostButton" type="button" class="action-button">🛠 Test local tools</button>
+      </div>
+
+      <div class="failure-log">
+        <!-- The worker's persistent failure log: what failed, in which code path,
+             with the stack. Collapsed by default; a red count badge appears while
+             entries exist, so a silent break cannot hide under the toggles. -->
+        <button type="button" class="tools-toggle" id="failureToggle" aria-expanded="false" aria-controls="failureLogBody">
+          🪲 Failures <span class="failure-count" id="failureCount" hidden></span>
+        </button>
+        <div class="tools-body failure-body" id="failureLogBody" hidden>
+          <p class="failure-status" id="failureStatus">Checking…</p>
+          <ol class="failure-list" id="failureList"></ol>
+          <div class="quick-actions">
+            <button type="button" class="action-button" id="failureCopyButton">Copy log</button>
+            <button type="button" class="action-button" id="failureClearButton">Clear</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <main>
 
@@ -146,71 +225,6 @@
     </div>
   </section>
 
-  <section class="popup-section tools-section" id="toolsSection">
-    <button type="button" class="tools-toggle" id="toolsToggle" aria-expanded="false" aria-controls="toolsBody">
-      Settings &amp; tools
-    </button>
-    <div class="tools-body" id="toolsBody" hidden>
-      <div class="settings-group">
-        <label class="setting-item">
-          <input type="checkbox" id="adBlockingToggle">
-          <span class="setting-label">Block ads</span>
-        </label>
-        <label class="setting-item">
-          <input type="checkbox" id="trackersToggle">
-          <span class="setting-label">Block trackers</span>
-        </label>
-        <label class="setting-item">
-          <input type="checkbox" id="autoDownloadToggle" checked>
-          <span class="setting-label">Download new media automatically</span>
-        </label>
-        <label class="setting-item">
-          <input type="checkbox" id="autoScrollFeedToggle">
-          <span class="setting-label" title="Only during a This page / All pages download">Auto-scroll during bulk downloads</span>
-        </label>
-      </div>
-
-      <div class="setting-row">
-        <span class="setting-label">Interface size</span>
-        <span class="ui-scale" id="uiScale" role="group" aria-label="Interface size">
-          <button type="button" id="uiSmaller" title="Smaller">A-</button>
-          <button type="button" id="uiLarger" title="Larger">A+</button>
-        </span>
-      </div>
-
-      <div class="quick-actions">
-        <!-- One pause/resume button: it says what the NEXT click does, so nobody
-             wonders which of a Pause/Resume pair applies. Clear finished sits in
-             the Downloads header, beside the rows it clears. -->
-        <button id="pauseResumeButton" type="button" class="action-button" disabled>⏸ Pause downloads</button>
-        <!-- Cancel-all sits beside pause/resume: the list could always be stopped
-             one row at a time, never in one click. Two-step by design — the first
-             click arms the button with the live row count, the second spends it. -->
-        <button id="cancelAllButton" type="button" class="action-button" disabled
-                title="Stops every downloading, queued, paused and session-parked row. Finished rows stay until you clear them.">⏹ Cancel all</button>
-        <button id="retryFailedButton" type="button" class="action-button" disabled
-                title="Re-queues every failed row in one pass. A dead session is fixed by capturing it again; retry waits for nothing.">↻ Retry failed</button>
-        <button id="testHostButton" type="button" class="action-button">🛠 Test local tools</button>
-      </div>
-
-      <div class="failure-log">
-        <!-- The worker's persistent failure log: what failed, in which code path,
-             with the stack. Collapsed by default; a red count badge appears while
-             entries exist, so a silent break cannot hide under the toggles. -->
-        <button type="button" class="tools-toggle" id="failureToggle" aria-expanded="false" aria-controls="failureLogBody">
-          🪲 Failures <span class="failure-count" id="failureCount" hidden></span>
-        </button>
-        <div class="tools-body failure-body" id="failureLogBody" hidden>
-          <p class="failure-status" id="failureStatus">Checking…</p>
-          <ol class="failure-list" id="failureList"></ol>
-          <div class="quick-actions">
-            <button type="button" class="action-button" id="failureCopyButton">Copy log</button>
-            <button type="button" class="action-button" id="failureClearButton">Clear</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
   </main>
 
   <p class="host-status" id="hostStatusLine">Checking local tools…</p>

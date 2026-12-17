@@ -1766,7 +1766,11 @@
                     break;
                 }
                 // null is popup blocking, not an error: the count says so later.
-                tabs.push(window.open('about:blank', '_blank', 'noopener'));
+                // No 'noopener' here either: it returns null even on success, and
+                // these handles are what later point each blank tab at the real
+                // URL and close the spares — drop them to null and the tabs open
+                // blank and stay blank while every one is counted as blocked.
+                tabs.push(window.open('about:blank', '_blank'));
             }
             if (noBrowser) {
                 sayPresent('this browser cannot open tabs');
@@ -2002,7 +2006,13 @@
                 if (reopenUrl) {
                     const canOpen = typeof window !== 'undefined' && window
                         && typeof window.open === 'function';
-                    const opened = canOpen ? window.open(reopenUrl, '_blank', 'noopener') : null;
+                    // No 'noopener' in the features string on purpose: it makes
+                    // window.open return null even when the tab opened, which is
+                    // indistinguishable from popup blocking, and this row's whole
+                    // message rests on that return value. The opener link the flag
+                    // was here to cut is severed by hand instead.
+                    let opened = canOpen ? window.open(reopenUrl, '_blank') : null;
+                    if (opened) { try { opened.opener = null; } catch (ignored) { /* cross-origin: fine */ } }
                     retry.textContent = opened ? 'opened' : 'popup blocked';
                     retry.title = opened
                         ? `Opened ${reopenUrl} — mint a fresh link there, then enqueue it`

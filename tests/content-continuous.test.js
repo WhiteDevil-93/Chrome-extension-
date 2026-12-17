@@ -100,6 +100,22 @@ test('promoted post players are not reported for download', () => {
   expect(messages.filter(message => message.action === 'mediaDetected')).toHaveLength(0);
 });
 
+test('an X video uses the post text as its title', () => {
+  const { MediaDetector, messages } = loadContent();
+  const detector = new MediaDetector();
+  const article = {
+    querySelector: (selector) => selector === '[data-testid="tweetText"]'
+      ? { textContent: 'A real post title, not item_1' } : null,
+    querySelectorAll: () => []
+  };
+  const video = mediaNode('https://video.twimg.com/amplify_video/1/pl/main.m3u8');
+  video.closest = (selector) => selector.includes('article') ? article : null;
+
+  detector.processNode(video);
+
+  expect(messages[0].mediaInfo.itemTitle).toBe('A real post title, not item_1');
+});
+
 test('a feed item uses its nearest card label instead of the page title', () => {
   const { MediaDetector, messages } = loadContent();
   const detector = new MediaDetector();

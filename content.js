@@ -455,6 +455,12 @@ MediaDetector = class MediaDetector {
       return null;
     }
 
+    const tweetText = container.querySelector && container.querySelector('[data-testid="tweetText"]');
+    if (tweetText) {
+      const text = String(tweetText.textContent || '').replace(/\s+/g, ' ').trim();
+      if (text) return text.slice(0, 180);
+    }
+
     // Look for a heading or title element within the container.
     const heading = container.querySelector && container.querySelector('h1, h2, h3, h4, h5, h6, .title, .video-title, [class*="title"]');
     if (heading) {

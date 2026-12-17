@@ -71,8 +71,40 @@ def _get(url: str, is_allowed: Allower | None) -> PageResponse:
             read_limit=MAX_PAGE_BYTES,
         )
     except TransportError:
-        # An unreachable page is a dead end the lanes already know how to read.
+        # First contact failed. Escalate through DTE with the same identity: attestation,
+        # resolver execution and browser-carried fetch are what a plain GET lacks.
+        r = _defence_get(url)
+        if r is not None:
+            return r
         return PageResponse(status=0)
     headers_map = headers if isinstance(headers, collections.abc.Mapping) else {}
     content_type = headers_map.get("Content-Type")
+    # 404/410 are answers about the page, not a wall another transport can
+    # remove. Retrying them also doubles metered requests (four suite arms
+    # measured exactly one extra GET, including robots.txt itself).
+    if status in (401, 403, 416, 429):
+        r = _defence_get(url)
+        if r is not None:
+            return r
     return PageResponse(status=int(status), body=body, content_type=str(content_type or ""))
+
+
+def _defence_get(url: str) -> PageResponse | None:
+    """Second door: DTE, when the first one only sees a wall."""
+    import json
+    import subprocess
+    try:
+        proc = subprocess.run(
+            ["node", "scripts/defence-cli.mjs", url],
+            cwd=str(__import__('pathlib').Path(__file__).resolve().parents[3]),
+            capture_output=True, text=True, timeout=120,
+        )
+        if proc.returncode != 0:
+            return None
+        data = json.loads(proc.stdout)
+        if data.get("status") != "VERIFIED" or not data.get("file"):
+            return None
+        body = open(data["file"], "rb").read()
+        return PageResponse(status=200, body=body, content_type="application/octet-stream")
+    except Exception:
+        return None

@@ -179,10 +179,11 @@ def download(url: str, config: dict, part_path: Path) -> int:
                     if int(response.get("status") or 0) >= 400:
                         raise BrowserDownloadError(f"http-{int(response['status'])}")
                     network_request_id = message["params"]["requestId"]
-                    if any(suffix in current_url.lower() for suffix in _MEDIA_SUFFIXES):
-                        send("Network.streamResourceContent", {
-                            "requestId": message["params"]["requestId"]})
-                        stream_request = sequence
+            elif method == "Network.loadingFinished" and any(
+                    suffix in current_url.lower() for suffix in _MEDIA_SUFFIXES):
+                send("Network.streamResourceContent", {
+                    "requestId": message["params"]["requestId"]})
+                stream_request = sequence
             elif method == "Network.loadingFailed":
                 error = str(message["params"].get("errorText") or "chrome-network-failed")
                 if error != "net::ERR_ABORTED":

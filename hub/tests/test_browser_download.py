@@ -52,6 +52,7 @@ def test_chrome_download_lands_the_file(monkeypatch, tmp_path):
     part = out / "part.mp4.part"
     state = _install_fakes(monkeypatch, [
         {"method": "Network.responseReceived", "params": {"requestId": "r1", "response": {"url": "https://cdn.test/x.mp4", "status": 200}}},
+        {"method": "Network.loadingFinished", "params": {"requestId": "r1"}},
         {"id": 5, "result": {"bufferedData": "YWJjZA=="}},
         {"id": 6, "result": {"data": "YWJjZA==", "base64Encoded": True, "eof": True}},
     ])
@@ -68,6 +69,7 @@ def test_empty_buffer_falls_back_to_get_response_body(monkeypatch, tmp_path):
     part = out / "part.mp4.part"
     _install_fakes(monkeypatch, [
         {"method": "Network.responseReceived", "params": {"requestId": "r1", "response": {"url": "https://cdn.test/x.mp4", "status": 200}}},
+        {"method": "Network.loadingFinished", "params": {"requestId": "r1"}},
         {"id": 5, "result": {"bufferedData": ""}},
         {"id": 6, "result": {"body": "YWJjZA==", "base64Encoded": True}},
     ])
@@ -85,6 +87,7 @@ def test_chrome_resolves_the_pages_main_video_before_downloading(monkeypatch, tm
         {"method": "Page.loadEventFired"},
         {"id": 5, "result": {"result": {"value": candidates}}},
         {"method": "Network.responseReceived", "params": {"requestId": "r2", "response": {"url": "https://cdn.test/main.mp4", "status": 200}}},
+        {"method": "Network.loadingFinished", "params": {"requestId": "r2"}},
         {"id": 7, "result": {"stream": "s2"}},
         {"id": 8, "result": {"data": "YWJjZA==", "base64Encoded": True, "eof": True}},
     ])

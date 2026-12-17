@@ -92,6 +92,9 @@ def delegate(laptop: str, desktop: str, count: int, dry_run: bool = False) -> in
             print(f"hold refused for {item_id}: HTTP {status} {held.get('code', '')}")
             continue
         item = {key: held["item"].get(key) for key in ITEM_FIELDS if held["item"].get(key) is not None}
+        if str(row.get("status") or "") == "expired":
+            item["metadata"] = dict(item.get("metadata") or {})
+            item["metadata"]["delegatePreviousStatus"] = "expired"
         item["proxy"] = "127.0.0.1:9050"
         payload = {
             "jobId": str(row.get("jobId") or f"desktop-{item_id}"),

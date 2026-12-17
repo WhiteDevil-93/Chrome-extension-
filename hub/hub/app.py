@@ -33,7 +33,7 @@ from .hostnames import host_of, normalize_host
 from .jobs import JobManager
 from .lanes import Lane1Page, Lane2Direct, Lane3Advanced, Lane3Widepipe
 from .lanes.lane2_direct import (DEAD_LINK_ERROR, ESCALATE_MANIFEST,
-                                        probe_url)
+                                        _proxies_for, probe_url)
 from .lanes.widepipe_segments import looks_like_manifest
 
 from .protocol import (
@@ -152,6 +152,16 @@ def _disk_error_code(error: OSError) -> str:
     if error.errno in (errno.ENAMETOOLONG, errno.EINVAL):
         return "name-too-long"
     return "disk-error"
+
+
+def _network_fresh_url(item, lane2):
+    metadata = item.get("metadata") or {}
+    if metadata.get("delegatePreviousStatus") != "expired":
+        return str(item.get("url") or "")
+    refreshed = lane2._attach_fresh_url(
+        item, str(item.get("url") or ""), _proxies_for(item),
+        {"error": DEAD_LINK_ERROR})
+    return str(refreshed.get("freshUrl") or item.get("url") or "")
 
 
 def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe, db=None,
@@ -1596,6 +1606,11 @@ def make_app(
                 except Exception as e:
                     print(f"Progress emit error: {e}")
             
+            if config.get("networkOnly"):
+                fresh = _network_fresh_url(item, lane2)
+                if fresh and fresh != item.get("url"):
+                    jobs.db.update_item(item_id, url=fresh)
+                    item = dict(item, url=fresh)
             lane = choose_lane(item, lane2=lane2, lane3_advanced=lane3,
                               lane3_widepipe=lane3_widepipe, db=jobs.db,
                               network_only=bool(config.get("networkOnly")))

@@ -96,6 +96,9 @@ def test_expired_rows_are_offered_only_when_capacity_opens():
          patch.object(delegator, "post", side_effect=post):
         assert delegator.delegate("laptop", "desktop", 1) == 1
     assert any(base == "desktop" and path == "/enqueue" for base, path, _ in calls)
+    payload = next(payload for base, path, payload in calls
+                   if base == "desktop" and path == "/enqueue")
+    assert payload["items"][0]["metadata"]["delegatePreviousStatus"] == "expired"
     assert not any(path == "/remint" for _base, path, _ in calls)
 
 

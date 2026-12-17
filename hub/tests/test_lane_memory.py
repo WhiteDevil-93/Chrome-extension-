@@ -280,6 +280,27 @@ def test_choose_lane_network_only_uses_yt_dlp_without_widepipe():
         assert chosen is advanced
 
 
+def test_network_refresh_happens_only_for_expired_items():
+    from hub.app import _network_fresh_url
+
+    class Lane:
+        def __init__(self):
+            self.calls = 0
+
+        def _attach_fresh_url(self, item, url, proxies, verdict):
+            self.calls += 1
+            return {"freshUrl": "https://cdn.test/fresh.mp4"}
+
+    lane = Lane()
+    fresh = _network_fresh_url({"url": "https://cdn.test/dead.mp4",
+                                "metadata": {"delegatePreviousStatus": "expired"}}, lane)
+    assert fresh == "https://cdn.test/fresh.mp4"
+    assert lane.calls == 1
+    assert _network_fresh_url({"url": "https://cdn.test/live.mp4", "metadata": {}}, lane) \
+        == "https://cdn.test/live.mp4"
+    assert lane.calls == 1
+
+
 def test_choose_lane_widepipe_is_structural():
     from hub.app import choose_lane
     widepipe = Lane3Widepipe()

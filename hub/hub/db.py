@@ -2323,6 +2323,38 @@ class HubDB:
             self.conn.commit()
         return reclaimed
 
+    def reclaim_stale_paused(self, age_minutes: int = 30) -> int:
+        """Re-queue paused rows that were never presented. Returns rows reclaimed.
+
+        RT-STARVEDPAUSED: a staged plan creates items paused, waiting for a browser
+        to mint a fresh link via /remint. If the browser never comes (extension not
+        loaded, CDP target gone, operator walked away), the rows sit paused forever:
+        presentedAt IS NULL so reclaim_presented never touches them, and the pump
+        only selects status='queued'. Measured 2026-12-17 on the live table: 14 rows
+        paused since 2026-12-16 21:46 UTC, presentedAt=NULL, never dispensed, never
+        released — invisible in the queue, invisible in the tally, rotting.
+
+        This sweep re-queues them after age_minutes so the pump can try them on the
+        link they already have. If the link is dead they expire (terminal, visible
+        to the operator); if alive they download. Either way they leave the paused
+        state instead of accumulating as silent debris.
+
+        Only never-presented rows are touched: a paused row WITH a presentedAt stamp
+        is a deferred-mint row the browser is working on, and reclaim_presented
+        already handles the case where that browser died.
+        """
+        minutes = max(1, int(age_minutes))
+        cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                               time.gmtime(time.time() - minutes * 60))
+        cur = self.conn.execute(
+            "UPDATE items SET status = 'queued' "
+            "WHERE status = 'paused' AND presentedAt IS NULL AND created_at < ?",
+            (cutoff,))
+        reclaimed = int(cur.rowcount or 0)
+        if reclaimed:
+            self.conn.commit()
+        return reclaimed
+
     def update_item(self, itemId: str, **fields) -> None:
 
         allowed = {

@@ -1806,6 +1806,15 @@ def make_app(
 
         while not worker_stop.is_set():
             try:
+                # RT-STARVEDPAUSED: re-queue paused rows that were never presented.
+                # A staged plan parks items paused waiting for a browser to mint a
+                # fresh link; if the browser never comes they rot forever. The sweep
+                # runs at the head of every pump pass so the reclaimed rows land in
+                # the same pass that reads the queue.
+                starved = jobs.db.reclaim_stale_paused()
+                if starved:
+                    print(f"Worker: re-queued {starved} starved paused row(s)")
+
                 # Submit new queued items
                 # RT-PUMP: lean. This read exists to answer "which ids are
                 # queued and in what order", and the pass is not throttled while

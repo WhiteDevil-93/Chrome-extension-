@@ -59,3 +59,53 @@ def test_next_reports_the_reclaim_over_the_wire(tmp_hub, pair_token):
     second = tmp_hub.client.post("/next", json={"limit": 3}).json()
     assert second["items"] == []
     assert second["reclaimed"] == 0
+
+
+# ---------------------------------------------------------------- RT-STARVEDPAUSED
+
+
+def _pause(tmp_hub, item_id, created_at=None):
+    """Park a row paused and optionally backdate its created_at."""
+    _enqueue(tmp_hub, item_id)
+    tmp_hub.db.update_item(item_id, status="paused")
+    if created_at:
+        tmp_hub.db.conn.execute(
+            "UPDATE items SET created_at = ? WHERE itemId = ?",
+            (created_at, item_id))
+        tmp_hub.db.conn.commit()
+
+
+def test_a_starved_paused_row_comes_back(tmp_hub, pair_token):
+    """The falsifier: a paused row never presented, old enough, is re-queued."""
+    _pause(tmp_hub, "SP-1", created_at="2026-12-16T21:46:00Z")
+    assert tmp_hub.db.get_item("SP-1")["status"] == "paused"
+    assert tmp_hub.db.reclaim_stale_paused(age_minutes=30) == 1
+    assert tmp_hub.db.get_item("SP-1")["status"] == "queued"
+    # Idempotent: a re-queued row is no longer paused.
+    assert tmp_hub.db.reclaim_stale_paused(age_minutes=30) == 0
+
+
+def test_a_fresh_paused_row_is_left_alone(tmp_hub, pair_token):
+    """Control: a paused row stamped a second ago is not stale."""
+    _pause(tmp_hub, "SP-2")
+    assert tmp_hub.db.reclaim_stale_paused(age_minutes=30) == 0
+    assert tmp_hub.db.get_item("SP-2")["status"] == "paused"
+
+
+def test_a_presented_paused_row_is_not_starved(tmp_hub, pair_token):
+    """A paused row WITH a presentedAt stamp is a deferred-mint row the browser
+    is working on — reclaim_presented handles that case, not this sweep."""
+    _pause(tmp_hub, "SP-3", created_at="2026-12-16T21:46:00Z")
+    tmp_hub.db.mark_presented(["SP-3"], when="2026-12-16T21:47:00Z")
+    assert tmp_hub.db.reclaim_stale_paused(age_minutes=30) == 0
+    assert tmp_hub.db.get_item("SP-3")["status"] == "paused"
+
+
+def test_a_queued_row_is_not_paused(tmp_hub, pair_token):
+    """The sweep only touches paused rows; a queued row is already in the pump."""
+    _enqueue(tmp_hub, "SP-4")
+    tmp_hub.db.conn.execute(
+        "UPDATE items SET created_at = '2026-12-16T21:46:00Z' WHERE itemId = 'SP-4'")
+    tmp_hub.db.conn.commit()
+    assert tmp_hub.db.reclaim_stale_paused(age_minutes=30) == 0
+    assert tmp_hub.db.get_item("SP-4")["status"] == "queued"

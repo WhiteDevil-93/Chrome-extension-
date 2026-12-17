@@ -394,7 +394,9 @@ class Lane3Widepipe:
                 return {"error": "signing-expired",
                         "code": f"link dead before engine: {dead}"}
             return {"error": "engine-missing",
-                    "code": f"no widepipe engine configured for {host}"}
+                    "code": f"no widepipe engine configured for {host} - "
+                            f"untag lane='widepipe' to route via lane2, or set "
+                            f"widepipe.engines.{host} in config.json"}
 
         wp = self._widepipe_config()
         root = Path(engine.get("root") or wp.get("root") or DEFAULT_ROOT)

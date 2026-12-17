@@ -157,6 +157,62 @@ describe('hub client refuses a stranger on the hub port', () => {
   });
 });
 
+describe('mint pass self-heals a moved or wiped hub', () => {
+  afterEach(() => {
+    delete global.fetch;
+    delete global.chrome;
+    delete global.EventSource;
+  });
+
+  // RT-MINTSELFHEAL: an extension reload wiped chrome.storage.local, so
+  // useHub survived but hubUrl and hubToken did not. The mint pass used to
+  // gate on a stored hubUrl and return silently — the candidate-port
+  // discovery inside hubSession, the one path that re-finds a moved hub,
+  // never ran. The falsifier: wiped storage, hub on a candidate port, and
+  // the pass must reach /next and re-save the URL it answered on.
+  test('wiped storage: the pass finds the hub on a candidate port and re-saves it', async () => {
+    const calls = [];
+    global.chrome = makeChrome({ useHub: true }); // hubUrl/hubToken wiped
+    global.fetch = async (url, init = {}) => {
+      const parsed = new URL(url);
+      calls.push({ url: String(url), path: parsed.pathname });
+      if (parsed.port !== '18821') {
+        throw new Error(`connect ECONNREFUSED ${parsed.port}`);
+      }
+      // A hub that has paired this origin before hands back a token with no
+      // nonce — the wiped-storage case.
+      if (parsed.pathname === '/pair') return jsonResponse(200, { token: TOKEN });
+      if (parsed.pathname === '/health') return jsonResponse(200, { status: 'ok', version: '0.1.0' });
+      if (parsed.pathname === '/next') return jsonResponse(200, { items: [] });
+      return jsonResponse(404, { detail: 'Not Found' });
+    };
+
+    const { hubMintPass } = loadClient();
+    await hubMintPass();
+
+    const next = calls.find((call) => call.path === '/next');
+    expect(next).toBeDefined();
+    expect(next.url).toContain('18821');
+    expect(global.chrome.store.hubUrl).toBe('http://127.0.0.1:18821');
+    expect(global.chrome.store.hubToken).toBe(TOKEN);
+  });
+
+  test('a dead hub is named, not silent', async () => {
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18789' });
+    global.fetch = async () => {
+      throw new Error('connect ECONNREFUSED');
+    };
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const { hubMintPass, hubFailureSummary } = loadClient();
+    await hubMintPass();
+
+    expect(warn).toHaveBeenCalled();
+    expect(hubFailureSummary()).toContain('18789');
+    warn.mockRestore();
+  });
+});
+
 describe('hub client authenticates both lanes', () => {
   afterEach(() => {
     delete global.fetch;

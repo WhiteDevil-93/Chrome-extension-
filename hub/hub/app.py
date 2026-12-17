@@ -33,7 +33,7 @@ from .hostnames import host_of, normalize_host
 from .jobs import JobManager
 from .lanes import Lane1Page, Lane2Direct, Lane3Advanced, Lane3Widepipe
 from .lanes.lane2_direct import (DEAD_LINK_ERROR, ESCALATE_MANIFEST,
-                                        _proxies_for, extract_video_url, probe_url)
+                                        _proxies_for, probe_url)
 from .lanes.widepipe_segments import looks_like_manifest
 
 from .protocol import (
@@ -166,7 +166,7 @@ def _network_fresh_url(item, lane2, browser=None):
         return fresh
     page = str(item.get("pageUrl") or item.get("referer") or "").strip()
     if page and browser is not None:
-        fresh = extract_video_url(browser(page) or "", page)
+        fresh = browser_mint.extract_primary_video_url(browser(page) or "", page)
         if fresh:
             return fresh
     return page or str(item.get("url") or "")

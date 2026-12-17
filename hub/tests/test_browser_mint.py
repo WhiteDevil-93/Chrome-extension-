@@ -33,3 +33,15 @@ def test_browser_dom_can_supply_the_fresh_url():
         "metadata": {"delegatePreviousStatus": "expired"},
     }, NoFresh(), browser=lambda page: "<video src='https://cdn.test/fresh.mp4'>")
     assert fresh == "https://cdn.test/fresh.mp4"
+
+
+def test_ad_candidates_are_rejected_in_favour_of_the_main_video():
+    html = """
+      <script src="https://rawforfans.com/ad.mp4"></script>
+      <div id="ad-banner"><video src="https://cdn.test/ad.mp4"></video></div>
+      <video id="main-player" class="content">
+        <source src="https://cdn.test/main.mp4" type="video/mp4">
+      </video>
+    """
+    assert browser_mint.extract_primary_video_url(html, "https://site.test/watch/1") \
+        == "https://cdn.test/main.mp4"

@@ -296,9 +296,11 @@ class Lane3Advanced:
             # parentheses, so nothing an operator had is lost.
             exit_code = f"yt-dlp-exit-{code}"
             status = _http_status(output)
+            detail = (" ".join(output.split())[-300:] if code == 2 else "")
+            detail = re.sub(r"\?[^\s\"']+", "?[REDACTED-QUERY]", detail)
             return {"error": _engine_death(output, code, bool(attempt_proxies)),
                     "code": (f"http-{status} ({exit_code})" if status
-                             else exit_code)}
+                             else (f"{exit_code}: {detail}" if detail else exit_code))}
 
         # yt-dlp appends the container suffix to a template without one, and a
         # merged HLS/DASH download lands as `<part>.<ext>` while its fragments

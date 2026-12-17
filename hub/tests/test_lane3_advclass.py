@@ -339,6 +339,15 @@ def test_a_status_free_death_keeps_the_bare_exit_code(tmp_hub, lane, monkeypatch
     assert result == {"error": "engine-failed", "code": "yt-dlp-exit-7"}, result
 
 
+def test_an_argument_failure_keeps_its_words_without_the_signed_query(tmp_hub, lane, monkeypatch):
+    _answers(monkeypatch, 2, "ERROR: invalid option --x https://cdn.test/a?secret=1")
+    result = lane.fetch_item(_item(tmp_hub, url="https://adv.test/bad-args.mp4",
+                                   item_id="item-bad-args"))
+    assert result["code"].startswith("yt-dlp-exit-2: ERROR: invalid option --x"), result
+    assert "secret=1" not in result["code"]
+    assert "REDACTED-QUERY" in result["code"]
+
+
 def test_a_hop_death_still_outranks_a_status(tmp_hub, lane, monkeypatch):
     """Order matters: a 503 whose words also name the hop is the road, not the
     origin's status, because the lane cannot tell a hop's 503 from the CDN's."""

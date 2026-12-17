@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -99,21 +100,46 @@ def download(url: str, config: dict, part_path: Path) -> int:
             "behavior": "allow", "downloadPath": str(part_path.parent)})
         send("Page.navigate", {"url": url})
         suggested = part_path.name
+        current_url = url
         evaluation = None
+        stream_request = None
+        read_request = None
+        stream = None
         deadline = time.monotonic() + int(config.get("timeoutSec") or 120)
         while time.monotonic() < deadline:
             message = json.loads(ws.recv())
             method = message.get("method")
             if os.environ.get("BROWSER_CDP_DEBUG"):
                 print("CDP", method or f"response-{message.get('id')}")
-            if evaluation is not None and message.get("id") == evaluation:
+            if stream_request is not None and message.get("id") == stream_request:
+                if "error" in message:
+                    raise BrowserDownloadError("chrome-stream-unavailable")
+                stream = message["result"]["stream"]
+                part_path.write_bytes(b"")
+                send("IO.read", {"handle": stream})
+                read_request = sequence
+            elif read_request is not None and message.get("id") == read_request:
+                if "error" in message:
+                    raise BrowserDownloadError("chrome-read-failed")
+                result = message["result"]
+                data = result.get("data") or ""
+                chunk = base64.b64decode(data) if result.get("base64Encoded") else data.encode()
+                with part_path.open("ab") as handle:
+                    handle.write(chunk)
+                if result.get("eof"):
+                    send("IO.close", {"handle": stream})
+                    break
+                send("IO.read", {"handle": stream})
+                read_request = sequence
+            elif evaluation is not None and message.get("id") == evaluation:
                 raw = message.get("result", {}).get("result", {}).get("value") or "[]"
                 candidates = json.loads(raw)
                 target = _primary_candidate(candidates)
                 if not target:
                     raise BrowserDownloadError("chrome-no-media")
                 suggested = target.rsplit("/", 1)[-1].split("?")[0] or suggested
-                if target != url:
+                if target != current_url:
+                    current_url = target
                     send("Page.navigate", {"url": target})
                 evaluation = None
             elif method == "Page.loadEventFired" and not any(
@@ -126,8 +152,13 @@ def download(url: str, config: dict, part_path: Path) -> int:
                 evaluation = sequence
             elif method == "Network.responseReceived":
                 response = message["params"]["response"]
-                if response.get("url") == url and int(response.get("status") or 0) >= 400:
-                    raise BrowserDownloadError(f"http-{int(response['status'])}")
+                if response.get("url") == current_url:
+                    if int(response.get("status") or 0) >= 400:
+                        raise BrowserDownloadError(f"http-{int(response['status'])}")
+                    if any(suffix in current_url.lower() for suffix in _MEDIA_SUFFIXES):
+                        send("Network.streamResourceContent", {
+                            "requestId": message["params"]["requestId"]})
+                        stream_request = sequence
             elif method == "Network.loadingFailed":
                 error = str(message["params"].get("errorText") or "chrome-network-failed")
                 if error != "net::ERR_ABORTED":

@@ -51,9 +51,9 @@ def test_chrome_download_lands_the_file(monkeypatch, tmp_path):
     out = tmp_path / "out"
     part = out / "part.mp4.part"
     state = _install_fakes(monkeypatch, [
-        {"method": "Network.responseReceived", "params": {"response": {"url": "https://cdn.test/x.mp4", "status": 200}}},
-        {"method": "Page.downloadWillBegin", "params": {"suggestedFilename": "x.mp4"}},
-        {"method": "Page.downloadProgress", "params": {"state": "completed"}},
+        {"method": "Network.responseReceived", "params": {"requestId": "r1", "response": {"url": "https://cdn.test/x.mp4", "status": 200}}},
+        {"id": 5, "result": {"stream": "s1"}},
+        {"id": 6, "result": {"data": "YWJjZA==", "base64Encoded": True, "eof": True}},
     ])
     out.mkdir()
     (out / "x.mp4").write_bytes(b"abcd")
@@ -70,9 +70,9 @@ def test_chrome_resolves_the_pages_main_video_before_downloading(monkeypatch, tm
     state = _install_fakes(monkeypatch, [
         {"method": "Page.loadEventFired"},
         {"id": 5, "result": {"result": {"value": candidates}}},
-        {"method": "Network.responseReceived", "params": {"response": {"url": "https://cdn.test/main.mp4", "status": 200}}},
-        {"method": "Page.downloadWillBegin", "params": {"suggestedFilename": "main.mp4"}},
-        {"method": "Page.downloadProgress", "params": {"state": "completed"}},
+        {"method": "Network.responseReceived", "params": {"requestId": "r2", "response": {"url": "https://cdn.test/main.mp4", "status": 200}}},
+        {"id": 7, "result": {"stream": "s2"}},
+        {"id": 8, "result": {"data": "YWJjZA==", "base64Encoded": True, "eof": True}},
     ])
     out.mkdir()
     (out / "main.mp4").write_bytes(b"abcd")

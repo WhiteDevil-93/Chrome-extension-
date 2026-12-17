@@ -20,9 +20,10 @@ class BrowserDownloadError(Exception):
 def _debugger_url(port: int, deadline: float) -> str:
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as response:
-                body = json.loads(response.read().decode("utf-8"))
-            return body["webSocketDebuggerUrl"]
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=1) as response:
+                targets = json.loads(response.read().decode("utf-8"))
+            return next(target["webSocketDebuggerUrl"]
+                        for target in targets if target.get("type") == "page")
         except (OSError, ValueError, KeyError):
             time.sleep(0.2)
     raise BrowserDownloadError("chrome-debug-unavailable")

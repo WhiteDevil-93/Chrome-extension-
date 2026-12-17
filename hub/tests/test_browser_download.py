@@ -16,7 +16,7 @@ class FakeResponse:
         return None
 
     def read(self):
-        return json.dumps({"webSocketDebuggerUrl": "ws://127.0.0.1/devtools"}).encode()
+        return json.dumps([{"type": "page", "webSocketDebuggerUrl": "ws://127.0.0.1/devtools"}]).encode()
 
 
 class FakeSocket:

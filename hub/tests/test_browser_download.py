@@ -63,6 +63,26 @@ def test_chrome_download_lands_the_file(monkeypatch, tmp_path):
     assert state
 
 
+def test_chrome_resolves_the_pages_main_video_before_downloading(monkeypatch, tmp_path):
+    out = tmp_path / "out"
+    part = out / "part.mp4.part"
+    candidates = json.dumps([{"index": 0, "tag": "video", "src": "https://cdn.test/main.mp4", "context": "main-player"}])
+    state = _install_fakes(monkeypatch, [
+        {"method": "Page.loadEventFired"},
+        {"id": 5, "result": {"result": {"value": candidates}}},
+        {"method": "Network.responseReceived", "params": {"response": {"url": "https://cdn.test/main.mp4", "status": 200}}},
+        {"method": "Page.downloadWillBegin", "params": {"suggestedFilename": "main.mp4"}},
+        {"method": "Page.downloadProgress", "params": {"state": "completed"}},
+    ])
+    out.mkdir()
+    (out / "main.mp4").write_bytes(b"abcd")
+    assert browser_download.download("https://site.test/watch/1", {
+        "executable": "chrome.exe", "profile": "E:/isolated"}, part) == 4
+    navigations = [message["params"]["url"] for message in state["sent"]
+                   if message["method"] == "Page.navigate"]
+    assert navigations[-1] == "https://cdn.test/main.mp4"
+
+
 def test_chrome_download_names_http_failure(monkeypatch, tmp_path):
     _install_fakes(monkeypatch, [
         {"method": "Network.responseReceived", "params": {"response": {"url": "https://cdn.test/x.mp4", "status": 404}}},

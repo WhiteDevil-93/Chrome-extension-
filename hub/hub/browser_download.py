@@ -11,6 +11,8 @@ from pathlib import Path
 
 import websocket
 
+from .browser_mint import _AD_WORDS, _MEDIA_SUFFIXES
+
 
 class BrowserDownloadError(Exception):
     def __init__(self, code):
@@ -28,6 +30,19 @@ def _debugger_url(port: int, deadline: float) -> str:
         except (OSError, ValueError, KeyError):
             time.sleep(0.2)
     raise BrowserDownloadError("chrome-debug-unavailable")
+
+
+def _primary_candidate(candidates):
+    ranked = []
+    for item in candidates:
+        index = int(item.get("index", 0))
+        tag = str(item.get("tag") or "")
+        src = str(item.get("src") or "")
+        context = str(item.get("context") or "")
+        if not src or _AD_WORDS.search(src) or _AD_WORDS.search(context):
+            continue
+        ranked.append((10 if tag == "source" else 9, -index, src))
+    return max(ranked or [(0, 0, "")])[2]
 
 
 def download(url: str, config: dict, part_path: Path) -> int:
@@ -84,19 +99,39 @@ def download(url: str, config: dict, part_path: Path) -> int:
             "behavior": "allow", "downloadPath": str(part_path.parent)})
         send("Page.navigate", {"url": url})
         suggested = part_path.name
+        evaluation = None
         deadline = time.monotonic() + int(config.get("timeoutSec") or 120)
         while time.monotonic() < deadline:
             message = json.loads(ws.recv())
             method = message.get("method")
             if os.environ.get("BROWSER_CDP_DEBUG"):
                 print("CDP", method or f"response-{message.get('id')}")
-            if method == "Network.responseReceived":
+            if evaluation is not None and message.get("id") == evaluation:
+                raw = message.get("result", {}).get("result", {}).get("value") or "[]"
+                candidates = json.loads(raw)
+                target = _primary_candidate(candidates)
+                if not target:
+                    raise BrowserDownloadError("chrome-no-media")
+                suggested = target.rsplit("/", 1)[-1].split("?")[0] or suggested
+                if target != url:
+                    send("Page.navigate", {"url": target})
+                evaluation = None
+            elif method == "Page.loadEventFired" and not any(
+                    suffix in url.lower() for suffix in _MEDIA_SUFFIXES):
+                time.sleep(2)
+                send("Runtime.evaluate", {
+                    "expression": "JSON.stringify(Array.from(document.querySelectorAll('video,source')).map((el,index)=>({index,tag:el.tagName.toLowerCase(),src:el.currentSrc||el.src||el.getAttribute('data-src'),context:el.id+' '+el.className})))",
+                    "returnByValue": True,
+                })
+                evaluation = sequence
+            elif method == "Network.responseReceived":
                 response = message["params"]["response"]
                 if response.get("url") == url and int(response.get("status") or 0) >= 400:
                     raise BrowserDownloadError(f"http-{int(response['status'])}")
             elif method == "Network.loadingFailed":
                 error = str(message["params"].get("errorText") or "chrome-network-failed")
-                raise BrowserDownloadError(error)
+                if error != "net::ERR_ABORTED":
+                    raise BrowserDownloadError(error)
             elif method == "Page.downloadWillBegin":
                 suggested = str(message["params"].get("suggestedFilename") or suggested)
             elif method == "Page.downloadProgress":

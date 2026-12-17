@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 import time
+import webbrowser
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -36,6 +37,24 @@ from .__main__ import (
 from . import bootlog
 
 ICON_PATH = REPO_ROOT / "icons" / "icon128.png"
+
+# A tab minted on about:blank is not a page yet: console.js opens the window
+# first (Chrome's user activation is one-shot and an `await fetch` spends it)
+# and sets the URL once the hub answers. Opening these in the browser would
+# put an empty tab in front of the operator.
+POPUP_BLANK_URLS = ("", "about:blank")
+
+# Popups are invisible pages, so nothing ever frees them; the cap keeps a
+# long-lived window from accumulating them forever.
+POPUP_PAGES_KEPT = 24
+
+
+def popup_should_open(url: str) -> bool:
+    """Is this popup navigation a real page worth handing to the browser?"""
+    if not url:
+        return False
+    # Tolerant of the about:blank/ form some engines normalise to.
+    return url.strip().lower().rstrip("/") not in POPUP_BLANK_URLS
 
 
 def read_hub_token(cfg: dict) -> str:
@@ -101,11 +120,11 @@ def main(argv: Optional[list] = None) -> int:
         from PySide6.QtWidgets import (
             QApplication, QMenu, QMessageBox, QSystemTrayIcon,
         )
+        from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
         from PySide6.QtWebEngineWidgets import QWebEngineView
     except ImportError as error:
         # No Qt on this box: degrade to the browser the way the .cmd used to,
         # and say why instead of dying silently under pythonw.
-        import webbrowser
         print(f"[hub] desktop window unavailable ({error}); opening the browser",
               file=sys.stderr)
         bootlog.freeze()
@@ -125,7 +144,53 @@ def main(argv: Optional[list] = None) -> int:
             event.ignore()
             self.hide()
 
+    class _ConsolePage(QWebEnginePage):
+        """The console's page, and the host for its popups.
+
+        A bare QWebEngineView has no createWindow, so window.open has nowhere
+        to go: the console prints "popup blocked" and the operator's browser
+        never sees the page. The operator asked for popups to open IN THE
+        BROWSER, so each popup page reports the URL it is finally taken to
+        and we hand that to the system browser once — about:blank stubs are
+        skipped, because console.js opens the window before it knows the URL
+        and only then points it at the real page.
+        """
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._opened: list = []
+            self._seen_urls: set = set()
+            self.loadFinished.connect(self._open_in_browser)
+
+        def createWindow(self, window_type):
+            popup = _ConsolePage(self.profile(), self)
+            self._opened.append(popup)
+            # Popups are invisible pages with no window of their own, so
+            # nothing frees them; drop the oldest past the cap.
+            while len(self._opened) > POPUP_PAGES_KEPT:
+                oldest = self._opened.pop(0)
+                oldest.deleteLater()
+            return popup
+
+        def _open_in_browser(self, ok):
+            target = self.url().toString()
+            if self is view_page or not popup_should_open(target):
+                return
+            if target in self._seen_urls:
+                return
+            self._seen_urls.add(target)
+            try:
+                webbrowser.open(target)
+            except Exception as error:  # a missing browser must not kill the hub
+                print(f"[hub] could not open {target} in the browser: {error}",
+                      file=sys.stderr)
+
     view = _HubWindow()
+    # QWebEngineView has no profile() (that is a page method); build the page
+    # on the default profile first, then hand it to the view, and every popup
+    # created later inherits it through createWindow's self.profile().
+    view_page = _ConsolePage(QWebEngineProfile.defaultProfile(), view)
+    view.setPage(view_page)
     view.setWindowIcon(icon)
     view.setWindowTitle("Ablierated Hub")
     view.resize(1280, 860)

@@ -491,6 +491,32 @@ class JobManager:
                                           "retryAttempt": attempt + 1})
         return event
 
+    def release_paused(self, itemId: str, fresh_url: Optional[str] = None) -> dict:
+        """RT-DISPENSE: release a staged row the browser just re-minted.
+
+        The deferred-mint counterpart of `remint_item`: the row sits `paused`
+        (staged at enqueue so the pool waits for a fresh link, because only a
+        browser can mint a JS-born token), and the browser has now brought one
+        back. No retryAttempt is spent — this is the first flight, not a
+        re-mint — and a row the pool already grabbed is a no-op, so a late
+        mint never yanks the URL out of a live download.
+        """
+        item = self.db.get_item(itemId)
+        if not item or item.get("status") != ItemState.PAUSED.value:
+            return {}
+        fields: dict = {"status": ItemState.QUEUED.value,
+                        "errorClass": None, "errorCode": None}
+        fresh = str(fresh_url or "").strip()
+        if fresh and fresh != item.get("url"):
+            fields["url"] = fresh
+        self.db.update_item(itemId, **fields)
+        item = self.db.get_item(itemId)
+        event = self._status_event(item, ItemState.QUEUED)
+        self.telemetry.emit(event)
+        self._ledger(item, "hub-release",
+                     {"from": "paused", "reminted": "url" in fields})
+        return event
+
     def retry_item(self, itemId: str) -> dict:
         """Re-arm a `failed`/`expired` row so the worker pool picks it up again.
 

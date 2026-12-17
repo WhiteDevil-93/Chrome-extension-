@@ -54,3 +54,16 @@ def test_console_url_carries_the_token_only_when_there_is_one():
     with_token = build_console_url(18790, "tok&=/+")
     assert with_token.startswith("http://127.0.0.1:18790/?token=")
     assert "tok%26%3D%2F%2B" in with_token
+
+
+def test_blank_popup_stub_is_not_opened_in_the_browser():
+    # console.js opens about:blank BEFORE it knows the URL, then points the tab
+    # at the real page; opening the stub in the browser would front the operator
+    # with an empty tab for every presented link.
+    from hub.desktop_app import popup_should_open
+    assert popup_should_open("https://example.com/page") is True
+    assert popup_should_open("about:blank") is False
+    assert popup_should_open("about:blank/") is not True  # tolerant, not a page
+    assert popup_should_open("") is False
+    assert popup_should_open("   ") is False
+    assert popup_should_open("ABOUT:BLANK") is False

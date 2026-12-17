@@ -52,7 +52,7 @@ def test_chrome_download_lands_the_file(monkeypatch, tmp_path):
     part = out / "part.mp4.part"
     state = _install_fakes(monkeypatch, [
         {"method": "Network.responseReceived", "params": {"requestId": "r1", "response": {"url": "https://cdn.test/x.mp4", "status": 200}}},
-        {"id": 5, "result": {"stream": "s1"}},
+        {"id": 5, "result": {"bufferedData": "YWJjZA=="}},
         {"id": 6, "result": {"data": "YWJjZA==", "base64Encoded": True, "eof": True}},
     ])
     out.mkdir()
@@ -61,6 +61,20 @@ def test_chrome_download_lands_the_file(monkeypatch, tmp_path):
         "executable": "chrome.exe", "profile": "E:/isolated"}, part) == 4
     assert part.read_bytes() == b"abcd"
     assert state
+
+
+def test_empty_buffer_falls_back_to_get_response_body(monkeypatch, tmp_path):
+    out = tmp_path / "out"
+    part = out / "part.mp4.part"
+    _install_fakes(monkeypatch, [
+        {"method": "Network.responseReceived", "params": {"requestId": "r1", "response": {"url": "https://cdn.test/x.mp4", "status": 200}}},
+        {"id": 5, "result": {"bufferedData": ""}},
+        {"id": 6, "result": {"body": "YWJjZA==", "base64Encoded": True}},
+    ])
+    out.mkdir()
+    assert browser_download.download("https://cdn.test/x.mp4", {
+        "executable": "chrome.exe", "profile": "E:/isolated"}, part) == 4
+    assert part.read_bytes() == b"abcd"
 
 
 def test_chrome_resolves_the_pages_main_video_before_downloading(monkeypatch, tmp_path):

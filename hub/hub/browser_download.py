@@ -104,6 +104,8 @@ def download(url: str, config: dict, part_path: Path) -> int:
         evaluation = None
         stream_request = None
         read_request = None
+        body_request = None
+        network_request_id = None
         stream = None
         deadline = time.monotonic() + int(config.get("timeoutSec") or 120)
         while time.monotonic() < deadline:
@@ -116,10 +118,29 @@ def download(url: str, config: dict, part_path: Path) -> int:
                     print("CDP_STREAM_RESPONSE", message)
                 if "error" in message:
                     raise BrowserDownloadError("chrome-stream-unavailable")
-                stream = message["result"]["stream"]
-                part_path.write_bytes(b"")
-                send("IO.read", {"handle": stream})
-                read_request = sequence
+                result = message["result"]
+                if "bufferedData" in result:
+                    data = result["bufferedData"]
+                    if data:
+                        part_path.write_bytes(base64.b64decode(data))
+                        break
+                    send("Network.getResponseBody", {"requestId": network_request_id})
+                    body_request = sequence
+                else:
+                    stream = result["stream"]
+                    part_path.write_bytes(b"")
+                    send("IO.read", {"handle": stream})
+                    read_request = sequence
+            elif body_request is not None and message.get("id") == body_request:
+                if "error" in message:
+                    raise BrowserDownloadError("chrome-empty-body")
+                result = message["result"]
+                data = result.get("body") or ""
+                chunk = base64.b64decode(data) if result.get("base64Encoded") else data.encode()
+                if not chunk:
+                    raise BrowserDownloadError("chrome-empty-body")
+                part_path.write_bytes(chunk)
+                break
             elif read_request is not None and message.get("id") == read_request:
                 if "error" in message:
                     raise BrowserDownloadError("chrome-read-failed")
@@ -157,6 +178,7 @@ def download(url: str, config: dict, part_path: Path) -> int:
                 if response.get("url") == current_url:
                     if int(response.get("status") or 0) >= 400:
                         raise BrowserDownloadError(f"http-{int(response['status'])}")
+                    network_request_id = message["params"]["requestId"]
                     if any(suffix in current_url.lower() for suffix in _MEDIA_SUFFIXES):
                         send("Network.streamResourceContent", {
                             "requestId": message["params"]["requestId"]})

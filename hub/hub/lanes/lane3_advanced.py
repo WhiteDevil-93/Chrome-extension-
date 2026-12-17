@@ -207,7 +207,7 @@ class Lane3Advanced:
 
         base_cmd = [yt_dlp, "--no-playlist", "--force-overwrite"]
         if self.network_only:
-            base_cmd += ["--no-merge", "--no-postprocess", "--hls-prefer-native"]
+            base_cmd += ["--format", "best", "--hls-prefer-native"]
         if item.get("referer"):
             base_cmd += ["--referer", item["referer"]]
         # RT-STAMP: only what this hub actually handed the engine. yt-dlp picks

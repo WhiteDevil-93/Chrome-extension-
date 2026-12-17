@@ -146,11 +146,13 @@ def _log_tail(log, limit: int = _TIMEOUT_TAIL_CHARS) -> str:
 class Lane3Advanced:
     name = "advanced"
 
-    def __init__(self, disk: Any, jobs: Any, telemetry: Any, network_only: bool = False):
+    def __init__(self, disk: Any, jobs: Any, telemetry: Any, network_only: bool = False,
+                 browser_config=None):
         self.disk = disk
         self.jobs = jobs
         self.telemetry = telemetry
         self.network_only = network_only
+        self.browser_config = browser_config or {}
 
     def available(self) -> bool:
         return bool(probe_binaries().get("yt-dlp"))
@@ -204,6 +206,13 @@ class Lane3Advanced:
         subdir = self.jobs.item_subdir(item)
         part_path = self.disk.part_path(item["finalName"], subdir)
         part_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.network_only and (item.get("metadata") or {}).get("delegatePreviousStatus") == "expired":
+            from ..browser_download import BrowserDownloadError, download
+            try:
+                return {"bytesDone": download(item["url"], self.browser_config, part_path)}
+            except BrowserDownloadError as error:
+                klass = "not-found" if error.code.startswith("http-404") else "engine-failed"
+                return {"error": klass, "code": f"{error.code} (chrome-download)"}
 
         base_cmd = [yt_dlp, "--no-playlist", "--force-overwrite"]
         if self.network_only:

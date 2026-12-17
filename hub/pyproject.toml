@@ -20,6 +20,7 @@ dependencies = [
     "requests[socks]>=2.31",
     # The shared-secret token lives in the OS credential store, not config.json.
     "keyring>=25",
+    "websocket-client>=1.8",
 ]
 
 [project.optional-dependencies]

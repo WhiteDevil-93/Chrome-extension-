@@ -1529,7 +1529,8 @@ def make_app(
 
     lane2 = Lane2Direct(disk, jobs, telemetry)
     lane3 = Lane3Advanced(disk, jobs, telemetry,
-                          network_only=bool(config.get("networkOnly")))
+                          network_only=bool(config.get("networkOnly")),
+                          browser_config=config.get("browserMint") or {})
     lane3_widepipe = lane3_widepipe or Lane3Widepipe(config, disk, jobs, telemetry)
 
     # Start a background worker to process enqueued jobs

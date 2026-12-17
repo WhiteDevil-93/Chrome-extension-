@@ -236,6 +236,17 @@ MediaDetector = class MediaDetector {
     }
   }
 
+  isPromotedPost(node) {
+    const article = node.closest && node.closest('article');
+    if (!article) return false;
+    if (article.querySelector && article.querySelector('[data-testid="promotedIndicator"]')) {
+      return true;
+    }
+    const labels = article.querySelectorAll ? article.querySelectorAll('span') : [];
+    return Array.from(labels).some(label =>
+      /^(?:ad|promoted|sponsored)$/i.test(String(label.textContent || '').trim()));
+  }
+
   processNode(node) {
     if (!node || node.nodeType !== Node.ELEMENT_NODE) {
       return;
@@ -243,6 +254,9 @@ MediaDetector = class MediaDetector {
 
     const mediaTag = node.tagName.toLowerCase();
     if (mediaTag === 'video' || mediaTag === 'audio' || mediaTag === 'source') {
+      if (this.isPromotedPost(node)) {
+        return;
+      }
       // A <source> with no media MIME on its parent is almost always an
       // image srcset (e.g. a footer banner PNG) rather than a real media
       // source. The background sniffer already sees the JS-loaded stream,

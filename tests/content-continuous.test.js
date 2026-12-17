@@ -85,6 +85,21 @@ test('nested media and later src changes are both reported', () => {
   ]);
 });
 
+test('promoted post players are not reported for download', () => {
+  const { MediaDetector, messages } = loadContent();
+  const detector = new MediaDetector();
+  const article = {
+    querySelector: () => null,
+    querySelectorAll: (selector) => selector === 'span' ? [{ textContent: 'Ad' }] : []
+  };
+  const video = mediaNode('https://video.twimg.com/amplify_video/1/pl/ad.m3u8');
+  video.closest = (selector) => selector === 'article' ? article : null;
+
+  detector.processNode(video);
+
+  expect(messages.filter(message => message.action === 'mediaDetected')).toHaveLength(0);
+});
+
 test('a feed item uses its nearest card label instead of the page title', () => {
   const { MediaDetector, messages } = loadContent();
   const detector = new MediaDetector();

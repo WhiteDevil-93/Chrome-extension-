@@ -25,7 +25,7 @@ import fastapi
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import __version__, bootlog, desktop_worker, egress, lane_memory, resource_reserve, sites
+from . import __version__, bootlog, browser_mint, desktop_worker, egress, lane_memory, resource_reserve, sites
 from .auth import AuthManager
 from .db import HubDB
 from .disk import DiskManager
@@ -33,7 +33,7 @@ from .hostnames import host_of, normalize_host
 from .jobs import JobManager
 from .lanes import Lane1Page, Lane2Direct, Lane3Advanced, Lane3Widepipe
 from .lanes.lane2_direct import (DEAD_LINK_ERROR, ESCALATE_MANIFEST,
-                                        _proxies_for, probe_url)
+                                        _proxies_for, extract_video_url, probe_url)
 from .lanes.widepipe_segments import looks_like_manifest
 
 from .protocol import (
@@ -154,7 +154,7 @@ def _disk_error_code(error: OSError) -> str:
     return "disk-error"
 
 
-def _network_fresh_url(item, lane2):
+def _network_fresh_url(item, lane2, browser=None):
     metadata = item.get("metadata") or {}
     if metadata.get("delegatePreviousStatus") != "expired":
         return str(item.get("url") or "")
@@ -165,6 +165,10 @@ def _network_fresh_url(item, lane2):
     if fresh:
         return fresh
     page = str(item.get("pageUrl") or item.get("referer") or "").strip()
+    if page and browser is not None:
+        fresh = extract_video_url(browser(page) or "", page)
+        if fresh:
+            return fresh
     return page or str(item.get("url") or "")
 
 
@@ -1611,7 +1615,10 @@ def make_app(
                     print(f"Progress emit error: {e}")
             
             if config.get("networkOnly"):
-                fresh = _network_fresh_url(item, lane2)
+                fresh = _network_fresh_url(
+                    item, lane2,
+                    browser=lambda page: browser_mint.render(
+                        page, config.get("browserMint") or {}))
                 if fresh and fresh != item.get("url"):
                     jobs.db.update_item(item_id, url=fresh)
                     item = dict(item, url=fresh)

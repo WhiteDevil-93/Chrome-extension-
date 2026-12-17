@@ -95,6 +95,8 @@ def delegate(laptop: str, desktop: str, count: int, dry_run: bool = False) -> in
         if str(row.get("status") or "") == "expired":
             item["metadata"] = dict(item.get("metadata") or {})
             item["metadata"]["delegatePreviousStatus"] = "expired"
+            if not item.get("referer") and held["item"].get("pageUrl"):
+                item["referer"] = held["item"]["pageUrl"]
         item["proxy"] = "127.0.0.1:9050"
         payload = {
             "jobId": str(row.get("jobId") or f"desktop-{item_id}"),

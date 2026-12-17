@@ -87,7 +87,8 @@ def test_expired_rows_are_offered_only_when_capacity_opens():
     def post(base, _token, path, payload, timeout=20):
         calls.append((base, path, payload))
         if path == "/api/delegate":
-            return 200, {"item": {"itemId": "item-dead", "url": "https://cdn.test/dead.mp4"},
+            return 200, {"item": {"itemId": "item-dead", "url": "https://cdn.test/dead.mp4",
+                                  "pageUrl": "https://site.test/watch/dead"},
                          "previousStatus": "expired"}
         return 200, {"ok": True}
 
@@ -99,6 +100,7 @@ def test_expired_rows_are_offered_only_when_capacity_opens():
     payload = next(payload for base, path, payload in calls
                    if base == "desktop" and path == "/enqueue")
     assert payload["items"][0]["metadata"]["delegatePreviousStatus"] == "expired"
+    assert payload["items"][0]["referer"] == "https://site.test/watch/dead"
     assert not any(path == "/remint" for _base, path, _ in calls)
 
 

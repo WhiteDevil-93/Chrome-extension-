@@ -1421,7 +1421,7 @@ def make_app(
                 return _error_response(404, "not-found", "item-unknown")
             if item["status"] in _TERMINAL_ITEM_STATUSES:
                 return _error_response(409, "conflict", "item-terminal")
-            if item["status"] == ItemState.PAUSED.value and item.get("errorClass") == "delegated":
+            if item.get("errorClass") == "delegated":
                 return _error_response(409, "conflict", "item-delegated")
             state = (ItemState.QUEUED if item["status"] == ItemState.PAUSED.value
                      else ItemState(item["status"]))

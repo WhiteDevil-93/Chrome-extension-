@@ -139,6 +139,10 @@ def test_resume_cannot_pull_a_delegated_hold_into_the_local_pool(tmp_hub, pair_t
     row = tmp_hub.db.get_item("item-held")
     assert row["status"] == "paused"
     assert row["errorCode"] == "desktop"
+    tmp_hub.db.update_item("item-held", status="downloading")
+    assert tmp_hub.client.post("/command", json={
+        "type": "resume", "itemId": "item-held"}).status_code == 409
+    assert tmp_hub.db.get_item("item-held")["status"] == "downloading"
 
 
 def test_retry_of_a_failed_item_requeues_and_clears_the_error(tmp_hub, pair_token):

@@ -2313,10 +2313,12 @@ class HubDB:
         # fresh link is the same lost hand-off, and parking behind a browser that
         # stopped polling is the one-way door this function exists to prevent. It
         # falls back to the queue on the link it already has — worse link, live
-        # download, no row invisible forever.
+        # download, no row invisible forever. Delegated rows stay held for the
+        # other machine even when an old presentation lease expires.
         cur = self.conn.execute(
             "UPDATE items SET presentedAt = NULL, status = 'queued' "
-            "WHERE presentedAt IS NOT NULL AND presentedAt < ? AND status = 'paused'",
+            "WHERE presentedAt IS NOT NULL AND presentedAt < ? AND status = 'paused'"
+            " AND (errorClass IS NULL OR errorClass != 'delegated')",
             (cutoff,))
         reclaimed += int(cur.rowcount or 0)
         if reclaimed:
@@ -2341,14 +2343,16 @@ class HubDB:
 
         Only never-presented rows are touched: a paused row WITH a presentedAt stamp
         is a deferred-mint row the browser is working on, and reclaim_presented
-        already handles the case where that browser died.
+        already handles the case where that browser died. A delegated hold belongs
+        to the other machine and is never reclaimed into the local pool.
         """
         minutes = max(1, int(age_minutes))
         cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                time.gmtime(time.time() - minutes * 60))
         cur = self.conn.execute(
             "UPDATE items SET status = 'queued' "
-            "WHERE status = 'paused' AND presentedAt IS NULL AND created_at < ?",
+            "WHERE status = 'paused' AND presentedAt IS NULL AND created_at < ?"
+            " AND (errorClass IS NULL OR errorClass != 'delegated')",
             (cutoff,))
         reclaimed = int(cur.rowcount or 0)
         if reclaimed:

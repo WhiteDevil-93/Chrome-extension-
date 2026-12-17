@@ -101,6 +101,18 @@ def test_a_presented_paused_row_is_not_starved(tmp_hub, pair_token):
     assert tmp_hub.db.get_item("SP-3")["status"] == "paused"
 
 
+def test_a_delegated_hold_survives_both_stale_sweeps(tmp_hub, pair_token):
+    _pause(tmp_hub, "SP-DELEGATED", created_at="2026-12-16T21:46:00Z")
+    tmp_hub.db.update_item("SP-DELEGATED", errorClass="delegated", errorCode="desktop")
+    tmp_hub.db.mark_presented(["SP-DELEGATED"], when="2026-12-16T21:47:00Z")
+    assert tmp_hub.db.reclaim_presented(lease_minutes=30) == 0
+    tmp_hub.db.update_item("SP-DELEGATED", presentedAt=None)
+    assert tmp_hub.db.reclaim_stale_paused(age_minutes=30) == 0
+    row = tmp_hub.db.get_item("SP-DELEGATED")
+    assert row["status"] == "paused"
+    assert row["errorCode"] == "desktop"
+
+
 def test_a_queued_row_is_not_paused(tmp_hub, pair_token):
     """The sweep only touches paused rows; a queued row is already in the pump."""
     _enqueue(tmp_hub, "SP-4")

@@ -327,3 +327,25 @@ def test_network_only_yt_dlp_never_merges_on_the_desktop(tmp_hub, pair_token, mo
     lane3.fetch_item(tmp_hub.db.get_item("item-lane3"))
     for flag in ("--format", "best", "--hls-prefer-native"):
         assert flag in seen["cmd"]
+
+
+def test_expired_network_only_item_uses_yt_dlp_not_a_page_player(tmp_hub, monkeypatch):
+    seen = {}
+
+    def fake_run(self, cmd, part_path, item_id, on_progress):
+        seen["cmd"] = cmd
+        part_path.write_bytes(b"main video")
+        return 0, "", False
+
+    monkeypatch.setattr("hub.lanes.lane3_advanced.probe_binaries", lambda: {"yt-dlp": "yt-dlp"})
+    monkeypatch.setattr(Lane3Advanced, "_run", fake_run)
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane3 = Lane3Advanced(tmp_hub.disk, jobs, tmp_hub.telemetry, network_only=True)
+    result = lane3.fetch_item({
+        "itemId": "item-expired",
+        "url": "https://site.test/watch/main",
+        "finalName": "main.mp4",
+        "metadata": {"delegatePreviousStatus": "expired"},
+    })
+    assert result["bytesDone"] == len(b"main video")
+    assert seen["cmd"][-1] == "https://site.test/watch/main"

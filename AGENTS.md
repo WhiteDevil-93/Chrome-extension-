@@ -136,6 +136,10 @@ release build was the one path that left `dist/firefox` current and `dist/pack` 
 
 ## Host runtime contract
 
+- Browser minting must use the page's own `VideoObject` metadata. Never guess the
+  main video from `<video>`/`<source>` players: banner ads are players too. Pass
+  unresolved pages to yt-dlp, and verify a new capture path against duration and
+  content before calling a completed row a successful download.
 - Frame fields are coerced once at decode (`coerceMessage` in `host.js`). A new
   message field must be added to its string/boolean/array/object table, or it
   arrives untyped. Wrong types get `code: 'bad-request'` with the field named;

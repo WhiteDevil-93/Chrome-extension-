@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from html.parser import HTMLParser
@@ -20,10 +21,14 @@ class _PrimaryVideoParser(HTMLParser):
         super().__init__()
         self.stack = []
         self.candidates = []
+        self.video_objects = []
+        self._json_script = None
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
         self.stack.append((tag, values))
+        if tag == "script" and values.get("type", "").lower() == "application/ld+json":
+            self._json_script = []
         if tag not in ("video", "source"):
             return
         src = values.get("src") or values.get("data-src")
@@ -39,32 +44,48 @@ class _PrimaryVideoParser(HTMLParser):
         self.handle_starttag(tag, attrs)
         if self.stack:
             self.stack.pop()
+        if tag == "script":
+            self._json_script = None
+
+    def handle_data(self, data):
+        if self._json_script is not None:
+            self._json_script.append(data)
 
     def handle_endtag(self, tag):
+        if tag == "script" and self._json_script is not None:
+            try:
+                value = json.loads("".join(self._json_script))
+            except json.JSONDecodeError:
+                value = None
+            self.video_objects.extend(_find_video_objects(value))
+            self._json_script = None
         for index in range(len(self.stack) - 1, -1, -1):
             if self.stack[index][0] == tag:
                 del self.stack[index:]
                 break
 
 
+def _find_video_objects(value):
+    if isinstance(value, list):
+        for child in value:
+            yield from _find_video_objects(child)
+    elif isinstance(value, dict):
+        kind = value.get("@type")
+        if kind == "VideoObject" or isinstance(kind, list) and "VideoObject" in kind:
+            yield value
+        for child in value.values():
+            if isinstance(child, (dict, list)):
+                yield from _find_video_objects(child)
+
+
 def extract_primary_video_url(page_html: str, page_url: str) -> str | None:
     parser = _PrimaryVideoParser()
     parser.feed(page_html or "")
-    ranked = []
-    for index, tag, attrs, src, context in parser.candidates:
-        if _AD_WORDS.search(context) or _AD_WORDS.search(src):
-            continue
-        score = 10 if tag == "source" else 9
-        try:
-            area = int(attrs.get("width", 0)) * int(attrs.get("height", 0))
-        except (TypeError, ValueError):
-            area = 0
-        score += min(area // 100000, 5)
-        ranked.append((score, -index, urljoin(page_url, src)))
-    if not ranked:
-        return None
-    ranked.sort(reverse=True)
-    return ranked[0][2]
+    for video in parser.video_objects:
+        src = video.get("contentUrl")
+        if isinstance(src, str) and src and not _AD_WORDS.search(src):
+            return urljoin(page_url, src)
+    return None
 
 
 
@@ -99,7 +120,8 @@ def render(page: str, config: dict, *, runner=subprocess.run) -> str:
         proc = runner(
             args,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

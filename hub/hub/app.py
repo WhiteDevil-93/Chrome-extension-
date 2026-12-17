@@ -25,17 +25,24 @@ import fastapi
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import __version__, bootlog, browser_mint, desktop_worker, egress, lane_memory, resource_reserve, sites
+from . import (
+    __version__,
+    bootlog,
+    browser_mint,
+    desktop_worker,
+    egress,
+    lane_memory,
+    resource_reserve,
+    sites,
+)
 from .auth import AuthManager
 from .db import HubDB
 from .disk import DiskManager
 from .hostnames import host_of, normalize_host
 from .jobs import JobManager
 from .lanes import Lane1Page, Lane2Direct, Lane3Advanced, Lane3Widepipe
-from .lanes.lane2_direct import (DEAD_LINK_ERROR, ESCALATE_MANIFEST,
-                                        _proxies_for, probe_url)
+from .lanes.lane2_direct import DEAD_LINK_ERROR, ESCALATE_MANIFEST, _proxies_for, probe_url
 from .lanes.widepipe_segments import looks_like_manifest
-
 from .protocol import (
     ChunkResumeRequest,
     CommandPayload,
@@ -1529,8 +1536,7 @@ def make_app(
 
     lane2 = Lane2Direct(disk, jobs, telemetry)
     lane3 = Lane3Advanced(disk, jobs, telemetry,
-                          network_only=bool(config.get("networkOnly")),
-                          browser_config=config.get("browserMint") or {})
+                          network_only=bool(config.get("networkOnly")))
     lane3_widepipe = lane3_widepipe or Lane3Widepipe(config, disk, jobs, telemetry)
 
     # Start a background worker to process enqueued jobs

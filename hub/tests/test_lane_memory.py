@@ -300,6 +300,15 @@ def test_network_refresh_happens_only_for_expired_items():
         == "https://cdn.test/live.mp4"
     assert lane.calls == 1
 
+    class NoFresh:
+        def _attach_fresh_url(self, item, url, proxies, verdict):
+            return {}
+
+    assert _network_fresh_url({"url": "https://cdn.test/dead.mp4",
+                               "pageUrl": "https://site.test/watch/1",
+                               "metadata": {"delegatePreviousStatus": "expired"}}, NoFresh()) \
+        == "https://site.test/watch/1"
+
 
 def test_choose_lane_widepipe_is_structural():
     from hub.app import choose_lane

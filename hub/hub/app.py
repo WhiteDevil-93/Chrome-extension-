@@ -161,7 +161,11 @@ def _network_fresh_url(item, lane2):
     refreshed = lane2._attach_fresh_url(
         item, str(item.get("url") or ""), _proxies_for(item),
         {"error": DEAD_LINK_ERROR})
-    return str(refreshed.get("freshUrl") or item.get("url") or "")
+    fresh = str(refreshed.get("freshUrl") or "")
+    if fresh:
+        return fresh
+    page = str(item.get("pageUrl") or item.get("referer") or "").strip()
+    return page or str(item.get("url") or "")
 
 
 def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe, db=None,

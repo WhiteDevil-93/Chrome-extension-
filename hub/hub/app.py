@@ -1421,7 +1421,11 @@ def make_app(
                 return _error_response(404, "not-found", "item-unknown")
             if item["status"] in _TERMINAL_ITEM_STATUSES:
                 return _error_response(409, "conflict", "item-terminal")
-            event = jobs.set_state(payload.itemId, ItemState.DOWNLOADING)
+            if item["status"] == ItemState.PAUSED.value and item.get("errorClass") == "delegated":
+                return _error_response(409, "conflict", "item-delegated")
+            state = (ItemState.QUEUED if item["status"] == ItemState.PAUSED.value
+                     else ItemState(item["status"]))
+            event = jobs.set_state(payload.itemId, state)
             return JSONResponse(status_code=200, content=event)
 
         if payload.type == "reprioritize":

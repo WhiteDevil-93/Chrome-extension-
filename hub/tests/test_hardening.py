@@ -111,7 +111,7 @@ def test_pause_on_a_live_item_still_200(tmp_hub, pair_token):
     assert tmp_hub.db.get_item("item-live")["status"] == "paused"
     r = tmp_hub.client.post("/command", json={"type": "resume", "itemId": "item-live"})
     assert r.status_code == 200
-    assert tmp_hub.db.get_item("item-live")["status"] == "downloading"
+    assert tmp_hub.db.get_item("item-live")["status"] == "queued"
 
 
 def test_pause_and_resume_are_idempotent_on_their_own_state(tmp_hub, pair_token):
@@ -127,6 +127,18 @@ def test_pause_and_resume_are_idempotent_on_their_own_state(tmp_hub, pair_token)
     # resuming a live/downloading item is 200; resuming again is 200
     assert tmp_hub.client.post("/command", json={"type": "resume", "itemId": "item-idem"}).status_code == 200
     assert tmp_hub.client.post("/command", json={"type": "resume", "itemId": "item-idem"}).status_code == 200
+
+
+def test_resume_cannot_pull_a_delegated_hold_into_the_local_pool(tmp_hub, pair_token):
+    _enqueue(tmp_hub, item_id="item-held")
+    tmp_hub.db.update_item("item-held", status="paused", errorClass="delegated",
+                           errorCode="desktop")
+    response = tmp_hub.client.post("/command", json={"type": "resume", "itemId": "item-held"})
+    assert response.status_code == 409
+    assert response.json()["code"] == "item-delegated"
+    row = tmp_hub.db.get_item("item-held")
+    assert row["status"] == "paused"
+    assert row["errorCode"] == "desktop"
 
 
 def test_retry_of_a_failed_item_requeues_and_clears_the_error(tmp_hub, pair_token):

@@ -15,6 +15,7 @@ import keyring
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hub"))
 from hub.cli import get  # noqa: E402
+from hub.lanes.widepipe_segments import looks_like_manifest  # noqa: E402
 
 ITEM_FIELDS = (
     "itemId", "url", "urls", "namingHint", "referer", "cookies", "metadata",
@@ -76,7 +77,9 @@ def delegate(laptop: str, desktop: str, count: int, dry_run: bool = False) -> in
             print(f"laptop expired read failed: HTTP {status}")
             return 0
         rows = rows + expired
-    candidates = rows[:count]
+    candidates = [row for row in rows
+                  if str(row.get("laneTag") or row.get("lane") or "").lower() != "widepipe"
+                  and not looks_like_manifest(str(row.get("url") or ""))][:count]
     print(f"desktop reserve open; {len(candidates)} queued candidate(s)")
     if dry_run:
         return 0

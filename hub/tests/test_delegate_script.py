@@ -99,6 +99,35 @@ def test_expired_rows_are_offered_only_when_capacity_opens():
     assert not any(path == "/remint" for _base, path, _ in calls)
 
 
+def test_manifest_and_drm_jobs_stay_on_the_laptop():
+    enqueued = []
+
+    def get(base, _token, path, timeout=20):
+        if path == "/api/summary":
+            return 200, {"maxWorkers": 1, "activeBacklog": 0,
+                         "resourceReserve": {"enabled": True, "allowed": True}}
+        return 200, [
+            {"itemId": "item-manifest", "jobId": "job-m", "url": "https://cdn.test/a.m3u8"},
+            {"itemId": "item-direct", "jobId": "job-d", "url": "https://cdn.test/a.mp4"},
+        ]
+
+    def post(base, _token, path, payload, timeout=20):
+        if base == "desktop" and path == "/enqueue":
+            enqueued.append(payload["items"][0]["itemId"])
+        if path == "/api/delegate":
+            item_id = payload["itemId"]
+            return 200, {"item": {"itemId": item_id,
+                                  "url": f"https://cdn.test/{item_id}.mp4"},
+                         "previousStatus": "queued"}
+        return 200, {"ok": True}
+
+    with patch.object(delegator.keyring, "get_password", side_effect=_credentials), \
+         patch.object(delegator, "get", side_effect=get), \
+         patch.object(delegator, "post", side_effect=post):
+        assert delegator.delegate("laptop", "desktop", 2) == 1
+    assert enqueued == ["item-direct"]
+
+
 def test_full_desktop_pool_waits_instead_of_queuing_more_work():
     with patch.object(delegator.keyring, "get_password", side_effect=_credentials), \
          patch.object(delegator, "get", return_value=(200, {

@@ -303,3 +303,27 @@ def test_yt_dlp_is_launched_without_a_console_window(tmp_hub, pair_token, monkey
     part = tmp_hub.disk.part_path("hidden.mp4", "Downloads")
     assert lane3._run(["yt-dlp", "-o", str(part), "u"], part, "item-hidden", None) == (0, "", False)
     assert seen["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def test_network_only_yt_dlp_never_merges_on_the_desktop(tmp_hub, pair_token, monkeypatch):
+    seen = {}
+
+    class Immediate:
+        def __init__(self, cmd, **kwargs):
+            seen["cmd"] = cmd
+            self.returncode = 0
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr("hub.lanes.lane3_advanced.subprocess.Popen", Immediate)
+    monkeypatch.setattr("hub.lanes.lane3_advanced.probe_binaries", lambda: {"yt-dlp": "yt-dlp"})
+    _enqueue(tmp_hub, "https://lane3.invalid/network-only.mp4")
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    lane3 = Lane3Advanced(tmp_hub.disk, jobs, tmp_hub.telemetry, network_only=True)
+    lane3.fetch_item(tmp_hub.db.get_item("item-lane3"))
+    for flag in ("--no-merge", "--no-postprocess", "--hls-prefer-native"):
+        assert flag in seen["cmd"]

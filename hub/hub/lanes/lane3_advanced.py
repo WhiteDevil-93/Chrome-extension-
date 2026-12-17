@@ -146,10 +146,11 @@ def _log_tail(log, limit: int = _TIMEOUT_TAIL_CHARS) -> str:
 class Lane3Advanced:
     name = "advanced"
 
-    def __init__(self, disk: Any, jobs: Any, telemetry: Any):
+    def __init__(self, disk: Any, jobs: Any, telemetry: Any, network_only: bool = False):
         self.disk = disk
         self.jobs = jobs
         self.telemetry = telemetry
+        self.network_only = network_only
 
     def available(self) -> bool:
         return bool(probe_binaries().get("yt-dlp"))
@@ -205,6 +206,8 @@ class Lane3Advanced:
         part_path.parent.mkdir(parents=True, exist_ok=True)
 
         base_cmd = [yt_dlp, "--no-playlist", "--force-overwrite"]
+        if self.network_only:
+            base_cmd += ["--no-merge", "--no-postprocess", "--hls-prefer-native"]
         if item.get("referer"):
             base_cmd += ["--referer", item["referer"]]
         # RT-STAMP: only what this hub actually handed the engine. yt-dlp picks

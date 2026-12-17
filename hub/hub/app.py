@@ -154,7 +154,8 @@ def _disk_error_code(error: OSError) -> str:
     return "disk-error"
 
 
-def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe, db=None):
+def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe, db=None,
+                network_only=False):
     """Pure dispatch: DRM candidates only to widepipe; normal only to lane 2.
 
     A `widepipe` item never falls back to lane 2 — its URL is a manifest, not a
@@ -167,6 +168,8 @@ def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe, db=None):
     are structural and stay untouched — the ledger is a hint over the default
     order, never an override of it.
     """
+    if network_only:
+        return lane3_advanced if lane3_advanced.available() else lane2
     lane = item.get("lane")
     if lane == "widepipe":
         return lane3_widepipe
@@ -1507,7 +1510,8 @@ def make_app(
         )
 
     lane2 = Lane2Direct(disk, jobs, telemetry)
-    lane3 = Lane3Advanced(disk, jobs, telemetry)
+    lane3 = Lane3Advanced(disk, jobs, telemetry,
+                          network_only=bool(config.get("networkOnly")))
     lane3_widepipe = lane3_widepipe or Lane3Widepipe(config, disk, jobs, telemetry)
 
     # Start a background worker to process enqueued jobs
@@ -1593,7 +1597,8 @@ def make_app(
                     print(f"Progress emit error: {e}")
             
             lane = choose_lane(item, lane2=lane2, lane3_advanced=lane3,
-                              lane3_widepipe=lane3_widepipe, db=jobs.db)
+                              lane3_widepipe=lane3_widepipe, db=jobs.db,
+                              network_only=bool(config.get("networkOnly")))
             host = host_of(item.get("url"))
             lane_name = type(lane).__name__
             result = lane.fetch_item(item, on_progress=on_progress)
@@ -1948,6 +1953,7 @@ def make_app(
         # status line was blaming a browser for a full pool. The DB stays
         # data-only; the width is stamped by the process that chose it.
         body["maxWorkers"] = int(MAX_WORKERS)
+        body["networkOnly"] = bool(config.get("networkOnly"))
         body["resourceReserve"] = resource_reserve.evaluate(config.get("resourceReserve"))
         return JSONResponse(status_code=200, content=body)
 

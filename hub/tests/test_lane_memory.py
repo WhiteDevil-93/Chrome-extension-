@@ -269,6 +269,17 @@ def test_choose_lane_default_without_memory():
     assert chosen is lane2
 
 
+def test_choose_lane_network_only_uses_yt_dlp_without_widepipe():
+    from hub.app import choose_lane
+    advanced = Lane3Advanced(available=True)
+    for media in (item("https://example.com/a.mp4"),
+                  item("https://example.com/a.m3u8"),
+                  item("https://example.com/a.mp4", lane="widepipe")):
+        chosen = choose_lane(media, lane2=Lane2Direct(), lane3_advanced=advanced,
+                             lane3_widepipe=Lane3Widepipe(), network_only=True)
+        assert chosen is advanced
+
+
 def test_choose_lane_widepipe_is_structural():
     from hub.app import choose_lane
     widepipe = Lane3Widepipe()

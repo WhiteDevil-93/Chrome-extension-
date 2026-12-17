@@ -42,3 +42,21 @@ def test_delegate_rejects_unknown_and_non_queued_rows(tmp_hub, pair_token):
     release = tmp_hub.client.post("/api/delegate/release", json={"itemId": "item-active"})
     assert release.status_code == 409
     assert release.json()["code"] == "item-not-delegated"
+
+
+def test_expired_handoff_restores_expired_on_release(tmp_hub, pair_token):
+    tmp_hub.app.state.worker_stop.set()
+    tmp_hub.client.post("/enqueue", json={
+        "jobId": "job-delegate-expired",
+        "items": [{"itemId": "item-expired", "url": "https://cdn.test/dead.mp4"}],
+    })
+    tmp_hub.db.update_item("item-expired", status="expired")
+    held = tmp_hub.client.post("/api/delegate", json={"itemId": "item-expired"})
+    assert held.status_code == 200, held.text
+    assert held.json()["previousStatus"] == "expired"
+    assert tmp_hub.db.get_item("item-expired")["status"] == "paused"
+
+    released = tmp_hub.client.post("/api/delegate/release", json={
+        "itemId": "item-expired", "previousStatus": "expired"})
+    assert released.status_code == 200, released.text
+    assert tmp_hub.db.get_item("item-expired")["status"] == "expired"

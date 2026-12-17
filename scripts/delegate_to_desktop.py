@@ -68,6 +68,14 @@ def delegate(laptop: str, desktop: str, count: int, dry_run: bool = False) -> in
     if status != 200 or not isinstance(rows, list):
         print(f"laptop queue read failed: HTTP {status}")
         return 0
+    if len(rows) < count:
+        wanted = count - len(rows)
+        status, expired = get(laptop, laptop_token,
+                              f"/api/jobs?status=expired&limit={wanted}", timeout=20)
+        if status != 200 or not isinstance(expired, list):
+            print(f"laptop expired read failed: HTTP {status}")
+            return 0
+        rows = rows + expired
     candidates = rows[:count]
     print(f"desktop reserve open; {len(candidates)} queued candidate(s)")
     if dry_run:
@@ -90,7 +98,8 @@ def delegate(laptop: str, desktop: str, count: int, dry_run: bool = False) -> in
         status, answer = post(desktop, desktop_token, "/enqueue", payload, timeout=30)
         if status != 200:
             release_status, _ = post(laptop, laptop_token, "/api/delegate/release",
-                                     {"itemId": item_id})
+                                     {"itemId": item_id,
+                                      "previousStatus": held.get("previousStatus") or "queued"})
             print(f"desktop enqueue refused for {item_id}: HTTP {status}; "
                   f"laptop release HTTP {release_status}")
             continue

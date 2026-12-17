@@ -2035,12 +2035,14 @@ def make_app(
         item = jobs.get_item(item_id) if item_id else None
         if not item:
             return _error_response(404, "not-found", "item-unknown")
-        if item.get("status") != "queued":
+        if item.get("status") not in ("queued", "expired"):
             return _error_response(409, "conflict", "item-not-queued")
+        previous = item["status"]
         event = jobs.set_state(item_id, ItemState.PAUSED,
                                errorClass="delegated", errorCode=target)
         return JSONResponse(status_code=200, content={"item": item,
                                                      "delegated": target,
+                                                     "previousStatus": previous,
                                                      "event": event})
 
     @app.post("/api/delegate/release")
@@ -2059,7 +2061,10 @@ def make_app(
             return _error_response(404, "not-found", "item-unknown")
         if item.get("status") != "paused" or item.get("errorClass") != "delegated":
             return _error_response(409, "conflict", "item-not-delegated")
-        event = jobs.set_state(item_id, ItemState.QUEUED,
+        previous = str(body.get("previousStatus") or "queued")
+        if previous not in ("queued", "expired"):
+            return _error_response(400, "bad-request", "delegate-status-invalid")
+        event = jobs.set_state(item_id, ItemState(previous),
                                errorClass=None, errorCode=None)
         return JSONResponse(status_code=200, content=event)
 

@@ -72,6 +72,33 @@ def test_failed_desktop_enqueue_releases_the_laptop_hold():
     assert ("laptop", "/api/delegate/release") in calls
 
 
+def test_expired_rows_are_offered_only_when_capacity_opens():
+    calls = []
+
+    def get(base, _token, path, timeout=20):
+        if path == "/api/summary":
+            return 200, {"maxWorkers": 1, "activeBacklog": 0,
+                         "resourceReserve": {"enabled": True, "allowed": True}}
+        if "status=expired" in path:
+            return 200, [{"itemId": "item-dead", "jobId": "job-dead",
+                          "url": "https://cdn.test/dead.mp4", "status": "expired"}]
+        return 200, []
+
+    def post(base, _token, path, payload, timeout=20):
+        calls.append((base, path, payload))
+        if path == "/api/delegate":
+            return 200, {"item": {"itemId": "item-dead", "url": "https://cdn.test/dead.mp4"},
+                         "previousStatus": "expired"}
+        return 200, {"ok": True}
+
+    with patch.object(delegator.keyring, "get_password", side_effect=_credentials), \
+         patch.object(delegator, "get", side_effect=get), \
+         patch.object(delegator, "post", side_effect=post):
+        assert delegator.delegate("laptop", "desktop", 1) == 1
+    assert any(base == "desktop" and path == "/enqueue" for base, path, _ in calls)
+    assert not any(path == "/remint" for _base, path, _ in calls)
+
+
 def test_full_desktop_pool_waits_instead_of_queuing_more_work():
     with patch.object(delegator.keyring, "get_password", side_effect=_credentials), \
          patch.object(delegator, "get", return_value=(200, {

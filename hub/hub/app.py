@@ -28,7 +28,6 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from . import (
     __version__,
     bootlog,
-    browser_mint,
     desktop_worker,
     egress,
     lane_memory,
@@ -161,7 +160,7 @@ def _disk_error_code(error: OSError) -> str:
     return "disk-error"
 
 
-def _network_fresh_url(item, lane2, browser=None):
+def _network_fresh_url(item, lane2):
     metadata = item.get("metadata") or {}
     if metadata.get("delegatePreviousStatus") != "expired":
         return str(item.get("url") or "")
@@ -172,10 +171,6 @@ def _network_fresh_url(item, lane2, browser=None):
     if fresh:
         return fresh
     page = str(item.get("pageUrl") or item.get("referer") or "").strip()
-    if page and browser is not None:
-        fresh = browser_mint.extract_primary_video_url(browser(page) or "", page)
-        if fresh:
-            return fresh
     return page or str(item.get("url") or "")
 
 
@@ -1626,10 +1621,7 @@ def make_app(
                     print(f"Progress emit error: {e}")
             
             if config.get("networkOnly"):
-                fresh = _network_fresh_url(
-                    item, lane2,
-                    browser=lambda page: browser_mint.render(
-                        page, config.get("browserMint") or {}))
+                fresh = _network_fresh_url(item, lane2)
                 if fresh and fresh != item.get("url"):
                     jobs.db.update_item(item_id, url=fresh)
                     item = dict(item, url=fresh)

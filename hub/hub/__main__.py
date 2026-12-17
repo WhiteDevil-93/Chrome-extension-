@@ -74,7 +74,7 @@ def load_config(path: Path, root_dir: Optional[str] = None) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         try:
-            cfg = json.loads(path.read_text(encoding="utf-8"))
+            cfg = json.loads(path.read_text(encoding="utf-8-sig"))
         except Exception:
             cfg = {}
     else:

@@ -1,13 +1,32 @@
 """Things the audit found answering 200 to anyone on loopback, or 500 to a mistake."""
 
 
+import json
+
 import httpx
+from hub.__main__ import load_config
 from hub.jobs import JobManager
 from hub.lanes.lane2_direct import _browser_headers
 
 
 def _raw_client(tmp_hub):
     return httpx.Client(base_url=f"http://127.0.0.1:{tmp_hub.port}", timeout=10.0)
+
+
+def test_config_loader_preserves_settings_with_a_windows_bom(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({
+        "networkOnly": True,
+        "maxWorkers": 3,
+        "root_dir": "E:/Downloads/Ablierated",
+        "browserMint": {"proxy": "socks5://127.0.0.1:19050"},
+    }), encoding="utf-8-sig")
+    monkeypatch.setattr("hub.__main__._keychain_get", lambda: "stored-token")
+    cfg = load_config(path)
+    assert cfg["networkOnly"] is True
+    assert cfg["maxWorkers"] == 3
+    assert cfg["root_dir"] == "E:/Downloads/Ablierated"
+    assert cfg["browserMint"]["proxy"] == "socks5://127.0.0.1:19050"
 
 
 def test_jobs_api_is_not_readable_without_the_token(tmp_hub, pair_token):

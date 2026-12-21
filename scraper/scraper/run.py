@@ -51,7 +51,7 @@ from .core.state import State
 from .core.targets import visible
 from .detectors import DomDig, Finding, ManifestHunter, PlayerConfig, StateSpelunker
 from .detectors.api_reflector import ApiReflector, RecordedRequest
-from .detectors.base import TechniqueRefused
+from .detectors.base import TechniqueRefused, is_ad_url
 from .digging import LinkGraph, PaginationSolver, ScrollDriver, SitemapAndArchive
 from .digging._fetch import MAX_PAGE_BYTES, Fetch, PageResponse, page_fetch
 from .digging.link_graph import extract_links
@@ -551,6 +551,14 @@ class DiscoveryRun:
             )
             return None
 
+    def _api_transport(self, url: str, headers: tuple[tuple[str, str], ...]):
+        """Replay through this run's confined transport, preserving session headers."""
+        try:
+            return self.fetch(url, headers=headers)
+        except TypeError:
+            # Custom operator/test fetchers may only accept a URL.
+            return self.fetch(url)
+
     def _reflect_api(
         self,
         page_url: str,
@@ -562,7 +570,7 @@ class DiscoveryRun:
             targets=self.targets,
             rider=self.rider,
             governor=None,
-            transport=None,
+            transport=self._api_transport,
             logbook=self.logbook,
         )
         try:
@@ -604,6 +612,9 @@ class DiscoveryRun:
         counts: dict[str, int],
     ) -> None:
         self._findings += 1
+        if is_ad_url(finding.url, page_url):
+            self._refuse(finding.url, "ad-asset")
+            return
         if finding.url in items:
             # First lane to name a URL wins; a run does not list one media twice.
             return

@@ -37,6 +37,7 @@ from ..detectors.base import (
     KIND_VIDEO,
     Finding,
     absolutize,
+    is_ad_url,
     media_kind,
     require,
 )
@@ -122,7 +123,7 @@ class ViewerEmulation:
     def _admit(self, page_url: str, observed: Observed) -> Finding | None:
         """One observed request, or None with the reason logged."""
         url = absolutize(page_url, str(observed.url))
-        if url is None:
+        if url is None or is_ad_url(url, page_url):
             return None
         if not visible(url, self.targets):
             # The page fetched a host the operator never listed. It is the site's

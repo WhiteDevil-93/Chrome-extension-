@@ -24,6 +24,7 @@ rem host.js at start: ABLIERATED_HOST_EXTRA_ROOTS (additional roots) and
 rem ABLIERATED_HOST_ALLOW_OUTSIDE=1 (blunt). They pass through untouched; the
 rem sender's allowOutside message flag is inert.
 if not defined ABLIERATED_HOST_ROOTS set "ABLIERATED_HOST_ROOTS=A:\Downloads\Ablierated;\\10.254.46.1\A\Downloads\Ablierated;A:\Users\anon3\Downloads;C:\Users\anon3\Downloads"
+if not defined ABLIERATED_HOST_EXTRA_ROOTS set "ABLIERATED_HOST_EXTRA_ROOTS=\\10.254.46.2\D\Blackhate space"
 if exist "%NODE_EXE%" goto :run
 rem Nothing found. stdout is the browser message pipe, so the reason goes to a
 rem file the human at this end of the share can read.

@@ -4,3 +4,5 @@ media-out
 tools/wvdump
 tor-build.json
 tmp
+profiles
+var

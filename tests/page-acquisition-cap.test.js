@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('node:fs');
+const vm = require('node:vm');
 const { fetchMediaBytesInPage } = require('../lib/page-acquisition.js');
 
 describe('page media fetch cap', () => {
@@ -47,5 +49,44 @@ describe('page media fetch cap', () => {
     expect(result.error).toMatch(/exceeds the page fetch cap/);
     expect(reads).toBe(1);
     expect(cancelled).toBe(1);
+  });
+
+  test('serialized page functions carry their own caps', async () => {
+    const source = fs.readFileSync(require.resolve('../lib/page-acquisition.js'), 'utf8');
+    const mediaSource = source.slice(
+      source.indexOf('function fetchMediaBytesInPage'),
+      source.indexOf('// Serialized into the page by chrome.scripting: the manifest fetch')
+    );
+    const textSource = source.slice(
+      source.indexOf('function fetchTextInPage'),
+      source.indexOf('async function fetchTextInPageContext')
+    );
+    class FileReader {
+      readAsDataURL() {
+        this.result = 'data:application/octet-stream;base64,eA==';
+        this.onload();
+      }
+    }
+    const context = {
+      Blob,
+      FileReader,
+      atob: value => Buffer.from(value, 'base64').toString('binary'),
+      fetch: async () => ({
+        ok: true,
+        status: 206,
+        headers: { get: () => null },
+        body: null,
+        blob: async () => new Blob(['x']),
+        text: async () => 'hello'
+      })
+    };
+    vm.createContext(context);
+    vm.runInContext(`${mediaSource}\n${textSource}\nglobalThis.mediaResult = fetchMediaBytesInPage('https://cdn.test/v.mp4', 0, 0); globalThis.textResult = fetchTextInPage('https://cdn.test/v.m3u8');`, context);
+    const media = await context.mediaResult;
+    const text = await context.textResult;
+    expect(media.ok).toBe(true);
+    expect(Buffer.from(media.base64, 'base64').byteLength).toBe(1);
+    expect(text.ok).toBe(true);
+    expect(text.text).toBe('hello');
   });
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // CLI for the scraper's fetch fallback. Prints one JSON line.
-import { verified, identityPort } from '../lib/defence.js';
+import { verified } from '../lib/defence.js';
 
 const args = process.argv.slice(2);
 const target = args[0];

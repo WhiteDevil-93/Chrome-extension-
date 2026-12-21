@@ -637,6 +637,32 @@ Notes and limits:
 - `native-host/widevine.py` needs the `cryptography` package
   (`pip install cryptography`).
 
+## Black Hat Space companion lane
+
+The default library remains `A:\Downloads\Ablierated`; Black Hat Space is an
+additional destination, not a silent move of the existing library.
+
+```bat
+npm run black-hat-space -- status
+npm run black-hat-space -- webmap "https://example.test/page"
+npm run black-hat-space -- download "https://example.test/video.mp4" "My clip"
+npm run black-hat-space -- ai "Assess this downloader lane"
+npm run black-hat-space -- ai-download "https://example.test/video.mp4" "My clip"
+```
+
+`status` checks Black Arsenal at `http://127.0.0.1:8377` and the UNC folder
+`\\10.254.46.2\D\Blackhate space`. `webmap` submits an authorized Black Arsenal
+`webmap` job. `download` writes to `Blackhate space\downloads` with yt-dlp's
+`bestvideo+bestaudio/best` format and the configured Tor proxy. Override the
+endpoints with `BLACK_ARSENAL_URL`, `BLACK_HAT_SPACE_ROOT`,
+`DOWNLOADER_TOR_PROXY`, and `ABLIERATED_YTDLP_PATH` as needed. `ai` uses the
+local `heretic-assessment` endpoint at `http://127.0.0.1:18532/v1`; override it
+with `BLACK_HAT_AI_URL`, `BLACK_HAT_AI_MODEL`, `BLACK_HAT_AI_API_KEY`, or
+`BLACK_HAT_AI_MAX_TOKENS`. `ai-download` tries the ordinary yt-dlp path first.
+AI is consulted only if that path fails; its filename suggestion is a fallback,
+never an override of an explicit title or media/quality selection. The native-host
+launcher also grants that UNC folder as an additional confinement root.
+
 ## Contributing
 
 Extensions can be contributed to and modified. The modular architecture allows for easy addition of:

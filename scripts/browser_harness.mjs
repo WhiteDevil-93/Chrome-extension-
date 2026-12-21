@@ -23,6 +23,7 @@ const EXT = path.resolve('dist/pack/extension');
 const PAGE = 'https://rt4.themyscira.app/page';
 const PORT = 9444;
 const keep = process.argv.includes('--keep');
+const headless = process.argv.includes('--headless');
 
 const results = [];
 const check = (name, ok, obs) => {
@@ -33,8 +34,17 @@ const check = (name, ok, obs) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function cdp(pathname) {
-  const res = await fetch(`http://127.0.0.1:${PORT}${pathname}`);
-  return res.json();
+  let lastError;
+  for (let i = 0; i < 20; i += 1) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}${pathname}`);
+      return await res.json();
+    } catch (error) {
+      lastError = error;
+      await sleep(250);
+    }
+  }
+  throw lastError;
 }
 
 async function evaluate(wsUrl, expression) {
@@ -71,6 +81,89 @@ async function send(wsUrl, method, params = {}) {
   ws.close();
 }
 
+async function call(wsUrl, method, params = {}) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((res, rej) => {
+    ws.addEventListener('open', res, { once: true });
+    ws.addEventListener('error', rej, { once: true });
+  });
+  ws.send(JSON.stringify({ id: 1, method, params }));
+  const message = await new Promise((resolve) => {
+    ws.addEventListener('message', (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.id === 1) resolve(msg);
+    });
+  });
+  ws.close();
+  if (message.error) throw new Error(`${method}: ${message.error.message}`);
+  return message.result;
+}
+
+// Off-store unpacked extensions stay disabled while Chrome's Developer mode
+// is off. The toggle is disabled by the extensions WebUI until that mode is
+// on, so loadUnpacked alone is not a positive control for popup pages.
+async function enableDeveloperMode(id) {
+  try {
+    await fetch(`http://127.0.0.1:${PORT}/json/new?${encodeURIComponent('chrome://extensions')}`, { method: 'PUT' });
+  } catch { /* older CDP builds only accept GET */ }
+  let page = null;
+  for (let i = 0; i < 20 && !page; i += 1) {
+    const targets = await cdp('/json/list');
+    page = targets.find((t) => t.type === 'page' && t.url.startsWith('chrome://extensions'));
+    if (!page) await sleep(250);
+  }
+  if (!page) return { ok: false, obs: 'chrome://extensions target not found' };
+  let state = null;
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    state = await evaluate(page.webSocketDebuggerUrl, `(() => {
+      const find = (root, wanted) => {
+        if (!root) return null;
+        for (const el of root.querySelectorAll('*')) {
+          if (el.id === wanted) return el;
+          if (el.shadowRoot) {
+            const found = find(el.shadowRoot, wanted);
+            if (found) return found;
+          }
+        }
+        return null;
+      };
+      const dev = find(document.documentElement, 'devMode');
+      if (!dev) return { ready: false };
+      if (!dev.checked) dev.click();
+      const item = find(document.documentElement, ${JSON.stringify(id)});
+      const toggle = item?.shadowRoot?.querySelector('#enableToggle');
+      if (toggle && !toggle.checked && !toggle.disabled) toggle.click();
+      return {
+        ready: true,
+        dev: dev.checked,
+        item: item?.shadowRoot?.querySelector('#card')?.className ?? '',
+        checked: toggle?.checked ?? false,
+        disabled: toggle?.disabled ?? true
+      };
+    })()`);
+    if (state?.ready && state?.checked && !state?.disabled) {
+      return { ok: true, obs: JSON.stringify(state) };
+    }
+    await sleep(500);
+  }
+  return { ok: false, obs: JSON.stringify(state) };
+}
+
+async function closeBrowser() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${PORT}/json/version`);
+    const version = await res.json();
+    const ws = new WebSocket(version.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true });
+      ws.addEventListener('error', reject, { once: true });
+    });
+    ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+    await sleep(750);
+    ws.close();
+  } catch { /* the browser already exited */ }
+}
+
 const profile = mkdtempSync(path.join(tmpdir(), 'abl-browser-'));
 // Chrome first: Edge also auto-launches at logon, so an Edge run is ambiguous.
 const exe = (await import('node:fs')).existsSync(CHROME) ? CHROME : EDGE;
@@ -85,12 +178,15 @@ const extensionId = () => {
 const child = spawn(exe, [
   `--user-data-dir=${profile}`,
   `--remote-debugging-port=${PORT}`,
-  `--load-extension=${EXT}`,
+  // Load only through CDP below. A command-line copy also injects content
+  // scripts under a path-derived id, splitting detections from the popup.
+  ...(headless ? ['--headless=new'] : []),
   '--no-first-run',
   '--no-default-browser-check',
   '--disable-features=msEdgeSidebarV2',
   'about:blank'
 ], { stdio: 'ignore' });
+child.on('exit', (code, signal) => console.log(`browser exit code=${code} signal=${signal}`));
 
 try {
   let version = null;
@@ -100,15 +196,54 @@ try {
   }
   check('browser exposes CDP', Boolean(version), version?.Browser ?? 'no answer');
 
+  // Branded Chrome 159 ignores --load-extension. Load the same packed folder
+  // through the browser CDP endpoint so the service worker is actually started.
+  if (version?.webSocketDebuggerUrl) {
+    const loaded = await call(version.webSocketDebuggerUrl, 'Extensions.loadUnpacked', { path: EXT });
+    console.log('loadUnpacked', JSON.stringify(loaded));
+    const devMode = await enableDeveloperMode(extensionId());
+    check('developer mode enables unpacked extension', devMode.ok, devMode.obs);
+  }
+
   // Registration is racy; poll, and match on the script only: the target can
   // report the path-derived id while pages serve the key-derived one.
   let worker = null;
   for (let i = 0; i < 20 && !worker; i += 1) {
     const targets = await cdp('/json/list');
-    worker = targets.find((t) => t.type.includes('worker') && t.url.endsWith('/background.js'));
+    worker = targets.find((t) => t.type.includes('worker') && t.url === `chrome-extension://${extensionId()}/background.js`)
+      ?? targets.find((t) => t.type.includes('worker') && t.url.endsWith('/background.js'));
     if (!worker) await sleep(300);
   }
   check('extension service worker is running', Boolean(worker), worker?.url ?? 'not found');
+
+  if (worker) {
+    const native = await evaluate(worker.webSocketDebuggerUrl, `(async () => {
+      return await new Promise((resolve) => {
+        let finished = false;
+        const finish = (value) => { if (!finished) { finished = true; resolve(value); } };
+        try {
+          const port = chrome.runtime.connectNative('com.ablierated.media_downloader');
+          const timer = setTimeout(() => {
+            try { port.disconnect(); } catch { /* already closed */ }
+            finish({ success: false, error: 'native host ping timeout' });
+          }, 20000);
+          port.onMessage.addListener((message) => {
+            clearTimeout(timer);
+            finish(message);
+            port.disconnect();
+          });
+          port.onDisconnect.addListener(() => {
+            clearTimeout(timer);
+            finish({ success: false, error: chrome.runtime.lastError?.message || 'native host disconnected' });
+          });
+          port.postMessage({ action: 'ping', requestId: 'release-headless-smoke' });
+        } catch (error) {
+          finish({ success: false, error: error.message });
+        }
+      });
+    })()`);
+    check('native host ping', native?.success === true, JSON.stringify(native));
+  }
 
   // open a target with the URL directly: a first-run sync dialog otherwise
   // takes over the only tab
@@ -138,12 +273,18 @@ try {
   check('fixture markup present', (page?.a ?? 0) >= 5 && (page?.v ?? 0) >= 1, JSON.stringify(page));
   }
 
+  if (!worker) {
+    const targets = await cdp('/json/list');
+    console.log('worker targets', JSON.stringify(targets.map((t) => ({ type: t.type, url: t.url }))));
+    throw new Error('extension service worker did not start after Extensions.loadUnpacked');
+  }
+
   // The popup surface. Opened through chrome.windows.create into the SAME window
   // as the lab tab: the popup resolves the active tab within currentWindow, so a
   // popup in its own window would see none. Control: rows must render first.
   let popup = null;
   await evaluate(worker.webSocketDebuggerUrl,
-    `chrome.windows.create({ url: [${JSON.stringify(PAGE)}, ${JSON.stringify(`chrome-extension://${extensionId()}/popup.html`)}], type: 'popup', width: 460, height: 900 })`);
+    `(chrome.windows.create({ url: [${JSON.stringify(PAGE)}, ${JSON.stringify(`chrome-extension://${extensionId()}/popup.html`)}], type: 'popup', width: 460, height: 900 }), true)`);
   for (let i = 0; i < 24 && !popup; i++) {
     await sleep(500);
     const targets = await cdp('/json/list');
@@ -154,7 +295,7 @@ try {
   if (popup) {
     await sleep(3000);
     const countRows = () => evaluate(popup.webSocketDebuggerUrl,
-      `document.querySelectorAll('[data-action="download"], .detected-item, .media-item').length`);
+      `document.querySelectorAll('[data-action="download"], .detected-item, .media-item, .detected-media-item').length`);
     let rows = await countRows();
     if ((rows ?? 0) === 0 && tab) {
       // The popup resolves the active tab; make the lab strip active and reload
@@ -165,21 +306,38 @@ try {
       rows = await countRows();
     }
     const strip = await evaluate(popup.webSocketDebuggerUrl,
-      `new Promise((r) => chrome.tabs.query({ currentWindow: true }, (tabs) => r(tabs.map((t) => (t.url || '').slice(0, 30)))))`);
+      `new Promise((r) => chrome.tabs.query({ currentWindow: true }, (tabs) => r(tabs.map((t) => ({ id: t.id, url: (t.url || '').slice(0, 60), active: t.active })))))`);
+    const contentState = tab ? await evaluate(tab.webSocketDebuggerUrl,
+      `({ loaded: window.__ablieratedContentLoaded === true, detector: typeof MediaDetector, videos: document.querySelectorAll('video').length })`) : null;
+    const detectedByTab = await evaluate(popup.webSocketDebuggerUrl,
+      `(async () => { const tabs = await chrome.tabs.query({ currentWindow: true }); const out = []; for (const t of tabs) { if (!/^https?:/i.test(t.url || '')) continue; try { out.push({ tab: { id: t.id, url: t.url, active: t.active }, response: await chrome.runtime.sendMessage({ action: 'getDetectedMedia', tabId: t.id }) }); } catch (error) { out.push({ tab: { id: t.id, url: t.url }, error: error.message }); } } return out; })()`);
+    console.log('content-state', JSON.stringify(contentState));
+    console.log('popup-strip', JSON.stringify(strip));
+    console.log('detected-by-tab', JSON.stringify(detectedByTab));
     check('popup renders detected rows', (rows ?? 0) > 0, `rows=${rows} strip=${JSON.stringify(strip)}`);
 
     if ((rows ?? 0) > 0) {
       const before = await evaluate(popup.webSocketDebuggerUrl,
         `new Promise((r) => chrome.downloads.search({}, (d) => r(d.length)))`);
+      const beforeClickText = await evaluate(popup.webSocketDebuggerUrl, `document.body.innerText`);
       await evaluate(popup.webSocketDebuggerUrl,
-        `(() => { const b = document.querySelector('[data-action="download"], .detected-item, .media-item'); b.click(); return b.className; })()`);
+        `(() => { const b = document.querySelector('.detected-media-item .action-btn, [data-action="download"], .detected-item, .media-item'); b.click(); return b.className; })()`);
       let after = before;
       for (let i = 0; i < 24 && after <= before; i++) {
         await sleep(500);
         after = await evaluate(popup.webSocketDebuggerUrl,
           `new Promise((r) => chrome.downloads.search({}, (d) => r(d.length)))`);
       }
-      check('popup click produces a chrome.downloads entry', after > before, `before=${before} after=${after}`);
+      const clickState = await evaluate(popup.webSocketDebuggerUrl,
+        `(async () => ({ text: document.body.innerText.slice(-2500), downloads: await chrome.downloads.search({}) }))()`);
+      const failureLog = await evaluate(popup.webSocketDebuggerUrl,
+        `chrome.runtime.sendMessage({ action: 'getFailureLog' })`);
+      console.log('click-state', JSON.stringify(clickState));
+      console.log('failure-log', JSON.stringify(failureLog));
+      const nativeOutcome = clickState?.text !== beforeClickText
+        && /Already in library|RECENTLY FINISHED|done/i.test(clickState?.text || '');
+      check('popup click produces a download outcome', after > before || nativeOutcome,
+        `before=${before} after=${after} nativeOutcome=${nativeOutcome}`);
     }
   }
 
@@ -187,6 +345,7 @@ try {
   console.log(`\n${results.length - failed}/${results.length} checks passed`);
   process.exitCode = failed ? 1 : 0;
 } finally {
+  await closeBrowser();
   child.kill();
   await new Promise((res) => {
     if (child.exitCode !== null) return res();

@@ -30,6 +30,7 @@ from urllib.parse import urljoin
 from xml.sax.saxutils import escape
 
 from ..core.targets import guard
+from ..detectors.base import is_ad_url
 from ..toolkit import redact
 
 HLS_HEADER = "#EXTM3U"
@@ -116,11 +117,12 @@ def _checked(items: Sequence[AcquisitionItem], targets: dict | None) -> tuple[Ac
     is what stops a manifest from being a way to get widepipe to request a host
     the operator never listed.
     """
-    for item in items:
+    checked = tuple(item for item in items if not is_ad_url(item.url, item.referer))
+    for item in checked:
         guard(item.url, targets)
         for licence in item.licence_urls:
             guard(licence, targets)
-    return tuple(items)
+    return checked
 
 
 def render_hls(

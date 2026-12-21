@@ -48,6 +48,21 @@ invents one:
 | `WIDEPIPE_SOCKS_PROXY` | SOCKS route for outbound requests, `socks5h://host:port`. Unset means direct only, and a `.onion` seed is refused before a byte leaves the machine. |
 | `WIDEPIPE_ALLOW_DEV_TARGETS` | Opt in to the loopback fixture origins in `widepipe/targets.toml`. Tests set it; a production run does not. |
 
+## Live session replay
+
+For a player whose stream is not present in the HTML, replay browser-observed
+GETs with the same confined transport and session:
+
+```
+WIDEPIPE_SOCKS_PROXY=socks5h://127.0.0.1:9055 \
+python -m scraper run <seed-url> --api-records <requests.json> \
+  --cookies <cookies.txt> --out <dir>
+```
+
+`--cookies` accepts Netscape or JSON cookie files for the seed host. API replay
+uses the run's allowlisted transport, so `.onion` requests use the configured
+SOCKS route instead of a separate direct-urllib connection.
+
 ## gates
 
 Loopback only, per the `fixtures/` doctrine: the fixture servers play the site

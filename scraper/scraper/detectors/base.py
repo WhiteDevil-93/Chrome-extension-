@@ -9,6 +9,7 @@ from a payload.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
@@ -23,6 +24,29 @@ VIDEO_EXTENSIONS = frozenset(
 AUDIO_EXTENSIONS = frozenset({"mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac"})
 IMAGE_EXTENSIONS = frozenset({"jpg", "jpeg", "png", "gif", "webp", "avif", "bmp"})
 MANIFEST_EXTENSIONS = frozenset({"m3u8", "mpd"})
+
+AD_PATH_RE = re.compile(r"(?:^|/)(?:ads?|advert(?:ising)?|sponsor(?:ed)?|promoted)(?:[/_.-]|$)", re.I)
+AD_HOST_RE = re.compile(r"(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com|creative\.sexchatters\.com)$", re.I)
+AD_PAGE_RE = re.compile(
+    r"(?:^|[?&])(?:trafficType=interstitial|usePreroll=1|campaignType=easylink|creativeId=|smartpopId=|masterSmartpopId=)",
+    re.I,
+)
+
+
+def is_ad_url(url: str, page_url: str | None = None) -> bool:
+    """Whether a URL or its owning page is an ad asset rather than content."""
+    for candidate in (url, page_url):
+        if not candidate:
+            continue
+        try:
+            parsed = urlsplit(candidate)
+        except ValueError:
+            continue
+        if (AD_PATH_RE.search(parsed.path) or AD_HOST_RE.search(parsed.hostname or "")
+                or AD_PAGE_RE.search(parsed.query)):
+            return True
+    return False
+
 
 KIND_VIDEO = "video"
 KIND_AUDIO = "audio"
@@ -42,6 +66,7 @@ __all__ = [
     "TechniqueRefused",
     "absolutize",
     "media_kind",
+    "is_ad_url",
     "require",
 ]
 
@@ -71,6 +96,8 @@ class Finding:
 
 def media_kind(url: str) -> str | None:
     """Classify a URL by the extension in its path — query strings lie, paths don't."""
+    if is_ad_url(url):
+        return None
     path = urlsplit(url).path.lower()
     _, _, tail = path.rpartition(".")
     ext = tail.split("/")[0]
@@ -82,6 +109,12 @@ def media_kind(url: str) -> str | None:
         return KIND_IMAGE
     if ext in MANIFEST_EXTENSIONS:
         return KIND_MANIFEST
+    # Pedohub and similar players use extensionless stream endpoints such as
+    # /stream/<id>/80p. They are media endpoints, not ordinary page URLs;
+    # keep the fallback narrow so /watch/ and other HTML pages are not guessed.
+    parts = [part for part in path.split("/") if part]
+    if len(parts) >= 2 and parts[0] in {"stream", "streams"}:
+        return KIND_VIDEO
     return None
 
 

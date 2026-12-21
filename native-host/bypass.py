@@ -742,6 +742,58 @@ def _safe_found(page_url, found):
             if isinstance(v, dict) and _candidate_is_safe(page_url, v.get("url"))}
 
 
+_QUALITY_WORDS = {
+    "sd": 240,
+    "flash": 360,
+    "low": 360,
+    "hq": 720,
+    "hd": 720,
+    "high": 1080,
+    "original": 2160,
+    "master": 10000,
+}
+
+
+def _quality_height(candidate):
+    """Return a comparable rendition height, or -1 when none is declared.
+
+    Player configs variously call the same field quality, size, label, or put
+    the rendition in the URL. Read all of those shapes before falling back to
+    the old signed-URL/length heuristic; otherwise a long 720p URL can beat a
+    short 1080p one.
+    """
+    url = str(candidate.get("url") or "")
+    label = str(candidate.get("label") or "")
+    for text in (label, url):
+        match = re.search(r"(\d{3,4})p(?=[._/?#]|$)", text, re.I)
+        if not match:
+            match = re.search(r"x(\d{3,4})(?=[._/?#]|$)", text, re.I)
+        if not match:
+            match = re.search(r"[._-](\d{3,4})(?=[._/?#]|$)", text, re.I)
+        if match:
+            value = int(match.group(1))
+            if 144 <= value <= 4320:
+                return value
+    if re.fullmatch(r"\d{3,4}", label.strip()):
+        value = int(label)
+        if 144 <= value <= 4320:
+            return value
+    for word, height in _QUALITY_WORDS.items():
+        if re.search(r"(?:^|[/_.-])" + re.escape(word) + r"(?:[/_.-]|$)",
+                     label, re.I):
+            return height
+    if re.search(r"/(?:master|playlist|index)\.(?:m3u8|mpd)(?:[?#]|$)", url, re.I):
+        return 10000
+    return -1
+
+
+def _best_media(found):
+    # Resolution is the quality signal; signedness and URL length only break
+    # ties when two candidates declare the same rendition (or neither does).
+    return max(found.values(), key=lambda s: (
+        _quality_height(s), "?" in s["url"], len(s["url"])))
+
+
 def _hypnotube(url, cookie_header=None):
     # MechBunny tubes embed the stream in a Plyr `sources` array with escaped
     # slashes; it is JS, not strict JSON, so regex-extract it from the page text.
@@ -757,7 +809,7 @@ def _hypnotube(url, cookie_header=None):
     if not found:
         return None
     title = soup.find("meta", property="og:title")
-    best = max(found.values(), key=lambda s: ("?" in s["url"], len(s["url"])))
+    best = _best_media(found)
     return json.dumps({
         "source": host_of(url),
         "title": title.get("content") if title else None,
@@ -887,8 +939,8 @@ def site_specific(url, cookie_header=None):
     found = _safe_found(url, found)
     if not found:
         return None
-    # Prefer the rendition with a query string (signed CDN tokens), then the longest URL.
-    best = max(found.values(), key=lambda s: ("?" in s["url"], len(s["url"])))
+    # Prefer the highest declared resolution; signed URL and length break ties.
+    best = _best_media(found)
     # `source` keeps the original netloc, port included: the normalized host is
     # for matching, and a loopback fixture with no port is indistinguishable
     # from the next one.
@@ -978,7 +1030,7 @@ def _try_app_api(url):
     found = _safe_found(url, found)
     if not found:
         return None
-    best = max(found.values(), key=lambda item: ("?" in item["url"], len(item["url"])))
+    best = _best_media(found)
     return json.dumps({"source": host, "via": "app-api", **best}, ensure_ascii=False)
 
 

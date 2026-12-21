@@ -16,6 +16,7 @@
     "harness:browser": "node scripts/browser_harness.mjs",
     "fuzz:lab": "node scripts/fuzz_lab.mjs",
     "replay": "node scripts/replay_repros.mjs",
+    "black-hat-space": "node scripts/black-hat-space.mjs",
     "audit:static": "pwsh -NoProfile -File scripts/static_audit.ps1",
     "inline": "node scripts/build-background.mjs",
     "inline-cenc": "node scripts/build-background.mjs",

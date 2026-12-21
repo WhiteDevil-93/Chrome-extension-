@@ -518,9 +518,11 @@ describe('session cookie jar', () => {
     expect(fields[0]).toBe('.example.com');
     expect(fields[1]).toBe('TRUE');
     expect(fields[2]).toBe('/');
-    expect(Number(fields[3])).toBeGreaterThan(Math.floor(Date.now() / 1000));
-    expect(fields[4]).toBe('sid');
-    expect(fields[5]).toBe('abc123');
+    expect(fields).toHaveLength(7);
+    expect(fields[3]).toBe('FALSE');
+    expect(Number(fields[4])).toBeGreaterThan(Math.floor(Date.now() / 1000));
+    expect(fields[5]).toBe('sid');
+    expect(fields[6]).toBe('abc123');
     host.removeCookieJar(jar);
     expect(fs.existsSync(jar)).toBe(false);
   });
@@ -535,7 +537,7 @@ describe('session cookie jar', () => {
       const body = fs.readFileSync(jar, 'utf8').split('\n');
       const preference = body.find((line) => line.includes('\tpreference\t'));
       expect(preference).toBeTruthy();
-      expect(preference.split('\t')[5]).toBe('"left;right"');
+      expect(preference.split('\t')[6]).toBe('"left;right"');
       expect(preference.startsWith('.example.com\t')).toBe(true);
       expect(body.some((line) => line.includes('\tright"\t'))).toBe(false);
     } finally {

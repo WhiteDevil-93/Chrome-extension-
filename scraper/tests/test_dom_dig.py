@@ -63,6 +63,16 @@ def test_kinds_and_dedup():
     assert all("pdf" not in url for url in _urls(findings))
 
 
+def test_extensionless_stream_endpoints_are_video():
+    findings = DomDig(targets=make_targets()).dig(
+        '<video><source src="/stream/x3mamnfjrwrz/80p"></video>',
+        "http://127.0.0.1/watch",
+    )
+    assert [(f.url, f.kind) for f in findings] == [
+        ("http://127.0.0.1/stream/x3mamnfjrwrz/80p", KIND_VIDEO)
+    ]
+
+
 def test_a_page_outside_the_allowlist_is_refused_before_parsing():
     with pytest.raises(Exception) as refused:
         DomDig(targets=make_targets()).dig(PAGE, OFF_ALLOWLIST)

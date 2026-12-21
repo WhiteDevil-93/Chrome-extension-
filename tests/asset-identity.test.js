@@ -78,9 +78,36 @@ describe('asset identity', () => {
     expect(gate.drop).toBe('decor/siteArt');
     const banner = ASSET_IDENTITY.kindGate({ url: 'https://cdn.test/banners/home.jpg' });
     expect(banner.keep).toBe(false);
+    const cover = ASSET_IDENTITY.kindGate({ url: 'https://cdn.test/covers/video-id' });
+    expect(cover.keep).toBe(false);
     const media = ASSET_IDENTITY.kindGate({ url: 'https://cdn.test/v/9.mp4' });
     expect(media.keep).toBe(true);
     expect(media.drop).toBeNull();
+  });
+
+  test('the kind gate refuses ad assets but keeps real streams', () => {
+    const ad = ASSET_IDENTITY.kindGate({
+      url: 'http://pedohub3cpqjaav3a5mmje3uweoavma3k4ye5rl4ar72yyz6z3ozrvqd.onion/ads/p6n6mu4n228s/banner',
+    });
+    expect(ad.keep).toBe(false);
+    const external = ASSET_IDENTITY.kindGate({ url: 'https://doubleclick.net/ad.mp4' });
+    expect(external.keep).toBe(false);
+    const stream = ASSET_IDENTITY.kindGate({
+      url: 'http://pedohub3cpqjaav3a5mmje3uweoavma3k4ye5rl4ar72yyz6z3ozrvqd.onion/stream/x3mamnfjrwrz/80p',
+    });
+    expect(stream.keep).toBe(true);
+    expect(stream.drop).toBeNull();
+  });
+
+  test('page context catches interstitial creatives with clean CDN URLs', () => {
+    const page = 'https://creative.sexchatters.com/LPOmega?trafficType=interstitial&usePreroll=1';
+    const url = 'https://video.sacdnssedge.com/video/5d7cf007e0dfc5f0984d830039d6ba89.mp4';
+    expect(ASSET_IDENTITY.kindGate({ url, pageUrl: page }).keep).toBe(false);
+    expect(ASSET_IDENTITY.kindGate({ url }, page).keep).toBe(false);
+    expect(ASSET_IDENTITY.kindGate({ url, metadata: { pageUrl: page } }).keep).toBe(false);
+    expect(ASSET_IDENTITY.kindGate({
+      url: 'https://cdn.test/v/9.mp4', pageUrl: 'https://site.test/video/9'
+    }).keep).toBe(true);
   });
 
   test('resolutionOf reads rendition heights and nothing else', () => {

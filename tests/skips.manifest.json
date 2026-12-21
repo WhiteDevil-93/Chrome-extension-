@@ -1,9 +1,9 @@
 {
  "skips": [
   {
-   "file": "tests/gif-conversion.test.js",
+   "file": "tests/native-host-cancel.test.js",
    "test": "<platform helper>",
-   "reason": "ffmpeg + Pillow are CI-only prerequisites; the suite skips where they are absent locally"
+   "reason": "Windows process-tree and ACL semantics; skipped on non-Windows platforms"
   },
   {
    "file": "tests/native-host-jars.test.js",
@@ -14,11 +14,6 @@
    "file": "tests/native-host-winfs.test.js",
    "test": "<platform helper>",
    "reason": "reserved names, ADS and junctions are Windows semantics"
-  },
-  {
-   "file": "widepipe/tests/adversarial-access/test_batch.py",
-   "test": "test_run_jff_batch_gates_its_exit_on_the_summary_ok",
-   "reason": "needs a real run-jff batch; marked twice in the file"
   },
   {
    "file": "widepipe/tests/adversarial-access/test_batch.py",

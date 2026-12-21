@@ -35,6 +35,7 @@ from .enumeration.halt import LEDGER_PREFIX
 from .output import COMPLETE, FAILED, QUEUED, DedupStore, default_dedup_path
 from .run import RUN_LEDGER_PREFIX, DiscoveryRun, RunReport
 from .session.bank import READER_LIBRARY, SessionBank, browser_cookie3_available
+from .session.rider import SessionRider
 from .toolkit import toolkit_report
 
 __all__ = ["main", "doctor_report", "report_text"]
@@ -183,6 +184,11 @@ def _read_api_records(path: str | None) -> list[object] | None:
 def run_command(args: argparse.Namespace) -> int:
     """Discover from one seed and write the manifest pair the pipeline reads."""
     targets = load_targets(args.targets) if args.targets else None
+    rider = None
+    if args.cookies:
+        bank = SessionBank()
+        bank.register_file(args.url, args.cookies)
+        rider = SessionRider(bank, targets)
     state = None if args.fresh else State(default_state_path())
     # On by default, and reversible: the index only ever suppresses an asset it
     # can point at on disk, so a wrong entry costs a re-download, not a lost one.
@@ -190,6 +196,7 @@ def run_command(args: argparse.Namespace) -> int:
     try:
         run = DiscoveryRun(
             targets,
+            rider=rider,
             state=state,
             max_pages=args.max_pages,
             dedup=dedup,
@@ -314,6 +321,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="FILE",
         help="JSON array of recorded GETs to replay ({url,method?,referer?} or bare URLs)",
+    )
+    run_parser.add_argument(
+        "--cookies",
+        default=None,
+        metavar="FILE",
+        help="Netscape or JSON cookie file for the seed host",
     )
 
     dedup_parser = sub.add_parser(

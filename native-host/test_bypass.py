@@ -454,6 +454,40 @@ def test_a_trailing_dot_host_still_matches():
     assert bypass._host_is("adulttime.com.evil.com", "adulttime.com") is False
 
 
+def test_best_media_prefers_resolution_over_url_length_and_signing():
+    found = {
+        "low": {
+            "url": "https://cdn.test/a-much-longer-720p-url.mp4?token=abc",
+            "label": "720",
+        },
+        "high": {"url": "https://cdn.test/high.mp4", "label": "1080"},
+    }
+    assert bypass._best_media(found)["label"] == "1080"
+
+    url_only = {
+        "low": {"url": "https://cdn.test/720p/clip.mp4"},
+        "high": {"url": "https://cdn.test/1080p/clip.mp4"},
+    }
+    assert bypass._best_media(url_only)["url"].endswith("1080p/clip.mp4")
+
+
+def test_the_app_api_lane_uses_the_best_quality_rendition(monkeypatch):
+    class Resp:
+        status_code = 200
+        text = "{}"
+
+        def json(self):
+            return {"posts": [{"mediaDefinitions": [
+                {"url": "https://cdn.of.test/v/clip-720.mp4?sig=long-token",
+                 "quality": "720"},
+                {"url": "https://cdn.of.test/v/clip-1080.mp4", "quality": "1080"},
+            ]}]}
+
+    monkeypatch.setattr(bypass, "_browser_get", lambda *a, **k: Resp())
+    payload = json.loads(bypass._try_app_api("https://onlyfans.com/someuser/12345"))
+    assert payload["url"] == "https://cdn.of.test/v/clip-1080.mp4"
+
+
 def test_the_app_api_lane_is_tried_for_a_known_spa(monkeypatch):
     class Resp:
         status_code = 200

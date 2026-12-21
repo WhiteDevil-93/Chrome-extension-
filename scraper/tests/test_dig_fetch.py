@@ -89,3 +89,16 @@ def test_the_door_reads_at_most_one_page_of_an_unbounded_body():
         response = page_fetch(make_targets())(server.url_for("/huge"))
     assert response.status == 200
     assert len(response.body) == MAX_PAGE_BYTES
+
+
+def test_page_fetch_forwards_session_headers(monkeypatch):
+    seen = {}
+
+    def fake_request(method, url, headers, **kwargs):
+        seen.update(headers)
+        return 200, {"Content-Type": "text/html"}, b"ok"
+
+    monkeypatch.setattr("scraper.digging._fetch.confined_request", fake_request)
+    response = page_fetch(make_targets())("http://127.0.0.1/x", headers=(("Cookie", "sid=secret"),))
+    assert response.status == 200
+    assert seen["Cookie"] == "sid=secret"

@@ -36,7 +36,7 @@ class PageResponse:
     content_type: str = ""
 
 
-Fetch = Callable[[str], PageResponse]
+Fetch = Callable[..., PageResponse]
 
 # Anything callable that answers "may this URL be requested", which is exactly
 # what widepipe's redirect confinement wants.
@@ -56,16 +56,23 @@ def page_get(url: str) -> PageResponse:
 def page_fetch(targets: dict | None = None) -> Fetch:
     """A door that follows redirects exactly as far as the allowlist does."""
     allower: Allower = redirect_allower(targets)
-    return lambda url: _get(url, allower)
+    return lambda url, headers=None: _get(url, allower, headers=headers)
 
 
-def _get(url: str, is_allowed: Allower | None) -> PageResponse:
+def _get(
+    url: str,
+    is_allowed: Allower | None,
+    headers: collections.abc.Mapping[str, str] | tuple[tuple[str, str], ...] | None = None,
+) -> PageResponse:
     """One GET. An HTTP status is a value; a refused hop is a denial and travels."""
+    request_headers = {"Accept": PAGE_ACCEPT}
+    if headers:
+        request_headers.update(dict(headers))
     try:
         status, headers, body = confined_request(
             "GET",
             url,
-            headers={"Accept": PAGE_ACCEPT},
+            headers=request_headers,
             timeout=TIMEOUT,
             is_allowed=is_allowed,
             read_limit=MAX_PAGE_BYTES,

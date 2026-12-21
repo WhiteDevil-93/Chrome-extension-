@@ -8,6 +8,7 @@ the player lane finds the literal.
 from __future__ import annotations
 
 from scraper.detectors import DomDig, PlayerConfig
+from scraper.detectors.base import KIND_VIDEO
 from scraper.testing import make_targets
 
 PAGE_WITH_ONLY_JS = """
@@ -57,6 +58,16 @@ def test_jwplayer_sources_are_held_to_account():
 def test_videojs_configuration_is_read():
     findings = PlayerConfig(targets=make_targets()).extract(VIDEOJS, "http://127.0.0.1/watch")
     assert [f.url for f in findings] == ["http://127.0.0.1/media/alt.mp4"]
+
+
+def test_extensionless_stream_file_is_video():
+    findings = PlayerConfig(targets=make_targets()).extract(
+        '<script>jwplayer("v").setup({file:"/stream/x3mamnfjrwrz/80p"});</script>',
+        "http://127.0.0.1/watch",
+    )
+    assert [(f.url, f.kind) for f in findings] == [
+        ("http://127.0.0.1/stream/x3mamnfjrwrz/80p", KIND_VIDEO)
+    ]
 
 
 def test_clappr_sources_are_read():

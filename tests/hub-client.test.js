@@ -173,7 +173,7 @@ describe('mint pass self-heals a moved or wiped hub', () => {
   test('wiped storage: the pass finds the hub on a candidate port and re-saves it', async () => {
     const calls = [];
     global.chrome = makeChrome({ useHub: true }); // hubUrl/hubToken wiped
-    global.fetch = async (url, init = {}) => {
+    global.fetch = async (url) => {
       const parsed = new URL(url);
       calls.push({ url: String(url), path: parsed.pathname });
       if (parsed.port !== '18821') {
@@ -213,6 +213,54 @@ describe('mint pass self-heals a moved or wiped hub', () => {
   });
 });
 
+describe('mint pass includes the Tor route', () => {
+  afterEach(() => {
+    delete global.fetch;
+    delete global.chrome;
+    delete global.EventSource;
+  });
+
+  test('onion items are requested and reminted', async () => {
+    const calls = [];
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubToken: TOKEN });
+    global.chrome.tabs = {
+      query: async () => [],
+      create: async () => { throw new Error('onion must not open a tab'); },
+      update: async (id, { url }) => {
+        mintMatch(id, url);
+        return { id, url };
+      }
+    };
+    global.fetch = async (url, init = {}) => {
+      const parsed = new URL(url);
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push({ path: parsed.pathname, body });
+      if (parsed.pathname === '/health') return jsonResponse(200, { status: 'ok' });
+      if (parsed.pathname === '/next') {
+        if (body.browser === 'tor') {
+          return jsonResponse(200, { items: [{
+            itemId: 'item-onion',
+            url: 'http://abc.onion/previews/x',
+            referer: 'http://abc.onion/previews/x'
+          }] });
+        }
+        return jsonResponse(200, { items: [] });
+      }
+      if (parsed.pathname === '/remint') return jsonResponse(200, { released: true });
+      return jsonResponse(404, {});
+    };
+
+    const { hubMintPass, mintMatch } = loadClient();
+    await hubMintPass();
+
+    expect(calls.filter(call => call.path === '/next').map(call => call.body.browser))
+      .toEqual(['chrome', 'tor']);
+    const remint = calls.find(call => call.path === '/remint');
+    expect(remint).toBeDefined();
+    expect(remint.body.itemId).toBe('item-onion');
+  });
+});
+
 describe('hub client authenticates both lanes', () => {
   afterEach(() => {
     delete global.fetch;
@@ -246,6 +294,19 @@ describe('hub client authenticates both lanes', () => {
     expect(enqueue).toBeDefined();
     expect(enqueue.init.headers.Authorization).toBe(`Bearer ${TOKEN}`);
     expect(JSON.parse(enqueue.init.body).items[0].laneTag).toBe('server-safe');
+  });
+
+  test('smart directory is sent as the hub downloadRoot', async () => {
+    const calls = [];
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubToken: TOKEN });
+    global.fetch = hubHandler(calls);
+    const { hubEnqueue } = loadClient();
+    await hubEnqueue({
+      id: 'smart', url: 'https://cdn.test/v.mp4', filename: 'gays/clip.mp4',
+      title: 'My Clip', smartDirectory: 'gays'
+    });
+    const enqueue = calls.find(call => call.path.startsWith('/enqueue'));
+    expect(JSON.parse(enqueue.init.body).downloadRoot).toBe('gays');
   });
 
   test('the media host\'s cookies ride along, so a signed CDN can answer', async () => {

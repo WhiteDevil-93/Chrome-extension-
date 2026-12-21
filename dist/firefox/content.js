@@ -26,6 +26,34 @@ function isMediaForPath(path) {
 }
 
 
+function isAdUrl(url) {
+  try {
+    const parsed = new URL(String(url || ''), location.href);
+    return /(?:^|\/)(?:ads?|advert(?:ising)?|sponsor(?:ed)?|promoted)(?:[/._-]|$)/i.test(parsed.pathname) ||
+      /(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com)$/i.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isAdContainer(node) {
+  if (!node || !node.closest) return false;
+  const container = node.closest(
+    '.ads, .ad, .ad-container, .ad-slot, [data-ad], [data-ad-slot], [data-testid*="ad-" i], [aria-label*="advertisement" i]'
+  );
+  if (!container) return false;
+  // Some test doubles return a card for every selector. Require an actual ad
+  // marker on the returned element instead of treating any ancestor as an ad.
+  const marker = [
+    container.className || '', container.id || '',
+    container.getAttribute?.('data-ad') || '',
+    container.getAttribute?.('data-ad-slot') || '',
+    container.getAttribute?.('data-testid') || '',
+    container.getAttribute?.('aria-label') || '',
+  ].join(' ');
+  return /(?:^|\s)(?:ads?|ad-container|ad-slot)(?:\s|$)|data-ad|advertisement|ad-/i.test(marker);
+}
+
 if (!window.__ablieratedContentLoaded) {
 window.__ablieratedContentLoaded = true;
 
@@ -236,6 +264,17 @@ MediaDetector = class MediaDetector {
     }
   }
 
+  isPromotedPost(node) {
+    const article = node.closest && node.closest('article');
+    if (!article) return false;
+    if (article.querySelector && article.querySelector('[data-testid="promotedIndicator"]')) {
+      return true;
+    }
+    const labels = article.querySelectorAll ? article.querySelectorAll('span') : [];
+    return Array.from(labels).some(label =>
+      /^(?:ad|promoted|sponsored)$/i.test(String(label.textContent || '').trim()));
+  }
+
   processNode(node) {
     if (!node || node.nodeType !== Node.ELEMENT_NODE) {
       return;
@@ -243,6 +282,9 @@ MediaDetector = class MediaDetector {
 
     const mediaTag = node.tagName.toLowerCase();
     if (mediaTag === 'video' || mediaTag === 'audio' || mediaTag === 'source') {
+      if (this.isPromotedPost(node) || isAdContainer(node)) {
+        return;
+      }
       // A <source> with no media MIME on its parent is almost always an
       // image srcset (e.g. a footer banner PNG) rather than a real media
       // source. The background sniffer already sees the JS-loaded stream,
@@ -253,7 +295,7 @@ MediaDetector = class MediaDetector {
       }
       const detectedUrl = this.getMediaUrl(node);
       // Skip blob:, data:, and anything else the worker can't fetch.
-      if (!detectedUrl || !/^https?:/i.test(detectedUrl)) {
+      if (!detectedUrl || !/^https?:/i.test(detectedUrl) || isAdUrl(detectedUrl)) {
         return;
       }
       const previous = this.mediaElements.get(node);
@@ -439,6 +481,12 @@ MediaDetector = class MediaDetector {
     const container = node.closest('article, figure, li, [data-title], [data-video-id], [data-id]') || node.parentElement;
     if (!container) {
       return null;
+    }
+
+    const tweetText = container.querySelector && container.querySelector('[data-testid="tweetText"]');
+    if (tweetText) {
+      const text = String(tweetText.textContent || '').replace(/\s+/g, ' ').trim();
+      if (text) return text.slice(0, 180);
     }
 
     // Look for a heading or title element within the container.
@@ -1039,7 +1087,7 @@ const bootstrapDetection = () => {
       const urls = new Map();
       for (const img of document.querySelectorAll('img')) {
         const src = img.currentSrc || img.src || img.getAttribute('data-src') || '';
-        if (!src || !/^https?:/i.test(src)) {
+        if (!src || !/^https?:/i.test(src) || isAdContainer(img) || isAdUrl(src)) {
           continue;
         }
         const width = img.naturalWidth || img.width;
@@ -1067,6 +1115,59 @@ const bootstrapDetection = () => {
         }
       }
       sendResponse({ items: Array.from(urls.values()).slice(0, 300) });
+    } else if (request.action === 'smartNamingSelector') {
+      // VDH's selector is evaluated in the page, not in the service worker.
+      // Prefer the card containing the requested media URL, then use the
+      // item title/page URL to find the right card on a listing.
+      let text = '';
+      try {
+        const selector = String(request.selector || '');
+        const mediaUrl = String(request.mediaUrl || '');
+        const pageUrl = String(request.pageUrl || '');
+        const normalize = value => String(value || '').replace(/\s+/g, ' ').trim();
+        const wantedTitle = normalize(request.itemTitle);
+        const media = Array.from(document.querySelectorAll('video, audio, source')).find((element) => {
+          const candidate = element.currentSrc || element.src || element.getAttribute('src') || '';
+          return !mediaUrl || candidate === mediaUrl || candidate.startsWith(mediaUrl) || mediaUrl.startsWith(candidate);
+        });
+        const mediaContainer = media && media.closest
+          ? media.closest('article, figure, li, [data-title], [data-video-id], [data-id]')
+          : null;
+        let pagePath = '';
+        try { pagePath = pageUrl ? new URL(pageUrl, location.href).pathname : ''; } catch (error) { pagePath = ''; }
+        const cards = Array.from(document.querySelectorAll('article, figure, li, [data-title], [data-video-id], [data-id]')).slice(0, 500);
+        const card = mediaContainer || cards.find((candidate) => {
+          if (wantedTitle && normalize(candidate.textContent).includes(wantedTitle)) return true;
+          if (!pageUrl) return false;
+          return Array.from(candidate.querySelectorAll('a[href]')).some((anchor) => {
+            const href = anchor.href || anchor.getAttribute('href') || '';
+            if (href === pageUrl) return true;
+            try { return pagePath && new URL(href, location.href).pathname === pagePath; } catch (error) { return false; }
+          });
+        }) || null;
+        const element = (card && card.querySelector(selector)) || document.querySelector(selector);
+        if (element) {
+          const content = element.getAttribute('content');
+          text = String(content || element.textContent || element.getAttribute('alt') || '')
+            .replace(/\s+/g, ' ').trim();
+        }
+      } catch (error) {
+        // Invalid selectors and pages without the requested element simply use
+        // the ordinary title cascade; naming must not block the download.
+      }
+      sendResponse({ success: true, text: text.slice(0, 180) });
+    } else if (request.action === 'smartNamingDocumentTitle') {
+      let title = '';
+      try {
+        title = String(document.title || '').trim();
+        if (!title) {
+          const meta = document.querySelector("meta[name*=':title' i], meta[property*=':title' i]");
+          if (meta) title = String(meta.content || '').trim();
+        }
+      } catch (error) {
+        // The worker falls back to its existing title cascade.
+      }
+      sendResponse({ success: true, title: title.slice(0, 180) });
     } else if (request.action === 'downloadMedia') {
       chrome.runtime.sendMessage({
         action: 'download',

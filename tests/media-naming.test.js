@@ -243,6 +243,93 @@ describe('filename templates', () => {
   });
 });
 
+describe('VDH smart naming rules', () => {
+  test('the recovered VDH default uses %title and its length cap', () => {
+    const rules = naming.smartRulesFromConfig('[{"template":"%title","max_length":64}]');
+    const built = naming.buildDownloadFilename({
+      title: 'My Clip', id: 'abc123', url: 'https://cdn.test/v.mp4',
+      pageUrl: 'https://site.test/watch', smartRules: rules
+    });
+    expect(built).toBe('My Clip');
+    expect(naming.buildDownloadFilename({
+      title: 'x'.repeat(90), url: 'https://cdn.test/v.mp4',
+      pageUrl: 'https://site.test/watch', smartRules: rules
+    })).toHaveLength(64);
+  });
+
+  test('compiled VDH state keeps specific rules ahead of its default', () => {
+    const rules = naming.smartRulesFromConfig({
+      default_: { template: '%title', max_length: 64 },
+      rules: [{ url: 'site.test', template: '%title - Site', subdir: 'site' }]
+    });
+    const fields = {
+      title: 'My Clip', url: 'https://cdn.test/v.mp4',
+      pageUrl: 'https://site.test/watch', smartRules: rules
+    };
+    expect(naming.buildDownloadFilename(fields)).toBe('My Clip - Site');
+    expect(naming.smartDirectoryFor(rules, fields)).toBe('site');
+    expect(naming.buildDownloadFilename({
+      ...fields, pageUrl: 'https://other.test/watch'
+    })).toBe('My Clip');
+  });
+
+  test('VDH directory and compiled subdir both survive later renames', () => {
+    const rules = naming.smartRulesFromConfig([
+      { url: 'site.test', template: '%title', subdir: 'gays/{site}', selector: 'h2.title' }
+    ]);
+    const directory = naming.smartDirectoryFor(rules, {
+      pageUrl: 'https://site.test/watch', site: 'site', title: 'My Clip'
+    });
+    expect(directory).toBe('gays/site');
+    expect(naming.withSmartDirectory('clip.mp4', directory)).toBe('gays/site/clip.mp4');
+    expect(naming.pickBaseFilename('gays/site/clip.mp4', 'My Clip', 'https://site.test/watch'))
+      .toBe('gays/site/My Clip');
+  });
+
+  test('VDH percent tokens include selector and hostname', () => {
+    expect(naming.expandFilenameTemplate('%selector - %title', {
+      selector: 'Card title', title: 'My Clip', site: 'site'
+    })).toBe('Card title - My Clip');
+    expect(naming.expandFilenameTemplate('%hostname/%title', {
+      title: 'My Clip', site: 'site'
+    })).toBe('site-My Clip');
+  });
+  test('TOML source imports defaults, rules, and multiline replacements', () => {
+    const rules = naming.smartRulesFromConfig(`
+      max_length = 64
+      template = '%title'
+      force_doc_title = true
+      [[rule]]
+      url = "site.test"
+      template = '%title - %hostname'
+      directory = 'gays'
+      selector = 'h2.title'
+      max_length = 190
+      replace = [
+        {from = "foo", to = "bar"},
+        {from = "[", to = ""}
+      ]
+    `);
+    expect(rules).toHaveLength(2);
+    expect(rules[0]).toMatchObject({
+      url: 'site.test', template: '%title - %hostname', max_length: 190,
+      directory: 'gays', selector: 'h2.title', force_doc_title: true
+    });
+    expect(rules[0].replace).toEqual([{ from: 'foo', to: 'bar' }, { from: '[', to: '' }]);
+    expect(rules[1]).toMatchObject({ template: '%title', max_length: 64, force_doc_title: true });
+    expect(naming.buildDownloadFilename({
+      title: 'Foo [foo]', url: 'https://cdn.test/v.mp4',
+      pageUrl: 'https://site.test/watch', smartRules: rules
+    })).toBe('bar bar - site');
+  });
+
+  test('VDH replacements and sanitizing are applied in order', () => {
+    expect(naming.applySmartReplacements('Foo foo', [{ from: 'foo', to: 'bar' }])).toBe('bar bar');
+    expect(naming.applySmartReplacements('A [B]', [{ from: '[', to: '' }])).toBe('A B]');
+    expect(naming.sanitizeSmartName('  Hello: [World]!  ')).toBe('Hello World');
+  });
+});
+
 describe('DASH manifests as payloads', () => {
   const enc = (text) => new TextEncoder().encode(text);
 

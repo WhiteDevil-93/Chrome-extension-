@@ -90,6 +90,7 @@ const EXPORT_NAMES = [
   'isVideoPageUrl',
   'suppressPageDialogs',
   'rankRenditions',
+  'pickBestCandidate',
   'FORBIDDEN_DOWNLOAD_HEADERS',
   'downloadHeaderPairs',
   'applyDownloadHeaders',
@@ -178,6 +179,7 @@ const EXPORT_NAMES = [
   'fallbackToDetectedPageMedia',
   'fetchArticleText',
   'browserDownloadOutcomeError',
+  'moveTabToCompleted',
   'settleBrowserDownloadOutcome'
 ];
 
@@ -377,6 +379,14 @@ describe('Video Download Helper ports: rendition ranking and download headers', 
     expect(aliased.map(v => v.url)).toEqual(before);
     expect(picked).not.toBe(aliased);
     expect(picked.map(v => v.url)).toEqual(['x', 'y']);
+  });
+
+  test('candidate picking prefers resolution over byte size', () => {
+    const picked = bg.pickBestCandidate([
+      { url: 'https://cdn.test/v/720p.mp4', size: 9000000 },
+      { url: 'https://cdn.test/v/1080p.mp4', size: 1000 }
+    ]);
+    expect(picked.url).toContain('1080p');
   });
 
   test('the abort window dies with a rejected fetch and stays armed around a settled one (M-128/M-149)', async () => {
@@ -769,6 +779,44 @@ describe('content-hash deduplication', () => {
     } finally {
       URL.createObjectURL = original;
     }
+  }, 30000);
+
+  test('large onion merges use the hub instead of a sessionless browser download', async () => {
+    const { dedupBg, storage, downloads } = setupDedup();
+    const original = URL.createObjectURL;
+    const calls = [];
+    dedupBg.context.downloadViaHub = async (task) => {
+      calls.push(task);
+      return { jobId: 'job-onion', itemId: 'item-onion' };
+    };
+    URL.createObjectURL = () => { throw new Error('object URLs unavailable'); };
+    try {
+      await storage.saveChunk('onion-large', 0, new Uint8Array(128 * 1024 * 1024 + 1).buffer);
+      const result = await storage.mergeChunks(
+        'onion-large', 'preview.webm', null,
+        { pageUrl: 'http://abys7hgqivwhvof33h44eoz674weqo34tccgq7ci6lec44nobuayinad.onion/videos/x' },
+        'http://abys7hgqivwhvof33h44eoz674weqo34tccgq7ci6lec44nobuayinad.onion/previews/x_preview.webm');
+      expect(result.hubHandoff).toBe(true);
+      expect(downloads).toHaveLength(0);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].pageUrl).toContain('/videos/');
+    } finally {
+      URL.createObjectURL = original;
+    }
+  }, 30000);
+
+  test('small onion merges use a data URL in Gecko instead of an interruptible blob URL', async () => {
+    const { dedupBg, storage, downloads } = setupDedup({
+      manifest: { browser_specific_settings: { gecko: { id: 'gecko.test' } } }
+    });
+    dedupBg.chrome.offscreen = undefined;
+    await stage(storage, 'onion-small', [1, 2, 3, 4]);
+    const result = await storage.mergeChunks(
+      'onion-small', 'preview.webm', null, null,
+      'http://abys7hgqivwhvof33h44eoz674weqo34tccgq7ci6lec44nobuayinad.onion/previews/x_preview.webm');
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0].url).toMatch(/^data:/);
+    expect(result.savedPath).toBeTruthy();
   }, 30000);
 
   test('large files without a source URL still fail loudly', async () => {
@@ -1411,6 +1459,29 @@ describe('content-hash deduplication', () => {
     expect(state.starts).toBe(0);
     expect(downloads).toHaveLength(1);
   });
+});
+
+test('completed tab grouping ignores closed tabs and retries a busy tab', async () => {
+  const tabBg = loadBackground();
+  let missingCalls = 0;
+  tabBg.chrome.tabs.group = async () => {
+    missingCalls += 1;
+    throw new Error('No tab with id: 42');
+  };
+  await expect(tabBg.moveTabToCompleted(42, 'Completed')).resolves.toBe(false);
+  expect(missingCalls).toBe(1);
+
+  let attempts = 0;
+  tabBg.chrome.tabs.group = async () => {
+    attempts += 1;
+    if (attempts === 1) {
+      throw new Error('Tabs cannot be edited right now (user may be dragging a tab).');
+    }
+    return 7;
+  };
+  tabBg.chrome.tabGroups = { query: async () => [], update: async () => ({}) };
+  await expect(tabBg.moveTabToCompleted(42, 'Completed')).resolves.toBe(true);
+  expect(attempts).toBe(2);
 });
 
 describe('browser download outcomes stay separate from transfer failures', () => {
@@ -5144,6 +5215,24 @@ describe('DASH live methods', () => {
     expect(bg.isDashLive('<MPD type="static" mediaPresentationDuration="PT60S"/>')).toBe(false);
   });
 
+  test('parseDashManifest prefers resolution before bandwidth', () => {
+    const mpd = [
+      '<MPD><Period><AdaptationSet mimeType="video/mp4">',
+      '<Representation id="low" bandwidth="9000000" width="1280" height="720">',
+      '<BaseURL>https://cdn.test/low/</BaseURL>',
+      '<SegmentList><Initialization sourceURL="init.mp4"/><SegmentURL media="low.m4s"/></SegmentList>',
+      '</Representation>',
+      '<Representation id="high" bandwidth="1000000" width="1920" height="1080">',
+      '<BaseURL>https://cdn.test/high/</BaseURL>',
+      '<SegmentList><Initialization sourceURL="init.mp4"/><SegmentURL media="high.m4s"/></SegmentList>',
+      '</Representation>',
+      '</AdaptationSet></Period></MPD>'
+    ].join('');
+    const parsed = bg.parseDashManifest(mpd, { url: 'https://example.com/v.mpd' });
+    expect(parsed.segmentUrls).toContain('https://cdn.test/high/high.m4s');
+    expect(parsed.segmentUrls).not.toContain('https://cdn.test/low/low.m4s');
+  });
+
   test('parseDashManifest reads a SegmentList into init and segment URLs', () => {
     const mpd = [
       '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">',
@@ -7187,6 +7276,12 @@ describe('a synthesized fallback title cannot override an explicit filename', ()
   });
 });
 
+test('extensionless cover URLs are images, not video candidates', () => {
+  const bg = loadBackground();
+  expect(bg.isImageMedia({ url: 'https://cdn.test/covers/video-id' })).toBe(true);
+  expect(bg.isImageMedia({ url: 'https://cdn.test/stream/video-id/80p' })).toBe(false);
+});
+
 describe('detection: the popup must see every video on the page', () => {
   // Real reproduction: six media responses detected on a tab, and the popup
   // showed ONE because the manifest branch retired every normal-sized stream.
@@ -8156,4 +8251,27 @@ test('quality variant probes are cached per URL, including negatives', async () 
   expect(calls.length).toBe(0);
   expect(negFirst.variants).toEqual([plain]);
   expect(negSecond.best).toBe(plain);
+}, 30000);
+
+test('quality variant probe uses ranged GET when HEAD is refused', async () => {
+  const calls = [];
+  const tBg = loadBackground({
+    fetch: (url, options) => {
+      const method = (options && options.method) || 'GET';
+      calls.push({ url, method, headers: options && options.headers });
+      if (method === 'HEAD') {
+        return Promise.resolve({ ok: false, status: 405 });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 206,
+        body: { cancel: () => Promise.resolve() }
+      });
+    },
+  });
+  const result = await tBg.context.discoverQualityVariants(
+    'https://cdn.test/stream/42/80p/file.mp4');
+  expect(result.best).toBe('https://cdn.test/stream/42/2160p/file.mp4');
+  expect(calls.some(call => call.method === 'GET' &&
+    call.headers && call.headers.Range === 'bytes=0-0')).toBe(true);
 }, 30000);

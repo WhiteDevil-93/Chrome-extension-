@@ -6,6 +6,9 @@ const path = require('path');
 const os = require('os');
 const net = require('net');
 const crypto = require('crypto');
+const http = require('http');
+const https = require('https');
+const { URL } = require('url');
 const { hostFromUrl } = require('../lib/host-normalizer.js');
 
 const HOST_NAME = 'com.ablierated.media_downloader';
@@ -2018,7 +2021,7 @@ function writeCookieJar(cookieHeader, targetUrl) {
     // The leading dot makes the cookie apply to every subdomain, which is how
     // session cookies are scoped in practice. Expiry is 30 days out because
     // MozillaCookieJar reads 0 as already expired and drops the cookie.
-    lines.push(`.${hostname}\tTRUE\t/\t${Math.floor(Date.now() / 1000) + 2592000}\t${name}\t${value}`);
+    lines.push(`.${hostname}\tTRUE\t/\tFALSE\t${Math.floor(Date.now() / 1000) + 2592000}\t${name}\t${value}`);
   }
 
   if (seen.size === 0) {
@@ -2282,7 +2285,7 @@ async function handleDownload(message) {
         });
         return;
       }
-      const hard = /(403|410|416|401)/.test(stderr) || /sign in to confirm|bot|forbidden|expired/i.test(stderr);
+      const hard = /\b(403|410|416|401)\b/.test(stderr) || /sign in to confirm|bot|forbidden|expired/i.test(stderr);
       if (hard) {
         // require, not await import: defence.js is CJS like every other lib/
         // module, and jest's VM has no dynamic-import callback — the await
@@ -3078,8 +3081,70 @@ function handleOpenFolder(message) {
   return undefined;
 }
 
+function handleArsenalRequest(message) {
+  return new Promise((resolve) => {
+    const finish = (payload) => {
+      sendMessage({ requestId: message.requestId, ...payload });
+      resolve(payload);
+    };
+    let base;
+    try {
+      base = new URL(message.baseUrl || 'http://127.0.0.1:8377');
+    } catch (error) {
+      finish({ success: false, error: 'invalid BLACK ARSENAL base URL' });
+      return;
+    }
+    const loopback = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+    if (!loopback.has(base.hostname) || !['http:', 'https:'].includes(base.protocol)) {
+      finish({ success: false, error: 'BLACK ARSENAL must use a loopback HTTP(S) URL' });
+      return;
+    }
+    const path = String(message.path || '/api/modules');
+    if (!path.startsWith('/api/') && path !== '/healthz') {
+      finish({ success: false, error: 'BLACK ARSENAL path must be /api/... or /healthz' });
+      return;
+    }
+    const method = String(message.method || 'GET').toUpperCase();
+    if (!['GET', 'POST', 'PUT', 'DELETE', 'PATCH'].includes(method)) {
+      finish({ success: false, error: 'unsupported BLACK ARSENAL method' });
+      return;
+    }
+    const body = message.body === undefined ? null : JSON.stringify(message.body);
+    const headers = { 'Content-Type': 'application/json' };
+    const token = message.token || process.env.ARSENAL_API_TOKEN;
+    if (token) headers['x-arsenal-token'] = token;
+    const transport = base.protocol === 'https:' ? https : http;
+    const request = transport.request({
+      hostname: base.hostname,
+      port: base.port || (base.protocol === 'https:' ? 443 : 80),
+      path,
+      method,
+      headers,
+    }, (response) => {
+      let raw = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk) => { raw += chunk; });
+      response.on('end', () => {
+        let data = raw;
+        try { data = JSON.parse(raw); } catch (ignored) { /* text response */ }
+        finish({
+          success: response.statusCode >= 200 && response.statusCode < 300,
+          status: response.statusCode,
+          data,
+        });
+      });
+    });
+    request.setTimeout(15000, () => request.destroy(new Error('BLACK ARSENAL request timed out')));
+    request.on('error', (error) => finish({ success: false, error: error.message }));
+    if (body !== null) request.write(body);
+    request.end();
+  });
+}
+
 function handleMessage(message) {
   switch (message.action) {
+    case 'arsenalRequest':
+      return handleArsenalRequest(message);
     case 'ping':
       return handlePing(message);
     case 'remux':
@@ -3151,6 +3216,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  handleArsenalRequest,
   handleOpenFolder,
   handleWriteMetadata,
   setSpawnImpl,

@@ -1543,6 +1543,38 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  const arsenalButton = document.getElementById('arsenalButton');
+  if (arsenalButton) {
+    arsenalButton.addEventListener('click', async () => {
+      const status = document.getElementById('arsenalStatus');
+      arsenalButton.disabled = true;
+      if (status) status.textContent = 'Starting BLACK ARSENAL scan…';
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const target = tab && tab.url && /^https?:\/\//.test(tab.url)
+          ? tab.url : 'http://127.0.0.1:8378/';
+        const response = await chrome.runtime.sendMessage({ action: 'arsenalRun', target });
+        if (response && response.success) {
+          const jobId = response.data && response.data.job_id;
+          const message = jobId ? `BLACK ARSENAL scan queued as job ${jobId}` : 'BLACK ARSENAL scan queued';
+          if (status) status.textContent = message;
+          showStatus(message);
+          await chrome.tabs.create({ url: 'http://127.0.0.1:8377/' });
+        } else {
+          const message = (response && response.error) || 'BLACK ARSENAL is not reachable. Run start-black-arsenal.bat first.';
+          if (status) status.textContent = message;
+          showStatus(message);
+        }
+      } catch (error) {
+        const message = `BLACK ARSENAL failed: ${error.message}`;
+        if (status) status.textContent = message;
+        showStatus(message);
+      } finally {
+        arsenalButton.disabled = false;
+      }
+    });
+  }
+
   const hostStatusLine = document.getElementById('hostStatusLine');
   if (hostStatusLine) {
     workerMessage({ action: 'nativeStatus' }).then((response) => {
@@ -2093,7 +2125,9 @@ function isStaticAssetUrl(url) {
   // image/*), so no blanket image veto: only root-level favicons and bare SVG
   // icons are chrome, and the brand trees above already cover the rest.
   const rootFavicon = /^(favicon\.(ico|cur|png)|[^/]*\.svg)$/;
-  return staticTree.test(path) || strictDir.test(path) || manifestFile ||
+  const adPath = /(?:^|\/)(?:ads?|advert(?:ising)?|sponsor(?:ed)?|promoted)(?:[/._-]|$)/i.test(path);
+  const adHost = /(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com)$/i.test(u.hostname);
+  return adPath || adHost || staticTree.test(path) || strictDir.test(path) || manifestFile ||
     rootFavicon.test(file) || (uploadDir.test(path) && !mediaClaim);
 }
 

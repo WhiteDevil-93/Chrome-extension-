@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '418bbb8d5140e62c', modules: 32 };
+const ABLIERATED_BUILD = { digest: '40ce38d9c5c38961', modules: 32 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -10275,6 +10275,9 @@ function recordMediaResponse(details) {
     ? contentDispositionFilename(contentDispositionHeader.value)
     : null;
   const existing = tabMedia.get(details.url) || {};
+  const documentPageUrl = details.documentUrl || null;
+  const titlePageChanged = Boolean(documentPageUrl && existing.pageUrl &&
+    existing.pageUrl !== documentPageUrl);
   tabMedia.set(details.url, {
     url: details.url,
     mimeType: (contentTypeHeader && contentTypeHeader.value) || 'unknown',
@@ -10284,8 +10287,8 @@ function recordMediaResponse(details) {
 
 
     thumbnail: existing.thumbnail || null,
-    itemTitle: existing.itemTitle || null,
-    pageUrl: existing.pageUrl || null,
+    itemTitle: titlePageChanged ? null : existing.itemTitle || null,
+    pageUrl: documentPageUrl || existing.pageUrl || null,
     timestamp: Date.now()
   });
 
@@ -12070,7 +12073,16 @@ async function queueBestForTab(tabId, mediaInfo) {
 
 
 
-  const title = mediaInfo && mediaInfo.itemTitle || null;
+  const currentTab = Number.isFinite(tabId) && chrome.tabs && typeof chrome.tabs.get === 'function'
+    ? await chrome.tabs.get(tabId).catch(() => null)
+    : null;
+  const currentPageUrl = currentTab && currentTab.url;
+
+
+  const title = mediaInfo && mediaInfo.itemTitle &&
+    (!currentPageUrl || mediaInfo.pageUrl === currentPageUrl)
+    ? mediaInfo.itemTitle
+    : null;
   let uniqueSuffix = false;
   if (title) {
     if (!autoDownloadTitles.has(tabId)) {
@@ -12103,7 +12115,7 @@ async function queueBestForTab(tabId, mediaInfo) {
     uniqueSuffix,
     site: mediaInfo && mediaInfo.site,
     tags: mediaInfo && mediaInfo.tags,
-    pageUrl: mediaInfo && mediaInfo.pageUrl,
+    pageUrl: currentPageUrl || (mediaInfo && mediaInfo.pageUrl) || null,
     tabId,
     scan: true
   });
@@ -12988,13 +13000,17 @@ async function queueCardMedia(job, tabState, media, pageUrl, idSink, reportSink)
       reports.push({ url: mediaUrl.slice(0, 120), why: 'pageOnly' });
       continue;
     }
-    const ownTitle = item.itemTitle || item.title || null;
+    const ownTitle = item.pageUrl && pageUrl && item.pageUrl !== pageUrl
+      ? null
+      : item.itemTitle && item.itemTitle !== item.pageTitle
+        ? item.itemTitle
+        : null;
     const report = {};
     const id = await downloadEngine.addToQueue({
       url: mediaUrl,
       urls: segmentUrls,
       filename: item.filename || filenameFromUrl(mediaUrl),
-      title: ownTitle || pageSlug || item.pageTitle || null,
+      title: ownTitle || pageSlug || item.title || item.pageTitle || null,
 
 
       uniqueSuffix: !ownTitle,
@@ -17822,13 +17838,20 @@ async function handleMsgMediaDetected(request, respond, sender) {
       detectedMediaByTab.set(tabId, domTabMedia);
     }
     const domPrior = domTabMedia.get(domInfo.detectedUrl) || {};
+
+
+
+    const nextPageUrl = detectedTabUrl || domInfo.pageUrl || domPrior.pageUrl || null;
+    const priorTitle = domPrior.pageUrl && nextPageUrl && domPrior.pageUrl !== nextPageUrl
+      ? null
+      : domPrior.itemTitle || null;
     domTabMedia.set(domInfo.detectedUrl, {
       ...domPrior,
       url: domInfo.detectedUrl,
       mimeType: domPrior.mimeType || domInfo.streamType || 'unknown',
       thumbnail: domInfo.thumbnail || domPrior.thumbnail || null,
-      itemTitle: domInfo.itemTitle || domPrior.itemTitle || null,
-      pageUrl: domInfo.pageUrl || domPrior.pageUrl || detectedTabUrl || null,
+      itemTitle: domInfo.itemTitle || priorTitle || null,
+      pageUrl: nextPageUrl,
       timestamp: Date.now()
     });
     scheduleDetectedMediaPersist();

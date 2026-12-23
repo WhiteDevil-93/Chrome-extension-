@@ -299,6 +299,17 @@ function imgNode(root) {
 
 // ---------------------------------------------------------------------------
 
+describe('content.js structured page titles', () => {
+  test('toStore title wins over an ad heading', () => {
+    const html = '<article><script>const toStore={"title":"Real Stepmother &amp; Friends"};</script><h2>Ad Title</h2><video src="https://x.test/a.mp4"></video></article>';
+    const { MediaDetector, root } = loadContent(html);
+    const detector = new MediaDetector();
+    const video = querySelectorAll(root, 'video')[0];
+    expect(detector.itemTitle(video)).toBe('Real Stepmother & Friends');
+    expect(detector.pageTitle()).toBe('Real Stepmother & Friends');
+  });
+});
+
 describe('content.js enrichment layer: parent-figure traversal', () => {
   test('a figcaption inside the figure wins over the img alt', () => {
     const html = [

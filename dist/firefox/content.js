@@ -54,6 +54,34 @@ function isAdContainer(node) {
   return /(?:^|\s)(?:ads?|ad-container|ad-slot)(?:\s|$)|data-ad|advertisement|ad-/i.test(marker);
 }
 
+// FamilypornER and similar sites keep the real per-video title in a
+// `toStore` object, while an ad or related player can supply a different
+// heading. Prefer that structured title over generic DOM text.
+function structuredPageTitle(container) {
+  if (!container || typeof container.querySelectorAll !== 'function') return null;
+  for (const script of container.querySelectorAll('script')) {
+    const text = script.textContent || '';
+    const start = text.indexOf('toStore');
+    if (start < 0) continue;
+    const block = text.slice(start, start + 5000);
+    const match = block.match(/"title"\s*:\s*"((?:\\.|[^"\\])*)"/);
+    if (!match) continue;
+    let title = match[1];
+    try { title = JSON.parse(`"${title}"`); } catch { /* keep the raw string */ }
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      const decoder = document.createElement('textarea');
+      decoder.innerHTML = title;
+      title = decoder.value;
+    } else {
+      title = title.replace(/&amp;/g, '&').replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+    }
+    const clean = String(title).replace(/\s+/g, ' ').trim();
+    if (clean) return clean.slice(0, 180);
+  }
+  return null;
+}
+
 if (!window.__ablieratedContentLoaded) {
 window.__ablieratedContentLoaded = true;
 
@@ -426,6 +454,8 @@ MediaDetector = class MediaDetector {
   // describes the list instead, which is how downloads end up sharing a name.
   // Sites append " - SiteName", so strip exactly that suffix when it is known.
   pageTitle() {
+    const structured = structuredPageTitle(document);
+    if (structured) return structured;
     const meta = (name) => {
       const element = document.querySelector(`meta[property="${name}"]`);
       return element ? (element.getAttribute('content') || '').trim() : '';
@@ -482,6 +512,8 @@ MediaDetector = class MediaDetector {
     if (!container) {
       return null;
     }
+    const structured = structuredPageTitle(container);
+    if (structured) return structured;
 
     const tweetText = container.querySelector && container.querySelector('[data-testid="tweetText"]');
     if (tweetText) {

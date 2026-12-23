@@ -4819,6 +4819,19 @@ describe('scanned page art is waved off instead of saved', () => {
     expect(queued.every(q => q.uniqueSuffix === true)).toBe(true);
   });
 
+  test('a shared page title does not override the card slug', async () => {
+    const bg = loadBackground();
+    const queued = [];
+    bg.downloadEngine.addToQueue = async (options) => { queued.push(options); return `q-${queued.length}`; };
+    const job = { cancelled: false, openTabs: new Map() };
+    const pageUrl = 'https://faphouse.com/videos/amazing-gay-vr-12345';
+    await bg.queueCardMedia(job, { tabId: 7, stopped: false }, [
+      { url: 'https://cdn.test/a.mp4', itemTitle: 'Actual Clip', title: 'Actual Clip', pageTitle: 'Shared Site Title', pageUrl },
+      { url: 'https://cdn.test/b.mp4', itemTitle: 'Shared Site Title', title: 'Shared Site Title', pageTitle: 'Shared Site Title', pageUrl }
+    ], pageUrl);
+    expect(queued.map(q => q.title)).toEqual(['Actual Clip', 'Amazing Gay vr']);
+  });
+
   // Quoted against the real crawl: 10:00:37-10:00:45 six cards each logged
   // `"sniffed":2,"downloadable":1` with only a 52-103 KB hash-path mp4, and
   // 12:44:01 logged `"done":4,"total":4,"queued":0` — the teaser was already in
@@ -8419,8 +8432,47 @@ describe('auto-download picks the player stream, not the DOM fallback', () => {
     await tBg.context.queueBestForTab(8, { pageUrl: 'https://page.test/v' });
     expect(queued).toEqual(['https://cdn.test/v/file.mp4']);
   });
+
+  test('a deferred auto-download does not inherit the previous page title', async () => {
+    const tBg = loadBackground();
+    const queued = [];
+    tBg.context.planScraping = () => [{ method: 'sniff' }];
+    tBg.context.scrapeByMethod = async () => [{ url: 'https://cdn.test/v/file.mp4', kind: 'media', size: 5000 }];
+    tBg.context.discoverQualityVariants = async (url) => ({ best: url });
+    tBg.chrome.tabs.get = async () => ({ id: 8, url: 'https://page.test/new' });
+    tBg.downloadEngine.addToQueue = async (item) => { queued.push(item); return 'q-3'; };
+
+    await tBg.context.queueBestForTab(8, {
+      pageUrl: 'https://page.test/old', itemTitle: 'Old Title'
+    });
+
+    expect(queued[0].title).toBeNull();
+    expect(queued[0].pageUrl).toBe('https://page.test/new');
+  });
 });
 
+
+describe('media detection invalidates titles across tab navigation', () => {
+  test('a previous page title is not reused for a new page', async () => {
+    const tBg = loadBackground();
+    tBg.chrome.runtime.id = 'extension-id';
+    tBg.chrome.storage.local.get = async () => ({ autoDownloadEnabled: false });
+    const send = (mediaInfo, tabUrl) => new Promise(resolve => tBg.handleMessage({
+      action: 'mediaDetected', mediaInfo
+    }, { id: 'extension-id', tab: { id: 7, url: tabUrl } }, resolve));
+    const url = 'https://cdn.test/a.mp4';
+
+    await send({ detectedUrl: url, itemTitle: 'Old Title', pageUrl: 'https://site.test/old' }, 'https://site.test/old');
+    await send({ detectedUrl: url, itemTitle: null, pageUrl: 'https://site.test/old' }, 'https://site.test/old');
+    // Control: the same page keeps its title when a later detection has none.
+    expect(tBg.getDetectedMediaForTab(7)[0].itemTitle).toBe('Old Title');
+
+    await send({ detectedUrl: url, itemTitle: null, pageUrl: 'https://site.test/new' }, 'https://site.test/new');
+    const media = tBg.getDetectedMediaForTab(7)[0];
+    expect(media.itemTitle).toBeNull();
+    expect(media.pageUrl).toBe('https://site.test/new');
+  });
+});
 
 test('drm-unarmed renders its word humanized with the remedy', () => {
   const bg = loadBackground();

@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '68db584be11274d7', modules: 32 };
+const ABLIERATED_BUILD = { digest: '418bbb8d5140e62c', modules: 32 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -12001,7 +12001,13 @@ async function queueBestForTab(tabId, mediaInfo) {
   for (const method of plan) {
     let found = [];
     try {
-      found = await scrapeByMethod(method) || [];
+      const result = await scrapeByMethod(method);
+
+
+
+      found = method.method === 'harvest'
+        ? getDetectedMediaForTab(method.tabId) || []
+        : (Array.isArray(result) ? result : []);
     } catch (error) {
       console.warn('Auto-download candidate method failed:', method.method, error.message);
       continue;

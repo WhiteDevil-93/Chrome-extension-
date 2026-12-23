@@ -8396,8 +8396,11 @@ describe('auto-download picks the player stream, not the DOM fallback', () => {
     const queued = [];
     tBg.context.planScraping = () => [{ method: 'harvest' }, { method: 'sniff' }];
     tBg.context.scrapeByMethod = async (method) => (method.method === 'harvest'
-      ? [{ url: 'https://cdn.test/v/master.m3u8', kind: 'media' }]
+      ? 1 // harvestPageHistory returns a count, not a media array
       : [{ url: 'https://cdn.test/v/thumb.mp4', kind: 'media', size: 2031677 }]);
+    tBg.context.getDetectedMediaForTab = () => [
+      { url: 'https://cdn.test/v/master.m3u8', kind: 'media' }
+    ];
     tBg.context.discoverQualityVariants = async (url) => ({ best: url });
     // downloadEngine is a script-scope const, so the instance's method is
     // the seam — replacing the context property would not take.

@@ -34,5 +34,14 @@
       "urlFilter": "||googleadservices.com",
       "resourceTypes": ["script", "image", "sub_frame", "xmlhttprequest", "media"]
     }
+  },
+  {
+    "id": 1005,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||exdynsrv.com",
+      "resourceTypes": ["script", "image", "sub_frame", "xmlhttprequest", "media"]
+    }
   }
 ]

@@ -92,6 +92,11 @@ describe('asset identity', () => {
     expect(ad.keep).toBe(false);
     const external = ASSET_IDENTITY.kindGate({ url: 'https://doubleclick.net/ad.mp4' });
     expect(external.keep).toBe(false);
+    const exdy = ASSET_IDENTITY.kindGate({
+      url: 'https://z6v2p9a8.bkcdn.net/library/940460/ad.mp4',
+      pageUrl: 'https://a.exdynsrv.com/iframe.php?idzone=6126148&size=300x100'
+    });
+    expect(exdy.keep).toBe(false);
     const stream = ASSET_IDENTITY.kindGate({
       url: 'http://pedohub3cpqjaav3a5mmje3uweoavma3k4ye5rl4ar72yyz6z3ozrvqd.onion/stream/x3mamnfjrwrz/80p',
     });

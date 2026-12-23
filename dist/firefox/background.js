@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '40ce38d9c5c38961', modules: 32 };
+const ABLIERATED_BUILD = { digest: '3cbc0b631fab0fdb', modules: 32 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -4656,7 +4656,8 @@ class AdFilterEngine {
         'googlesyndication.com',
         'doubleclick.net',
         'adnxs.com',
-        'googleadservices.com'
+        'googleadservices.com',
+        'exdynsrv.com'
       ],
       tracking: [
         'google-analytics.com',
@@ -20590,10 +20591,10 @@ const ASSET_IDENTITY = Object.freeze({
 
 
   AD_PATH_RE: /(?:^|\/)(?:ads?|advert(?:ising)?|sponsor(?:ed)?|promoted)(?:[/._-]|$)/i,
-  AD_HOST_RE: /(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com|creative\.sexchatters\.com)$/i,
+  AD_HOST_RE: /(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com|creative\.sexchatters\.com|exdynsrv\.com)$/i,
 
 
-  AD_PAGE_RE: /(?:^|[?&])(?:trafficType=interstitial|usePreroll=1|campaignType=easylink|creativeId=|smartpopId=|masterSmartpopId=)/i,
+  AD_PAGE_RE: /(?:^|[?&])(?:trafficType=interstitial|usePreroll=1|campaignType=easylink|creativeId=|smartpopId=|masterSmartpopId=|idzone=)/i,
 
 
   resolutionOf(url) {

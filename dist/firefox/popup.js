@@ -2125,8 +2125,9 @@ function isStaticAssetUrl(url) {
   // image/*), so no blanket image veto: only root-level favicons and bare SVG
   // icons are chrome, and the brand trees above already cover the rest.
   const rootFavicon = /^(favicon\.(ico|cur|png)|[^/]*\.svg)$/;
-  const adPath = /(?:^|\/)(?:ads?|advert(?:ising)?|sponsor(?:ed)?|promoted)(?:[/._-]|$)/i.test(path);
-  const adHost = /(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com)$/i.test(u.hostname);
+  const adPath = /(?:^|\/)(?:ads?|advert(?:ising)?|sponsor(?:ed)?|promoted)(?:[/._-]|$)/i.test(path) ||
+    (/(?:^|\/)iframe\.php(?:\?|$)/i.test(path) && /[?&]idzone=/.test(u.search));
+  const adHost = /(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com|exdynsrv\.com)$/i.test(u.hostname);
   return adPath || adHost || staticTree.test(path) || strictDir.test(path) || manifestFile ||
     rootFavicon.test(file) || (uploadDir.test(path) && !mediaClaim);
 }

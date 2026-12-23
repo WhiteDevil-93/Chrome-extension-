@@ -2638,13 +2638,13 @@ describe('ad-filter rule catalogue', () => {
   const engine = new bg.AdFilterEngine();
 
   test('ad and tracker domain lists are exposed', () => {
-    expect(engine.categoryRules.ads).toEqual(['googlesyndication.com', 'doubleclick.net', 'adnxs.com', 'googleadservices.com']);
+    expect(engine.categoryRules.ads).toEqual(['googlesyndication.com', 'doubleclick.net', 'adnxs.com', 'googleadservices.com', 'exdynsrv.com']);
     expect(engine.categoryRules.tracking).toEqual(['google-analytics.com', 'googletagmanager.com', 'connect.facebook.net', 'scorecardresearch.com']);
   });
 
   test('static Gecko rulesets carry the same domains as the engine', () => {
     const expectedIds = {
-      'ads.json': [1001, 1002, 1003, 1004],
+      'ads.json': [1001, 1002, 1003, 1004, 1005],
       'tracking.json': [2001, 2002, 2003, 2004]
     };
     for (const [name, category] of [['ads.json', 'ads'], ['tracking.json', 'tracking']]) {

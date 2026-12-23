@@ -26,9 +26,9 @@ IMAGE_EXTENSIONS = frozenset({"jpg", "jpeg", "png", "gif", "webp", "avif", "bmp"
 MANIFEST_EXTENSIONS = frozenset({"m3u8", "mpd"})
 
 AD_PATH_RE = re.compile(r"(?:^|/)(?:ads?|advert(?:ising)?|sponsor(?:ed)?|promoted)(?:[/_.-]|$)", re.I)
-AD_HOST_RE = re.compile(r"(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com|creative\.sexchatters\.com)$", re.I)
+AD_HOST_RE = re.compile(r"(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com|creative\.sexchatters\.com|exdynsrv\.com)$", re.I)
 AD_PAGE_RE = re.compile(
-    r"(?:^|[?&])(?:trafficType=interstitial|usePreroll=1|campaignType=easylink|creativeId=|smartpopId=|masterSmartpopId=)",
+    r"(?:^|[?&])(?:trafficType=interstitial|usePreroll=1|campaignType=easylink|creativeId=|smartpopId=|masterSmartpopId=|idzone=)",
     re.I,
 )
 

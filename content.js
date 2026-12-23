@@ -30,7 +30,8 @@ function isAdUrl(url) {
   try {
     const parsed = new URL(String(url || ''), location.href);
     return /(?:^|\/)(?:ads?|advert(?:ising)?|sponsor(?:ed)?|promoted)(?:[/._-]|$)/i.test(parsed.pathname) ||
-      /(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com)$/i.test(parsed.hostname);
+      (/(?:^|\/)iframe\.php(?:\?|$)/i.test(parsed.pathname) && /[?&]idzone=/.test(parsed.search)) ||
+      /(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com|exdynsrv\.com)$/i.test(parsed.hostname);
   } catch {
     return false;
   }

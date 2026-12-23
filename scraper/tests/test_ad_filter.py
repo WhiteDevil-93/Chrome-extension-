@@ -28,6 +28,14 @@ def test_interstitial_page_context_excludes_cdn_creative():
     assert media not in manifest
 
 
+def test_exdynsrv_iframe_is_ad_not_media():
+    page = "https://a.exdynsrv.com/iframe.php?idzone=6126148&size=300x100"
+    media = "https://z6v2p9a8.bkcdn.net/library/940460/clip.mp4"
+    assert is_ad_url(page)
+    assert is_ad_url(media, page)
+    assert not is_ad_url(media, "https://familyporner.com/140151-real-stepmother/")
+
+
 def test_discovery_and_manifest_exclude_ad_but_keep_real_stream(monkeypatch):
     monkeypatch.setenv(DEV_OPTIN, "1")
     targets = make_targets(dev_hosts=(HOST,))

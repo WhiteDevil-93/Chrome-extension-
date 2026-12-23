@@ -72,6 +72,27 @@ describe('asset id derivation', () => {
       .toEqual({ id: 'celebratedpotablelizard', fromPage: false, fromLeaf: false });
   });
 
+  test('same-resolution trailers from different films keep different ids', () => {
+    const a = 'https://video-nss.flixcdn.com/sign/z2/z2Z53a/trailer/1080.mp4';
+    const b = 'https://video-nss.flixcdn.com/sign/7l/7l20B1/trailer/1080.mp4';
+    expect(naming.deriveVideoId(a, 'https://faphouse.com/videos/z2Z53a')).toMatchObject({
+      id: 'z2Z53a', fromPage: false, fromLeaf: true
+    });
+    expect(naming.deriveVideoId(b, 'https://faphouse.com/videos/heartbreak-dakota-sadness-passion-7l20B1')).toMatchObject({
+      id: '7l20B1', fromPage: false, fromLeaf: true
+    });
+    expect(naming.deriveVideoId(a).id).not.toBe(naming.deriveVideoId(b).id);
+  });
+
+  test('CDN preview and HLS paths use the owning film id', () => {
+    expect(naming.deriveVideoId(
+      'https://thumb-ah.flixcdn.com/xc/vI/vIcI7O/preview/big-720-pm35Nv.mp4'
+    ).id).toBe('vIcI7O');
+    expect(naming.deriveVideoId(
+      'https://video-pr.xhcdn.com/key=x,end=1/data=1/media=hls4/eK/eKXQcS/format/1080.mp4.m3u8'
+    ).id).toBe('eKXQcS');
+  });
+
   test('nothing usable yields null', () => {
     expect(naming.deriveVideoId('https://t.test/ab', null)).toBe(null);
   });

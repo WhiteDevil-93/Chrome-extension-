@@ -1816,6 +1816,25 @@ describe('video-id derivation (v2.1.3 dedup identity)', () => {
   test('short opaque path segments are not treated as ids', () => {
     expect(bg.deriveVideoId('https://site.test/a/b/c.mp4')).toBe(null);
   });
+
+  test('same-resolution trailers from different tabs queue independently', async () => {
+    const scoped = loadBackground();
+    scoped.chrome.storage.local.get = async () => ({});
+    scoped.chrome.storage.local.set = async () => {};
+    scoped.downloadEngine.storage.useMemoryStorage('test');
+    scoped.downloadEngine.processQueue = () => {};
+    const a = 'https://video-nss.flixcdn.com/sign/z2/z2Z53a/trailer/1080.mp4';
+    const b = 'https://video-nss.flixcdn.com/sign/7l/7l20B1/trailer/1080.mp4';
+    const first = await scoped.downloadEngine.addToQueue({
+      url: a, pageUrl: 'https://faphouse.com/videos/z2Z53a', title: 'Tab A', force: true
+    });
+    const second = await scoped.downloadEngine.addToQueue({
+      url: b, pageUrl: 'https://faphouse.com/videos/heartbreak-dakota-sadness-passion-7l20B1', title: 'Tab B', force: true
+    });
+    expect(second).not.toBe(first);
+    const rows = await scoped.downloadEngine.storage.getAllDownloads();
+    expect(new Set(rows.map(row => row.assetKey)).size).toBe(2);
+  });
 });
 
 describe('title-based naming (v2.1.4)', () => {

@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: 'ada1043c8b984916', modules: 32 };
+const ABLIERATED_BUILD = { digest: '68db584be11274d7', modules: 32 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -2192,6 +2192,27 @@ function sanitizeFilename(name) {
 
 
 
+
+
+
+
+
+function cdnVideoId(url) {
+  let pathname = '';
+  try { pathname = new URL(String(url || '')).pathname; } catch (error) { return null; }
+  const patterns = [
+    /\/xc\/[A-Za-z0-9]{2}\/([A-Za-z0-9_-]{4,64})(?:\/|$)/i,
+    /\/media=hls4\/[A-Za-z0-9]{2}\/([A-Za-z0-9_-]{4,64})(?:\/|$)/i,
+    /\/([A-Za-z0-9_-]{4,64})\/(?:heat-)?preview\//i,
+    /\/([A-Za-z0-9_-]{4,64})\/trailer\//i
+  ];
+  for (const pattern of patterns) {
+    const match = pathname.match(pattern);
+    if (match) return match[1];
+  }
+  return null;
+}
+
 function deriveVideoId(url, pageUrl) {
   const candidates = [url, pageUrl].filter(Boolean);
   for (const candidate of candidates) {
@@ -2208,6 +2229,8 @@ function deriveVideoId(url, pageUrl) {
 
     }
   }
+  const cdnId = cdnVideoId(url);
+  if (cdnId) return { id: cdnId, fromPage: false, fromLeaf: true };
   for (const candidate of candidates) {
     try {
       const segments = new URL(candidate).pathname.split('/').filter(Boolean);

@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '3cbc0b631fab0fdb', modules: 32 };
+const ABLIERATED_BUILD = { digest: '4d6493b30beb345b', modules: 32 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -17194,7 +17194,7 @@ async function hubRemint(session, itemId, url) {
   }).catch(() => null);
 }
 
-async function hubMintOne(session, item) {
+async function hubMintOne(session, item, state = {}) {
   const key = mintPathKey(item.url);
   if (!key) return false;
   let hostname = '';
@@ -17202,8 +17202,8 @@ async function hubMintOne(session, item) {
   if (hostname.endsWith('.onion')) {
 
 
-    await hubRemint(session, item.itemId, item.url);
-    return true;
+    const response = await hubRemint(session, item.itemId, item.url);
+    return Boolean(response && response.ok);
   }
   let tab = null;
   try {
@@ -17212,13 +17212,25 @@ async function hubMintOne(session, item) {
   } catch (error) {
     tab = null;
   }
-  if (!tab) {
+
+
+  if (!tab && state.tab) tab = state.tab;
+  if (!tab && chrome.tabs && typeof chrome.tabs.create === 'function') {
 
 
     tab = await chrome.tabs.create({ url: 'about:blank', active: false })
       .catch(() => null);
+    if (tab && tab.id != null) {
+      state.tab = tab;
+      state.created = true;
+    }
   }
-  if (!tab || tab.id == null) return false;
+
+
+  if (!tab || tab.id == null) {
+    const response = await hubRemint(session, item.itemId, item.url);
+    return Boolean(response && response.ok);
+  }
   const freshPromise = mintWait(tab.id, key);
   const target = item.referer || item.url;
   if (typeof chrome.tabs.update === 'function') {
@@ -17227,9 +17239,11 @@ async function hubMintOne(session, item) {
     await chrome.tabs.reload(tab.id).catch(() => null);
   }
   const fresh = await freshPromise;
-  if (!fresh) return false;
-  await hubRemint(session, item.itemId, fresh);
-  return true;
+
+
+
+  const response = await hubRemint(session, item.itemId, fresh || item.url);
+  return Boolean(response && response.ok);
 }
 
 let hubMintBusy = false;
@@ -17254,6 +17268,7 @@ async function hubMintPass() {
   }
   const send = typeof fetchWithTimeout === 'function' ? fetchWithTimeout : fetch;
   hubMintBusy = true;
+  const mintState = { tab: null, created: false };
   try {
 
 
@@ -17266,10 +17281,14 @@ async function hubMintPass() {
       if (!response || !response.ok) continue;
       const body = await response.json().catch(() => null);
       for (const item of (body && body.items) || []) {
-        await hubMintOne(session, item);
+        await hubMintOne(session, item, mintState);
       }
     }
   } finally {
+    if (mintState.created && mintState.tab && mintState.tab.id != null &&
+        chrome.tabs && typeof chrome.tabs.remove === 'function') {
+      try { await chrome.tabs.remove(mintState.tab.id); } catch (error) {   }
+    }
     hubMintBusy = false;
   }
 }

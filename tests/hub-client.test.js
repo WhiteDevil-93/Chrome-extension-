@@ -261,6 +261,59 @@ describe('mint pass includes the Tor route', () => {
   });
 });
 
+describe('mint pass releases missed links and reuses its tab', () => {
+  afterEach(() => {
+    delete global.fetch;
+    delete global.chrome;
+    delete global.EventSource;
+  });
+
+  test('a missed mint releases the original URL and closes the created tab', async () => {
+    const calls = [];
+    const updates = [];
+    let created = 0;
+    let removed = 0;
+    global.chrome = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubToken: TOKEN });
+    global.chrome.tabs = {
+      query: async () => [],
+      create: async () => { created++; return { id: 42, url: 'about:blank' }; },
+      update: async (id, { url }) => { updates.push({ id, url }); return { id, url }; },
+      remove: async (id) => { removed++; return { id }; }
+    };
+    global.fetch = async (url, init = {}) => {
+      const parsed = new URL(url);
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push({ path: parsed.pathname, body });
+      if (parsed.pathname === '/health') return jsonResponse(200, { status: 'ok' });
+      if (parsed.pathname === '/next') {
+        if (body.browser === 'chrome') return jsonResponse(200, { items: [
+          { itemId: 'item-a', url: 'https://cdn.test/a.mp4', referer: 'https://site.test/a' },
+          { itemId: 'item-b', url: 'https://cdn.test/b.mp4', referer: 'https://site.test/b' }
+        ] });
+        return jsonResponse(200, { items: [] });
+      }
+      if (parsed.pathname === '/remint') return jsonResponse(200, { released: true });
+      return jsonResponse(404, {});
+    };
+    const originalSetTimeout = global.setTimeout;
+    global.setTimeout = (fn) => { if (typeof fn === 'function') fn(); return 1; };
+    try {
+      const { hubMintPass } = loadClient();
+      await hubMintPass();
+    } finally {
+      global.setTimeout = originalSetTimeout;
+    }
+
+    expect(created).toBe(1);
+    expect(removed).toBe(1);
+    expect(updates.map(update => update.id)).toEqual([42, 42]);
+    const remints = calls.filter(call => call.path === '/remint');
+    expect(remints.map(call => call.body.url)).toEqual([
+      'https://cdn.test/a.mp4', 'https://cdn.test/b.mp4'
+    ]);
+  });
+});
+
 describe('hub client authenticates both lanes', () => {
   afterEach(() => {
     delete global.fetch;

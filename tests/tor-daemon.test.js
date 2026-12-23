@@ -142,6 +142,14 @@ test('status prints the port the hub dials and who holds it', () => {
   expect(text).toMatch(/^tor {6}/m);
 });
 
+test('start detaches the child so the CLI can return and leave Tor running', () => {
+  // A real start is an operator action, not a Jest fixture: it owns a daemon on
+  // 9055. Pin the lifecycle guard in the source; the live probe verifies the
+  // spawned process survives after the command exits.
+  const source = fs.readFileSync(SCRIPT, 'utf8');
+  expect(source).toMatch(/child\.unref\(\)/);
+});
+
 test('an unknown verb refuses instead of defaulting to status', () => {
   const res = spawnSync(process.execPath, [SCRIPT, 'restart'], { cwd: ROOT, encoding: 'utf8' });
   expect(res.status).toBe(2);

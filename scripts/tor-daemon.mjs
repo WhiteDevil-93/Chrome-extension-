@@ -162,6 +162,10 @@ async function start(argv) {
     const child = spawn(TOR, buildArgs({ port }), {
         cwd: DATA, detached: true, stdio: ['ignore', out, out], windowsHide: true
     });
+    // The CLI must return after reporting the port. Without unref(), Node keeps
+    // the detached child handle alive and an operator's start command hangs;
+    // the tool wrapper then kills the daemon with the command's process group.
+    child.unref();
     fs.writeFileSync(PID, `${child.pid}\n`);
     const waitFlag = argv.indexOf('--wait');
     const waitMs = Number(waitFlag >= 0 ? argv[waitFlag + 1] : 20) * 1000;

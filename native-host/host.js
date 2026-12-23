@@ -276,7 +276,9 @@ function withoutProxyFlag(args) {
 // a guarantee, so verify the SOCKS endpoint answers before letting a job start.
 function checkTorSocks(socksUrl, timeoutMs = 5000) {
   return new Promise((resolve) => {
-    let rest = socksUrl;
+    const raw = String(socksUrl || '').trim();
+    const socks5 = /^socks5h?:\/\//i.test(raw);
+    let rest = raw;
     if (rest.startsWith('socks5h://')) rest = rest.slice('socks5h://'.length);
     else if (rest.startsWith('socks5://')) rest = rest.slice('socks5://'.length);
     else if (rest.startsWith('socks4://')) rest = rest.slice('socks4://'.length);
@@ -291,15 +293,72 @@ function checkTorSocks(socksUrl, timeoutMs = 5000) {
     }
 
     const socket = net.connect({ host, port });
+    let settled = false;
+    let stage = socks5 ? 'greeting' : 'tcp';
+    let buffer = Buffer.alloc(0);
     const done = (result) => {
+      if (settled) return;
+      settled = true;
       socket.removeAllListeners();
       socket.destroy();
       resolve(result);
     };
+    const fail = (error) => done({
+      ok: false,
+      error: error instanceof Error ? error.message : String(error)
+    });
+    const process = () => {
+      while (!settled) {
+        if (stage === 'greeting') {
+          if (buffer.length < 2) return;
+          const version = buffer[0];
+          const method = buffer[1];
+          buffer = buffer.subarray(2);
+          if (version !== 5 || method !== 0) {
+            fail(`SOCKS5 greeting failed (version ${version}, method ${method})`);
+            return;
+          }
+          stage = 'connect';
+          const domain = Buffer.from('example.com', 'ascii');
+          const request = Buffer.concat([
+            Buffer.from([5, 1, 0, 3, domain.length]),
+            domain,
+            Buffer.from([0, 80])
+          ]);
+          try { socket.write(request); } catch (error) { fail(error); return; }
+        }
+        if (stage === 'connect') {
+          if (buffer.length < 2) return;
+          const version = buffer[0];
+          const status = buffer[1];
+          if (version !== 5 || status !== 0) {
+            fail(`SOCKS5 CONNECT failed (version ${version}, status ${status})`);
+            return;
+          }
+          done({ ok: true, host, port });
+          return;
+        }
+        return;
+      }
+    };
+
     socket.setTimeout(timeoutMs);
-    socket.once('connect', () => done({ ok: true, host, port }));
-    socket.once('timeout', () => done({ ok: false, error: `no response from ${host}:${port} (Tor not running?)` }));
-    socket.once('error', (error) => done({ ok: false, error: `${host}:${port} refused (${error.code || error.message}). Tor is probably not running - open Tor Browser, or point the Tor SOCKS setting at a running daemon.` }));
+    socket.once('timeout', () => fail(`no response from ${host}:${port} (Tor not running?)`));
+    socket.once('error', (error) => fail(`${host}:${port} refused (${error.code || error.message}). Tor is probably not running - open Tor Browser, or point the Tor SOCKS setting at a running daemon.`));
+    socket.once('close', () => {
+      if (!settled) fail(`SOCKS endpoint ${host}:${port} closed before the probe completed`);
+    });
+    socket.on('data', (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      process();
+    });
+    socket.once('connect', () => {
+      if (!socks5) {
+        done({ ok: true, host, port });
+        return;
+      }
+      try { socket.write(Buffer.from([5, 1, 0])); } catch (error) { fail(error); }
+    });
   });
 }
 
@@ -3229,6 +3288,7 @@ module.exports = {
   resolveTemplate,
   resolveTool,
   torSocksUrl,
+  checkTorSocks,
   availableOutputPath,
   addExtractorRuntimeArgs,
   rememberDestination,

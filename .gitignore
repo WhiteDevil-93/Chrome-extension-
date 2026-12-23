@@ -73,6 +73,11 @@ widepipe/targets.local.toml
 # One-off backups of this file
 .gitignore.bak-*
 
+# Local browser and native-host runtime state (never tracked)
+/profiles/
+/var/
+/native-host/var/
+
 # Session scratch (probe/agent working areas; contents are ephemeral)
 .tmp-probe/
 .tmp-porn/

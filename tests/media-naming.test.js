@@ -19,6 +19,7 @@ describe('filename sanitising', () => {
   test('an empty name falls back to a generic one', () => {
     expect(naming.sanitizeFilename('   ')).toBe('');
     expect(naming.sanitizeFilename(null)).toBe('');
+    expect(naming.sanitizeFilename('_TPL_')).toBe('');
   });
 
   test('names are capped at 100 characters', () => {
@@ -129,10 +130,23 @@ describe('extension handling', () => {
     expect(naming.slugTitleFromUrl('https://site.test/watch')).toBe('');
   });
 
+  test('a direct manifest gets a page-title template instead of _TPL_', () => {
+    const page = 'https://faphouse.com/videos/amazing-gay-vr-12345';
+    const id = naming.shortUrlHash(page);
+    expect(naming.ytDlpManifestTemplate(page, 'Amazing Gay VR')).toBe(
+      `Amazing Gay VR [${id}].%(ext)s`);
+    expect(naming.ytDlpManifestTemplate(page, '_TPL_')).toBe(
+      `Amazing Gay vr [${id}].%(ext)s`);
+    expect(naming.ytDlpManifestTemplate('https://site.test/videos/12345', '_TPL_')).toBeNull();
+  });
+
   test('a preview URL names the film page that owns it', () => {
     expect(naming.previewOwnerUrl(
       'https://thumb-ah.flixcdn.com/xc/vI/vIcI7O/preview/big-720-pm35Nv.mp4',
       'https://faphouse.com/gay/videos/vr')).toBe('https://faphouse.com/videos/vIcI7O');
+    expect(naming.previewOwnerUrl(
+      'https://umb-ah.flixcdn.com/xc/eK/eKXQcS/heat-preview/fh_heatmap_preview_v6_a-big-720.mp4',
+      'https://faphouse.com/gay/videos/vr')).toBe('https://faphouse.com/videos/eKXQcS');
     // Not a preview: no owner to resolve.
     expect(naming.previewOwnerUrl('https://cdn.test/full.mp4', 'https://site.test/p')).toBe('');
   });

@@ -3421,6 +3421,73 @@ describe('page sweep for media links', () => {
   });
 });
 
+describe('page resolution keeps the full stream', () => {
+  test('the owning-tab harvest does not discard the manifest', async () => {
+    const bg = loadBackground();
+    bg.chrome.scripting.executeScript = async () => [{ result: [
+      { url: 'https://cdn.test/trailer/720.mp4', transferSize: 100 },
+      { url: 'https://cdn.test/master.m3u8', transferSize: 200 }
+    ] }];
+
+    const found = await bg.downloadEngine.reHarvestFromOwningTab(7, {
+      url: 'https://cdn.test/old.mp4'
+    });
+
+    expect(found.map(entry => entry.url)).toEqual([
+      'https://cdn.test/trailer/720.mp4',
+      'https://cdn.test/master.m3u8'
+    ]);
+  });
+
+  test('page resolution picks the manifest over the trailer', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    const queued = [];
+    engine.reHarvestFromOwningTab = async () => [
+      { url: 'https://cdn.test/trailer/720.mp4', size: 100, mimeType: '' },
+      { url: 'https://cdn.test/master.m3u8', size: 200, mimeType: '' }
+    ];
+    engine.addToQueue = async (options) => { queued.push(options); return 'q-full'; };
+    engine.updateDownloadIgnoreMissing = async () => {};
+    const task = {
+      id: 'p-full',
+      url: 'https://cdn.test/preview.mp4',
+      pageUrl: 'https://site.test/videos/card',
+      canonicalKey: 'https://cdn.test/preview.mp4',
+      tabId: 7
+    };
+
+    expect(await engine.retryViaPageResolution(task, task.pageUrl)).toBe(true);
+    expect(queued).toHaveLength(1);
+    expect(queued[0].url).toBe('https://cdn.test/master.m3u8');
+    expect(queued[0].force).toBe(true);
+  });
+
+  test('page resolution ignores still images when choosing media', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    const queued = [];
+    engine.reHarvestFromOwningTab = async () => [
+      { url: 'https://cdn.test/poster.jpg', size: 999999999, mimeType: 'image/jpeg' },
+      { url: 'https://cdn.test/full.mp4', size: 1000, mimeType: 'video/mp4' },
+      { url: 'https://cdn.test/trailer/720.mp4', size: 100, mimeType: 'video/mp4' }
+    ];
+    engine.addToQueue = async (options) => { queued.push(options); return 'q-full'; };
+    engine.updateDownloadIgnoreMissing = async () => {};
+    const task = {
+      id: 'p-image',
+      url: 'https://cdn.test/preview.mp4',
+      pageUrl: 'https://site.test/videos/card',
+      canonicalKey: 'https://cdn.test/preview.mp4',
+      tabId: 7
+    };
+
+    expect(await engine.retryViaPageResolution(task, task.pageUrl)).toBe(true);
+    expect(queued).toHaveLength(1);
+    expect(queued[0].url).toBe('https://cdn.test/full.mp4');
+  });
+});
+
 describe('related links that already name a file', () => {
   test('an eporner download link is queued directly, not sent to yt-dlp', async () => {
     const file = '/dload/abc/720/14695463-720p.mp4';
@@ -3850,6 +3917,35 @@ describe('yt-dlp naming template carries the id', () => {
 
     await tBg.downloadEngine.migrateFilenameTemplate();
     expect(wrote).toBe(false);
+  });
+
+  test('a direct manifest uses the page title instead of the _TPL_ placeholder', async () => {
+    const tBg = loadBackground();
+    let sent = null;
+    tBg.chrome.storage.local.get = async () => ({
+      ytDlpOutputDir: 'C:/Downloads',
+      filenameTemplate: bg.DEFAULT_SETTINGS.filenameTemplate,
+      ytDlpCookiesBrowser: null,
+      embedMetadata: false
+    });
+    tBg.context.resolveXProfile = async () => null;
+    tBg.context.getRecentDownloadKeys = async () => ({});
+    tBg.context.getSiteAuthMap = async () => ({});
+    tBg.context.rememberDownloadKey = async () => {};
+    tBg.context.sendNativeJob = async (message) => {
+      sent = message;
+      return 'job-manifest';
+    };
+    tBg.downloadEngine.storage.useMemoryStorage('test');
+
+    const result = await tBg.context.startYtDlpDownload(
+      'https://cdn.test/master.m3u8', false, true,
+      'https://faphouse.com/videos/amazing-gay-vr-12345', 'Amazing Gay VR', 7);
+
+    expect(result.success).toBe(true);
+    const id = bg.shortUrlHash('https://cdn.test/master.m3u8');
+    expect(sent.template).toBe(`Amazing Gay VR [${id}].%(ext)s`);
+    expect(sent.template).not.toContain('_TPL_');
   });
 });
 
@@ -6097,6 +6193,14 @@ describe('yt-dlp receipts only for complete batches', () => {
     expect(recent.k1.status).toBe('complete');
     expect(recent.k1.path).toBe('/only.mp4');
   });
+
+  test('a single-delivery job stores the artifact path on the row', async () => {
+    const { bg } = ytScene({ id: 'd3', url: 'https://cdn.test/one.mp4', canonicalKey: 'k3' });
+    const patches = [];
+    bg.downloadEngine.storage.updateDownload = async (id, patch) => { patches.push(patch); };
+    await bg.handleYtDlpEvent('d3', { state: 'done', files: ['/only.mp4'] });
+    expect(patches[0]).toMatchObject({ status: 'complete', savedPath: '/only.mp4' });
+  });
 });
 
 describe('Group C riders', () => {
@@ -6497,6 +6601,62 @@ describe('R4: partition-aware capture + session probe', () => {
     expect(record.status).toBe('pending');
     expect(record.downloadedChunks).toBe(7);
     expect(record.totalChunks).toBe(10);
+  });
+
+  test('a fresh downloading row is not recovered while it is finalizing', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.processQueue = () => {};
+    engine.storage.useMemoryStorage('test');
+    const id = await engine.storage.createDownload();
+    await engine.storage.updateDownload(id, {
+      status: 'downloading',
+      url: 'https://cdn.test/x.mp4',
+      startTime: Date.now()
+    });
+
+    await engine.recoverPendingDownloads();
+    const record = await engine.storage.getDownload(id);
+    expect(record.status).toBe('downloading');
+    expect(engine.downloadQueue.items.some((task) => task.id === id)).toBe(false);
+  });
+
+  test('a stale downloading row is recovered', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.processQueue = () => {};
+    engine.storage.useMemoryStorage('test');
+    const id = await engine.storage.createDownload();
+    await engine.storage.updateDownload(id, {
+      status: 'downloading',
+      url: 'https://cdn.test/x.mp4',
+      startTime: Date.now() - 31 * 60 * 1000
+    });
+
+    await engine.recoverPendingDownloads();
+    const record = await engine.storage.getDownload(id);
+    expect(record.status).toBe('pending');
+    expect(engine.downloadQueue.items.some((task) => task.id === id)).toBe(true);
+  });
+
+  test('a fresh yt-dlp row still gets stranded handling', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.processQueue = () => {};
+    engine.storage.useMemoryStorage('test');
+    const id = await engine.storage.createDownload();
+    await engine.storage.updateDownload(id, {
+      status: 'downloading',
+      url: 'https://cdn.test/x.mp4',
+      viaYtDlp: true,
+      jobId: 'job-stranded',
+      startTime: Date.now() - 16000
+    });
+
+    await engine.recoverPendingDownloads();
+    const record = await engine.storage.getDownload(id);
+    expect(record.status).toBe('failed');
+    expect(record.errorMessage).toContain('browser tab closed');
   });
 
   test('the queue is re-armed even when nothing was re-enqueued', async () => {
@@ -7065,8 +7225,8 @@ describe('the last instrument: yt-dlp escalation', () => {
     const sandboxResult = result === undefined
       ? { success: true, downloadId: 'ytdlp-1' }
       : result;
-    bg.context.startYtDlpDownload = async (url, playlist, force) => {
-      calls.push({ url, playlist, force });
+    bg.context.startYtDlpDownload = async (url, playlist, force, pageUrl, pageTitle, tabId) => {
+      calls.push({ url, playlist, force, pageUrl, pageTitle, tabId });
       return sandboxResult;
     };
     return { bg, calls };
@@ -7087,6 +7247,45 @@ describe('the last instrument: yt-dlp escalation', () => {
     // The page, not the signed CDN string: yt-dlp has extractors for pages.
     expect(handed.force).toBe(true);
     expect(calls.some((call) => call.patch && call.patch.skipReason === 'escalated-to-yt-dlp')).toBe(true);
+  });
+
+  test('an HLS target goes to yt-dlp instead of the page trailer extractor', async () => {
+    const { bg, calls } = loadWithEscalation();
+    const hls = { ...task, url: 'https://cdn.example.test/master.m3u8' };
+
+    await expect(bg.escalateToYtDlp(hls, 'hls-manifest', hls.url)).resolves.toBe(true);
+    expect(calls.find(call => call.url).url).toBe(hls.url);
+  });
+
+  test('HLS escalation carries the page title for manifest naming', async () => {
+    const { bg, calls } = loadWithEscalation();
+    const hls = { ...task, url: 'https://cdn.example.test/master.m3u8', title: 'Full Movie', tabId: 7 };
+
+    await bg.escalateToYtDlp(hls, 'hls-manifest', hls.url);
+    expect(calls.find(call => call.url === hls.url)).toMatchObject({
+      pageUrl: hls.pageUrl,
+      pageTitle: 'Full Movie',
+      tabId: 7
+    });
+  });
+
+  test('different HLS targets on one page are not collapsed into one page job', async () => {
+    const { bg, calls } = loadWithEscalation();
+    const first = { ...task, url: 'https://cdn.example.test/one.m3u8' };
+    const second = { ...task, id: 'd-2', url: 'https://cdn.example.test/two.m3u8' };
+
+    await bg.escalateToYtDlp(first, 'hls-manifest', first.url);
+    await bg.escalateToYtDlp(second, 'hls-manifest', second.url);
+    expect(calls.filter(call => call.url).map(call => call.url)).toEqual([first.url, second.url]);
+  });
+
+  test('direct yt-dlp start refuses cleanly in the Tor build', async () => {
+    const torBg = loadBackground({
+      manifest: { browser_specific_settings: { gecko: { id: 'x@example.test' } } }
+    });
+    const result = await torBg.context.startYtDlpDownload('https://cdn.test/master.m3u8', false, true);
+    expect(result).toMatchObject({ success: false, torBuild: true, downloadId: null });
+    expect(result.error).toContain('native tools are disabled in the Tor build');
   });
 
   test('a second asset on the same page is covered by the first hand-off', async () => {
@@ -8122,11 +8321,11 @@ function htmlResponse(html, url, contentType) {
 }
 
 describe('manifests and pages go to yt-dlp instead of the staging lane', () => {
-  test('an HLS manifest hands the page to yt-dlp before any segment work', async () => {
+  test('an HLS manifest hands its URL to yt-dlp before any segment work', async () => {
     const tBg = loadBackground();
     const calls = [];
-    tBg.context.escalateToYtDlp = async (task, reason) => {
-      calls.push([task.url, reason]);
+    tBg.context.escalateToYtDlp = async (task, reason, target) => {
+      calls.push([task.url, reason, target]);
       return true;
     };
     const result = await tBg.downloadEngine.runHlsDownload({
@@ -8135,7 +8334,7 @@ describe('manifests and pages go to yt-dlp instead of the staging lane', () => {
       id: 't-hls'
     });
     expect(result).toBe(false);
-    expect(calls).toEqual([['https://cdn.test/v/master.m3u8', 'hls-manifest']]);
+    expect(calls).toEqual([['https://cdn.test/v/master.m3u8', 'hls-manifest', 'https://cdn.test/v/master.m3u8']]);
   });
 
   test('mediaUrlInHtml finds an escaped-slash manifest in embedded JSON', async () => {

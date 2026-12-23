@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '0338ee8db162bf57', modules: 31 };
+const ABLIERATED_BUILD = { digest: 'ada1043c8b984916', modules: 32 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -908,6 +908,8 @@ async function hostLibraryTarget() {
 function logNativeEvent(event, detail) {
   nativeRequest({ action: 'logEvent', event, detail }, 5000).catch(() => null);
 }
+
+
 
 
 
@@ -2117,7 +2119,7 @@ const WINDOWS_RESERVED_NAME = /^(CON|PRN|AUX|CLOCK\$|NUL|COM[0-9]|LPT[0-9])$/i;
 
 
 
-const JUNK_LITERALS = /^(null|undefined|nan|empty\s*string|alt\s*=|n\/a|none|nil|void|nothing|no\s*title|missing)$/i;
+const JUNK_LITERALS = /^(null|undefined|nan|empty\s*string|alt\s*=|n\/a|none|nil|void|nothing|no\s*title|missing|_tpl_)$/i;
 
 
 
@@ -2961,6 +2963,23 @@ function slugTitleFromUrl(url) {
 
 
 
+
+
+
+
+
+function ytDlpManifestTemplate(pageUrl, pageTitle, targetUrl) {
+  const supplied = String(pageTitle || '').trim();
+  const described = stripSiteSuffix(supplied, pageUrl) || supplied;
+  let title = sanitizeFilename(tidyTitle(described));
+  if (!title) title = sanitizeFilename(tidyTitle(slugTitleFromUrl(pageUrl || '')));
+  if (!title || /^_TPL_$/i.test(title)) return null;
+
+
+  const id = shortUrlHash(targetUrl || pageUrl);
+  return `${title.replace(/%/g, '_')} [${id}].%(ext)s`;
+}
+
 function previewOwnerUrl(mediaUrl, pageUrl) {
   let origin = '';
   try {
@@ -2973,7 +2992,7 @@ function previewOwnerUrl(mediaUrl, pageUrl) {
   }
   let id = '';
   try {
-    const match = new URL(String(mediaUrl || '')).pathname.match(/\/([A-Za-z0-9]{4,12})\/preview\//);
+    const match = new URL(String(mediaUrl || '')).pathname.match(/\/([A-Za-z0-9]{4,12})\/(?:heat-)?preview\//);
     id = match ? match[1] : '';
   } catch (error) {
     return '';
@@ -3809,6 +3828,7 @@ if (typeof module !== 'undefined' && module.exports) {
     stripSiteSuffix,
     filenameFromUrl,
     slugTitleFromUrl,
+    ytDlpManifestTemplate,
     discoverQualityVariants,
     previewOwnerUrl,
     pickBaseFilename,
@@ -6507,6 +6527,12 @@ class DownloadEngine {
 
 
 
+        const startedAt = Number(record.startTime) || 0;
+        if (!(record.viaYtDlp || record.jobId) && startedAt > 0 && Date.now() - startedAt < STALE_INDEX_ENTRY_MS) continue;
+
+
+
+
         if (!['pending', 'downloading', 'awaiting-session'].includes(record.status)) continue;
         if (record.viaYtDlp || record.jobId) {
           if (!nativeJobs.has(record.jobId) && Date.now() - (record.startTime || 0) > 15000) strandedYtDlp.push(record);
@@ -7955,7 +7981,24 @@ class DownloadEngine {
     }
   }
 
-  async fetchArrayBufferWithRetry(url, attempts, range, pageUrl, onBytes) {
+  async fetchArrayBufferWithRetry(url, attempts, range, pageUrl, onBytes, tabId) {
+
+
+
+    if (isOnionUrl(url) && Number.isFinite(tabId)) {
+      const start = range ? range.start : 0;
+      const end = range ? range.end : null;
+      const page = await this.fetchBytesInPageContext(tabId, url, start, end).catch(() => null);
+      if (page && page.ok && page.bytes && page.bytes.byteLength > 0) {
+        const type = page.contentType || '';
+        if (isMediaContentType(type)) {
+          if (onBytes) onBytes(page.bytes.byteLength, page.bytes.byteLength);
+          return page.bytes.buffer;
+        }
+
+
+      }
+    }
     let lastError = null;
     const headers = await mediaHeadersFor(
       url, pageUrl, range ? { Range: `bytes=${range.start}-${range.end}` } : null);
@@ -8360,7 +8403,7 @@ class DownloadEngine {
 
 
 
-    if (await escalateToYtDlp(downloadTask, 'hls-manifest')) {
+    if (await escalateToYtDlp(downloadTask, 'hls-manifest', downloadTask.url)) {
       return false;
     }
     let playlistUrl = downloadTask.url;
@@ -8590,7 +8633,7 @@ class DownloadEngine {
       let keyBytes = keyCache.get(key.keyUrl);
       if (!keyBytes) {
         keyBytes = new Uint8Array(
-          await this.fetchArrayBufferWithRetry(key.keyUrl, this.maxRetryAttempts, null, downloadTask.pageUrl)
+          await this.fetchArrayBufferWithRetry(key.keyUrl, this.maxRetryAttempts, null, downloadTask.pageUrl, null, downloadTask.tabId)
         );
         if (keyBytes.byteLength !== 16) {
           throw new Error(
@@ -8638,7 +8681,7 @@ class DownloadEngine {
 
       let data = await this.fetchArrayBufferWithRetry(spec.url, this.maxRetryAttempts, spec.range,
         downloadTask.pageUrl, (bytes, streamTotal) => sendProgress(
-          streamTotal > 0 ? bytes / streamTotal : 0));
+          streamTotal > 0 ? bytes / streamTotal : 0), downloadTask.tabId);
       if (spec.key) {
         data = await decryptSegment(data, spec.key, spec.sequence);
       }
@@ -8825,7 +8868,7 @@ class DownloadEngine {
           downloadTask.totalSize + bytes, downloadTask.totalSize + streamTotal);
       };
       let data = await this.fetchArrayBufferWithRetry(segmentUrls[i], this.maxRetryAttempts, null,
-        downloadTask.pageUrl, dashTick);
+        downloadTask.pageUrl, dashTick, downloadTask.tabId);
 
 
 
@@ -8911,7 +8954,7 @@ class DownloadEngine {
           downloadTask.totalSize + bytes, downloadTask.totalSize + streamTotal);
       };
       const data = await this.fetchArrayBufferWithRetry(urls[i], this.maxRetryAttempts, null,
-        downloadTask.pageUrl, segmentTick);
+        downloadTask.pageUrl, segmentTick, downloadTask.tabId);
       if (i === 0) {
         downloadTask.container = sniffContainer(data);
       }
@@ -10641,6 +10684,7 @@ function preferFullStream(tabId, candidateUrl) {
 
 
 
+
 const ytDlpEscalations = new Map();
 
 function ytDlpEscalated(pageUrl) {
@@ -10658,7 +10702,7 @@ function noteYtDlpEscalation(pageUrl) {
 
 
 
-async function escalateToYtDlp(downloadTask, reason) {
+async function escalateToYtDlp(downloadTask, reason, targetUrl = null) {
   try {
     const settings = await chrome.storage.local.get(['useYtDlp']);
     if (settings.useYtDlp === false) {
@@ -10670,22 +10714,32 @@ async function escalateToYtDlp(downloadTask, reason) {
     }
 
 
+
     const page = downloadTask.pageUrl;
     if (!page || !/^https?:/i.test(page) || page === downloadTask.url) {
+      return false;
+    }
+    const target = targetUrl || page;
+    if (!/^https?:/i.test(target)) {
       return false;
     }
 
     if (isImageMedia({ url: downloadTask.url })) {
       return false;
     }
-    if (!ytDlpEscalated(page)) {
-      const result = await startYtDlpDownload(page, false, true);
+    const escalationKey = targetUrl ? target : page;
+    if (!ytDlpEscalated(escalationKey)) {
+      const result = await startYtDlpDownload(
+        target, false, true, page,
+        downloadTask.title || downloadTask.pageTitle || null,
+        downloadTask.tabId
+      );
       if (!result || result.success === false || result.skippedAll) {
 
 
         return false;
       }
-      noteYtDlpEscalation(page);
+      noteYtDlpEscalation(escalationKey);
     }
 
 
@@ -10711,7 +10765,15 @@ async function escalateToYtDlp(downloadTask, reason) {
   }
 }
 
-async function startYtDlpDownload(urlOrUrls, playlist, force) {
+async function startYtDlpDownload(urlOrUrls, playlist, force, pageUrl = null, pageTitle = null, tabId = null) {
+  if (await torBuildReady()) {
+    return {
+      success: false,
+      error: 'native tools are disabled in the Tor build (yt-dlp and ffmpeg would leave the Tor circuit)',
+      torBuild: true,
+      downloadId: null
+    };
+  }
   const input = (Array.isArray(urlOrUrls) ? urlOrUrls : [urlOrUrls]).filter(Boolean);
   if (input.length === 0) {
     throw new Error('no URL to download');
@@ -10763,7 +10825,16 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
 
   const settings = await chrome.storage.local.get(['ytDlpOutputDir', 'filenameTemplate', 'ytDlpCookiesBrowser', 'embedMetadata']);
   const outputDir = settings.ytDlpOutputDir || DEFAULT_SETTINGS.ytDlpOutputDir;
-  const template = settings.filenameTemplate || DEFAULT_SETTINGS.filenameTemplate;
+  let template = settings.filenameTemplate || DEFAULT_SETTINGS.filenameTemplate;
+
+
+
+  if (urls.length === 1 && isManifestMedia({ url: urls[0] }) && pageUrl &&
+      template === DEFAULT_SETTINGS.filenameTemplate) {
+    const title = pageTitle || await fallbackPageTitle(pageUrl, tabId).catch(() => null);
+    const manifestTemplate = ytDlpManifestTemplate(pageUrl, title, urls[0]);
+    if (manifestTemplate) template = manifestTemplate;
+  }
 
 
   const siteEntry = (await getSiteAuthMap())[new URL(urls[0]).origin];
@@ -10774,6 +10845,7 @@ async function startYtDlpDownload(urlOrUrls, playlist, force) {
     url: urls[0],
     urls: urls.length > 1 ? urls : null,
     filename: urls.length > 1 ? `yt-dlp (${urls.length} videos)` : 'yt-dlp',
+    pageUrl: pageUrl || null,
     status: 'downloading',
     viaYtDlp: true,
     progress: 0,
@@ -10868,6 +10940,7 @@ async function handleYtDlpEvent(downloadId, event) {
     await downloadEngine.storage.updateDownload(downloadId, {
       status: 'complete',
       filename: name,
+      savedPath: files.length === 1 ? files[0] : null,
       progress: 100,
       warning: event.warning || null,
       direct: event.direct === true,
@@ -12899,6 +12972,12 @@ async function queueCardMedia(job, tabState, media, pageUrl, idSink, reportSink)
       site: item.site || deriveSiteName(pageUrl),
       tags: item.tags || null,
       pageUrl,
+
+
+
+
+
+      tabId: Number.isFinite(tabState.tabId) ? tabState.tabId : null,
       scan: true
     }, report);
     if (id) {
@@ -13369,34 +13448,6 @@ function toFileUrl(candidate) {
 
 
 
-
-async function handleMsgArsenalRun(request, respond, _sender) {
-  try {
-    const target = String(request.target || 'http://127.0.0.1:8378/');
-    let targetHost = '127.0.0.1';
-    try { targetHost = new URL(target).hostname || targetHost; } catch (ignored) {   }
-    const scopeResponse = await nativeRequest({
-      action: 'arsenalRequest',
-      method: 'POST',
-      path: '/api/scopes',
-      body: { target: targetHost, authorized: true },
-    }, 10000);
-    if (!scopeResponse || scopeResponse.success === false) {
-      respond(scopeResponse || { success: false, error: 'could not authorize BLACK ARSENAL target' });
-      return;
-    }
-    const response = await nativeRequest({
-      action: 'arsenalRequest',
-      method: 'POST',
-      path: '/api/jobs',
-      body: { module: 'vulns', target, authorize: true, egress_allow: [targetHost] },
-    }, 20000);
-    respond(response);
-  } catch (error) {
-    respond({ success: false, error: error.message });
-  }
-  return;
-}
 
 const MESSAGE_HANDLERS = {
   'downloadProgress': handleMsgSelfBroadcast,
@@ -15090,8 +15141,9 @@ async function reHarvestFromOwningTab(tabId, downloadTask) {
 
 
 
-  const progressive = fresh.filter(entry => !isManifestMedia(entry));
-  return progressive.length > 0 ? progressive : fresh;
+
+
+  return fresh;
 }
 
 
@@ -15215,8 +15267,13 @@ async function retryViaPageResolution(engine, downloadTask, pageOverride) {
 
 
 
-  const progressive = found.filter(entry => !isManifestMedia(entry));
-  const target = (progressive.length > 0 ? progressive[0] : pickBestCandidate(found) || {}).url;
+  const candidates = found.filter(entry => !isImageMedia(entry));
+  const best = pickBestCandidate(candidates);
+  const progressive = candidates.filter(entry =>
+    !isManifestMedia(entry) && !PREVIEW_URL_PATTERN.test(entry.url || ''));
+  const target = (best && SEXCOM_MASTER_URL.test(best.url || '') && progressive.length > 0)
+    ? progressive[0].url
+    : (best || {}).url;
   if (!target) {
     return false;
   }
@@ -20730,6 +20787,42 @@ const PLATFORM_PROBE = Object.freeze({
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = PLATFORM_PROBE;
+}
+
+
+
+
+
+
+
+
+
+async function handleMsgArsenalRun(request, respond, _sender) {
+  try {
+    const target = String(request.target || 'http://127.0.0.1:8378/');
+    let targetHost = '127.0.0.1';
+    try { targetHost = new URL(target).hostname || targetHost; } catch (ignored) {   }
+    const scopeResponse = await nativeRequest({
+      action: 'arsenalRequest',
+      method: 'POST',
+      path: '/api/scopes',
+      body: { target: targetHost, authorized: true },
+    }, 10000);
+    if (!scopeResponse || scopeResponse.success === false) {
+      respond(scopeResponse || { success: false, error: 'could not authorize BLACK ARSENAL target' });
+      return;
+    }
+    const response = await nativeRequest({
+      action: 'arsenalRequest',
+      method: 'POST',
+      path: '/api/jobs',
+      body: { module: 'vulns', target, authorize: true, egress_allow: [targetHost] },
+    }, 20000);
+    respond(response);
+  } catch (error) {
+    respond({ success: false, error: error.message });
+  }
+  return;
 }
 
 

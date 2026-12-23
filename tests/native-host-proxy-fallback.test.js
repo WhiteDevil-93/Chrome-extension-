@@ -93,9 +93,25 @@ describe('proxy-blocked fallback', () => {
     // "without a proxy" only means without one when the fallback is dead. Pin
     // it to a refused endpoint; jobs that pass torSocks win over this env.
     process.env.ABLIERATED_TOR_SOCKS = 'socks5h://127.0.0.1:1';
-    // resolveProxy proves the endpoint by connecting; a bare listener is the
-    // whole handshake, so the port is real and the test owns it.
-    socks = net.createServer((socket) => socket.destroy());
+    // resolveProxy proves the endpoint with a SOCKS5 greeting and CONNECT.
+    // Answer both stages so the control is a real proxy, not a bare listener.
+    socks = net.createServer((socket) => {
+      let buffer = Buffer.alloc(0);
+      let greeted = false;
+      let connected = false;
+      socket.on('data', (chunk) => {
+        buffer = Buffer.concat([buffer, chunk]);
+        if (!greeted && buffer.length >= 3) {
+          socket.write(Buffer.from([5, 0]));
+          greeted = true;
+          buffer = buffer.subarray(3);
+        }
+        if (greeted && !connected && buffer.length >= 17) {
+          connected = true;
+          socket.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 80]));
+        }
+      });
+    });
     await new Promise((resolve) => socks.listen(0, '127.0.0.1', resolve));
     socksUrl = `socks5://127.0.0.1:${socks.address().port}`;
   });

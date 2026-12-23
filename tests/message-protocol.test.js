@@ -99,14 +99,16 @@ describe('native host protocol', () => {
   // the nine dispatcher handlers the README calls dead weight. A confined
   // handler with no owner is exposure, not feature. Twenty-six became twenty-
   // seven with `sicryLinks`, which the listing crawl uses as its second link
-  // source (a Tor fetch that answers when Cloudflare refuses the worker).
-  test('host switch implements exactly the documented twenty-seven actions', () => {
+  // source (a Tor fetch that answers when Cloudflare refuses the worker), and
+  // twenty-eight with the BLACK ARSENAL bridge's `arsenalRequest` action.
+  test('host switch implements exactly the documented twenty-eight actions', () => {
     expect(hostActions).toEqual(
       new Set(['ping', 'download', 'remux', 'convertGif', 'convert', 'extractAudio',
         'mux', 'cancel', 'fetchArticle', 'sicryLinks', 'widevine', 'widepipe-acquire',
         'widepipe-targets', 'moveFile', 'libraryTarget', 'laneStats', 'logEvent',
         'statFile', 'verifyFile', 'mergeStart', 'mergeAppend', 'mergeFinish',
-        'mergeCommit', 'mergeAbort', 'openFolder', 'writeMetadata', 'rootsInfo'])
+        'mergeCommit', 'mergeAbort', 'openFolder', 'writeMetadata', 'rootsInfo',
+        'arsenalRequest'])
     );
   });
 

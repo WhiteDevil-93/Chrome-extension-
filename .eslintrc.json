@@ -539,6 +539,7 @@
         "GOOGLE_OAUTH": "readonly",
         "NUMERIC_SETTING_RANGES": "readonly",
         "PREVIEW_URL_PATTERN": "readonly",
+        "SEXCOM_MASTER_URL": "readonly",
         "SCRAPE_ALL_TABS_BUDGET_MS": "readonly",
         "SCRAPE_ALL_TABS_CONCURRENCY": "readonly",
         "SNIFF_SETTLE_MS": "readonly",

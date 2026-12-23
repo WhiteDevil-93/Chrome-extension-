@@ -11,6 +11,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const net = require('net');
 
 const host = require('../native-host/host.js');
 
@@ -104,6 +105,44 @@ describe('SOCKS endpoint', () => {
       } else {
         process.env.ABLIERATED_TOR_SOCKS = previous;
       }
+    }
+  });
+
+  test('a SOCKS5 endpoint must answer the greeting and CONNECT', async () => {
+    const server = net.createServer((socket) => {
+      let buffer = Buffer.alloc(0);
+      let greeted = false;
+      let connected = false;
+      socket.on('data', (chunk) => {
+        buffer = Buffer.concat([buffer, chunk]);
+        if (!greeted && buffer.length >= 3) {
+          socket.write(Buffer.from([5, 0]));
+          greeted = true;
+          buffer = buffer.subarray(3);
+        }
+        if (greeted && !connected && buffer.length >= 17) {
+          connected = true;
+          socket.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 80]));
+        }
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const result = await host.checkTorSocks(`socks5://127.0.0.1:${server.address().port}`, 1000);
+      expect(result.ok).toBe(true);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  test('a listener that only accepts TCP is not a working Tor proxy', async () => {
+    const server = net.createServer((socket) => socket.destroy());
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const result = await host.checkTorSocks(`socks5://127.0.0.1:${server.address().port}`, 100);
+      expect(result.ok).toBe(false);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });

@@ -157,6 +157,19 @@ release build was the one path that left `dist/firefox` current and `dist/pack` 
 - A download that leaves the Tor exit keeps `direct` and the matched stderr line
   on its retry and terminal records; the popup shows it. Never drop that field
   when editing `finish()`.
+- Faphouse previews are not full videos: `/preview/` and `/heat-preview/` assets
+  measured 15.125 s heat previews and about 39 s trailers, while the player's
+  HLS streams measured 603–1518 s. Keep manifests through `reHarvestFromOwningTab`
+  and pass the manifest URL to yt-dlp during HLS escalation; the page extractor
+  otherwise chooses the trailer. `previewOwnerUrl` recognizes both preview forms.
+- The Gecko/Tor build has no native host by design. `startYtDlpDownload` must refuse
+  explicitly with the native-tools-disabled message instead of posting to a dead
+  port; use the internal HLS lane there. `checkTorSocks` proves a SOCKS5 greeting
+  and CONNECT, not just an open TCP port, so a dead listener cannot win the scan.
+- `recoverPendingDownloads` must not re-enqueue a fresh `downloading` row while it
+  is merging/finalizing. Only rows older than `STALE_INDEX_ENTRY_MS` are recovered;
+  otherwise popup active-list reads start a second writer and produce a false
+  `duplicate-content` skip over a valid file.
 
 ## The hub database
 

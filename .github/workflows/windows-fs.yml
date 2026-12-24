@@ -6,7 +6,7 @@ name: Windows filesystem
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
     paths:
       - 'native-host/**'
       - 'lib/host-normalizer.js'

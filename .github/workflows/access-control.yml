@@ -6,7 +6,7 @@ name: Access-control regressions
 # third-party service.
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
 
 # M-63: least-privilege token and one run per ref.

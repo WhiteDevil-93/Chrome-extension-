@@ -155,7 +155,8 @@ function percentOf(download, tick) {
   if (tick && Number.isFinite(Number(tick.progress))) percent = Number(tick.progress);
   else if (download.totalChunks > 0) percent = (download.downloadedChunks || 0) / download.totalChunks * 100;
   else if (Number.isFinite(Number(download.progress))) percent = Number(download.progress);
-  return Math.max(0, Math.min(100, percent || 0));
+  if (percent === null || !Number.isFinite(percent)) return null;
+  return Math.max(0, Math.min(100, percent));
 }
 
 const WAITING_TEXT = {
@@ -175,10 +176,11 @@ function paintProgress(row) {
   const { download, parts } = row;
   const tick = ticks.get(download.id);
   const percent = percentOf(download, tick);
-  const rounded = Math.round(percent);
-  parts.percent.textContent = `${rounded}%`;
-  parts.bar.style.width = `${percent.toFixed(1)}%`;
-  parts.track.setAttribute('aria-valuenow', String(rounded));
+  const rounded = percent === null ? null : Math.round(percent);
+  parts.percent.textContent = rounded === null ? '—' : `${rounded}%`;
+  parts.bar.style.width = rounded === null ? '0%' : `${percent.toFixed(1)}%`;
+  parts.track.setAttribute('aria-valuenow', rounded === null ? 'unknown' : String(rounded));
+  if (parts.track.classList) parts.track.classList.toggle('indeterminate', rounded === null);
   const done = formatBytes(tick && tick.bytesDone);
   const total = formatBytes((tick && tick.totalBytes) || download.totalSize);
   parts.bytes.textContent = done && total ? `${done} / ${total}` : (done || total);
@@ -530,6 +532,12 @@ async function render() {
   }
   for (const download of rows.slice(0, 40)) {
     downloadList.appendChild(rowFor(download));
+  }
+  if (rows.length > 40) {
+    const note = document.createElement('p');
+    note.className = 'text-mu row-window-note';
+    note.textContent = `Showing 40 of ${rows.length} rows; the rest are outside this window.`;
+    downloadList.appendChild(note);
   }
   if (focused) {
     const again = [...downloadList.querySelectorAll('button')]

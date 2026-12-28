@@ -20,6 +20,7 @@ import http.client
 import threading
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from ._socks import (
     SocksError,
@@ -48,6 +49,22 @@ def _refuse_all(_url: str) -> bool:
     return False
 
 
+def _origin(url: str) -> tuple[str, str, int]:
+    split = urlsplit(url)
+    scheme = (split.scheme or "http").lower()
+    port = split.port or (443 if scheme == "https" else 80)
+    return scheme, (split.hostname or "").lower(), port
+
+
+def _strip_cross_origin_credentials(request, source: str, destination: str) -> None:
+    if _origin(source) == _origin(destination):
+        return
+    for jar in (request.headers, request.unredirected_hdrs):
+        for name in list(jar):
+            if name.lower() in ("cookie", "authorization", "proxy-authorization"):
+                del jar[name]
+
+
 class ConfiningRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Follow redirects only to allowlisted destinations, failing closed.
 
@@ -74,7 +91,10 @@ class ConfiningRedirectHandler(urllib.request.HTTPRedirectHandler):
                 message += f"; chain: {chain}"
             raise RedirectRefused(message)
         self._chain.append((req.full_url, newurl))
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            _strip_cross_origin_credentials(redirected, req.full_url, newurl)
+        return redirected
 
 
 def request(method: str, url: str, headers: dict | None = None,

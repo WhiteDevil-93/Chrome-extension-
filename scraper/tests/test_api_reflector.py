@@ -12,6 +12,7 @@ from _servers import Response, Router, serve
 
 from scraper.core.budget import PAGE, BudgetExhausted, Governor, Policy
 from scraper.detectors import ApiReflector, RecordedRequest
+from scraper.detectors.api_reflector import ReflectResponse
 from scraper.session.bank import SessionBank
 from scraper.session.rider import SessionRider
 from scraper.testing import make_targets
@@ -114,3 +115,44 @@ def test_a_record_outside_the_allowlist_stops_before_anything_is_sent():
         )
     assert refused.value.__class__.__name__ == "TargetDenied"
     assert router.count() == 0
+
+
+
+def test_replay_referer_does_not_depend_on_a_cookie_rider():
+    seen = []
+
+    def transport(url, headers):
+        seen.append((url, headers))
+        return ReflectResponse(200, "video/mp4", b"\x00\x00\x00\x18ftypmp4")
+
+    reflector = ApiReflector(targets=make_targets(), transport=transport)
+    findings = reflector.reflect(
+        [RecordedRequest(url="http://127.0.0.1:9/direct/clip.mp4")],
+        "http://127.0.0.1:9/watch/9",
+    )
+    assert dict(seen[0][1])["Referer"] == "http://127.0.0.1:9/watch/9"
+    assert [finding.kind for finding in findings] == ["video"]
+
+
+def test_html_under_a_media_suffix_is_not_accepted_as_video():
+    reflector = ApiReflector(
+        targets=make_targets(),
+        transport=lambda _url, _headers: ReflectResponse(200, "text/html", b"<html>no media</html>"),
+    )
+    assert reflector.reflect(
+        [RecordedRequest(url="http://127.0.0.1:9/direct/clip.mp4")],
+        "http://127.0.0.1:9/watch/9",
+    ) == []
+
+
+def test_dash_xml_playlist_is_validated_as_a_playlist_not_rejected_as_markup():
+    reflector = ApiReflector(
+        targets=make_targets(),
+        transport=lambda _url, _headers: ReflectResponse(
+            200, "application/dash+xml", b"<?xml version=\"1.0\"?><MPD></MPD>"),
+    )
+    findings = reflector.reflect(
+        [RecordedRequest(url="http://127.0.0.1:9/manifest.mpd")],
+        "http://127.0.0.1:9/watch/9",
+    )
+    assert [finding.kind for finding in findings] == ["playlist"]

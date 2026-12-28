@@ -618,6 +618,37 @@ describe('download record and inline-media actions', () => {
     expect(deleted).toEqual(['dead']);
   });
 
+  test('retrying an onion download re-resolves its open page tab', async () => {
+    const retryBg = loadBackground();
+    retryBg.chrome.tabs.query = async () => [
+      { id: 4, url: 'http://abc.onion/other' },
+      { id: 9, url: 'http://abc.onion/videos/x' }
+    ];
+    retryBg.downloadEngine.storage.getAllDownloads = async () => [
+      {
+        id: 'dead-onion',
+        status: 'failed',
+        url: 'http://abc.onion/static/videos/r/clip.mp4',
+        pageUrl: 'http://abc.onion/videos/x',
+        tabId: 4
+      }
+    ];
+    const queued = [];
+    retryBg.downloadEngine.addToQueue = async (options) => {
+      queued.push(options);
+      return 'retried-onion-id';
+    };
+    retryBg.downloadEngine.deleteDownload = async () => {};
+
+    const response = await new Promise((resolve) => {
+      retryBg.handleMessage({ action: 'retryDownload', downloadId: 'dead-onion' }, null, resolve);
+    });
+
+    expect(response).toEqual({ success: true, downloadId: 'retried-onion-id' });
+    expect(queued).toHaveLength(1);
+    expect(queued[0].tabId).toBe(9);
+  });
+
   test('retrying an unknown record answers instead of hanging', async () => {
     const retryBg = loadBackground();
     retryBg.downloadEngine.storage.getAllDownloads = async () => [];
@@ -6432,6 +6463,7 @@ describe('R4: partition-aware capture + session probe', () => {
     await bg.captureSiteAuth('https://site.example.com/p');
     const entry = (await bg.getSiteAuthMap())['https://site.example.com'];
     expect(entry).toBeTruthy();
+    expect(entry.cookieRecords.length).toBeGreaterThan(0);
     expect(entry.cookieHeader).toContain('session=abc');
     expect(entry.cookieHeader).toContain('chips-token=xyz');
     // The flat and per-store copies of the same cookie are deduplicated.
@@ -6490,6 +6522,27 @@ describe('R4: partition-aware capture + session probe', () => {
     const entry = (await bg.getSiteAuthMap())['http://cdn.onion'];
     expect(entry.cookieHeader).toBe('hork_session=abc');
     expect(seen.some(d => d.firstPartyDomain === 'abc.onion')).toBe(true);
+  });
+
+  test('scoped site auth selects cookies for the request origin and path', async () => {
+    const bg = setupSiteAuth({
+      siteAuth: {
+        'https://media.test': {
+          cookieHeader: 'sid=flat',
+          cookieRecords: [
+            { name: 'sid', value: 'scoped', domain: 'media.test', path: '/video', hostOnly: true },
+            { name: 'domain', value: 'wide', domain: '.test', path: '/', hostOnly: false }
+          ],
+          capturedAt: Date.now()
+        }
+      }
+    });
+    const headers = await bg.context.authHeadersFor('https://media.test/video/movie.mp4');
+    expect(headers.Cookie).toBe('sid=scoped; domain=wide');
+    const sibling = await bg.context.authHeadersFor('https://sub.media.test/video/movie.mp4');
+    expect(sibling.Cookie).toBe('domain=wide');
+    const wrongPath = await bg.context.authHeadersFor('https://media.test/other/movie.mp4');
+    expect(wrongPath.Cookie).toBe('domain=wide');
   });
 
   test('a gated host with a dead session queues the job as awaiting-session', async () => {
@@ -8548,3 +8601,115 @@ test('quality variant probe uses ranged GET when HEAD is refused', async () => {
   expect(calls.some(call => call.method === 'GET' &&
     call.headers && call.headers.Range === 'bytes=0-0')).toBe(true);
 }, 30000);
+
+
+describe('Google Drive grant and upload result', () => {
+  test('a 401 refreshes the grant once and retries the upload', async () => {
+    const uploadUrls = [];
+    let refreshes = 0;
+    const uploadBg = loadBackground();
+    uploadBg.chrome.storage.local.get = async () => ({
+      googleDriveAccessToken: 'old-token',
+      googleDriveRefreshToken: 'refresh-token',
+      googleDriveTokenExpiry: Date.now() + 60000
+    });
+    uploadBg.chrome.storage.local.set = async () => {};
+    uploadBg.chrome.identity = {
+      getAuthToken: async () => {
+        refreshes += 1;
+        return { token: 'new-token', expiresIn: 3600 };
+      }
+    };
+    uploadBg.context.mediaHeadersFor = async () => ({});
+    uploadBg.context.FormData = FormData;
+    uploadBg.context.fetch = async (url) => {
+      if (typeof url === 'string' && url.includes('googleapis.com/upload/drive')) {
+        uploadUrls.push(url);
+        if (uploadUrls.length === 1) return { ok: false, status: 401 };
+        return { ok: true, status: 200, json: async () => ({ id: 'drive-file' }) };
+      }
+      if (url === 'https://cdn.test/movie.mp4') {
+        return { ok: true, status: 200, headers: { get: () => null }, blob: async () => new Blob(['movie']) };
+      }
+      return { ok: false, status: 404 };
+    };
+    const result = await uploadBg.videoScraper.saveToGoogleDrive(
+      'https://cdn.test/movie.mp4', 'movie.mp4', 'https://site.test/watch');
+    expect(result).toMatchObject({ success: true, id: 'drive-file' });
+    expect(refreshes).toBe(1);
+    expect(uploadUrls).toHaveLength(2);
+  });
+
+  test('a large body uses a resumable streamed upload instead of response.blob', async () => {
+    const uploadBg = loadBackground();
+    uploadBg.chrome.storage.local.get = async () => ({
+      googleDriveAccessToken: 'token', googleDriveTokenExpiry: Date.now() + 60000
+    });
+    uploadBg.context.mediaHeadersFor = async () => ({});
+    uploadBg.context.TransformStream = TransformStream;
+    let sessions = 0;
+    let puts = 0;
+    let blobReads = 0;
+    let putInit = null;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(1024));
+        controller.close();
+      }
+    });
+    uploadBg.context.fetch = async (url, init = {}) => {
+      if (url === 'https://cdn.test/large.mp4') {
+        return {
+          ok: true, status: 200, body,
+          headers: { get: (name) => {
+            if (name.toLowerCase() === 'content-length') return String(9 * 1024 * 1024);
+            if (name.toLowerCase() === 'content-type') return 'video/mp4';
+            return null;
+          } },
+          blob: async () => { blobReads += 1; throw new Error('blob must not be read'); }
+        };
+      }
+      if (String(url).includes('uploadType=resumable')) {
+        sessions += 1;
+        return { ok: true, status: 200, headers: { get: (name) =>
+          name.toLowerCase() === 'location' ? 'https://upload.test/session' : null } };
+      }
+      if (url === 'https://upload.test/session') {
+        puts += 1;
+        putInit = init;
+        return { ok: true, status: 200, json: async () => ({ id: 'large-file' }) };
+      }
+      return { ok: false, status: 404 };
+    };
+    const result = await uploadBg.videoScraper.saveToGoogleDrive(
+      'https://cdn.test/large.mp4', 'large.mp4', 'https://site.test/watch');
+    expect(result).toMatchObject({ success: true, id: 'large-file' });
+    expect(sessions).toBe(1);
+    expect(puts).toBe(1);
+    expect(blobReads).toBe(0);
+    expect(putInit.method).toBe('PUT');
+    expect(putInit.duplex).toBe('half');
+    expect(typeof putInit.body.getReader).toBe('function');
+  });
+});
+
+
+describe('shared resume capabilities', () => {
+  test('awaiting-session resume re-enters the session drain', async () => {
+    const bg = loadBackground();
+    const task = { id: 'awaiting', url: 'https://media.test/video.mp4', status: 'awaiting-session' };
+    const enqueued = [];
+    const drained = [];
+    bg.downloadEngine.storage.getAllDownloads = async () => [task];
+    bg.downloadEngine.storage.updateDownload = async () => {};
+    bg.downloadEngine.downloadQueue.enqueue = (value) => enqueued.push(value);
+    bg.context.resumeAwaitingSessionTasks = async (origin) => {
+      drained.push(origin);
+      task.status = 'pending';
+    };
+    await bg.downloadEngine.resumeDownload('awaiting');
+    expect(enqueued).toHaveLength(1);
+    expect(drained).toEqual(['https://media.test']);
+    expect(task.status).toBe('pending');
+  });
+});

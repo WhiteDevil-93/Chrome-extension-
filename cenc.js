@@ -396,7 +396,13 @@ async function decryptSample(sample, entry, keyBytes, scheme, _ivSize, track) {
   const isCtr = CENC_SCHEME_CTR.has(scheme);
 
   if (isCtr) {
-    const wholePlain = await aesCtrDecrypt(keyBytes, entry.iv.subarray(0, 8), sample);
+    // tenc's constant IV is the default when senc carries no per-sample IV
+    // (ivSize == 0). A present per-sample IV still wins.
+    const constantIv = track && track.constantIv ? track.constantIv : null;
+    const sampleIv = (entry && entry.iv && entry.iv.length)
+      ? entry.iv
+      : (constantIv || new Uint8Array(8));
+    const wholePlain = await aesCtrDecrypt(keyBytes, sampleIv.subarray(0, 8), sample);
     if (!entry.subsamples || entry.subsamples.length === 0) {
       return wholePlain;
     }
@@ -481,27 +487,11 @@ async function decryptSegment(segment, initTracks, keysByKid) {
       const key = keysByKid.get(track.kid);
       if (!key) continue;
 
-      // Sample data starts at tfhd's base_data_offset when present, otherwise at
-      // the moof, then trun's own data_offset shifts it. Ignoring data_offset is
-      // what pointed the reader at the mdat header and produced zero written.
-      let baseDataOffset = (tfFlags & 0x1) ? readU64(bytes, tfhd.bodyStart + 8) : moof.start;
       const senc = findBox(bytes, traf.bodyStart, traf.end, 'senc');
       if (!senc) continue;
       const entries = parseSenc(bytes, senc, track.ivSize ?? 8);
-      const trun = findBox(bytes, traf.bodyStart, traf.end, 'trun');
-      if (!trun) continue;
-
-      const trFlags = readU32(bytes, trun.bodyStart) & 0xffffff;
-      const sampleCount = readU32(bytes, trun.bodyStart + 4);
-      let pos = trun.bodyStart + 8;
-      if (trFlags & 0x1) {
-        // Signed offset from baseDataOffset; a negative value is legal.
-        const raw = readU32(bytes, pos);
-        const signed = raw & 0x80000000 ? raw - 0x100000000 : raw;
-        baseDataOffset += signed;
-        pos += 4;
-      }
-      if (trFlags & 0x4) pos += 4;  // first_sample_flags
+      const truns = walkBoxes(bytes, traf.bodyStart, traf.end).filter(b => b.type === 'trun');
+      if (!truns.length) continue;
 
       // tfhd default_sample_size, when present, applies to every sample that a
       // trun does not size itself.
@@ -514,28 +504,53 @@ async function decryptSegment(segment, initTracks, keysByKid) {
         if (tfFlags & 0x10) { defaultSize = readU32(bytes, tfPos); }
       }
 
-      let dataPos = baseDataOffset;
-      for (let i = 0; i < sampleCount && i < entries.length; i++) {
-        let size = defaultSize;
-        if (trFlags & 0x100) { pos += 4; }             // sample_duration
-        if (trFlags & 0x200) { size = readU32(bytes, pos); pos += 4; }
-        if (trFlags & 0x400) { pos += 4; }             // sample_flags
-        if (trFlags & 0x800) { pos += 4; }             // sample_composition_time_offset
-        if (size === undefined) break;
-        const end = Math.min(dataPos + size, bytes.length);
-        if (end <= dataPos) break;
-        const plain = await decryptSample(
-          bytes.subarray(dataPos, end), entries[i], key, track.scheme, track.ivSize, track);
-        // M-32: a truncated or mis-sized sample used to surface as a bare
-        // RangeError from output.set. Name the failure at the sample instead.
-        if (dataPos + plain.length > output.length) {
-          throw new RangeError(
-            `sample at ${dataPos} decrypts to ${plain.length} bytes but only ` +
-            `${output.length - dataPos} remain in the output buffer`);
+      // senc entries are ordered across the whole traf, not restarted for each
+      // trun. Each trun has its own data_offset and its own FullBox version.
+      let entryIndex = 0;
+      for (const trun of truns) {
+        const trVersion = fullBoxVersion(bytes, trun);
+        const trFlags = readU32(bytes, trun.bodyStart) & 0xffffff;
+        const sampleCount = readU32(bytes, trun.bodyStart + 4);
+        let pos = trun.bodyStart + 8;
+        let baseDataOffset = (tfFlags & 0x1) ? readU64(bytes, tfhd.bodyStart + 8) : moof.start;
+        if (trFlags & 0x1) {
+          // Signed offset from baseDataOffset; a negative value is legal.
+          const raw = readU32(bytes, pos);
+          const signed = raw & 0x80000000 ? raw - 0x100000000 : raw;
+          baseDataOffset += signed;
+          pos += 4;
         }
-        output.set(plain, dataPos);
-        written += plain.length;
-        dataPos = end;
+        if (trFlags & 0x4) pos += 4;  // first_sample_flags
+
+        let dataPos = baseDataOffset;
+        for (let i = 0; i < sampleCount && entryIndex < entries.length; i++) {
+          const entry = entries[entryIndex++];
+          let size = defaultSize;
+          if (trFlags & 0x100) { pos += 4; }             // sample_duration
+          if (trFlags & 0x200) { size = readU32(bytes, pos); pos += 4; }
+          if (trFlags & 0x400) { pos += 4; }             // sample_flags
+          if (trFlags & 0x800) {
+            // v0 carries a signed 32-bit composition offset; v1 carries a
+            // signed 64-bit offset. It affects timing, not the byte position,
+            // but its width still has to be skipped correctly.
+            pos += trVersion === 1 ? 8 : 4;
+          }
+          if (size === undefined) break;
+          const end = Math.min(dataPos + size, bytes.length);
+          if (end <= dataPos) break;
+          const plain = await decryptSample(
+            bytes.subarray(dataPos, end), entry, key, track.scheme, track.ivSize, track);
+          // M-32: a truncated or mis-sized sample used to surface as a bare
+          // RangeError from output.set. Name the failure at the sample instead.
+          if (dataPos + plain.length > output.length) {
+            throw new RangeError(
+              `sample at ${dataPos} decrypts to ${plain.length} bytes but only ` +
+              `${output.length - dataPos} remain in the output buffer`);
+          }
+          output.set(plain, dataPos);
+          written += plain.length;
+          dataPos = end;
+        }
       }
     }
   }

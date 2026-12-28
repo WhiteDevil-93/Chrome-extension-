@@ -31,7 +31,10 @@ class Session:
     extra: dict = field(default_factory=dict)
 
     def headers(self) -> dict:
-        out = dict(self.extra or {})
+        # Canonical fields win over case-variant extras; never emit two
+        # Cookie/Authorization headers with different spellings.
+        out = {key: value for key, value in (self.extra or {}).items()
+               if key.lower() not in ("cookie", "authorization", "referer")}
         if self.cookie_header:
             out["Cookie"] = self.cookie_header
         if self.auth_header:
@@ -62,7 +65,7 @@ def bootstrap_session(session: Session, targets: dict | None = None,
         raise SessionError("operator did not assert entitlement; refusing to run")
     headers = session.headers()
     if auth_required_for(session.origin, targets) and not any(
-        k in headers for k in ("Cookie", "Authorization")
+        k.lower() in ("cookie", "authorization") for k in headers
     ):
         raise SessionError("no session credential supplied; refusing to run")
 

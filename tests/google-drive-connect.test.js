@@ -34,7 +34,7 @@ function loadOptions(sendMessage) {
     }
   };
   const source = fs.readFileSync(path.join(__dirname, '..', 'options.js'), 'utf8');
-  const script = new vm.Script(`${source}\n;({ initiateGoogleAuth });`);
+  const script = new vm.Script(`${source}\n;({ initiateGoogleAuth, testGoogleDriveConnection, disconnectGoogleDrive });`);
   return { ...script.runInContext(vm.createContext(sandbox)), elements, statusLabel, connect, cloudOptions };
 }
 
@@ -68,5 +68,33 @@ test('Connect ignores duplicate clicks and renders the stored token state', asyn
   expect(page.connect.disabled).toBe(false);
   expect(page.connect.style.display).toBe('none');
   expect(page.cloudOptions.style.display).toBe('block');
+  expect(page.statusLabel.textContent).toBe('Google Drive connected');
+});
+
+test('a known-expired grant asks for reconnection instead of showing connected', async () => {
+  const page = loadOptions((message) => {
+    if (message.action === 'getRemoteStorageCredentials') {
+      return Promise.resolve({
+        success: true,
+        credentials: { googleDriveAccessToken: 'expired', googleDriveTokenExpiry: Date.now() - 1000 }
+      });
+    }
+    return Promise.resolve({ success: false, error: 'unexpected action' });
+  });
+  await page.testGoogleDriveConnection();
+  expect(page.statusLabel.textContent).toBe('Google Drive grant expired — reconnect');
+  expect(page.connect.style.display).toBe('inline-block');
+  expect(page.cloudOptions.style.display).toBe('none');
+});
+
+test('failed revocation does not render a logged-out state', async () => {
+  const page = loadOptions((message) => {
+    if (message.action === 'revokeGoogleDrive') {
+      return Promise.resolve({ success: false, error: 'provider unavailable' });
+    }
+    return Promise.resolve({ success: false, error: 'unexpected action' });
+  });
+  page.statusLabel.textContent = 'Google Drive connected';
+  await page.disconnectGoogleDrive();
   expect(page.statusLabel.textContent).toBe('Google Drive connected');
 });

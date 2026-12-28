@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const net = require('net');
+const tls = require('tls');
 const crypto = require('crypto');
 const http = require('http');
 const https = require('https');
@@ -174,9 +175,9 @@ process.on('uncaughtException', (error) => {
   killAllJobs();
   process.exit(1);
 });
-process.on('unhandledRejection', (reason) => {
+function handleUnhandledRejection(reason) {
   logDiag('unhandledRejection', (reason && reason.stack) || String(reason));
-});
+}
 // A dead stdout pipe (the browser closed its end mid-write) must not kill the host:
 // EPIPE surfaces as an unhandled stream 'error', which would otherwise exit(1) here
 // and leave any running yt-dlp child orphaned with no one left to cancel it.
@@ -187,7 +188,7 @@ process.on('unhandledRejection', (reason) => {
 // (the file still lands, and the extension picks the record up on recovery) while
 // stopping the per-progress-line log growth.
 let stdoutDead = false;
-process.stdout.on('error', (error) => {
+function handleStdoutError(error) {
   const detail = (error && error.code) || (error && error.message) || String(error);
   if (!stdoutDead) {
     logDiag('stdout', `pipe closed by the browser: ${detail}`);
@@ -197,14 +198,14 @@ process.stdout.on('error', (error) => {
     pendingWrites = 0;
     maybeExit();
   }
-});
-process.on('exit', (code) => {
+}
+function handleProcessExit(code) {
   if (code !== 0) {
     logDiag('exit', `code ${code}`);
   }
   // Normal or abnormal exit: no spawned child may outlive the host.
   killAllJobs();
-});
+}
 
 // Tor is an optional privacy layer, not a dependency: when a SOCKS endpoint answers,
 // every yt-dlp call is routed through it; when none does, jobs fall back to a direct
@@ -274,27 +275,44 @@ function withoutProxyFlag(args) {
 
 // yt-dlp and its download threads must use the resolved proxy: `--proxy` alone is not
 // a guarantee, so verify the SOCKS endpoint answers before letting a job start.
+function parseProxyAddress(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return { error: 'unparseable Tor SOCKS address: (empty)' };
+  const match = /^([a-z][a-z0-9+.-]*):\/\//i.exec(value);
+  const scheme = (match ? match[1] : 'tcp').toLowerCase();
+  if (!['tcp', 'socks5', 'socks5h', 'socks4', 'http', 'https'].includes(scheme)) {
+    return { error: `unsupported proxy scheme: ${scheme}` };
+  }
+  try {
+    const parsed = new URL(match ? value : `tcp://${value}`);
+    const bracketed = parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']');
+    const host = bracketed ? parsed.hostname.slice(1, -1) : parsed.hostname;
+    const port = Number(parsed.port || (scheme === 'http' ? 8080 : scheme === 'https' ? 443 : 1080));
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+      return { error: `unparseable Tor SOCKS address: ${raw}` };
+    }
+    return { scheme, host, port };
+  } catch (error) {
+    return { error: `unparseable Tor SOCKS address: ${raw}` };
+  }
+}
+
 function checkTorSocks(socksUrl, timeoutMs = 5000) {
   return new Promise((resolve) => {
-    const raw = String(socksUrl || '').trim();
-    const socks5 = /^socks5h?:\/\//i.test(raw);
-    let rest = raw;
-    if (rest.startsWith('socks5h://')) rest = rest.slice('socks5h://'.length);
-    else if (rest.startsWith('socks5://')) rest = rest.slice('socks5://'.length);
-    else if (rest.startsWith('socks4://')) rest = rest.slice('socks4://'.length);
-    rest = rest.split('/')[0];
-    const at = rest.lastIndexOf('@');
-    if (at !== -1) rest = rest.slice(at + 1);
-    const [host, portText] = rest.split(':');
-    const port = Number(portText || 1080);
-    if (!host || !Number.isFinite(port)) {
-      resolve({ ok: false, error: `unparseable Tor SOCKS address: ${socksUrl}` });
+    const parsed = parseProxyAddress(socksUrl);
+    if (parsed.error) {
+      resolve({ ok: false, error: parsed.error });
       return;
     }
-
-    const socket = net.connect({ host, port });
+    const { scheme, host, port } = parsed;
+    const address = host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
+    const socket = scheme === 'https'
+      ? tls.connect({ host, port, servername: host })
+      : net.connect({ host, port });
     let settled = false;
-    let stage = socks5 ? 'greeting' : 'tcp';
+    let stage = scheme === 'socks5' || scheme === 'socks5h'
+      ? 'greeting'
+      : scheme === 'socks4' ? 'socks4' : scheme === 'http' || scheme === 'https' ? 'http' : 'tcp';
     let buffer = Buffer.alloc(0);
     const done = (result) => {
       if (settled) return;
@@ -338,26 +356,65 @@ function checkTorSocks(socksUrl, timeoutMs = 5000) {
           done({ ok: true, host, port });
           return;
         }
+        if (stage === 'socks4') {
+          if (buffer.length < 8) return;
+          if (buffer[0] !== 0 || buffer[1] !== 90) {
+            fail(`SOCKS4 CONNECT failed (response ${buffer[0]}, status ${buffer[1]})`);
+            return;
+          }
+          done({ ok: true, host, port });
+          return;
+        }
+        if (stage === 'http') {
+          const end = buffer.indexOf('\r\n\r\n');
+          if (end < 0) return;
+          const header = buffer.subarray(0, end).toString('latin1');
+          const status = /^HTTP\/\d(?:\.\d)?\s+(\d{3})/.exec(header);
+          if (!status) {
+            fail(`HTTP CONNECT failed: malformed response from ${address}`);
+            return;
+          }
+          if (Number(status[1]) < 200 || Number(status[1]) >= 300) {
+            fail(`HTTP CONNECT failed (${status[1]}) from ${address}`);
+            return;
+          }
+          done({ ok: true, host, port });
+          return;
+        }
         return;
       }
     };
 
     socket.setTimeout(timeoutMs);
-    socket.once('timeout', () => fail(`no response from ${host}:${port} (Tor not running?)`));
-    socket.once('error', (error) => fail(`${host}:${port} refused (${error.code || error.message}). Tor is probably not running - open Tor Browser, or point the Tor SOCKS setting at a running daemon.`));
+    socket.once('timeout', () => fail(`no response from ${address} (Tor not running?)`));
+    socket.once('error', (error) => fail(`${address} refused (${error.code || error.message}). Tor is probably not running - open Tor Browser, or point the Tor SOCKS setting at a running daemon.`));
     socket.once('close', () => {
-      if (!settled) fail(`SOCKS endpoint ${host}:${port} closed before the probe completed`);
+      if (!settled) fail(`SOCKS endpoint ${address} closed before the probe completed`);
     });
     socket.on('data', (chunk) => {
       buffer = Buffer.concat([buffer, chunk]);
       process();
     });
-    socket.once('connect', () => {
-      if (!socks5) {
+    const connected = scheme === 'https' ? 'secureConnect' : 'connect';
+    socket.once(connected, () => {
+      if (stage === 'tcp') {
         done({ ok: true, host, port });
         return;
       }
-      try { socket.write(Buffer.from([5, 1, 0])); } catch (error) { fail(error); }
+      try {
+        if (stage === 'http') {
+          socket.write('CONNECT example.com:80 HTTP/1.1\r\nHost: example.com:80\r\n\r\n');
+        } else if (stage === 'socks4') {
+          const domain = Buffer.from('example.com', 'ascii');
+          socket.write(Buffer.concat([
+            Buffer.from([4, 1, 0, 80, 0, 0, 0, 1, 0]),
+            domain,
+            Buffer.from([0])
+          ]));
+        } else {
+          socket.write(Buffer.from([5, 1, 0]));
+        }
+      } catch (error) { fail(error); }
     });
   });
 }
@@ -853,12 +910,22 @@ function runProcess(tool, args, onLine, env, cwd, owner) {
     let pending = '';
     let settled = false;
     let timer = null;
+    let graceTimer = null;
+    let exited = false;
+    let closed = false;
+    let exitCode = null;
+    let closeCode = null;
+    let timedOut = false;
     const finish = async (code) => {
       if (settled) return;
       settled = true;
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
+      }
+      if (graceTimer !== null) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
       }
       if (owner && liveChildren.get(owner) === child) {
         liveChildren.delete(owner);
@@ -868,11 +935,20 @@ function runProcess(tool, args, onLine, env, cwd, owner) {
       }
       resolve({ code, stdout, stderr });
     };
+    const maybeFinish = () => {
+      if (!exited || !closed) return;
+      finish(timedOut ? -1 : (exitCode ?? closeCode ?? -1));
+    };
 
     timer = setTimeout(() => {
+      timedOut = true;
       stderr += `\nTimed out after ${Math.round(PROCESS_TIMEOUT_MS / 60000)} minutes`;
       killTree(child);
-      finish(-1);
+      // A killed child normally emits both events. Keep a bounded fallback for
+      // a broken stub or an OS that never delivers one of them.
+      graceTimer = setTimeout(() => finish(-1), 1000);
+      if (typeof graceTimer.unref === 'function') graceTimer.unref();
+      maybeFinish();
     }, PROCESS_TIMEOUT_MS);
     if (typeof timer.unref === 'function') {
       timer.unref();
@@ -898,9 +974,16 @@ function runProcess(tool, args, onLine, env, cwd, owner) {
       stderr += `Failed to start ${tool}: ${error.message}`;
       finish(-1);
     });
-    child.on('close', (code) => finish(code));
-    // A stubbed child (tests) may report exit without close; finish is idempotent.
-    child.on('exit', (code) => finish(code));
+    child.on('exit', (code) => {
+      exited = true;
+      exitCode = code;
+      maybeFinish();
+    });
+    child.on('close', (code) => {
+      closed = true;
+      closeCode = code;
+      maybeFinish();
+    });
   });
 }
 
@@ -1040,8 +1123,9 @@ async function handleRemux(message) {
     sendMessage({ requestId: message.requestId, success: false, error: 'remux requires input and output' });
     return;
   }
-  const remuxInput = confinePath(message.input, 'remux input');
-  const remuxOutput = confinePath(message.output, 'remux output');
+  const remuxInput = confinePath(message.input, 'remux input',
+    { mutating: Boolean(message.deleteSource) });
+  const remuxOutput = confinePath(message.output, 'remux output', { mutating: true });
   if (!remuxInput.ok || !remuxOutput.ok) {
     sendMessage({
       requestId: message.requestId,
@@ -1052,42 +1136,65 @@ async function handleRemux(message) {
   }
   message = { ...message, input: remuxInput.resolved, output: remuxOutput.resolved };
 
+  const extension = path.extname(message.output);
+  const stem = path.basename(message.output, extension);
+  const nonce = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const temporary = path.join(path.dirname(message.output), `.${stem}.remux-${nonce}${extension}`);
   const args = [
     '-y',
     '-loglevel', 'error',
     '-i', message.input,
     '-c', 'copy',
     '-movflags', '+faststart',
-    message.output
+    temporary
   ];
 
-  const { code, stderr } = await runProcess(FFMPEG_PATH, args, undefined, undefined, undefined, message.requestId);
-  if (code === 0) {
-    if (message.deleteSource) {
+  let code = -1;
+  let stderr = '';
+  try {
+    ({ code, stderr } = await runProcess(FFMPEG_PATH, args, undefined, undefined, undefined, message.requestId));
+    if (code === 0 && !fs.existsSync(temporary)) {
+      code = -1;
+      stderr += '\nffmpeg exited 0 but produced no output';
+    }
+    if (code === 0) {
+      // POSIX replaces atomically. Windows can refuse to replace an existing
+      // destination, so use a rollback-safe backup only in that case.
       try {
-        fs.unlinkSync(message.input);
+        fs.renameSync(temporary, message.output);
       } catch (error) {
-        // Source removal is best-effort.
+        if (!['EPERM', 'EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
+        const backup = path.join(path.dirname(message.output), `.${stem}.remux-backup-${nonce}${extension}`);
+        fs.renameSync(message.output, backup);
+        try {
+          fs.renameSync(temporary, message.output);
+          fs.unlinkSync(backup);
+        } catch (renameError) {
+          if (fs.existsSync(backup) && !fs.existsSync(message.output)) {
+            fs.renameSync(backup, message.output);
+          }
+          throw renameError;
+        }
       }
+      if (message.deleteSource && !sameFile(message.input, message.output)) {
+        try { fs.unlinkSync(message.input); } catch (error) { /* best-effort source removal */ }
+      }
+      sendMessage({ requestId: message.requestId, success: true, output: message.output });
+      return;
     }
-    sendMessage({ requestId: message.requestId, success: true, output: message.output });
-  } else {
-    try {
-      fs.unlinkSync(message.output);
-    } catch (error) {
-      // Partial output cleanup is best-effort.
-    }
-    sendMessage({
-      requestId: message.requestId,
-      success: false,
-      // ffmpeg refusing to open the input is a different event from a conversion
-      // that failed halfway: the first says these bytes will never be playable, so
-      // the extension keeps the file and says so instead of retrying the remux.
-      unplayable: remuxUnplayable(stderr),
-      evidence: (stderr || '').slice(0, 300),
-      error: `ffmpeg exited with code ${code}: ${stderr.slice(0, 500)}`
-    });
+  } catch (error) {
+    code = -1;
+    stderr = error.message;
   }
+
+  try { fs.unlinkSync(temporary); } catch (error) { /* temporary cleanup is best-effort */ }
+  sendMessage({
+    requestId: message.requestId,
+    success: false,
+    unplayable: remuxUnplayable(stderr),
+    evidence: (stderr || '').slice(0, 300),
+    error: `ffmpeg exited with code ${code}: ${(stderr || '').slice(0, 500)}`
+  });
 }
 
 function availableOutputPath(requested) {
@@ -1124,8 +1231,9 @@ async function handleConvertGif(message) {
     sendMessage({ requestId: message.requestId, success: false, error: 'convertGif requires a WebP/PNG input and GIF output' });
     return;
   }
-  const gifInput = confinePath(message.input, 'convertGif input');
-  const gifOutput = confinePath(message.output, 'convertGif output');
+  const gifInput = confinePath(message.input, 'convertGif input',
+    { mutating: Boolean(message.deleteSource) });
+  const gifOutput = confinePath(message.output, 'convertGif output', { mutating: true });
   if (!gifInput.ok || !gifOutput.ok) {
     sendMessage({
       requestId: message.requestId,
@@ -1216,6 +1324,24 @@ if (HOST_ALLOW_OUTSIDE) {
 const foldCase = process.platform === 'win32' ? (value) => value.toLowerCase() : (value) => value;
 let rootsWarned = false;
 
+function realpathAllowMissing(target) {
+  const abs = path.resolve(target);
+  const suffix = [];
+  let current = abs;
+  while (true) {
+    try {
+      const real = fs.realpathSync(current);
+      return path.join(real, ...suffix);
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return abs;
+      const parent = path.dirname(current);
+      if (parent === current) return abs;
+      suffix.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 function confinePath(candidate, what, opts) {
   const options = opts || {};
   const target = String(candidate || '');
@@ -1248,20 +1374,14 @@ function confinePath(candidate, what, opts) {
     }
     return { ok: true, resolved: abs };
   }
-  let real = abs;
-  try {
-    real = fs.realpathSync(abs);
-  } catch (error) {
-    // Missing file: confine the resolved parent instead, so a write target is
-    // still judged by the directory that will receive it.
-    try {
-      real = path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs));
-    } catch (parentError) {
-      real = abs;
-    }
-  }
-  const within = (root) => foldCase(real) === foldCase(root)
-    || foldCase(real).startsWith(foldCase(root) + path.sep);
+  const real = realpathAllowMissing(abs);
+  const within = (root) => {
+    // Accept both the operator's lexical root and its real target. This keeps
+    // existing grants valid while resolving symlinks in missing descendants.
+    const candidates = new Set([root, realpathAllowMissing(root)]);
+    return [...candidates].some((candidate) => foldCase(real) === foldCase(candidate)
+      || foldCase(real).startsWith(foldCase(candidate) + path.sep));
+  };
   if (HOST_ROOTS.some(within)) {
     return { ok: true, resolved: real };
   }
@@ -1555,8 +1675,8 @@ function adsBase(target) {
 }
 
 async function handleMoveFile(message) {
-  const sourceConfined = confinePath(message.input, 'moveFile input');
-  const destinationConfined = confinePath(message.output, 'moveFile output');
+  const sourceConfined = confinePath(message.input, 'moveFile input', { mutating: true });
+  const destinationConfined = confinePath(message.output, 'moveFile output', { mutating: true });
   if (!sourceConfined.ok || !destinationConfined.ok) {
     sendMessage({
       requestId: message.requestId,
@@ -1696,14 +1816,15 @@ async function handleMux(message) {
   }
   const confinedInputs = [];
   for (const rawInput of rawInputs.slice(0, 2)) {
-    const confinedInput = confinePath(rawInput, 'mux input');
+    const confinedInput = confinePath(rawInput, 'mux input',
+      { mutating: Boolean(message.deleteSource) });
     if (!confinedInput.ok) {
       sendMessage({ requestId: message.requestId, success: false, error: confinedInput.error });
       return;
     }
     confinedInputs.push(confinedInput.resolved);
   }
-  const muxOutput = confinePath(message.output, 'mux output');
+  const muxOutput = confinePath(message.output, 'mux output', { mutating: true });
   if (!muxOutput.ok) {
     sendMessage({ requestId: message.requestId, success: false, error: muxOutput.error });
     return;
@@ -1765,7 +1886,7 @@ async function handleMux(message) {
 // itself (browser download lane). The host already does this after a move; this
 // action lets the worker ask for the same record without moving the bytes.
 async function handleWriteMetadata(message) {
-  const target = confinePath(message.path, 'metadata target');
+  const target = confinePath(message.path, 'metadata target', { mutating: true });
   if (!target.ok) {
     sendMessage({ requestId: message.requestId, success: false, error: target.error });
     return;
@@ -1800,8 +1921,9 @@ async function handleConvert(message) {
     sendMessage({ requestId: message.requestId, success: false, error: `Unknown convert format: ${message.format}` });
     return;
   }
-  const convertInput = confinePath(message.input, 'convert input');
-  const convertOutput = confinePath(message.output, 'convert output');
+  const convertInput = confinePath(message.input, 'convert input',
+    { mutating: Boolean(message.deleteSource) });
+  const convertOutput = confinePath(message.output, 'convert output', { mutating: true });
   if (!convertInput.ok || !convertOutput.ok) {
     sendMessage({ requestId: message.requestId, success: false, error: convertInput.ok ? convertOutput.error : convertInput.error });
     return;
@@ -1851,8 +1973,9 @@ async function handleExtractAudio(message) {
     sendMessage({ requestId: message.requestId, success: false, error: 'extractAudio requires input and output' });
     return;
   }
-  const audioInput = confinePath(message.input, 'extractAudio input');
-  const audioOutput = confinePath(message.output, 'extractAudio output');
+  const audioInput = confinePath(message.input, 'extractAudio input',
+    { mutating: Boolean(message.deleteSource) });
+  const audioOutput = confinePath(message.output, 'extractAudio output', { mutating: true });
   if (!audioInput.ok || !audioOutput.ok) {
     sendMessage({ requestId: message.requestId, success: false, error: audioInput.ok ? audioOutput.error : audioInput.error });
     return;
@@ -2038,7 +2161,29 @@ function splitCookieHeader(header) {
   return parts.map((pair) => pair.trim()).filter(Boolean);
 }
 
-function writeCookieJar(cookieHeader, targetUrl) {
+function cookieRecordMatches(record, targetUrl) {
+  try {
+    const target = new URL(targetUrl);
+    const host = target.hostname.toLowerCase().replace(/\.$/, '');
+    const rawDomain = String(record.domain || '').toLowerCase();
+    const domain = rawDomain.replace(/^\./, '').replace(/\.$/, '');
+    if (!host || !domain) return false;
+    const hostOnly = record.hostOnly === undefined ? !rawDomain.startsWith('.') : Boolean(record.hostOnly);
+    if (hostOnly ? host !== domain : host !== domain && !host.endsWith(`.${domain}`)) return false;
+    const requestPath = target.pathname || '/';
+    const cookiePath = String(record.path || '/');
+    if (!requestPath.startsWith(cookiePath)) return false;
+    if (!cookiePath.endsWith('/') && requestPath.length > cookiePath.length &&
+        requestPath[cookiePath.length] !== '/') return false;
+    if (record.secure && target.protocol !== 'https:') return false;
+    if (record.expirationDate !== undefined && Number(record.expirationDate) <= Date.now() / 1000) return false;
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function writeCookieJar(cookieHeader, targetUrl, cookieRecords = null) {
   let hostname = '';
   try {
     hostname = hostFromUrl(targetUrl);
@@ -2049,8 +2194,32 @@ function writeCookieJar(cookieHeader, targetUrl) {
     return null;
   }
 
-  const pairs = splitCookieHeader(cookieHeader);
-  if (pairs.length === 0) {
+  const scoped = Array.isArray(cookieRecords) && cookieRecords.length > 0;
+  const entries = scoped
+    ? cookieRecords.filter(record => record && record.name && cookieRecordMatches(record, targetUrl))
+      .map(record => ({
+        name: String(record.name),
+        value: String(record.value == null ? '' : record.value),
+        domain: String(record.domain || hostname),
+        path: String(record.path || '/'),
+        secure: Boolean(record.secure),
+        hostOnly: record.hostOnly === undefined ? !String(record.domain || '').startsWith('.') : Boolean(record.hostOnly),
+        expires: Number(record.expirationDate || 0),
+        partitionKey: record.partitionKey || null
+      }))
+    : splitCookieHeader(cookieHeader).map(pair => {
+      const separator = pair.indexOf('=');
+      return {
+        name: separator > 0 ? pair.slice(0, separator).trim() : '',
+        value: separator > 0 ? pair.slice(separator + 1).trim() : '',
+        domain: `.${hostname}`,
+        path: '/',
+        secure: false,
+        hostOnly: false,
+        expires: 0
+      };
+    });
+  if (entries.length === 0) {
     return null;
   }
 
@@ -2063,24 +2232,32 @@ function writeCookieJar(cookieHeader, targetUrl) {
   ];
 
   const seen = new Set();
-  for (const pair of pairs) {
-    const separator = pair.indexOf('=');
-    const name = separator > 0 ? pair.slice(0, separator).trim() : '';
-    const value = separator > 0 ? pair.slice(separator + 1).trim() : '';
+  for (const entry of entries) {
+    const name = entry.name;
+    const value = entry.value;
     // A tab inside a name or value would split the record wrongly, and an
     // illegal token name is dropped by the parser anyway: refuse the header
     // whole instead of shipping a partial session.
     if (!name || !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name) || value.includes('\t')) {
       return null;
     }
-    if (seen.has(name)) {
+    let domain = entry.domain || `.${hostname}`;
+    if (entry.hostOnly) {
+      domain = domain.replace(/^\./, '');
+    } else if (!domain.startsWith('.')) {
+      domain = `.${domain}`;
+    }
+    const key = scoped
+      ? `${name}|${domain}|${entry.path}|${value}|${JSON.stringify(entry.partitionKey)}`
+      : name;
+    if (seen.has(key)) {
       continue;
     }
-    seen.add(name);
-    // The leading dot makes the cookie apply to every subdomain, which is how
-    // session cookies are scoped in practice. Expiry is 30 days out because
-    // MozillaCookieJar reads 0 as already expired and drops the cookie.
-    lines.push(`.${hostname}\tTRUE\t/\tFALSE\t${Math.floor(Date.now() / 1000) + 2592000}\t${name}\t${value}`);
+    seen.add(key);
+    const expiry = entry.expires > 0
+      ? Math.floor(entry.expires)
+      : Math.floor(Date.now() / 1000) + 2592000;
+    lines.push(`${domain}\t${entry.hostOnly ? 'FALSE' : 'TRUE'}\t${entry.path}\t${entry.secure ? 'TRUE' : 'FALSE'}\t${expiry}\t${name}\t${value}`);
   }
 
   if (seen.size === 0) {
@@ -2248,7 +2425,8 @@ async function handleDownload(message) {
     // The value goes into a temp cookie jar instead of argv: the command line
     // of the yt-dlp child is visible to every local process listing, so
     // --add-header Cookie:... leaks the session outside the extension.
-    cookieJarPath = writeCookieJar(message.cookieHeader, (message.urls || [])[0] || message.url);
+    cookieJarPath = writeCookieJar(
+      message.cookieHeader, (message.urls || [])[0] || message.url, message.cookieRecords);
     if (cookieJarPath) {
       args.push('--cookies', cookieJarPath);
     } else {
@@ -2298,8 +2476,7 @@ async function handleDownload(message) {
   const finish = async (code) => {
     if (settled) return;
     settled = true;
-    settleJob();
-    jobs.delete(jobId);
+    try {
     // Provenance travels on every terminal record: a file whose bytes came off
     // the operator's own IP must be distinguishable from one that used Tor.
     const provenance = {
@@ -2375,6 +2552,10 @@ async function handleDownload(message) {
         error: `yt-dlp exited with code ${code}: ${stderr.trim().slice(-500) || 'no error output'}`,
         ...provenance
       });
+    }
+    } finally {
+      jobs.delete(jobId);
+      settleJob();
     }
   };
 
@@ -2954,6 +3135,11 @@ function main() {
   // been a launch or PATH problem rather than a code problem. This is the only way to
   // learn after the fact what the host actually saw.
   logDiag('startup', `node=${process.execPath} ffmpeg=${FFMPEG_PATH} ytdlp=${YTDLP_PATH} python=${PYTHON_PATH} path=${process.env.PATH || '(empty)'}`);
+  // Register process-lifetime handlers once per actual host process, not once
+  // per test/module require. This keeps reloads from accumulating listeners.
+  process.on('unhandledRejection', handleUnhandledRejection);
+  process.on('exit', handleProcessExit);
+  process.stdout.on('error', handleStdoutError);
   readMessages(handleMessage);
   // Tests spawn hosts by the dozen and pay the probes on every one; production
   // launches once, so the default stays on.
@@ -3289,6 +3475,7 @@ module.exports = {
   resolveTool,
   torSocksUrl,
   checkTorSocks,
+  parseProxyAddress,
   availableOutputPath,
   addExtractorRuntimeArgs,
   rememberDestination,
@@ -3297,6 +3484,9 @@ module.exports = {
   nonEmptyFiles,
   runProcess,
   handleConvert,
+  handleRemux,
+  handleConvertGif,
+  handleMux,
   handleExtractAudio,
   handleDownload,
   // RT-001: exported so the widevine-half confinement test can call it

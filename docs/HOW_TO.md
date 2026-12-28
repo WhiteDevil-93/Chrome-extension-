@@ -32,8 +32,8 @@ not a permission check; it produces both false negatives and false positives.
 ### Chrome (unpacked)
 
 1. Open `chrome://extensions`, enable **Developer mode**.
-2. **Load unpacked** → select `A:\ablierated-media-downloader`.
-   The repo root is the load target, and Chrome reserves top-level names starting with `_`. A root `__pycache__/` therefore blocks the load with *"Cannot load extension with file or directory name __pycache__"*; root `conftest.py` deletes it at the start and end of every `pytest` run, so it only survives a killed run — delete the directory and Reload.
+2. Run `node scripts/package.mjs --stage-only --allow-dirty`, then **Load unpacked** → select `A:\ablierated-media-downloader\dist\pack\extension`.
+   The staged folder, not the repository root, is the load target. Chrome reserves top-level names starting with `_`. A root `__pycache__/` therefore blocks a root load with *"Cannot load extension with file or directory name __pycache__"*; root `conftest.py` deletes it at the start and end of every `pytest` run, so it only survives a killed run — delete the directory and Reload.
 3. Confirm the id is `gofecpmebnbiioellhdpnfggeedmobgg` (derived from the manifest `key`). The hub pairs against exactly this id.
 4. **After every build, click Reload.** Chrome caches the registered MV3 service-worker script while the manifest version stays the same, so an un-reloaded extension keeps running yesterday's code even though `background.js` changed on disk. This was verified live via CDP.
 5. Chrome shows **"This extension is not listed in the Chrome Web Store and may have been added without your knowledge."** That is listing status, not an intrusion: nothing else added it, and the id in step 3 comes from the manifest `key`, so hub pairing survives relaunches. Dismiss it with **Allow extensions / Keep**. The dialog carries a countdown, and letting it expire disables the extension, which is what stalls the queue pump with items still counted as downloading. Never click **Remove** — `chrome.storage.local` survives, but the extension is gone and must be loaded again.
@@ -104,6 +104,11 @@ cd ..
 `package.json`, `manifest.json`, `dist/firefox/manifest.json` and `dist/BUILD_INFO.json`
 must all carry the same version — the build-consistency test fails otherwise. Bump all
 three source versions together if you raise it.
+
+Static security analysis is a separate gate: `pwsh -NoProfile -File scripts/static_audit.ps1`.
+Its contract is **0 CLEAN**, **1 FINDINGS**, **2 INCONCLUSIVE**; rc0 is not used to
+hide missing scanners or reported findings. See `docs/SECURITY-AUDIT.md` for direct
+scanner paths, the current counts, and dependency triage.
 
 ---
 

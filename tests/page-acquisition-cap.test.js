@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { fetchMediaBytesInPage } = require('../lib/page-acquisition.js');
+const { fetchMediaBytesInPage, fetchTextInPage } = require('../lib/page-acquisition.js');
 
 describe('page media fetch cap', () => {
   afterEach(() => {
@@ -49,6 +49,48 @@ describe('page media fetch cap', () => {
     expect(result.error).toMatch(/exceeds the page fetch cap/);
     expect(reads).toBe(1);
     expect(cancelled).toBe(1);
+  });
+
+  test('text caps refuse declared overflow before reading', async () => {
+    let reads = 0;
+    global.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (name) => name.toLowerCase() === 'content-length' ? String(4 * 1024 * 1024 + 1) : null },
+      body: { getReader: () => { reads += 1; throw new Error('must not read'); } }
+    });
+    const result = await fetchTextInPage('https://cdn.test/large.m3u8');
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/exceeds the page text cap/);
+    expect(reads).toBe(0);
+  });
+
+  test('text stream overflow is cancelled at the cap', async () => {
+    let cancelled = 0;
+    global.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      body: {
+        getReader: () => ({
+          read: async () => ({ done: false, value: new Uint8Array(4 * 1024 * 1024 + 1) }),
+          cancel: async () => { cancelled += 1; }
+        })
+      }
+    });
+    const result = await fetchTextInPage('https://cdn.test/chunked.m3u8');
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/exceeds the page text cap/);
+    expect(cancelled).toBe(1);
+  });
+
+  test('the page budget aborts the underlying slow fetch', async () => {
+    global.fetch = async (_url, options) => new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => reject(new Error('aborted by test')), { once: true });
+    });
+    const result = await fetchTextInPage('https://cdn.test/slow.m3u8', 5);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('aborted by test');
   });
 
   test('serialized page functions carry their own caps', async () => {

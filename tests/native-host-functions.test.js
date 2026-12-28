@@ -12,8 +12,18 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const net = require('net');
+const { EventEmitter } = require('events');
 
+const initialRoots = process.env.ABLIERATED_HOST_ROOTS;
+// The move handlers are mutating by contract; give this file a real root rather
+// than relying on the old roots-unset read/write ambiguity.
+process.env.ABLIERATED_HOST_ROOTS = os.tmpdir();
 const host = require('../native-host/host.js');
+
+afterAll(() => {
+  if (initialRoots === undefined) delete process.env.ABLIERATED_HOST_ROOTS;
+  else process.env.ABLIERATED_HOST_ROOTS = initialRoots;
+});
 
 describe('output directory resolution', () => {
   test('an absolute directory is kept and normalised', () => {
@@ -135,6 +145,55 @@ describe('SOCKS endpoint', () => {
     }
   });
 
+  test('proxy parsing handles IPv6, scheme casing, and unknown schemes', () => {
+    expect(host.parseProxyAddress('socks5h://[::1]:9150')).toMatchObject({
+      scheme: 'socks5h', host: '::1', port: 9150
+    });
+    expect(host.parseProxyAddress('HTTP://user:pass@[::1]:8080')).toMatchObject({
+      scheme: 'http', host: '::1', port: 8080
+    });
+    expect(host.parseProxyAddress('gopher://127.0.0.1:70').error).toMatch(/unsupported proxy scheme/);
+  });
+
+  test('a SOCKS4 endpoint answers its protocol greeting', async () => {
+    let request = Buffer.alloc(0);
+    const server = net.createServer((socket) => {
+      socket.on('data', (chunk) => {
+        request = Buffer.concat([request, chunk]);
+        socket.write(Buffer.from([0, 90, 0, 80, 0, 0, 0, 1]));
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const result = await host.checkTorSocks(`socks4://127.0.0.1:${server.address().port}`, 1000);
+      expect(result.ok).toBe(true);
+      expect(request[0]).toBe(4);
+      expect(request.length).toBeGreaterThan(9);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  test('an HTTP proxy answers CONNECT rather than a bare TCP success', async () => {
+    let request = '';
+    const server = net.createServer((socket) => {
+      socket.on('data', (chunk) => {
+        request += chunk.toString('latin1');
+        if (request.includes('\r\n\r\n')) {
+          socket.write('HTTP/1.1 200 Connection established\r\n\r\n');
+        }
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const result = await host.checkTorSocks(`http://127.0.0.1:${server.address().port}`, 1000);
+      expect(result.ok).toBe(true);
+      expect(request.startsWith('CONNECT example.com:80 HTTP/1.1')).toBe(true);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
   test('a listener that only accepts TCP is not a working Tor proxy', async () => {
     const server = net.createServer((socket) => socket.destroy());
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -174,6 +233,29 @@ describe('process runner', () => {
 
     expect(result.code).toBe(0);
     expect(lines).toEqual(['one', 'two']);
+  });
+
+  test('exit-first still drains stdout emitted before close', async () => {
+    host.setSpawnImpl(() => {
+      const child = new EventEmitter();
+      child.pid = 4242;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      setImmediate(() => {
+        child.emit('exit', 0);
+        child.stdout.emit('data', 'late-stdout\n');
+        child.emit('close', 0);
+      });
+      return child;
+    });
+    try {
+      const result = await host.runProcess('fake-tool', []);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe('late-stdout\n');
+    } finally {
+      host.setSpawnImpl(null);
+    }
   });
 
   test('a non-zero exit is reported, not thrown', async () => {

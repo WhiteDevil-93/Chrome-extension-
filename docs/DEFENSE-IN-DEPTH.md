@@ -92,5 +92,5 @@ What is *not* fully held, in priority order:
 The map is checkable, not aspirational. `python scripts/expectation_gate.py
 --plants` runs every owner against a planted violation in a throwaway worktree;
 a control that regresses reddens its row and fails CI. The ledger currently
-reports 22/22 owned, satisfied and falsifiable. Add a defense without an owner
+reports 28/28 owned, satisfied and falsifiable (verified with `python scripts/expectation_gate.py --plants` on 2026-12-27). Add a defense without an owner
 and the gate flags it; this document is the index, the ledger is the proof.

@@ -3364,3 +3364,50 @@ test('pressing a card presses that card alone, in the DOM the shell describes', 
   expect(elements.get('cardFailed').attributes['aria-pressed']).toBe('false');
   expect(elements.get('cardQueued').attributes['aria-pressed']).toBe('false');
 });
+
+
+test('an active row with no denominator is indeterminate rather than 0%', async () => {
+  const rows = [{
+    itemId: 'unknown-total', jobId: 'job-unknown', url: 'https://cdn.test/unknown.mp4',
+    status: 'downloading', progress: null, bytesDone: 0, bytesTotal: null
+  }];
+  const { context, elements } = loadConsole(rows, []);
+  await context.refreshJobs();
+  const html = elements.get('jobList').innerHTML;
+  expect(html).toContain('aria-label="size unknown"');
+  expect(html).not.toContain('(0%)');
+});
+
+
+test('summary-backed refresh shares in-flight work and uses the row limit', async () => {
+  const log = [];
+  const rows = [{ itemId: 'limited', url: 'https://cdn.test/limited.mp4', status: 'queued' }];
+  const summary = { total: 50, statusCounts: { queued: 50 }, reasons: [], classCounts: {} };
+  let release;
+  let hold = false;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const fetcher = async (url, options) => {
+    log.push({ url, options });
+    if (String(url).includes('/api/summary')) {
+      return { ok: true, status: 200, json: async () => summary };
+    }
+    if (String(url).includes('/api/jobs')) {
+      if (hold) await gate;
+      return { ok: true, status: 200, json: async () => rows };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { context } = loadConsole(rows, log, fetcher);
+  await context.refreshJobs(); // drain the boot fetch before summary is live
+  expect(await context.refreshSummary()).toBe(true);
+  hold = true;
+  const before = log.length;
+  const first = context.refreshJobs();
+  const second = context.refreshJobs();
+  expect(second).toBe(first);
+  release();
+  await Promise.all([first, second]);
+  const jobCalls = log.slice(before).filter((entry) => String(entry.url).includes('/api/jobs'));
+  expect(jobCalls).toHaveLength(1);
+  expect(String(jobCalls[0].url)).toContain('/api/jobs?limit=20');
+});

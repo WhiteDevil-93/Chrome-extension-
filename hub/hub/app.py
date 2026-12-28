@@ -40,7 +40,7 @@ from .disk import DiskManager
 from .hostnames import host_of, normalize_host
 from .jobs import JobManager
 from .lanes import Lane1Page, Lane2Direct, Lane3Advanced, Lane3Widepipe
-from .lanes.lane2_direct import DEAD_LINK_ERROR, ESCALATE_MANIFEST, _proxies_for, probe_url
+from .lanes.lane2_direct import DEAD_LINK_ERROR, ESCALATE_MANIFEST, _proxies_for, path_is_media, probe_url
 from .lanes.widepipe_segments import looks_like_manifest
 from .protocol import (
     ChunkResumeRequest,
@@ -71,6 +71,38 @@ REMINT_ATTEMPTS = 1
 # and not a big file. Without a cap request.body() buffers whatever it is given.
 MAX_CHUNK_BYTES = 4 * 1024 * 1024
 MAX_CHUNK_INDEX = 262_144  # RT-015: index * 1 MiB = 256 GiB ceiling
+MAX_JSON_BODY_BYTES = 4 * 1024 * 1024
+
+
+class JsonBodyTooLarge(ValueError):
+    """The JSON body crossed its byte ceiling before validation."""
+
+
+async def _read_json_body(request: Request) -> bytes:
+    """Read at most MAX_JSON_BODY_BYTES, including chunked request bodies."""
+    declared = request.headers.get("content-length")
+    if declared:
+        try:
+            length = int(declared)
+        except ValueError:
+            length = 0  # malformed length is not evidence of a large body
+        if length > MAX_JSON_BODY_BYTES:
+            raise JsonBodyTooLarge("json body too large")
+    data = bytearray()
+    async for piece in request.stream():
+        data.extend(piece)
+        if len(data) > MAX_JSON_BODY_BYTES:
+            raise JsonBodyTooLarge("json body too large")
+    return bytes(data)
+
+
+def _json_route_error(error: Exception, code: str) -> JSONResponse:
+    too_large = isinstance(error, JsonBodyTooLarge)
+    return JSONResponse(
+        status_code=413 if too_large else 400,
+        content=error_body("bad-request", code),
+        headers={"Connection": "close"} if too_large else None,
+    )
 
 # Parity plan Phase 3: the port-chunk routes are deprecated — merged downloads
 # land as staged parts and merge on disk in the fetch lanes. The routes and
@@ -82,7 +114,7 @@ _CHUNK_DEPRECATED_HEADERS = {"Deprecation": "true"}
 # conflict (409), not a no-op and not a 404 — the item exists, it is just done.
 _TERMINAL_ITEM_STATUSES = frozenset(
     s.value for s in (ItemState.COMPLETE, ItemState.FAILED,
-                      ItemState.EXPIRED, ItemState.CANCELLED)
+                      ItemState.EXPIRED, ItemState.CANCELLED, ItemState.SKIPPED)
 )
 
 
@@ -197,6 +229,14 @@ def choose_lane(item: dict, *, lane2, lane3_advanced, lane3_widepipe, db=None,
         # Phase 3: a manifest is stream units, not a file — the segment lane
         # owns it disk-direct whether or not a CENC engine is configured.
         return lane3_widepipe
+    if (lane != "advanced" and item.get("url")
+            and not path_is_media(item.get("url") or "")
+            and (item.get("url") == item.get("pageUrl")
+                 or "/watch/" in item.get("url") or item.get("url").endswith("/playlists"))
+            and lane3_advanced.available()):
+        # A page URL is not a media file. Let yt-dlp extract the stream instead
+        # of sending it to the direct lane's regex-only page scraper.
+        return lane3_advanced
     if db is not None:
         host = host_of(item.get("url"))
         if host and lane != "advanced":
@@ -843,11 +883,11 @@ def make_app(
         if err:
             return err
         try:
-            raw = await request.body()
+            raw = await _read_json_body(request)
             body = json.loads(raw)
             payload = EnqueuePayload.model_validate(body)
-        except Exception:
-            return _error_response(400, "bad-request", "enqueue-invalid")
+        except Exception as error:
+            return _json_route_error(error, "enqueue-invalid")
 
         # RT-DISPENSE: a deferred enqueue stages the row `paused` so the pool
         # waits for a browser-minted link; the poller releases it with /remint.
@@ -981,9 +1021,9 @@ def make_app(
         if err:
             return err
         try:
-            body = json.loads(await request.body())
-        except Exception:
-            return _error_response(400, "bad-request", "plan-invalid-body")
+            body = json.loads(await _read_json_body(request))
+        except Exception as error:
+            return _json_route_error(error, "plan-invalid-body")
         site_id = str(body.get("site") or "").strip()
         try:
             params = sites.validate_params(site_id, body.get("params"))
@@ -1040,9 +1080,9 @@ def make_app(
         if err:
             return err
         try:
-            body = json.loads(await request.body())
-        except Exception:
-            return _error_response(400, "bad-request", "plan-invalid-body")
+            body = json.loads(await _read_json_body(request))
+        except Exception as error:
+            return _json_route_error(error, "plan-invalid-body")
         name = str(body.get("name") or "").strip()[:120]
         raw = body.get("targets")
         if not name or not isinstance(raw, list) or not raw:
@@ -1239,11 +1279,11 @@ def make_app(
         if err:
             return err
         try:
-            raw = await request.body()
+            raw = await _read_json_body(request)
             body = json.loads(raw)
             req = ChunkResumeRequest.model_validate(body)
-        except Exception:
-            return _error_response(400, "bad-request", "resume-invalid")
+        except Exception as error:
+            return _json_route_error(error, "resume-invalid")
         if req.type != "CHUNK_RESUME":
             return _error_response(400, "bad-request", "resume-type-mismatch")
         ack = jobs.resume_ack(req.itemId)
@@ -1258,13 +1298,13 @@ def make_app(
         if err:
             return err
         try:
-            raw = await request.body()
+            raw = await _read_json_body(request)
             body = json.loads(raw)
             itemId = body.get("itemId")
             if not itemId:
                 return _error_response(400, "bad-request", "cancel-missing-item")
-        except Exception:
-            return _error_response(400, "bad-request", "cancel-invalid")
+        except Exception as error:
+            return _json_route_error(error, "cancel-invalid")
         event = jobs.cancel_item(itemId)
         if not event:
             return _error_response(404, "not-found", "item-unknown")
@@ -1281,11 +1321,11 @@ def make_app(
         if err:
             return err
         try:
-            raw = await request.body()
+            raw = await _read_json_body(request)
             body = json.loads(raw)
             item_ids = [str(i) for i in (body.get("itemIds") or [])][:200]
-        except Exception:
-            return _error_response(400, "bad-request", "items-state-invalid")
+        except Exception as error:
+            return _json_route_error(error, "items-state-invalid")
         events = []
         for item_id in item_ids:
             event = jobs.item_event(item_id)
@@ -1309,11 +1349,11 @@ def make_app(
         if err:
             return err
         try:
-            raw = await request.body()
+            raw = await _read_json_body(request)
             payload = (NextPayload.model_validate(json.loads(raw))
                        if raw and raw.strip() else NextPayload())
-        except Exception:
-            return _error_response(400, "bad-request", "next-invalid")
+        except Exception as error:
+            return _json_route_error(error, "next-invalid")
         # RT-LEASE: asking for work is also the moment stale work frees up -- a
         # batch handed to a browser that never opened its tabs would otherwise sit
         # out of the queue forever. Reported separately from `waiting` rather than
@@ -1350,9 +1390,9 @@ def make_app(
         if err:
             return err
         try:
-            body = json.loads((await request.body()).decode() or "{}")
-        except Exception:
-            return _error_response(400, "bad-request", "remint-invalid")
+            body = json.loads((await _read_json_body(request)).decode() or "{}")
+        except Exception as error:
+            return _json_route_error(error, "remint-invalid")
         item_id = str((body or {}).get("itemId") or "").strip()
         fresh = str((body or {}).get("url") or "").strip()
         if not item_id:
@@ -1363,6 +1403,10 @@ def make_app(
         status = item.get("status")
         if status == "paused":
             event = jobs.release_paused(item_id, fresh)
+            if not event:
+                return JSONResponse(status_code=200, content={
+                    "type": "REMINT_ACK", "itemId": item_id,
+                    "status": "paused", "released": False})
         elif status in ("expired", "failed") and fresh:
             event = jobs.remint_item(item_id, fresh)
         else:
@@ -1379,10 +1423,10 @@ def make_app(
         if err:
             return err
         try:
-            raw = await request.body()
+            raw = await _read_json_body(request)
             payload = CommandPayload.model_validate(json.loads(raw))
-        except Exception:
-            return _error_response(400, "bad-request", "command-invalid")
+        except Exception as error:
+            return _json_route_error(error, "command-invalid")
 
         if payload.type == "complete":
             if not payload.itemId:
@@ -1459,15 +1503,15 @@ def make_app(
         if err:
             return err
         try:
-            raw = await request.body()
+            raw = await _read_json_body(request)
             data = json.loads(raw)
             events = data if isinstance(data, list) else [data]
             results = []
             for e in events:
                 ev = LedgerEvent.model_validate(e)
                 results.append(jobs.add_ledger_event(ev))
-        except Exception:
-            return _error_response(400, "bad-request", "ledger-invalid")
+        except Exception as error:
+            return _json_route_error(error, "ledger-invalid")
         return JSONResponse(status_code=200, content={"results": results})
 
     # ---------------------------------------------------------------- events (SSE)
@@ -1643,7 +1687,8 @@ def make_app(
                       f"({result.get('code')})")
                 lane_name = Lane3Widepipe.__name__
                 lane = lane3_widepipe
-                item = dict(item, manifestByContent=True)
+                item = dict(item, manifestByContent=True,
+                            manifestKind=result.get("manifestKind") or "hls")
                 result = lane.fetch_item(item, on_progress=on_progress)
             if result.get("degraded") and lane_name != "Lane2Direct":
                 # The degraded lane already failed this host's item once; the
@@ -2071,7 +2116,9 @@ def make_app(
         if err:
             return err
         try:
-            body = json.loads(await request.body())
+            body = json.loads(await _read_json_body(request))
+        except JsonBodyTooLarge as error:
+            return _json_route_error(error, "delegate-invalid")
         except Exception:
             body = {}
         item_id = str(body.get("itemId") or "")
@@ -2082,7 +2129,11 @@ def make_app(
         if item.get("status") not in ("queued", "expired"):
             return _error_response(409, "conflict", "item-not-queued")
         previous = item["status"]
-        event = jobs.set_state(item_id, ItemState.PAUSED,
+        # Delegation is an explicit handoff, not an implicit worker transition:
+        # this endpoint admits expired rows and must be able to hold one while
+        # preserving previousStatus for release. Other terminal rows never reach
+        # this call because of the guard above.
+        event = jobs.set_state(item_id, ItemState.PAUSED, _allow_terminal=True,
                                errorClass="delegated", errorCode=target)
         return JSONResponse(status_code=200, content={"item": item,
                                                      "delegated": target,
@@ -2096,7 +2147,9 @@ def make_app(
         if err:
             return err
         try:
-            body = json.loads(await request.body())
+            body = json.loads(await _read_json_body(request))
+        except JsonBodyTooLarge as error:
+            return _json_route_error(error, "delegate-invalid")
         except Exception:
             body = {}
         item_id = str(body.get("itemId") or "")
@@ -2206,7 +2259,8 @@ def make_app(
                 "jobId": item.get("jobId"),
                 "url": item.get("url"),
                 "status": item.get("status"),
-                "progress": round(item.get("bytesDone", 0) / item["bytesTotal"] * 100, 1) if item.get("bytesTotal") else 0,
+                "progress": (round(item.get("bytesDone", 0) / item["bytesTotal"] * 100, 1)
+                             if item.get("bytesTotal") else None),
                 "bytesDone": int(item.get("bytesDone") or 0),
                 "bytesTotal": int(item["bytesTotal"]) if item.get("bytesTotal") is not None else None,
                 # RT-MOVED: what the newest recorded try pulled, before the teardown

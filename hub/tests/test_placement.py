@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from hub.__main__ import _default_root
-from hub.jobs import JobManager
+from hub.jobs import JobManager, _SITE_FOLDER_MAP, _page_url
 
 
 def test_default_root_follows_the_library_target(tmp_path, monkeypatch):
@@ -147,3 +147,33 @@ def test_the_folder_the_file_lands_in_matches_the_hop_the_request_rides(monkeypa
         rode_exit = _proxies_for({"url": url, "proxy": client_proxy}) is not None
         stamped = _proxies_for({"url": url, "proxy": chosen}) is not None
         assert into_leaf == rode_exit == stamped, (url, client_proxy, socks, hidden, chosen)
+
+
+def test_site_folder_map_has_exact_supported_keys():
+    expected = set("""1pondo | 4chan | alejandro pino | allmodelhub | av-wiki | bellesa | bodyouwant | bongacams | bound gods | boundgangbangs | boundhub | boyfriendtv | brandtboys | bunkr | cam4 | camsoda | caribbeancom | chaturbate | clips4sale | colbykeller | corbinfish | corbinfisher | czechgays | czechhunters | danbooru | danielknight | deeper | deviantart | dildotoxic | e-hentai | eduelle | efukt | elias.twink | empornium | erome | facebook | faphouse | faptitans | fbcdn | fitbind | flirt4free | gaelkriok | gayatfirstglance | gaybind | gayfoxxx | gaymap | gaymen | gayroom | gaystarvideo | gelbooru | giphy | hanime | hentai-foundry | heydouga | hostelsnake | hotalex6 | imgur | infernarestraint | instagram | ironbind | ismatw | jackbox | jasmin | javbus | javhub | javlibrary | jockstrap | jordanxbrandt | justthegays | kamasutra | kink | liamleigh | literotica | livejasmin | lorenzobold | lucasentertainment | manyvods | marcomaxxx | mattcollum | men | menav | menpov | missav | modelhub | musclebind | musclefucker | nextdoor | nextdoorboys | nhentai | noodlemagazine | onlyfans | phncdn | pinterest | pmvhaven | pornhub | rawattack | reddit | redditmedia | redgifs | redgiscdn | romeo | rometwink | rule34 | saradahentai | seancody | sexcom | sextank | sleazyfork | spankbang | stagnotv | streamate | stripchat | supjav | svandylove | swallowtime | t.co | tallfitjake | tanpoku | thatpervert | tiktok | tokyohot | topboybind | topmodelhub | troyxbrandt | tumblr | twimg | twinkbind | twitter | usersporn | valentinoboy | video.twimg | vporn | x.com | xhamster | xhcdn | youtube | ytimg | zayndom""".split(" | "))
+    assert set(_SITE_FOLDER_MAP) == expected
+
+
+def test_page_url_controls_distinguish_pages_from_media():
+    assert _page_url("https://site.test/watch/1") is True
+    assert _page_url("https://cdn.test/v.mp4") is False
+
+
+def test_enqueue_and_later_placement_share_the_clearnet_site_path(tmp_hub, pair_token):
+    response = tmp_hub.client.post("/enqueue", json={
+        "jobId": "job-clearnet-leaf",
+        "items": [{
+            "itemId": "item-clearnet-leaf",
+            "url": "https://cdn.test/video.mp4",
+            "namingHint": "clip",
+            "metadata": {"site": "SiteA"},
+        }],
+        "downloadRoot": "PlacementCheck",
+        "source": "extension",
+    })
+    assert response.status_code == 200
+    item = tmp_hub.db.get_item("item-clearnet-leaf")
+    jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
+    derived = jobs.item_subdir(item)
+    assert derived == "PlacementCheck/SiteA"
+    assert item["partPath"] == str(tmp_hub.disk.part_path(item["finalName"], derived))

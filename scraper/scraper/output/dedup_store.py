@@ -25,6 +25,7 @@ evicting the assets that were actually in the library.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 import time
@@ -209,7 +210,7 @@ class DedupStore:
         entry = Entry(*row)
         if entry.expires_at <= self.clock():
             return None
-        if require_artifact and not entry.has_artifact:
+        if require_artifact and not self._artifact_present(entry):
             return None
         return entry
 
@@ -225,7 +226,7 @@ class DedupStore:
         entry = Entry(*row)
         if entry.expires_at <= self.clock():
             return None
-        if require_artifact and not entry.has_artifact:
+        if require_artifact and not self._artifact_present(entry):
             return None
         return entry
 
@@ -285,6 +286,30 @@ class DedupStore:
         return {"expired": int(expired), "trimmed": int(trimmed)}
 
     # -- internals --------------------------------------------------------
+
+    def _artifact_path(self, value: str) -> Path:
+        path = Path(value)
+        return path if path.is_absolute() else Path(self.path).parent / path
+
+    def _artifact_present(self, entry: Entry) -> bool:
+        """Revalidate the artifact behind a remembered row at read time."""
+        if not entry.has_artifact:
+            return False
+        path = self._artifact_path(entry.path or "")
+        try:
+            stat = path.stat()
+            if not path.is_file() or stat.st_size != entry.size:
+                return False
+            if entry.hash:
+                digest = hashlib.sha256()
+                with path.open("rb") as handle:
+                    for piece in iter(lambda: handle.read(1024 * 1024), b""):
+                        digest.update(piece)
+                if f"sha256:{digest.hexdigest()}" != entry.hash:
+                    return False
+            return True
+        except OSError:
+            return False
 
     # M-54: the clause is interpolated into SQL. It is an internal vocabulary,
     # not caller input — but an allowlist makes that fact enforced rather than

@@ -40,18 +40,25 @@ def _parse_headers(items):
     return headers
 
 
+def _pop_header(headers: dict, name: str) -> str:
+    for key in list(headers):
+        if key.lower() == name.lower():
+            return str(headers.pop(key) or "")
+    return ""
+
+
 def _session_for(manifest_url: str, headers: dict, cfg: dict) -> Session:
     """Build a Session for one manifest URL, without mutating the shared headers."""
     local = dict(headers)
     parsed = urlsplit(manifest_url)
-    cookie_header = local.pop("Cookie", "")
-    auth_header = local.pop("Authorization", "")
+    cookie_header = _pop_header(local, "Cookie")
+    auth_header = _pop_header(local, "Authorization")
     origin = f"{parsed.scheme}://{parsed.netloc}"
     return Session(
         origin=origin,
         cookie_header=cookie_header,
         auth_header=auth_header,
-        referer=local.pop("Referer", ""),
+        referer=_pop_header(local, "Referer"),
         # M-30: entitlement is asserted by presenting a session credential, not
         # by a bare true. An origin the targets file declares public
         # (auth_required = false) needs no credential, so it asserts none.

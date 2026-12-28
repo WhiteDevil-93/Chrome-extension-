@@ -58,16 +58,28 @@ const interesting = (headers) => Object.fromEntries(Object.entries(headers)
 
 async function lane(name, control, cases) {
   if (ONLY && ONLY !== name) return;
-  const ctl = await control();
+  let ctl;
+  try {
+    ctl = await control();
+  } catch (error) {
+    ctl = { status: 0, error: error.code || error.message, headers: {}, bytes: 0 };
+  }
   const ok = ctl.status === 200;
-  record({ lane: name, case: 'CONTROL', status: ctl.status, headers: interesting(ctl.headers), bytes: ctl.bytes, verdict: ok ? 'PASS' : 'FAIL' });
+  record({ lane: name, case: 'CONTROL', status: ctl.status, headers: interesting(ctl.headers), bytes: ctl.bytes, error: ctl.error, verdict: ok ? 'PASS' : 'FAIL' });
   console.log(`lane ${name}: control ${ctl.status} ${ok ? 'PASS' : 'FAIL'}`);
   if (!ok) {
     record({ lane: name, case: '(lane)', verdict: 'INCONCLUSIVE', reason: `control status ${ctl.status}` });
+    process.exitCode = 1;
     return;
   }
   for (const [label, spec] of cases) {
-    const res = await spec();
+    let res;
+    try {
+      res = await spec();
+    } catch (error) {
+      // A malformed case is evidence, not a reason to lose the rest of the lane.
+      res = { status: 0, error: error.code || error.message, headers: {}, bytes: 0 };
+    }
     // 2xx-3xx reached the app; 401/403 is the gate answering, also reached.
     const verdict = res.status === 0 ? 'TRANSPORT'
       : (res.status >= 500 ? '5XX' : (res.status === 404 ? 'NOT-FOUND' : 'REACHED'));

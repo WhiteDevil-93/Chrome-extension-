@@ -7,6 +7,7 @@
 // fails here instead of surprising a user opening about:addons.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
@@ -19,6 +20,20 @@ const pkg = readJson('package.json');
 const chromeManifest = readJson('manifest.json');
 const firefoxDir = path.join(ROOT, 'dist', 'firefox');
 const firefoxManifestPath = path.join(firefoxDir, 'manifest.json');
+
+function expectedRulesets() {
+  const known = [
+    { file: 'ads.json', enabled: false },
+    { file: 'tracking.json', enabled: false },
+    { file: 'pmvhaven.json', enabled: true }
+  ];
+  const files = fs.readdirSync(path.join(ROOT, 'rules')).filter((name) => name.endsWith('.json')).sort();
+  return [
+    ...known,
+    ...files.filter((file) => !known.some((entry) => entry.file === file))
+      .map((file) => ({ file, enabled: false }))
+  ];
+}
 
 // Keep in step with tor/build.mjs:toFirefoxManifest — if either side changes
 // without the other, these tests are the first to notice.
@@ -47,11 +62,9 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   };
 
   m.declarative_net_request = {
-    rule_resources: [
-      { id: 'ads', enabled: false, path: 'rules/ads.json' },
-      { id: 'tracking', enabled: false, path: 'rules/tracking.json' },
-      { id: 'pmvhaven', enabled: true, path: 'rules/pmvhaven.json' }
-    ]
+    rule_resources: expectedRulesets().map(({ file, enabled }) => ({
+      id: path.basename(file, '.json'), enabled, path: `rules/${file}`
+    }))
   };
 
   m.version = addonVersion;
@@ -73,7 +86,8 @@ const COPY = [
   'lib/drop-classes.js',
   'lib/browser-shim.js',
   'lib/host-normalizer.js',
-  'lib/media-kinds.js'
+  'lib/media-kinds.js',
+  'hub/hub/media-kinds.json'
 ];
 
 describe('version lockstep', () => {
@@ -313,6 +327,54 @@ describe('build freshness', () => {
     // A mismatch means someone edited a source and did not rebuild.
     expect(hash.digest('hex')).toBe(info.sourceDigest);
     expect(info.version).toBe(pkg.version);
+  });
+
+  test('a fourth ruleset joins discovery and the digest, disabled by default', () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-rules-'));
+    try {
+      const buildScriptPath = path.join(ROOT, 'scripts', 'build-background.mjs');
+      const listed = spawnSync(process.execPath, [
+        '--input-type=module', '-e',
+        `import { MODULES } from ${JSON.stringify(pathToFileURL(buildScriptPath).href)};`
+        + ' process.stdout.write(JSON.stringify(MODULES.map((m) => m.file)));'
+      ], { encoding: 'utf8' });
+      expect(listed.status).toBe(0);
+      const moduleFiles = JSON.parse(listed.stdout);
+      const inputs = [
+        'manifest.json', 'package.json', 'adapters.json', ...COPY, ...moduleFiles,
+        ...fs.readdirSync(path.join(ROOT, 'rules')).filter((name) => name.endsWith('.json'))
+          .map((name) => `rules/${name}`),
+        'icons/icon16.png', 'icons/icon48.png', 'icons/icon128.png'
+      ];
+      for (const rel of new Set(inputs)) {
+        const destination = path.join(temp, rel);
+        fs.mkdirSync(path.dirname(destination), { recursive: true });
+        fs.copyFileSync(path.join(ROOT, rel), destination);
+      }
+      const torBuildPath = path.join(ROOT, 'tor', 'build.mjs');
+      const program = `
+        import { rulesetFiles, sourceDigest } from ${JSON.stringify(pathToFileURL(torBuildPath).href)};
+        import fs from 'node:fs';
+        import path from 'node:path';
+        const root = process.argv[1];
+        const beforeRules = await rulesetFiles(root);
+        const before = await sourceDigest(root);
+        fs.writeFileSync(path.join(root, 'rules', 'zz-extra.json'), '{}');
+        const afterRules = await rulesetFiles(root);
+        const after = await sourceDigest(root);
+        process.stdout.write(JSON.stringify({ beforeRules, afterRules, before, after }));
+      `;
+      const result = spawnSync(process.execPath, [
+        '--input-type=module', '-e', program, temp
+      ], { encoding: 'utf8' });
+      expect(result.status).toBe(0);
+      const observed = JSON.parse(result.stdout);
+      expect(observed.beforeRules).toEqual(expectedRulesets());
+      expect(observed.afterRules.at(-1)).toEqual({ file: 'zz-extra.json', enabled: false });
+      expect(observed.after).not.toBe(observed.before);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
   });
 
   test('background.js actually carries the lib/ sources it was built from', () => {

@@ -8,6 +8,7 @@ shape and refuse rather than producing a corrupt file that looks finished.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from .media_naming import container_is_playable, sniff_container
@@ -31,15 +32,26 @@ def mux(segments: list[bytes], out_path: str | Path,
     """
     if not segments:
         raise MuxError("no segments to mux")
+    saw_mp4_init = False
     for index, chunk in enumerate(segments):
         container = sniff_container(chunk)
-        if container == "mp4-fragment" and require_playable:
+        if require_playable and _is_json_payload(chunk):
+            raise MuxError(f"segment {index} is JSON, not a media container")
+        if container == "mp4" and b"moov" in chunk:
+            # A moov-bearing init may be followed by any number of moof
+            # fragments.  A bare ftyp is not enough to establish that contract.
+            saw_mp4_init = True
+        if container == "mp4-fragment" and require_playable and not saw_mp4_init:
             raise MuxError(
                 f"segment {index} is fragmented MP4 without an init segment "
                 "(no tfhd/moov); no remux can make it playable. Refusing to "
                 "write a corrupt file."
             )
-        if not container_is_playable(container) and require_playable:
+        # An allowed fragment is playable only as part of the init+fragment
+        # sequence above; container_is_playable intentionally remains strict
+        # for callers that classify one isolated chunk.
+        if (container != "mp4-fragment" and not container_is_playable(container)
+                and require_playable):
             raise MuxError(f"segment {index} is not a playable container: {container}")
     target = Path(out_path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -50,3 +62,15 @@ def mux(segments: list[bytes], out_path: str | Path,
         raise MuxError(f"muxed output {total} bytes exceeds {MUX_MAX_OUTPUT_BYTES}")
     target.write_bytes(b"".join(segments))
     return target
+
+
+def _is_json_payload(chunk: bytes) -> bool:
+    """Distinguish an error document from the plain-byte synthetic fixtures."""
+    stripped = bytes(chunk).lstrip()
+    if not stripped.startswith((b"{", b"[")):
+        return False
+    try:
+        value = json.loads(stripped.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    return isinstance(value, (dict, list))

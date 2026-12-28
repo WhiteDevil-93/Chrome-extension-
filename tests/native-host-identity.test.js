@@ -13,6 +13,7 @@ const os = require('os');
 const path = require('path');
 const { createHash } = require('crypto');
 const { spawn } = require('child_process');
+const { acceptPending, callWithPending, clearPending } = require('./security/helpers.js');
 
 function frame(message) {
   const body = Buffer.from(JSON.stringify(message), 'utf8');
@@ -43,8 +44,7 @@ describe('native-host identity and bounds', () => {
         if (out.length < size + 4) return;
         const response = JSON.parse(out.subarray(4, size + 4).toString('utf8'));
         out = out.subarray(size + 4);
-        const resolve = pending.get(response.requestId);
-        if (resolve) resolve(response);
+        acceptPending(pending, response);
       }
     });
   }
@@ -55,32 +55,19 @@ describe('native-host identity and bounds', () => {
   });
 
   afterEach(() => {
+    const leftover = pending ? pending.size : 0;
+    clearPending(pending);
     child.stdin.end();
     child.stdout.removeAllListeners();
     child.kill('SIGKILL');
     child.unref();
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(bin, { recursive: true, force: true });
+    expect(leftover).toBe(0);
   });
 
   function call(message, timeout = 15000) {
-    const requestId = message.requestId ?? String(Math.random());
-    if (pending.has(requestId)) {
-      // duplicate ids: append rather than replace
-      const prior = pending.get(requestId);
-      const done = new Promise((resolve, reject) => {
-        pending.set(requestId, (r) => { prior(r); resolve(r); });
-        setTimeout(() => reject(new Error('no answer')), timeout);
-      });
-      child.stdin.write(frame({ ...message, requestId }));
-      return done;
-    }
-    const done = new Promise((resolve, reject) => {
-      pending.set(requestId, resolve);
-      setTimeout(() => reject(new Error('no answer')), timeout);
-    });
-    child.stdin.write(frame({ ...message, requestId }));
-    return done;
+    return callWithPending(child, pending, frame, message, timeout);
   }
 
   test('a same-size, same-mtime rewrite still fails verification', async () => {
@@ -125,6 +112,7 @@ describe('native-host identity and bounds', () => {
     const [a, b] = await Promise.all([first, second]);
     expect(a.requestId).toBe('dup');
     expect(b.requestId).toBe('dup');
+    expect(pending.size).toBe(0);
   }, 15000);
 
   test('a replayed mergeCommit is refused, not silently repeated', async () => {

@@ -61,6 +61,8 @@ function cancelClose() {
 chrome.runtime.onConnect.addListener((port) => {
   activePorts.add(port);
   cancelClose();
+  // Each entry is a browser-managed Blob containing one decoded batch. Raw
+  // Uint8Arrays do not accumulate in this array while a large merge arrives.
   const parts = [];
   const portBackgroundUrls = new Set();
 
@@ -69,9 +71,10 @@ chrome.runtime.onConnect.addListener((port) => {
       return;
     }
     if (message.type === 'chunk-batch') {
+      const batch = [];
       for (const part of message.parts || []) {
         if (typeof part !== 'string') {
-          parts.push(part);
+          batch.push(part);
           continue;
         }
         const binary = atob(part);
@@ -79,7 +82,13 @@ chrome.runtime.onConnect.addListener((port) => {
         for (let i = 0; i < binary.length; i++) {
           bytes[i] = binary.charCodeAt(i);
         }
-        parts.push(bytes);
+        batch.push(bytes);
+      }
+      if (batch.length) {
+        // Blob is the spill boundary: the browser owns the batch bytes and the
+        // temporary decoded array can be collected after this callback.
+        parts.push(new Blob(batch));
+        batch.length = 0;
       }
       return;
     }
@@ -103,6 +112,9 @@ chrome.runtime.onConnect.addListener((port) => {
       // the merge that asked for them.
       try {
         const blob = new Blob(parts, { type: message.mime || 'application/octet-stream' });
+        // The final Blob owns its inputs now; do not keep a second array of
+        // references alive for the lifetime of the port/download.
+        parts.length = 0;
         const url = URL.createObjectURL(blob);
         if (!chrome.downloads || typeof chrome.downloads.download !== 'function') {
           // Offscreen documents do not get chrome.downloads. Keep the blob URL

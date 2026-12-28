@@ -123,7 +123,12 @@ def is_signed(url: str) -> bool:
         or keys & set(ABSOLUTE_EXPIRY_PARAMS)
     ):
         return True
-    return bool(keys & {"token", "auth", "auth_key", "key"}) and bool(
+    # Token/auth credentials are significant even without an expiry: dropping
+    # one would make two different fetch URLs look like the same asset. A bare
+    # `key` remains a selector unless an expiry makes the credential explicit.
+    if keys & {"token", "auth", "auth_key"}:
+        return True
+    return bool(keys & {"key"}) and bool(
         keys & {"expires", "expire", "exp", "t", "timestamp"}
     )
 

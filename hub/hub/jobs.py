@@ -5,6 +5,9 @@ Design doc: hub-design.md §H3 (idempotency, cancel semantics, ledger).
 
 from __future__ import annotations
 
+import re
+import threading
+
 import json
 import time
 from pathlib import Path
@@ -12,14 +15,194 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from . import egress
-from .disk import CHUNK_SIZE, DiskManager
+from .disk import CHUNK_SIZE, DiskManager, sanitize_filename
+from .hostnames import host_of as canonical_host_of, normalize_host
 from .protocol import EnqueuePayload, ItemState, LedgerEvent, utc_now_iso
 
 # RT-NAMEFIX: the record of every rename `hub names fix` performed. Dot-prefixed
 # so DiskManager.audit_names never reports its own journal as a finding.
 NAMES_REPAIR_JOURNAL = ".names-repair.jsonl"
 
-TERMINAL = {ItemState.COMPLETE, ItemState.FAILED, ItemState.EXPIRED, ItemState.CANCELLED}
+TERMINAL = {ItemState.COMPLETE, ItemState.FAILED, ItemState.EXPIRED,
+            ItemState.CANCELLED, ItemState.SKIPPED}
+TERMINAL_VALUES = tuple(state.value for state in TERMINAL)
+
+
+def _page_url(url: str) -> bool:
+    """True when a URL is a page to scrape, not a direct media file."""
+    from .lanes.lane2_direct import path_is_media
+    return bool(url) and not path_is_media(url)
+
+# ---------------------------------------------------------------- site routing
+_SITE_FOLDER_MAP = {
+    "justthegays": "JustTheGays",
+    "pornhub": "PornHub",
+    "phncdn": "PornHub",
+    "xhamster": "XHamster",
+    "xhcdn": "XHamster",
+    "redgifs": "RedGifs",
+    "redgiscdn": "RedGifs",
+    "pmvhaven": "PMVHaven",
+    "clips4sale": "Clips4Sale",
+    "faphouse": "Faphouse",
+    "noodlemagazine": "NoodleMagazine",
+    "giphy": "Giphy",
+    "onlyfans": "OnlyFans",
+    "facebook": "Facebook",
+    "fbcdn": "Facebook",
+    "twitter": "Twitter-X",
+    "twimg": "Twitter-X",
+    "video.twimg": "Twitter-X",
+    "t.co": "Twitter-X",
+    "x.com": "Twitter-X",
+    "youtube": "YouTube",
+    "ytimg": "YouTube",
+    "efukt": "Efukt",
+    "thatpervert": "ThatPervert",
+    "usersporn": "UsersPorn",
+    "sexcom": "SexCom",
+    "faptitans": "FapTitans",
+    "erome": "Erome",
+    "bunkr": "Bunkr",
+    "imgur": "Imgur",
+    "reddit": "Reddit",
+    "redditmedia": "Reddit",
+    "4chan": "4chan",
+    "sleazyfork": "SleazyFork",
+    "literotica": "Literotica",
+    "hentai-foundry": "HentaiFoundry",
+    "deviantart": "DeviantArt",
+    "tumblr": "Tumblr",
+    "instagram": "Instagram",
+    "pinterest": "Pinterest",
+    "tiktok": "TikTok",
+    "rule34": "Rule34",
+    "gelbooru": "Gelbooru",
+    "danbooru": "Danbooru",
+    "e-hentai": "EHentai",
+    "nhentai": "NHentai",
+    "hanime": "Hanime",
+    "javhub": "JavHub",
+    "javlibrary": "JavLibrary",
+    "spankbang": "SpankBang",
+    "vporn": "VPorn",
+    "empornium": "Empornium",
+    "tanpoku": "Tanpoku",
+    "javbus": "JavBus",
+    "av-wiki": "AvWiki",
+    "missav": "MissAV",
+    "supjav": "SupJav",
+    "caribbeancom": "Caribbeancom",
+    "heydouga": "HeyDouga",
+    "1pondo": "1pondo",
+    "tokyohot": "TokyoHot",
+    "deeper": "Deeper",
+    "manyvods": "ManyVods",
+    "chaturbate": "Chaturbate",
+    "stripchat": "Stripchat",
+    "bongacams": "BongaCams",
+    "cam4": "Cam4",
+    "jasmin": "Jasmin",
+    "livejasmin": "LiveJasmin",
+    "streamate": "Streamate",
+    "flirt4free": "Flirt4Free",
+    "camsoda": "CamSoda",
+    "kamasutra": "Kamasutra",
+    "modelhub": "ModelHub",
+    "allmodelhub": "AllModelHub",
+    "topmodelhub": "TopModelHub",
+    "sextank": "Sextank",
+    "gaymen": "GayMen",
+    "gaymap": "GayMap",
+    "nextdoor": "NextDoor",
+    "jackbox": "JackBox",
+    "men": "Men",
+    "boyfriendtv": "BoyfriendTV",
+    "stagnotv": "StagnoTV",
+    "menav": "MenAV",
+    "corbinfisher": "CorbinFisher",
+    "colbykeller": "ColbyKeller",
+    "seancody": "SeanCody",
+    "mattcollum": "MattCollum",
+    "lucasentertainment": "LucasEntertainment",
+    "bellesa": "BellesA",
+    "boundhub": "BoundHub",
+    "boundgangbangs": "BoundGangbangs",
+    "kink": "Kink",
+    "infernarestraint": "InfernaRestraint",
+    "bound gods": "BoundGods",
+    "topboybind": "TopBoyBind",
+    "gaybind": "GayBind",
+    "musclebind": "MuscleBind",
+    "ironbind": "IronBind",
+    "fitbind": "FitBind",
+    "twinkbind": "TwinkBind",
+    "jockstrap": "Jockstrap",
+    "gayroom": "GayRoom",
+    "gayfoxxx": "GayFoxxx",
+    "gaystarvideo": "GayStarVideo",
+    "corbinfish": "CorbinFisher",
+    "hostelsnake": "HostelSnake",
+    "nextdoorboys": "NextDoorBoys",
+    "menpov": "MenPOV",
+    "rawattack": "RawAttack",
+    "swallowtime": "SwallowTime",
+    "czechgays": "CzechGays",
+    "czechhunters": "CzechHunters",
+    "gayatfirstglance": "GayAtFirstGlance",
+    "romeo": "Romeo",
+    "brandtboys": "BrandtsBoys",
+    "troyxbrandt": "TroyxBrandt",
+    "jordanxbrandt": "JordanxBrandt",
+    "zayndom": "ZaynDom",
+    "gaelkriok": "GaelKRiok",
+    "alejandro pino": "AlejandroPino",
+    "lorenzobold": "LorenzoBold",
+    "hotalex6": "HotAlex6",
+    "elias.twink": "EliasTwink",
+    "valentinoboy": "ValentinoBoy",
+    "liamleigh": "LiamLeigh",
+    "rometwink": "RomeoTwink",
+    "danielknight": "DanielKnight",
+    "eduelle": "Eduell",
+    "tallfitjake": "TallFitJake",
+    "svandylove": "Svandylove",
+    "marcomaxxx": "MarcoMaxxx",
+    "ismatw": "IsmaTw",
+    "bodyouwant": "Bodyouwant",
+    "musclefucker": "MuscleFucker",
+    "dildotoxic": "DildoToxic",
+    "saradahentai": "SaradaHentai",
+}
+
+_ONION_RE = re.compile(r"\.onion", re.I)
+
+
+def _host_of(url: str) -> str:
+    """Extract the same canonical hostname used by the other hub lanes."""
+    return canonical_host_of(url)
+
+
+def _folder_from_host(host: str) -> str:
+    """Map a hostname to a site folder name, or '' if unknown."""
+    host = normalize_host(host)
+    if not host:
+        return ""
+    if _ONION_RE.search(host):
+        return "Tor"
+    # strip www. and leading subdomain labels
+    parts = host.split(".")
+    # try full host, then progressively shorter suffixes
+    for i in range(len(parts)):
+        key = ".".join(parts[i:])
+        if key in _SITE_FOLDER_MAP:
+            return _SITE_FOLDER_MAP[key]
+    # also try bare labels (e.g. 'justthegays' from 'justthegays.com')
+    for part in parts:
+        if part in _SITE_FOLDER_MAP:
+            return _SITE_FOLDER_MAP[part]
+    # unknown host: no subfolder (flat placement, same as before routing)
+    return ""
 
 
 class JobManager:
@@ -27,6 +210,10 @@ class JobManager:
         self.db = db
         self.disk = disk
         self.telemetry = telemetry
+        # Serialize the check-then-act enqueue path for callers sharing this
+        # manager; HubDB's unique job ID and transaction arbitrate other managers.
+        self._enqueue_lock = threading.RLock()
+        self._state_lock = threading.RLock()
         # Enqueue-time finalName uniqueness. Rebuilt from live rows so a hub
         # restart cannot hand out a name a half-written transfer already holds.
         self.reserved: set[str] = {
@@ -40,64 +227,83 @@ class JobManager:
 
         initialStatus lets a plan stage items as "paused": the worker pool only
         selects "queued", so staged items exist and are reviewable without
-        spending a byte until they are released.
+        spending a byte until they are released. Job and item creation share one
+        SQLite transaction when the DB provides it; the manager lock also
+        protects the in-memory final-name reservation set.
         """
-        existing = self.db.get_job(payload.jobId)
-        if existing:
-            return existing, False
+        with self._enqueue_lock:
+            existing = self.db.get_job(payload.jobId)
+            if existing:
+                return existing, False
 
-        job_lane = payload.items[0].laneTag.value
-        now = utc_now_iso()
-        self.db.create_job({
-            "jobId": payload.jobId,
-            "created_at": now,
-            "updated_at": now,
-            "lane": job_lane,
-            "priority": min((it.priority for it in payload.items), default=50),
-            "namingHint": payload.items[0].namingHint,
-            "source": payload.source,
-            "downloadRoot": payload.downloadRoot,
-        })
-
-        created_items = []
-        for it in payload.items:
-            proxy = self._effective_proxy(it.url, it.proxy)
-            subdir = self._subdir_for(proxy, payload.downloadRoot)
-            finalName = self.disk.resolve_final_name(
-                it.namingHint, it.url, it.itemId, self.reserved, subdir=subdir)
-            self.reserved.add(finalName)  # enqueue-time reservation
-            created = self.db.create_item({
-                "itemId": it.itemId,
+            job_lane = payload.items[0].laneTag.value
+            now = utc_now_iso()
+            job = {
                 "jobId": payload.jobId,
-                "url": it.url,
-                "urls": it.urls,
-                "referer": it.referer,
-                # RT-PAGE: this dict is the real drop point. ItemInput carried
-                # pageUrl, the plan path built it, widepipe's dead-link refresh
-                # reads it -- and it died here because this literal never
-                # mentioned it, so the column (V18) would have sat NULL.
-                "pageUrl": it.pageUrl,
-                # RT-LINEAGE: the same drop point that swallowed pageUrl once.
-                "parentItem": it.parentItem,
-                "proxy": proxy,
-                "cookies": it.cookies,
-                "metadata": it.metadata,
-                "headers": it.headers,
-                "priority": it.priority,
-                "lane": it.laneTag.value,
-                "status": initialStatus,
-                "bytesDone": 0,
-                "bytesTotal": it.totalBytes,
-                "finalName": finalName,
-                "partPath": str(self.disk.part_path(finalName, subdir)),
                 "created_at": now,
                 "updated_at": now,
-            })
-            if created:
-                created_items.append(it.itemId)
+                "lane": job_lane,
+                "priority": min((it.priority for it in payload.items), default=50),
+                "namingHint": payload.items[0].namingHint,
+                "source": payload.source,
+                "downloadRoot": payload.downloadRoot,
+            }
 
-        job = self.db.get_job(payload.jobId)
-        return job, True
+            def build_items():
+                built = []
+                for it in payload.items:
+                    proxy = self._effective_proxy(it.url, it.proxy)
+                    item = {
+                        "itemId": it.itemId,
+                        "jobId": payload.jobId,
+                        "url": it.url,
+                        "proxy": proxy,
+                        "metadata": it.metadata,
+                        "downloadRoot": payload.downloadRoot,
+                    }
+                    # This is the same derivation used by chunk/resume/complete.
+                    subdir = self.item_subdir(item)
+                    finalName = self.disk.resolve_final_name(
+                        it.namingHint, it.url, it.itemId, self.reserved, subdir=subdir)
+                    self.reserved.add(finalName)  # enqueue-time reservation
+                    item.update({
+                        "urls": it.urls,
+                        "referer": it.referer,
+                        # RT-PAGE: this dict is the real drop point. ItemInput carried
+                        # pageUrl, the plan path built it, widepipe's dead-link refresh
+                        # reads it -- and it died here because this literal never
+                        # mentioned it, so the column (V18) would have sat NULL.
+                        "pageUrl": it.pageUrl,
+                        # RT-LINEAGE: the same drop point that swallowed pageUrl once.
+                        "parentItem": it.parentItem,
+                        "cookies": it.cookies,
+                        "cookieRecords": it.cookieRecords,
+                        "headers": it.headers,
+                        "priority": it.priority,
+                        "lane": it.laneTag.value,
+                        "status": initialStatus,
+                        "bytesDone": 0,
+                        "bytesTotal": it.totalBytes,
+                        "finalName": finalName,
+                        "partPath": str(self.disk.part_path(finalName, subdir)),
+                        "created_at": now,
+                        "updated_at": now,
+                    })
+                    built.append(item)
+                return built
+
+            if hasattr(self.db, "create_job_with_items"):
+                created = self.db.create_job_with_items(job, build_items)
+            else:
+                # Small fake DBs used by probes may not implement transactions;
+                # retain their API while honoring create_job's first-writer result.
+                created = self.db.create_job(job)
+                if created:
+                    for item in build_items():
+                        self.db.create_item(item)
+            if not created:
+                return self.db.get_job(payload.jobId), False
+            return self.db.get_job(payload.jobId), True
 
     # ------------------------------------------------------------ state
 
@@ -105,20 +311,54 @@ class JobManager:
         return self.db.get_item(itemId)
 
     def item_subdir(self, item: dict) -> Optional[str]:
-        """Placement for an item row: its job's downloadRoot — the single
-        source of placement truth (item.partPath is derived from it) — with a
-        `Tor` leaf for anything routed through an exit, so Tor fetches never
-        mix into the clearnet run's folder."""
-        if not item.get("jobId"):
+        """Placement for an item row.
+
+        Tor/onion items (routed through an exit) keep the Tor leaf so they
+        never mix into the clearnet run's folder. Clearnet items are placed by
+        their origin site: a per-site subfolder derived from the item's
+        metadata.site (or URL host) so downloads land in the right site folder
+        under the download root. An explicit per-job downloadRoot still wins
+        when set (the rare gaunt/* case), with the site folder as its leaf."""
+        job = self.db.get_job(item["jobId"]) if item.get("jobId") else None
+        root = (job or {}).get("downloadRoot") or item.get("downloadRoot")
+        if item.get("proxy"):
+            # Tor placement is root/Tor when a root exists, otherwise Tor.
+            return self._subdir_for(item.get("proxy"), root)
+        if not item.get("jobId") and not root:
             return None
-        job = self.db.get_job(item["jobId"])
-        return self._subdir_for(item.get("proxy"), (job or {}).get("downloadRoot"))
+        site = self._site_folder(item)
+        if root:
+            return f"{root}/{site}" if site else root
+        return site
 
     @staticmethod
     def _subdir_for(proxy: Optional[str], root: Optional[str]) -> Optional[str]:
         if not proxy:
             return root
         return f"{root}/Tor" if root else "Tor"
+
+    def _site_folder(self, item: dict) -> str:
+        """Resolve one folder from metadata, then source page, then media URL.
+
+        An arbitrary metadata label remains an explicit override (``SiteA`` is
+        not a hostname). URL/host-shaped metadata and item URLs use the shared
+        canonical host parser; unknown hosts still fall back to the next source
+        rather than inventing a folder from a CDN label.
+        """
+        meta = item.get("metadata") or {}
+        site = str(meta.get("site") or "").strip()
+        if site:
+            candidate = site if "://" in site else f"https://{site}"
+            mapped = _folder_from_host(_host_of(candidate))
+            return mapped or sanitize_filename(site, "")
+        for field in ("pageUrl", "referer", "url"):
+            raw = str(item.get(field) or "").strip()
+            if not raw:
+                continue
+            mapped = _folder_from_host(_host_of(raw))
+            if mapped:
+                return mapped
+        return ""
 
     @staticmethod
     def _effective_proxy(url: Optional[str], proxy: Optional[str]) -> Optional[str]:
@@ -148,16 +388,24 @@ class JobManager:
             return socks
         return socks if posture["hiddenPull"] else None
 
-    def set_state(self, itemId: str, state: ItemState, **fields) -> dict:
-        """Transition + emit STATUS event. Terminal states are terminal."""
-        item = self.db.get_item(itemId)
-        if not item:
-            return {}
-        self.db.update_item(itemId, status=state.value, **fields)
-        item = self.db.get_item(itemId)
-        event = self._status_event(item, state)
-        self.telemetry.emit(event)
-        return event
+    def set_state(self, itemId: str, state: ItemState, _allow_terminal: bool = False, **fields) -> dict:
+        """Compare-and-set a transition; a terminal row never moves implicitly."""
+        with self._state_lock:
+            item = self.db.get_item(itemId)
+            if not item:
+                return {}
+            current = item["status"]
+            if current in TERMINAL_VALUES and not _allow_terminal:
+                return self.item_event(itemId)
+            state_value = state.value if isinstance(state, ItemState) else str(state)
+            updated = self.db.update_item(
+                itemId, status=state_value, _expected_status=current, **fields)
+            if updated is False:
+                return self.item_event(itemId)
+            item = self.db.get_item(itemId)
+            event = self._status_event(item, state)
+            self.telemetry.emit(event)
+            return event
 
     def _status_event(self, item: dict, state: ItemState) -> dict:
         return {
@@ -186,13 +434,18 @@ class JobManager:
     # ------------------------------------------------------------ chunk ack
 
     def ack_chunk(self, itemId: str, index: int, data: bytes) -> dict:
+        with self._state_lock:
+            return self._ack_chunk(itemId, index, data)
+
+    def _ack_chunk(self, itemId: str, index: int, data: bytes) -> dict:
         """Write chunk at offset, persist ack, return the ack record.
         Acks are the resume record — durable, never in-memory-only."""
         item = self.db.get_item(itemId)
         if not item:
             return {"error": "not-found"}
-        if item["status"] in ("cancelled", "failed", "complete"):
+        if item["status"] in TERMINAL_VALUES:
             return {"cancelled": True, "itemId": itemId}
+        current_status = item["status"]
 
         finalName = item["finalName"]
         # write at offset index * CHUNK_SIZE
@@ -203,7 +456,11 @@ class JobManager:
         acked.append({"index": index, "byteLength": len(data)})
         acked.sort(key=lambda a: a["index"])
         bytes_written = self._contiguous_bytes(acked)
-        self.db.update_item(itemId, ackedChunks=acked, bytesDone=bytes_written, status="downloading")
+        updated = self.db.update_item(
+            itemId, ackedChunks=acked, bytesDone=bytes_written,
+            status="downloading", _expected_status=current_status)
+        if updated is False:
+            return {"cancelled": True, "itemId": itemId}
         self.telemetry.record_bytes(len(data))
         # emit progress STATUS
         item = self.db.get_item(itemId)
@@ -261,9 +518,16 @@ class JobManager:
         return event
 
     def complete_item(self, itemId: str) -> dict:
+        with self._state_lock:
+            return self._complete_item(itemId)
+
+    def _complete_item(self, itemId: str) -> dict:
         item = self.db.get_item(itemId)
         if not item:
             return {}
+        if item["status"] in TERMINAL_VALUES:
+            return self.item_event(itemId)
+        current_status = item["status"]
         finalName = item["finalName"]
         bytes_total = item.get("bytesTotal") or 0
         bytes_done = item.get("bytesDone") or 0
@@ -271,6 +535,8 @@ class JobManager:
         # plus short last chunk when total unknown). Refusal → 409/incomplete.
         if bytes_total > 0 and bytes_done < bytes_total:
             raise ValueError(f"incomplete: bytesDone {bytes_done} < bytesTotal {bytes_total}")
+        if bytes_total > 0 and bytes_done > bytes_total:
+            raise ValueError(f"over-total: bytesDone {bytes_done} > bytesTotal {bytes_total}")
         final_path = self.disk.rename_part(finalName, bytes_total, subdir=self.item_subdir(item))
         # M-37: rename_part may have landed on a free variant because the
         # claimed name was taken. Write the name that actually landed back,
@@ -294,8 +560,9 @@ class JobManager:
         # stamped (a `0 B` denominator would be a number nobody pulled).
         if not bytes_total and bytes_done:
             writeback["bytesTotal"] = bytes_done
-        self.db.update_item(
+        updated = self.db.update_item(
             itemId,
+            _expected_status=current_status,
             status="complete",
             checksum=checksum,
             bytesDone=bytes_done,
@@ -310,6 +577,8 @@ class JobManager:
             errorCode=None,
             **writeback,
         )
+        if updated is False:
+            return self.item_event(itemId)
         # M-37: the reservation releases only once the row says complete. A
         # discard before the write leaves a window where a second worker may
         # claim the freed name while the first row still reads in-flight.
@@ -322,15 +591,26 @@ class JobManager:
         return event
 
     def cancel_item(self, itemId: str) -> dict:
+        with self._state_lock:
+            return self._cancel_item(itemId)
+
+    def _cancel_item(self, itemId: str) -> dict:
         item = self.db.get_item(itemId)
         if not item:
             return {}
+        if item["status"] in TERMINAL_VALUES:
+            return self.item_event(itemId)
+        current_status = item["status"]
         finalName = item["finalName"]
         self.disk.delete_part(finalName, subdir=self.item_subdir(item))
         self.reserved.discard(finalName)  # release reservation on cancel
         # Same rule as fail_item: the .part is gone, so the ack record is a
         # phantom. A later re-queue must start fresh, not Range from it.
-        self.db.update_item(itemId, status="cancelled", ackedChunks=[], bytesDone=0)
+        updated = self.db.update_item(
+            itemId, status="cancelled", ackedChunks=[], bytesDone=0,
+            _expected_status=current_status)
+        if updated is False:
+            return self.item_event(itemId)
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState.CANCELLED)
         self.telemetry.emit(event)
@@ -338,6 +618,11 @@ class JobManager:
         return event
 
     def _terminate_item(self, itemId: str, errorClass, errorCode,
+                        status: str) -> dict:
+        with self._state_lock:
+            return self._terminate_item_locked(itemId, errorClass, errorCode, status)
+
+    def _terminate_item_locked(self, itemId: str, errorClass, errorCode,
                         status: str) -> dict:
         """Shared teardown for a run that ended short of completion.
 
@@ -354,10 +639,17 @@ class JobManager:
         item = self.db.get_item(itemId)
         if not item:
             return {}
+        if item["status"] in TERMINAL_VALUES:
+            return self.item_event(itemId)
+        current_status = item["status"]
         self.disk.delete_part(item["finalName"], subdir=self.item_subdir(item))
         self.reserved.discard(item["finalName"])
-        self.db.update_item(itemId, status=status, errorClass=errorClass,
-                            errorCode=errorCode, ackedChunks=[], bytesDone=0)
+        updated = self.db.update_item(
+            itemId, status=status, errorClass=errorClass,
+            errorCode=errorCode, ackedChunks=[], bytesDone=0,
+            _expected_status=current_status)
+        if updated is False:
+            return self.item_event(itemId)
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState(status))
         self.telemetry.emit(event)
@@ -455,6 +747,10 @@ class JobManager:
         return self._terminate_item(itemId, errorClass, errorCode, "expired")
 
     def remint_item(self, itemId: str, fresh_url: str) -> dict:
+        with self._state_lock:
+            return self._remint_item(itemId, fresh_url)
+
+    def _remint_item(self, itemId: str, fresh_url: str) -> dict:
         """Re-arm a dead signed link with a minted replacement, bytes intact.
 
         RT-REMINT, and this deliberately does NOT reuse `_terminate_item`. That
@@ -474,14 +770,18 @@ class JobManager:
         if not item:
             return {}
         attempt = int(item.get("retryAttempt") or 0)
-        self.db.update_item(
+        current_status = item["status"]
+        updated = self.db.update_item(
             itemId,
+            _expected_status=current_status,
             status=ItemState.QUEUED.value,
             url=fresh_url,
             errorClass=None,
             errorCode=None,
             retryAttempt=attempt + 1,
         )
+        if updated is False:
+            return self.item_event(itemId)
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState.QUEUED)
         self.telemetry.emit(event)
@@ -492,6 +792,10 @@ class JobManager:
         return event
 
     def release_paused(self, itemId: str, fresh_url: Optional[str] = None) -> dict:
+        with self._state_lock:
+            return self._release_paused(itemId, fresh_url)
+
+    def _release_paused(self, itemId: str, fresh_url: Optional[str] = None) -> dict:
         """RT-DISPENSE: release a staged row the browser just re-minted.
 
         The deferred-mint counterpart of `remint_item`: the row sits `paused`
@@ -504,12 +808,24 @@ class JobManager:
         item = self.db.get_item(itemId)
         if not item or item.get("status") != ItemState.PAUSED.value:
             return {}
-        fields: dict = {"status": ItemState.QUEUED.value,
-                        "errorClass": None, "errorCode": None}
         fresh = str(fresh_url or "").strip()
-        if fresh and fresh != item.get("url"):
-            fields["url"] = fresh
-        self.db.update_item(itemId, **fields)
+        page = str(item.get("pageUrl") or item.get("referer") or "").strip()
+        if not fresh or fresh == item.get("url"):
+            if page and page != item.get("url"):
+                fresh = page
+            else:
+                # No source page exists; release the original URL rather than
+                # leaving the row paused forever.
+                fresh = item.get("url")
+        fields: dict = {"status": ItemState.QUEUED.value,
+                        "errorClass": None, "errorCode": None,
+                        "url": fresh}
+        if _page_url(fresh):
+            fields["lane"] = "server-safe"
+        updated = self.db.update_item(
+            itemId, _expected_status=item["status"], **fields)
+        if updated is False:
+            return self.item_event(itemId)
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState.QUEUED)
         self.telemetry.emit(event)
@@ -518,6 +834,10 @@ class JobManager:
         return event
 
     def retry_item(self, itemId: str) -> dict:
+        with self._state_lock:
+            return self._retry_item(itemId)
+
+    def _retry_item(self, itemId: str) -> dict:
         """Re-arm a `failed`/`expired` row so the worker pool picks it up again.
 
         There was no retry. `POST /command` accepted exactly
@@ -530,7 +850,7 @@ class JobManager:
         http-400 6) and only re-runnable by enqueuing the same URL again as a
         new job, which left the dead row unattributed and the count unmovable.
 
-        Only `failed` and `expired` are re-armable. `cancelled` is an operator's
+        `failed`, `expired`, and `skipped` are re-armable. `cancelled` is an operator's
         deliberate stop, `complete` has bytes on disk, and anything non-terminal
         is already in the pool — re-queueing it would double-run an in-flight
         item. The ack record and byte counter go with the `.part` (`fail_item`
@@ -541,18 +861,39 @@ class JobManager:
         if not item:
             return {}
         status = item["status"]
-        if status not in (ItemState.FAILED.value, ItemState.EXPIRED.value):
+        if status not in (ItemState.FAILED.value, ItemState.EXPIRED.value,
+                          ItemState.SKIPPED.value):
             raise ValueError(f"not-retryable: {status}")
         finalName = item["finalName"]
+        # A failed media URL is often a stale signed link or a session wall.
+        # Re-arm through the source page when one is stored; otherwise the
+        # worker would fetch the same dead URL again. Proxy failures keep the
+        # same URL.
+        page_url = str(item.get("pageUrl") or "").strip()
+        retry_url = item.get("url")
+        retry_referer = item.get("referer")
+        if (page_url and page_url != retry_url
+                and (status == ItemState.EXPIRED.value
+                     or item.get("errorClass") in {
+                         "auth-wall", "not-a-file", "engine-failed", "not-found"
+                     })):
+            retry_url = page_url
+            retry_referer = retry_referer or page_url
+        lane = "server-safe" if _page_url(retry_url) else item.get("lane")
         # fail_item released the reservation and deleted the part; re-arm both
         # the reservation and a fresh part path so the run writes to its own file.
         self.reserved.add(finalName)
-        self.db.update_item(
+        updated = self.db.update_item(
             itemId,
+            _expected_status=status,
+            url=retry_url,
+            referer=retry_referer,
+            lane=lane,
             status="queued",
             errorClass=None,
             errorCode=None,
             bytesDone=0,
+            bytesTotal=None,
             ackedChunks=[],
             partPath=None,
             engine=None,
@@ -561,8 +902,16 @@ class JobManager:
             segmentsSource=None,
             output=None,
             checksum=None,
+            startedAt=None,
+            durationMs=None,
+            request=None,
+            route=None,
+            offeredProxy=None,
+            presentedAt=None,
             retryAttempt=int(item.get("retryAttempt") or 0) + 1,
         )
+        if updated is False:
+            return self.item_event(itemId)
         item = self.db.get_item(itemId)
         event = self._status_event(item, ItemState.QUEUED)
         self.telemetry.emit(event)
@@ -647,6 +996,7 @@ class JobManager:
                 continue
             stale.append(item.get("itemId"))
             self.set_state(item["itemId"], ItemState.QUEUED,
+                           _allow_terminal=True,
                            checksum=None,
                            retryAttempt=(item.get("retryAttempt") or 0) + 1)
         return stale

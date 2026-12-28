@@ -19,7 +19,7 @@ import re
 
 from ..core.logbook import Logbook
 from ._balanced import _balanced
-from .base import Finding, media_kind, require
+from .base import Finding, absolutize, media_kind, require
 
 TECHNIQUE = "state_spelunker"
 
@@ -129,7 +129,7 @@ class StateSpelunker:
                     if self.logbook is not None:
                         self.logbook.event("state-not-json", origin=origin, url=page_url)
                     continue
-            for url, title in self._walk(data, None):
+            for url, title in self._walk(data, None, page_url):
                 if url in seen:
                     continue
                 seen.add(url)
@@ -153,8 +153,8 @@ class StateSpelunker:
                     continue
                 yield blob, pattern.pattern
 
-    def _walk(self, node: object, title: str | None):
-        """Yield (url, nearest enclosing title) pairs from any nesting."""
+    def _walk(self, node: object, title: str | None, base_url: str | None = None):
+        """Yield (absolute URL, nearest enclosing title) pairs from any nesting."""
         if isinstance(node, dict):
             own = title
             for key in _TITLE_KEYS:
@@ -163,10 +163,11 @@ class StateSpelunker:
                     own = value.strip()
                     break
             for value in node.values():
-                yield from self._walk(value, own)
+                yield from self._walk(value, own, base_url)
         elif isinstance(node, (list, tuple)):
             for item in node:
-                yield from self._walk(item, title)
+                yield from self._walk(item, title, base_url)
         elif isinstance(node, str):
-            if media_kind(node) and node.startswith(("http://", "https://")):
-                yield node, title
+            absolute = absolutize(base_url or "", node)
+            if absolute and media_kind(absolute):
+                yield absolute, title

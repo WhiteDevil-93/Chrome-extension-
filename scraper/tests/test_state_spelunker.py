@@ -121,3 +121,19 @@ def test_a_single_quoted_state_blob_is_read_too():
     )
     findings = StateSpelunker(targets=make_targets()).spelunk(html, "http://127.0.0.1/watch/9")
     assert any("https://cdn.test/x.m3u8" == f.url for f in findings)
+
+
+
+def test_relative_state_urls_resolve_against_the_page():
+    findings = StateSpelunker(targets=make_targets()).spelunk(
+        '<script id="__NEXT_DATA__">{"media":"/real.mp4"}</script>',
+        "http://127.0.0.1/watch/9",
+    )
+    assert [finding.url for finding in findings] == ["http://127.0.0.1/real.mp4"]
+
+
+def test_single_quoted_brace_does_not_end_the_state_object():
+    html = "<script>window.__NUXT__={text:'}',media:'/real.mp4'};</script>"
+    findings = StateSpelunker(targets=make_targets()).spelunk(
+        html, "http://127.0.0.1/watch/9")
+    assert [finding.url for finding in findings] == ["http://127.0.0.1/real.mp4"]

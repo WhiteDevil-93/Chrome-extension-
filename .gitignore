@@ -99,6 +99,8 @@ scripts/darkweb_pug_results.json
 # Only the runtime file counts; hub/hub/config.json was a stale tracked twin
 # with a live token in history. Use hub/config.json.example as the template.
 hub/config.json
+hub/config-runtime.json
+hub/runtime/
 hub/hub.db-wal
 hub/hub.db-shm
 hub/hub.db.lock
@@ -122,6 +124,10 @@ scripts/onion_services.db
 
 # M-29: generated at package time with the local extension id and repo path
 dist/register-host.cmd
+
+# Local captcha/OCR probe output; the Python probes themselves stay visible.
+hub/hub/captcha*.png
+hub/hub/test_ocr.png
 
 # Windows reserved device name, created by a stray `>nul` redirect
 /nul

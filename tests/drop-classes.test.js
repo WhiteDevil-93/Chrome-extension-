@@ -12,6 +12,7 @@ const ROOT = path.resolve(__dirname, '..');
 const read = (name) => fs.readFileSync(path.join(ROOT, name), 'utf8');
 
 const { DROP_CLASSES } = require('../lib/drop-classes.js');
+const { funnelStageClass } = require('../lib/funnel-classes.js');
 
 // Comments may quote a class name; only code is checked.
 const stripComments = (src) => src
@@ -68,6 +69,13 @@ test('every canonical string appears once in the vocabulary and nowhere as a bar
     if (value === 'awaiting-session') continue;
     expect(worker).not.toContain(`'${value}'`);
   }
+});
+
+test('expiry classes keep their distinct terminal and render meanings', () => {
+  expect(funnelStageClass('expired')).toBe('terminal');
+  expect(funnelStageClass(DROP_CLASSES.SIGNATURE_EXPIRED)).toBe('render');
+  expect(funnelStageClass('downloading')).toBe('in-flight');
+  expect(funnelStageClass('future-stage')).toBe('in-flight');
 });
 
 test('the popup loads the vocabulary before it runs', () => {

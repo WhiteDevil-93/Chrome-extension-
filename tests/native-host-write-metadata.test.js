@@ -9,6 +9,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const initialRoots = process.env.ABLIERATED_HOST_ROOTS;
+process.env.ABLIERATED_HOST_ROOTS = os.tmpdir();
 const host = require('../native-host/host.js');
 
 function captureStdout() {
@@ -37,7 +39,11 @@ function captureStdout() {
 describe('native host writeMetadata', () => {
   let dir;
   beforeAll(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-meta-')); });
-  afterAll(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+  afterAll(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (initialRoots === undefined) delete process.env.ABLIERATED_HOST_ROOTS;
+    else process.env.ABLIERATED_HOST_ROOTS = initialRoots;
+  });
 
   test('writes .metadata/<stem>.json beside the saved file', async () => {
     const out = captureStdout();

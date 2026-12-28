@@ -129,3 +129,13 @@ describe('smart naming rules: no behaviour change without configuration', () => 
     expect(plain).toContain('AndrewxTyler suck eachother');
   });
 });
+
+
+describe('smart naming rules: host and path boundaries', () => {
+  test('a lookalike host and a lookalike path do not inherit a rule', () => {
+    expect(naming.smartRuleMatchesUrl({ url: 'pornhub.com' }, 'https://notpornhub.com/v/1')).toBe(false);
+    expect(naming.smartRuleMatchesUrl({ url: 'pornhub.com' }, 'https://sub.pornhub.com/v/1')).toBe(true);
+    expect(naming.smartRuleMatchesUrl({ url: 'foo.com/bar' }, 'https://foo.com/barista/x.mp4')).toBe(false);
+    expect(naming.smartRuleMatchesUrl({ url: 'foo.com/bar' }, 'https://foo.com/bar/x.mp4')).toBe(true);
+  });
+});

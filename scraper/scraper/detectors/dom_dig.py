@@ -95,7 +95,11 @@ class _MediaParser:
             return
         if tag == "img":
             candidates = _srcset(values) if _looks_srcset(values) else []
-            candidates.append(values.get("src") or values.get("data-src") or "")
+            # A placeholder src must not hide a valid lazy attribute. Emit
+            # both candidates; _emit's URL/attribute dedup keeps the result
+            # stable when they name the same asset.
+            candidates.append(values.get("data-src") or "")
+            candidates.append(values.get("src") or "")
             for candidate in candidates:
                 for token in candidate.split(","):
                     url = token.strip().split(" ")[0]

@@ -494,7 +494,9 @@ async function testGoogleDriveConnection() {
       const cloudStorageOptions = document.getElementById('cloudStorageOptions');
       const statusLabel = statusEl ? statusEl.querySelector('.status-label') : null;
 
-      if (credentials.googleDriveAccessToken) {
+      const expiry = Number(credentials.googleDriveTokenExpiry || 0);
+      const expired = expiry > 0 && expiry <= Date.now();
+      if (credentials.googleDriveAccessToken && !expired) {
         if (statusEl) statusEl.className = 'status-indicator connected';
         if (statusLabel) statusLabel.textContent = credentials.googleDriveEmail
           ? `Connected as ${credentials.googleDriveEmail}`
@@ -504,7 +506,9 @@ async function testGoogleDriveConnection() {
         if (cloudStorageOptions) cloudStorageOptions.style.display = 'block';
       } else {
         if (statusEl) statusEl.className = 'status-indicator disconnected';
-        if (statusLabel) statusLabel.textContent = 'Click below to connect your Google Drive';
+        if (statusLabel) statusLabel.textContent = expired
+          ? 'Google Drive grant expired — reconnect'
+          : 'Click below to connect your Google Drive';
         if (connectBtn) connectBtn.style.display = 'inline-block';
         if (disconnectBtn) disconnectBtn.style.display = 'none';
         if (cloudStorageOptions) cloudStorageOptions.style.display = 'none';
@@ -549,11 +553,10 @@ async function initiateGoogleAuth() {
 
 async function disconnectGoogleDrive() {
   try {
-    await chrome.storage.local.remove([
-      'googleDriveAccessToken',
-      'googleDriveRefreshToken',
-      'googleDriveEmail'
-    ]);
+    const response = await chrome.runtime.sendMessage({ action: 'revokeGoogleDrive' });
+    if (!response || !response.success) {
+      throw new Error((response && response.error) || 'Google revocation failed');
+    }
 
     const statusEl = document.getElementById('googleDriveStatus');
     const connectBtn = document.getElementById('connectGoogleDriveBtn');
@@ -669,14 +672,21 @@ function formatLibraryBytes(bytes) {
   return `${Math.round(n / 1024)} KB`;
 }
 
+const LIBRARY_ACTIVE_STATUSES = new Set([
+  'pending', 'downloading', 'queued', 'hub-queued', 'awaiting-session',
+  'awaiting-browser', 'resuming', 'connecting'
+]);
+const LIBRARY_RETRYABLE_STATUSES = new Set(['failed', 'expired', 'skipped']);
+const LIBRARY_FAILED_STATUSES = new Set(['failed', 'expired']);
+
 function libraryMatchesFilters(download, query, filter) {
-  if (filter === 'active' && download.status !== 'pending' && download.status !== 'downloading') {
+  if (filter === 'active' && !LIBRARY_ACTIVE_STATUSES.has(download.status)) {
     return false;
   }
   if (filter === 'done' && download.status !== 'complete') {
     return false;
   }
-  if (filter === 'failed' && download.status !== 'failed') {
+  if (filter === 'failed' && !LIBRARY_FAILED_STATUSES.has(download.status)) {
     return false;
   }
   if (!query) {
@@ -711,7 +721,7 @@ function renderLibrary() {
 
   if (count) {
     const activeCount = libraryState.downloads.filter(
-      d => d.status === 'downloading' || d.status === 'pending'
+      d => LIBRARY_ACTIVE_STATUSES.has(d.status)
     ).length;
     const suffix = activeCount > 0 ? ` · ${activeCount} active` : '';
     const problem = libraryState.error ? ' · worker not answering' : '';
@@ -798,7 +808,7 @@ function renderLibrary() {
       actions.appendChild(open);
     }
 
-    if (download.status === 'failed') {
+    if (LIBRARY_RETRYABLE_STATUSES.has(download.status)) {
       const retry = document.createElement('button');
       retry.className = 'secondary-button';
       retry.textContent = 'Retry';

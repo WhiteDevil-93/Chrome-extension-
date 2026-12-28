@@ -27,6 +27,7 @@ class ItemState(str, Enum):
     FAILED = "failed"
     EXPIRED = "expired"
     CANCELLED = "cancelled"
+    SKIPPED = "skipped"
 
 
 class ErrorClass(str, Enum):
@@ -254,6 +255,9 @@ class ItemInput(BaseModel):
     # unbounded dict is an unbounded header block and an unbounded row; the
     # ceilings are above every real client and below a weaponised enqueue.
     cookies: Optional[dict[str, Any]] = Field(default=None, max_length=64)
+    # Scoped records accompany the legacy map; the DB stores them in the same
+    # sealed cookie envelope rather than exposing them in plaintext metadata.
+    cookieRecords: Optional[list[dict[str, Any]]] = Field(default=None, max_length=128)
     metadata: Optional[dict[str, Any]] = Field(default=None, max_length=64)
     headers: Optional[dict[str, str]] = Field(default=None, max_length=32)
     proxy: Optional[str] = None  # per-item Tor exit ("host:port" or socks5:// URL); ABL_HUB_SOCKS_PROXY is the fallback

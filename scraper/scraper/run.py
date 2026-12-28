@@ -390,7 +390,7 @@ class DiscoveryRun:
             return PageResponse(status=0)
         try:
             self.governor.acquire(host, budget_mod.PAGE)
-            self.governor.acquire(host, budget_mod.BYTES, cost=MAX_PAGE_BYTES)
+            byte_grant = self.governor.acquire(host, budget_mod.BYTES, cost=MAX_PAGE_BYTES)
         except BudgetExhausted as error:
             self._refuse(url, "budget-exhausted")
             self._halt_run("budget-exhausted", url, str(error))
@@ -402,7 +402,7 @@ class DiscoveryRun:
         # return the difference so the daily byte window tracks bytes, not caps.
         actual = len(response.body) if response.body else 0
         if actual < MAX_PAGE_BYTES:
-            self.governor.refund(host, budget_mod.BYTES, MAX_PAGE_BYTES - actual)
+            self.governor.refund_grant(byte_grant, MAX_PAGE_BYTES - actual)
         # Record the stop sign the origin just raised, so the *next* page off this
         # host pays it. A 429 is the host naming a rate limit; a 5xx is its server
         # giving up, answered with our own capped backoff curve.
@@ -475,7 +475,11 @@ class DiscoveryRun:
             solver = PaginationSolver(
                 self.targets, None, self._door, self.logbook, max_pages=self.max_pagination
             )
-            for page_url, html in solver.crawl(seed_url, seed_page):
+            def record_page(url: str, _html: str) -> None:
+                if self.state is not None:
+                    self.state.mark_visited(url, "pagination")
+
+            for page_url, html in solver.crawl(seed_url, seed_page, on_page=record_page):
                 if page_url == seed_url:
                     continue
                 self._harvest(page_url, html, items, counts)

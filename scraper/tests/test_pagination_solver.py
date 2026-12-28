@@ -249,3 +249,18 @@ def test_the_governor_cannot_be_bypassed(subscribed_cfg) -> None:
     # host never saw a request for it.
     assert raised.value.kind == "page"
     assert router.count() == 1
+
+
+
+def test_on_page_records_success_before_a_repeated_body_halts(subscribed_cfg):
+    seed = "https://media.test/gallery?page=1"
+    pages = {
+        seed: listing(["?page=2", "?page=3"]),
+        "https://media.test/gallery?page=2": listing(["?page=2", "?page=3"]),
+    }
+    fetch = Recorder(pages)
+    recorded = []
+    walked = PaginationSolver(targets=subscribed_cfg, fetch=fetch).crawl(
+        seed, pages[seed], on_page=lambda url, _html: recorded.append(url))
+    assert recorded == [seed, "https://media.test/gallery?page=2"]
+    assert [url for url, _ in walked] == [seed]

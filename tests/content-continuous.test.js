@@ -562,3 +562,35 @@ test('a card whose text is a UI word is not titled by that word (M-139)', () => 
 
   expect(messages[0].mediaInfo.itemTitle).not.toBe('Download');
 });
+
+
+test('a blob placeholder falls through to a valid lazy data-src', () => {
+  const { MediaDetector } = loadContent();
+  const detector = new MediaDetector();
+  const attributes = {
+    src: 'blob:https://perchance.org/placeholder',
+    'data-src': 'https://media.test/real.mp4'
+  };
+  const element = {
+    hasAttribute: (name) => Object.prototype.hasOwnProperty.call(attributes, name),
+    getAttribute: (name) => attributes[name] || null
+  };
+  expect(detector.getMediaUrl(element)).toBe('https://media.test/real.mp4');
+});
+
+test('only media-bearing mutations restart the settle clock', () => {
+  const { MediaDetector } = loadContent();
+  const detector = new MediaDetector();
+  detector.processNodeTree = () => {};
+  detector.autoRevealLazy = () => {};
+  detector.inlineDataDownload = () => {};
+  detector.lastMediaBearingMutationAt = 0;
+  const plain = {
+    nodeType: 1, tagName: 'DIV', hasAttribute: () => false,
+    getAttribute: () => null, querySelector: () => null
+  };
+  detector.handleMutations([{ type: 'childList', addedNodes: [plain] }]);
+  expect(detector.lastMediaBearingMutationAt).toBe(0);
+  detector.handleMutations([{ type: 'childList', addedNodes: [mediaNode('https://media.test/new.mp4')] }]);
+  expect(detector.lastMediaBearingMutationAt).toBeGreaterThan(0);
+});

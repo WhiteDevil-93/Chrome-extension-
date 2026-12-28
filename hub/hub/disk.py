@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Iterable, Optional
 from urllib.parse import unquote, urlsplit
 
+from .media_kinds import KIND_CONTAINERS
+
 CHUNK_SIZE = 1024 * 1024  # 1 MiB aligned chunks — H3 §3c
 
 _SANITIZE_RE = re.compile(r"[^A-Za-z0-9._\- \w()]", re.UNICODE)
@@ -53,7 +55,13 @@ def sanitize_filename(name: str, fallback: str = "untitled") -> str:
     return cleaned
 
 
-MANIFEST_CONTAINER_EXT = {".m3u8": ".mp4", ".mpd": ".mp4", ".ism": ".mp4", ".mss": ".mp4"}
+MANIFEST_CONTAINER_EXT = {".m3u8": ".mp4", ".m3u": ".mp4", ".mpd": ".mp4", ".ism": ".mp4", ".mss": ".mp4"}
+KNOWN_NAME_SUFFIXES = tuple(sorted(
+    {f".{extension}" for extensions in KIND_CONTAINERS.values() for extension in extensions}
+    | set(MANIFEST_CONTAINER_EXT),
+    key=len,
+    reverse=True,
+))
 
 # SMARTNAMING-1 (hub side, so it helps today's extension build too): the
 # <video> element's own fallback text arrived as the title for 67 of 710 named
@@ -186,7 +194,9 @@ def sniff_container(path) -> str:
     """
     try:
         with open(path, "rb") as probe:
-            head = probe.read(16)
+            # MPD may follow an XML declaration; keep the read bounded while
+            # looking beyond the old 16-byte container-signature window.
+            head = probe.read(512)
     except OSError:
         return ""
     if len(head) < 4:
@@ -217,6 +227,8 @@ def sniff_container(path) -> str:
         return ".png"
     if head[:5] in (b"#EXTM", b"#EXT-"):
         return ".m3u8"
+    if re.search(br"<(?:[A-Za-z_][\w.-]*:)?MPD(?:\s|>)", head.lstrip(), re.IGNORECASE):
+        return ".mpd"
     if head[:4] == b"%PDF":
         return ".pdf"
     if head[:4] == b"\x00\x00\x01\xba" or head[:4] == b"\x00\x00\x01\xb3":
@@ -258,7 +270,8 @@ def sniff_container(path) -> str:
 # what keeps the marker honest: the same byte count is a stub inside an MP4
 # header and a perfect answer inside a GIF.
 IMAGE_CONTAINERS = frozenset({".jpg", ".gif", ".png", ".webp"})
-MANIFEST_CONTAINER = ".m3u8"
+MANIFEST_CONTAINER = ".m3u8"  # backwards-compatible singular alias
+MANIFEST_CONTAINERS = frozenset({".m3u8", ".mpd"})
 # A real container under this size is a body that stopped almost immediately.
 # Distribution-justified, not taste: over the 387 bodies that sniff as a real
 # container, 19 (4.9 %) sit under 100 KB and the median body is 7.9 MB, so the
@@ -297,7 +310,7 @@ def landing_kind(path) -> str:
     if size == 0:
         return LANDING_EMPTY
     sniffed = sniff_container(path)
-    if sniffed == MANIFEST_CONTAINER:
+    if sniffed in MANIFEST_CONTAINERS:
         return LANDING_MANIFEST
     if sniffed == PAGE_CONTAINER:
         # Size is not the question for a page: the measured 25,724 B torproject
@@ -364,19 +377,19 @@ class DiskManager:
         existing = {p.name for p in self._dir(subdir).iterdir() if p.is_file()}
         if reserved:
             existing.update(reserved)
-        known = MANIFEST_CONTAINER_EXT.get(ext, ext)
         low = base.lower()
-        # A hint that already carries a suffix must not double it — and a
-        # manifest suffix on the hint must become the container the file
-        # actually is (.m3u8 stem + .mp4 output, not .mp4.mp4).
-        stripped = next((m for m in MANIFEST_CONTAINER_EXT if low.endswith(m)), None)
+        # A known hint suffix is a label, not a second container. Strip it once,
+        # then use the URL's container; a manifest hint maps to its output
+        # container, and a hint with no URL suffix still keeps its own suffix.
+        stripped = next((suffix for suffix in KNOWN_NAME_SUFFIXES if low.endswith(suffix)), None)
         if stripped:
             base = base[: -len(stripped)]
-            low = base.lower()
-        elif ext and low.endswith(ext):
-            ext = ""
+            if stripped in MANIFEST_CONTAINER_EXT:
+                ext = MANIFEST_CONTAINER_EXT[stripped]
+            elif not ext:
+                ext = stripped
         if ext:
-            ext = known
+            ext = MANIFEST_CONTAINER_EXT.get(ext, ext)
         if not ext and base.upper() in _RESERVED_STEMS:
             # RT-011: an extensionless stem that is a Windows device name lands
             # as a file no cmd-core tool can open. Append an underscore so it is

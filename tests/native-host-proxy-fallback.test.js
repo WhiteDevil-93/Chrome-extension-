@@ -76,6 +76,7 @@ describe('proxy-blocked fallback', () => {
         if (script.stderr) {
           child.stderr.emit('data', script.stderr);
         }
+        child.emit('exit', script.code);
         child.emit('close', script.code);
       });
       return child;
@@ -211,6 +212,36 @@ describe('proxy-blocked fallback', () => {
     const failed = frames.find((frame) => frame.state === 'failed');
     expect(failed.direct).toBe(true);
     expect(failed.directMatched).toContain('403');
+  });
+
+  test('the job promise waits for asynchronous verification', async () => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    // load() resets modules in beforeEach; spy on the instance the host just loaded.
+    const defence = require('../lib/defence.js');
+    const spy = jest.spyOn(defence, 'verified').mockImplementation(() => gate);
+    const restore = capture();
+    queue = [
+      { code: 1, stderr: 'ERROR: HTTP Error 403: Forbidden\n' },
+      { code: 1, stderr: 'ERROR: HTTP Error 403: Forbidden\n' }
+    ];
+    let settled = false;
+    const pending = host.handleDownload({
+      url: 'https://site.test/v/1', outputDir: output, jobId: 'j-verify'
+    }).then(() => { settled = true; });
+    try {
+      for (let i = 0; i < 20 && spy.mock.calls.length === 0; i += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(spy).toHaveBeenCalled();
+      expect(settled).toBe(false);
+    } finally {
+      release({ status: 'BLOCKED', decisive: false });
+      await pending;
+      spy.mockRestore();
+      restore();
+    }
+    expect(settled).toBe(true);
   });
 
   test('a retry is not attempted at all without a proxy', async () => {

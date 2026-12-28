@@ -2,7 +2,7 @@
 
 Media downloader application with scraper, pipeline, hub, browser extension, and tooling components.
 
-Scope mapped from 389 tracked or unignored Git paths. Descriptions were drafted with heretic (heretic-assessment) from the file inventory and available README headings. Check the linked source before making behavior claims. No tests were run while creating this map.
+Scope mapped from 677 tracked Git paths (with unignored working-tree files reviewed separately). Descriptions were drafted with heretic (heretic-assessment) from the file inventory and available README headings. Check the linked source before making behavior claims. No tests were run while creating this map.
 
 ## scraper
 Paths: ["scraper/"]
@@ -44,7 +44,7 @@ Representative paths: `scripts/hub_kill_test.py`, `scripts/watch-tests.mjs`, `sc
 Paths: ["tests/"]
 Area: tests
 Purpose: Top-level JavaScript test suite covering browser surface, content metadata, deep-linking, CENC, build consistency, and drop-classes behaviour.
-Inventory: 29 files.
+Inventory: 95 Jest suites, plus shared helpers.
 Entry points: Unverified from the supplied inventory.
 Test pointers: `tests/background-functions.test.js`, `tests/browser-surface.test.js`, `tests/build-consistency.test.js`
 Representative paths: `tests/background-functions.test.js`, `tests/browser-surface.test.js`, `tests/build-consistency.test.js`, `tests/cenc.test.js`, `tests/content-continuous.test.js`, `tests/content-metadata.test.js`, `tests/crawl-cards-tabs.test.js`, `tests/deep-link.test.js`, `tests/drop-classes.test.js`

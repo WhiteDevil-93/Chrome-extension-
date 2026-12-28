@@ -328,6 +328,7 @@ describe('the front door end to end (extension side)', () => {
     // Face three: a completion flashes green — the front door's one
     // notification — then the light falls back to what is left.
     await bg.handleHubStatusUpdate({ itemId: 'item-1', state: 'complete' });
+    await bg.handleHubStatusUpdate({ itemId: 'item-1', state: 'complete' });
     expect(lastBadgeText()).toBe('\u2713');
     expect(lastBadgeColor()).toBe('#2e7d32');
     bg.flushTimers(); // the flash expires

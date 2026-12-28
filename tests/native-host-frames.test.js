@@ -112,7 +112,7 @@ describe('frame coercion on the wire', () => {
         if (buffer.length < size + 4) return;
         const response = JSON.parse(buffer.subarray(4, size + 4).toString('utf8'));
         buffer = buffer.subarray(size + 4);
-        if (pending && response.requestId === pending.requestId) {
+        if (pending && (!pending.requestId || response.requestId === pending.requestId)) {
           pending.resolve(response);
           pending = null;
         }
@@ -157,5 +157,28 @@ describe('frame coercion on the wire', () => {
     const response = await call({ action: 'nope', requestId: 'unknown' });
     expect(response.success).toBe(false);
     expect(response.error).toMatch(/Unknown action/);
+  }, 15000);
+
+  test('an oversized frame is refused and the host closes', async () => {
+    const closed = new Promise((resolve) => child.once('close', resolve));
+    const answer = new Promise((resolve) => { pending = { requestId: null, resolve }; });
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(4 * 1024 * 1024 + 1);
+    child.stdin.write(header);
+    const response = await answer;
+    expect(response.success).toBe(false);
+    expect(response.error).toMatch(/exceeds the 4194304-byte cap/);
+    let timer;
+    try {
+      const code = await Promise.race([
+        closed,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('host did not close after oversized frame')), 2000);
+        })
+      ]);
+      expect(code).toBe(0);
+    } finally {
+      clearTimeout(timer);
+    }
   }, 15000);
 });

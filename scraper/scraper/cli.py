@@ -52,14 +52,14 @@ def doctor_report() -> str:
         out.append(f"  {cls:<{width}}  {row['reason']}")
         out.append(f"  {'':<{width}}  {', '.join(row['allowed'])}")
     out.append("")
-    out.append("budget state")
+    out.append("budget state (this process only; governor spend is not persisted)")
     governor = budget_mod.Governor()
     out.append(f"  default policy: {governor.policy.pages_per_min} pages/min, "
                f"{governor.policy.probes_per_day} probes/day, "
                f"{governor.policy.bytes_per_day} bytes/day")
     state = governor.state()
     if not state:
-        out.append("  no spend recorded")
+        out.append("  no spend recorded in this process")
     for host, kinds in state.items():
         out.append(f"  {host}  " + "  ".join(f"{kind}={kinds[kind]:g}" for kind in sorted(kinds)))
     out.append("")

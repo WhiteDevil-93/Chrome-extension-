@@ -26,7 +26,7 @@ and skips blacklisted hosts.
 - Owner: `node scripts/sentinel-perf.mjs`
 - Owner kind: assert
 - Plant: inject a gross cost regression into the request handler (the stand-in for "the sentinel stopped being nearly free"); the per-op budget must blow and the owner must exit 1.
-- Plant command: sed -i "s/const entry = sentinelRecord(tabId, details && details.url, details && details.pageUrl);/let _s = 0; for (let _p = 0; _p < 150000; _p++) _s = (_s + _p) | 0; globalThis.__plantSink = _s; const entry = sentinelRecord(tabId, details \&\& details.url, details \&\& details.pageUrl);/" lib/stream-sentinel.js && node scripts/sentinel-perf.mjs
+- Plant command: sed -i "s/const entry = sentinelRecord(tabId, details && details.url, details && details.pageUrl);/let _s = 0; for (let _p = 0; _p < 300000; _p++) _s = (_s + _p) | 0; globalThis.__plantSink = _s; const entry = sentinelRecord(tabId, details \&\& details.url, details \&\& details.pageUrl);/" lib/stream-sentinel.js && node scripts/sentinel-perf.mjs
 
 ## E2 — One-button queueing hides the machinery
 A detected video is one click from a download; the lanes, tokens and engines

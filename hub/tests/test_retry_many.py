@@ -68,6 +68,153 @@ def test_bulk_retries_failed_and_expired_together(tmp_hub, pair_token):
         assert item["errorClass"] is None and item["errorCode"] is None, itemId
 
 
+def test_auth_wall_retry_uses_the_stored_source_page(tmp_hub, pair_token):
+    _stop_pool(tmp_hub)
+    response = tmp_hub.client.post("/enqueue", json={
+        "jobId": "job-page-retry",
+        "items": [{
+            "itemId": "item-page-retry",
+            "url": "https://cdn.test/old-signed.mp4",
+            "pageUrl": "https://site.test/watch/1",
+            "referer": "https://site.test/watch/1",
+        }],
+    })
+    assert response.status_code == 200, response.text
+    tmp_hub.db.update_item(
+        "item-page-retry", status="failed", finalName="item-page-retry.mp4",
+        errorClass="auth-wall", errorCode="http-403")
+
+    body = tmp_hub.client.post("/api/retry", json={
+        "itemIds": ["item-page-retry"]}).json()
+
+    assert body["count"] == 1, body
+    row = tmp_hub.db.get_item("item-page-retry")
+    assert row["status"] == "queued", row
+    assert row["url"] == "https://site.test/watch/1", row
+    assert row["referer"] == "https://site.test/watch/1", row
+    assert row["retryAttempt"] == 1, row
+
+
+def test_expired_retry_uses_the_stored_source_page(tmp_hub, pair_token):
+    _stop_pool(tmp_hub)
+    response = tmp_hub.client.post("/enqueue", json={
+        "jobId": "job-expired-page-retry",
+        "items": [{
+            "itemId": "item-expired-page-retry",
+            "url": "https://cdn.test/old-signed.mp4",
+            "pageUrl": "https://site.test/watch/expired",
+            "referer": "https://site.test/watch/expired",
+        }],
+    })
+    assert response.status_code == 200, response.text
+    tmp_hub.db.update_item(
+        "item-expired-page-retry", status="expired", finalName="item-expired-page-retry.mp4",
+        errorClass="expired-url", errorCode="http-410")
+
+    body = tmp_hub.client.post("/api/retry", json={
+        "itemIds": ["item-expired-page-retry"]}).json()
+
+    assert body["count"] == 1, body
+    row = tmp_hub.db.get_item("item-expired-page-retry")
+    assert row["status"] == "queued", row
+    assert row["url"] == "https://site.test/watch/expired", row
+    assert row["referer"] == "https://site.test/watch/expired", row
+
+
+def test_paused_same_url_release_uses_the_source_page(tmp_hub, pair_token):
+    _stop_pool(tmp_hub)
+    response = tmp_hub.client.post("/enqueue", json={
+        "jobId": "job-paused-mint",
+        "items": [{
+            "itemId": "item-paused-mint",
+            "url": "https://cdn.test/old-signed.mp4",
+            "pageUrl": "https://site.test/watch/mint",
+            "referer": "https://site.test/watch/mint",
+        }],
+        "deferred": True,
+    })
+    assert response.status_code == 200, response.text
+    assert tmp_hub.db.get_item("item-paused-mint")["status"] == "paused"
+
+    same = tmp_hub.client.post("/remint", json={
+        "itemId": "item-paused-mint", "url": "https://cdn.test/old-signed.mp4"})
+    assert same.status_code == 200, same.text
+    assert same.json()["released"] is True, same.json()
+    row = tmp_hub.db.get_item("item-paused-mint")
+    assert row["status"] == "queued", row
+    assert row["url"] == "https://site.test/watch/mint", row
+
+
+def test_paused_fresh_url_release_uses_the_fresh_url(tmp_hub, pair_token):
+    _stop_pool(tmp_hub)
+    response = tmp_hub.client.post("/enqueue", json={
+        "jobId": "job-paused-fresh",
+        "items": [{
+            "itemId": "item-paused-fresh",
+            "url": "https://cdn.test/old-signed.mp4",
+            "pageUrl": "https://site.test/watch/fresh",
+            "referer": "https://site.test/watch/fresh",
+        }],
+        "deferred": True,
+    })
+    assert response.status_code == 200, response.text
+
+    fresh = tmp_hub.client.post("/remint", json={
+        "itemId": "item-paused-fresh", "url": "https://cdn.test/fresh-signed.mp4"})
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json()["released"] is True, fresh.json()
+    assert tmp_hub.db.get_item("item-paused-fresh")["url"] == "https://cdn.test/fresh-signed.mp4"
+
+
+def test_page_retry_clears_stale_lane_tag(tmp_hub, pair_token):
+    _stop_pool(tmp_hub)
+    response = tmp_hub.client.post("/enqueue", json={
+        "jobId": "job-lane-retry",
+        "items": [{
+            "itemId": "item-lane-retry",
+            "url": "https://cdn.test/old-signed.mp4",
+            "pageUrl": "https://site.test/watch/lane",
+            "lane": "widepipe",
+        }],
+    })
+    assert response.status_code == 200, response.text
+    tmp_hub.db.update_item(
+        "item-lane-retry", status="expired", finalName="item-lane-retry.mp4",
+        errorClass="expired-url", errorCode="http-410", lane="widepipe")
+
+    body = tmp_hub.client.post("/api/retry", json={
+        "itemIds": ["item-lane-retry"]}).json()
+
+    assert body["count"] == 1, body
+    row = tmp_hub.db.get_item("item-lane-retry")
+    assert row["url"] == "https://site.test/watch/lane", row
+    assert row["lane"] == "server-safe", row
+
+
+def test_media_retry_preserves_explicit_lane(tmp_hub, pair_token):
+    _stop_pool(tmp_hub)
+    response = tmp_hub.client.post("/enqueue", json={
+        "jobId": "job-media-lane-retry",
+        "items": [{
+            "itemId": "item-media-lane-retry",
+            "url": "https://cdn.test/old-signed.mp4",
+            "lane": "advanced",
+        }],
+    })
+    assert response.status_code == 200, response.text
+    tmp_hub.db.update_item(
+        "item-media-lane-retry", status="failed", finalName="item-media-lane-retry.mp4",
+        errorClass="auth-wall", errorCode="http-403", lane="advanced")
+
+    body = tmp_hub.client.post("/api/retry", json={
+        "itemIds": ["item-media-lane-retry"]}).json()
+
+    assert body["count"] == 1, body
+    row = tmp_hub.db.get_item("item-media-lane-retry")
+    assert row["url"] == "https://cdn.test/old-signed.mp4", row
+    assert row["lane"] == "advanced", row
+
+
 def test_a_refused_row_does_not_roll_back_the_batch(tmp_hub, pair_token):
     """Per item, not transactional — and the refusal says why."""
     _stop_pool(tmp_hub)
@@ -155,3 +302,40 @@ def test_the_bulk_route_is_not_public(tmp_hub):
     client.headers.pop("origin", None)
     response = client.post("/api/retry", json={"itemIds": ["anything"]})
     assert response.status_code in (401, 403), response.status_code
+
+
+def test_retry_clears_all_resume_evidence(tmp_hub, pair_token):
+    _stop_pool(tmp_hub)
+    item = _enqueue(tmp_hub.client, 1, "resume-evidence")[0]
+    item_id = item["itemId"]
+    tmp_hub.db.update_item(
+        item_id,
+        status="failed",
+        bytesDone=100,
+        bytesTotal=100,
+        ackedChunks=[{"index": 0, "byteLength": 100}],
+        partPath="old.part",
+        output="old.mp4",
+        checksum="old",
+        engine="old",
+        executed=1,
+        segmentsFetched=2,
+        segmentsSource="old",
+        startedAt="old",
+        durationMs=5,
+        request="old",
+        route="old",
+        offeredProxy="old",
+        presentedAt="old",
+    )
+    tmp_hub.app.state.jobs.retry_item(item_id)
+    row = tmp_hub.db.get_item(item_id)
+    assert row["status"] == "queued"
+    assert row["bytesDone"] == 0
+    assert row["ackedChunks"] == []
+    assert row["executed"] in (0, None)
+    assert row["segmentsFetched"] in (0, None)
+    for field in ("bytesTotal", "partPath", "output", "checksum", "engine",
+                  "segmentsSource", "startedAt", "durationMs", "request",
+                  "route", "offeredProxy", "presentedAt"):
+        assert row[field] is None, (field, row[field])

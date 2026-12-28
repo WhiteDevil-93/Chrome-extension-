@@ -1,4 +1,4 @@
-/* global DROP_CLASSES, KNOWN_MEDIA_EXTENSIONS, MEDIA_EXTENSIONS, classifyMedia, hasTypeClaim */
+/* global DROP_CLASSES, MEDIA_EXTENSIONS, classifyMedia, hasTypeClaim */
 'use strict';
 
 let downloadList;
@@ -2120,11 +2120,11 @@ function isStaticAssetUrl(url) {
   // brand tree above (static/prod-style) outranks that.
   // Photos stay out of the claim on their own: thumbnails live in the same trees,
   // so only the stream/audio containers (the KNOWN set) survive here.
-  const mediaClaim = !/manifest/.test(path) && KNOWN_MEDIA_EXTENSIONS.test(path);
-  // Photos ARE media now (photo-first sites like OnlyFans serve their posts as
-  // image/*), so no blanket image veto: only root-level favicons and bare SVG
-  // icons are chrome, and the brand trees above already cover the rest.
-  const rootFavicon = /^(favicon\.(ico|cur|png)|[^/]*\.svg)$/;
+  const mediaClaim = !/manifest/.test(path) && MEDIA_EXTENSIONS.test(path);
+  // Photos and SVG artwork are media now (photo-first sites serve image/*).
+  // Only favicon/icon/logo brand files are chrome here; brand directories and
+  // the static trees above still veto their contents, including SVG.
+  const rootFavicon = /^(?:favicon(?:[-_][^/]*)?\.(?:ico|cur|png|svg)|(?:icon|logo)(?:[-_][^/]*)?\.svg)$/;
   const adPath = /(?:^|\/)(?:ads?|advert(?:ising)?|sponsor(?:ed)?|promoted)(?:[/._-]|$)/i.test(path) ||
     (/(?:^|\/)iframe\.php(?:\?|$)/i.test(path) && /[?&]idzone=/.test(u.search));
   const adHost = /(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com|exdynsrv\.com)$/i.test(u.hostname);

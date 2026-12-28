@@ -233,3 +233,10 @@ def test_the_readme_route_line_matches_doctor_in_both_route_states(monkeypatch):
     assert direct_line != routed_line
     assert direct_line in readme
     assert routed_line in readme
+
+
+
+def test_doctor_labels_budget_as_process_local_not_durable():
+    report = cli.doctor_report()
+    assert "budget state (this process only; governor spend is not persisted)" in report
+    assert "no spend recorded in this process" in report

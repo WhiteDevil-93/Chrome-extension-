@@ -30,6 +30,7 @@ def test_a_remembered_asset_with_an_artifact_is_not_rediscovered(tmp_path, monke
     monkeypatch.setenv("SCRAPER_STATE", str(tmp_path / "state.sqlite3"))
     with serve(Router(routes={"/watch": GALLERY})) as srv:
         seed, media = srv.url_for("/watch"), srv.url_for("/media/a.mp4")
+        (tmp_path / "a.mp4").write_bytes(b"\0" * 4096)
 
         assert cli.main(
             ["dedup", "remember", media, "--file", str(tmp_path / "a.mp4"), "--size", "4096"]

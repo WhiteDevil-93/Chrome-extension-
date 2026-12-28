@@ -40,5 +40,8 @@ widepipe = "widepipe.__main__:main"
 [tool.setuptools.packages.find]
 include = ["widepipe*"]
 
+[tool.setuptools.package-data]
+widepipe = ["media-kinds.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests/adversarial-access"]

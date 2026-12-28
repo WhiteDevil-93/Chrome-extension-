@@ -1523,7 +1523,9 @@
                 const statusRaw = job.status || 'unknown';
                 const statusClass = escapeHtml(statusRaw).replace(/[^a-zA-Z0-9_-]/g, '');
                 const statusText = escapeHtml(statusRaw);
-                const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
+                const progress = job.progress === null || job.progress === undefined
+                    ? null
+                    : Math.max(0, Math.min(100, Number(job.progress) || 0));
                 // RT-UNKNOWNBAR: a chunked origin sends no Content-Length, so a fresh
                 // server-safe pull has no denominator at all. Measured 2026-12-16 on
                 // the live hub: four rows downloading with bytesTotal NULL while
@@ -1534,7 +1536,6 @@
                 // unknown size instead of hiding it; do not invent a percentage, and
                 // do not sweep a terminal row (a dead 410 is not moving).
                 const unknownTotal = !Number(job.bytesTotal)
-                    && Number(job.bytesDone) > 0
                     && !TERMINAL_STATUSES.includes(job.status);
                 const title = job.finalName || job.url || 'Unknown download';
                 const url = job.url || '';
@@ -1879,7 +1880,9 @@
                 try {
                     const data = JSON.parse(event.data);
                     if (data.type === 'status') {
-                        refreshJobs();
+                        refreshJobs(true);
+                    } else if (data.type === 'progress') {
+                        scheduleJobsRefresh();
                     }
                 } catch (e) {
                     console.error('Event parse error:', e);
@@ -1887,11 +1890,45 @@
             };
         }
 
-        async function refreshJobs() {
+        let jobsRefreshInFlight = false;
+        let jobsRefreshQueued = false;
+        let jobsRefreshPromise = null;
+        let jobsProgressTimer = null;
+
+        function refreshJobs(force = false) {
+            if (jobsRefreshInFlight) {
+                if (force) jobsRefreshQueued = true;
+                return jobsRefreshPromise;
+            }
+            jobsRefreshInFlight = true;
+            jobsRefreshPromise = refreshJobsNow().finally(() => {
+                jobsRefreshInFlight = false;
+                jobsRefreshPromise = null;
+                if (jobsRefreshQueued) {
+                    jobsRefreshQueued = false;
+                    refreshJobs(true);
+                }
+            });
+            return jobsRefreshPromise;
+        }
+
+        function scheduleJobsRefresh() {
+            if (jobsProgressTimer !== null) return;
+            jobsProgressTimer = setTimeout(() => {
+                jobsProgressTimer = null;
+                refreshJobs(true);
+            }, 250);
+        }
+
+        async function refreshJobsNow() {
             try {
                 // M-08: the query-string token is the SSE lane's route only; the
                 // fetch lane carries the header like every other API caller.
-                const response = await fetch(`${HUB_URL}/api/jobs`, {
+                const filterActive = (document.getElementById('statusFilter').value || 'all') !== 'all'
+                    || Boolean((document.getElementById('jobSearch').value || '').trim());
+                const limit = summaryLive && !filterActive ? Math.max(20, jobLimit) : 0;
+                const endpoint = `${HUB_URL}/api/jobs${limit ? `?limit=${limit}` : ''}`;
+                const response = await fetch(endpoint, {
                     headers: token ? { authorization: `Bearer ${token}` } : {}
                 });
                 if (response.status === 401 || response.status === 403) {

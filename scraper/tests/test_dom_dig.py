@@ -77,3 +77,14 @@ def test_a_page_outside_the_allowlist_is_refused_before_parsing():
     with pytest.raises(Exception) as refused:
         DomDig(targets=make_targets()).dig(PAGE, OFF_ALLOWLIST)
     assert refused.value.__class__.__name__ == "TargetDenied"
+
+
+
+def test_placeholder_src_does_not_hide_lazy_data_src():
+    findings = DomDig(targets=make_targets()).dig(
+        '<img src="placeholder" data-src="/real.mp4">',
+        "http://127.0.0.1/watch",
+    )
+    assert [(finding.url, finding.kind) for finding in findings] == [
+        ("http://127.0.0.1/real.mp4", "video")
+    ]

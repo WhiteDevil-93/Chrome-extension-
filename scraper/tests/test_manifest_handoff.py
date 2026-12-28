@@ -140,3 +140,42 @@ def test_a_subscribed_origin_can_be_handed_off_once_the_opt_in_is_set(monkeypatc
     text = render_hls([_item(url)], TARGETS)
     parsed = parse_manifest(text, base_url="https://media.test/streams/")
     assert parsed.resolved_media() == [url]
+
+
+
+def test_handoff_items_are_the_same_filtered_collection_as_the_files():
+    ad = _item(f"{BASE}ads/p6n6mu4n228s/banner", title="advertisement")
+    built = ManifestWriter(TARGETS).build([_item(), ad])
+    assert [item.url for item in built.items] == [MEDIA]
+    assert MEDIA in built.sidecar
+    assert ad.url not in built.sidecar
+    assert ad.url not in built.manifest
+
+
+def test_sidecar_referer_uses_the_shared_query_redactor():
+    item = _item(referer=f"{BASE}watch/100?token=SYNTHETIC&sig=secret")
+    built = ManifestWriter(TARGETS).build([item])
+    referer = built.sidecar[MEDIA]["referer"]
+    assert "SYNTHETIC" not in referer
+    assert "secret" not in referer
+    assert "[REDACTED-QUERY]" in referer
+
+
+@pytest.mark.parametrize("duration", [float("nan"), float("inf"), float("-inf"), "bad", -2])
+def test_hls_duration_and_title_metadata_stay_parseable(duration):
+    text = render_hls(
+        [_item(title="first line\nsecond,line", duration=duration)], TARGETS
+    )
+    assert "#EXTINF:0.000,first line second,line\n" in text
+    assert parse_manifest(text, base_url=BASE).resolved_media() == [MEDIA]
+
+
+def test_mpd_title_is_single_line_xml_text():
+    import xml.etree.ElementTree as ET
+
+    text = render_mpd([_item(title="bad\x00title\nnext")], TARGETS)
+    root = ET.fromstring(text)
+    representation = root.find(".//{http://dashif.org/schema/2019/mpd4/}Representation")
+    assert representation is not None
+    assert representation.attrib["id"] == "badtitle next"
+    assert parse_manifest(text, base_url=BASE).resolved_media() == [MEDIA]

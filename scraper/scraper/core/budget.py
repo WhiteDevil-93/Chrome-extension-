@@ -79,7 +79,7 @@ class Governor:
         self.policy = policy or Policy()
         self.overrides = {host.lower(): pol for host, pol in (overrides or {}).items()}
         self.clock = clock
-        self._spend: dict[str, dict[str, deque[tuple[str, float, float]]]] = defaultdict(
+        self._spend: dict[str, dict[str, deque[tuple[float, float, str]]]] = defaultdict(
             lambda: {kind: deque() for kind in KINDS}
         )
         self._lock = threading.Lock()
@@ -101,29 +101,51 @@ class Governor:
             self._trim(lane, now, window)
             if limit <= 0 or sum(item[1] for item in lane) + cost > limit:
                 raise BudgetExhausted(key, kind, limit, window)
-            lane.append((now, cost))
-        return Grant(key, kind, cost)
+            token = uuid.uuid4().hex
+            lane.append((now, cost, token))
+        return Grant(key, kind, cost, token)
 
-    def refund(self, host: str, kind: str, cost: float, when: float | None = None) -> None:
-        """Return an unused grant (M-52). The up-front page charge is the
-        transport's read cap; the body's real length is smaller more often than
-        not, and the difference goes back to the window. Refunds match the
-        newest entry of equal cost; nothing is refunded past a limit that was
-        never taken."""
+    def refund(self, host: str, kind: str, cost: float, when: float | None = None,
+               token: str | None = None) -> None:
+        """Return all or part of a grant, preferring its unique token.
+
+        The legacy no-token form retains the newest-equal-cost behavior for
+        older callers. A tokenized refund subtracts a partial amount from that
+        grant only, so equal-cost concurrent grants cannot refund each other.
+        """
         if kind not in KINDS:
             raise ValueError(f"unknown budget kind: {kind}")
         if cost <= 0:
             return
+        # Accept refund(host, kind, cost, grant.token) as a convenience while
+        # preserving the old fourth positional `when` argument for numbers.
+        if isinstance(when, str) and token is None:
+            token, when = when, None
         now = self.clock() if when is None else when
         key = (host or "").lower()
         with self._lock:
             lane = self._spend[key][kind]
             self._trim(lane, now, self.policy_for(host).limit_for(kind)[1])
             for index in range(len(lane) - 1, -1, -1):
-                stamp, amount = lane[index]
+                stamp, amount, entry_token = lane[index]
+                if token is not None:
+                    if entry_token != token or cost > amount + 1e-9:
+                        continue
+                    remaining = amount - cost
+                    if remaining <= 1e-9:
+                        del lane[index]
+                    else:
+                        lane[index] = (stamp, remaining, entry_token)
+                    return
                 if abs(amount - cost) < 1e-9:
                     del lane[index]
                     return
+
+    def refund_grant(self, grant: Grant, cost: float | None = None,
+                     when: float | None = None) -> None:
+        """Refund a specific grant, optionally only part of its cost."""
+        self.refund(grant.host, grant.kind,
+                    grant.cost if cost is None else cost, when, token=grant.token)
 
     def used(self, host: str, kind: str, when: float | None = None) -> float:
         now = self.clock() if when is None else when
@@ -150,7 +172,7 @@ class Governor:
         return {host: self.remaining(host, when) for host in self.hosts()}
 
     @staticmethod
-    def _trim(lane: deque[tuple[float, float]], now: float, window: float) -> None:
+    def _trim(lane: deque[tuple[float, float, str]], now: float, window: float) -> None:
         cutoff = now - window
         # M-94: strict. A spend exactly one window old has aged out of the
         # window; <= made the effective window one epsilon wider than the policy.

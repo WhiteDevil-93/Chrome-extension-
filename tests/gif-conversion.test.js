@@ -53,7 +53,7 @@ function convertGif(input, output) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [HOST], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, ABLIERATED_FFMPEG_PATH: FFMPEG }
+      env: { ...process.env, ABLIERATED_FFMPEG_PATH: FFMPEG, ABLIERATED_HOST_ROOTS: tempDir }
     });
     let buffer = Buffer.alloc(0);
     let stderr = '';

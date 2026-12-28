@@ -18,6 +18,7 @@ not a guess, it is the site's own traffic pattern. The lanes' hard edges:
 
 from __future__ import annotations
 
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -84,7 +85,7 @@ class ApiReflector:
             host = self._host(record.url)
             if self.governor is not None:
                 self.governor.acquire(host, PAGE)
-            response = self._send(record)
+            response = self._send(record, page_url)
             for finding in self._harvest(record, response):
                 if finding.url in seen:
                     continue
@@ -92,23 +93,27 @@ class ApiReflector:
                 findings.append(finding)
         return findings
 
-    def _send(self, record: RecordedRequest) -> ReflectResponse:
+    def _send(self, record: RecordedRequest, page_url: str | None = None) -> ReflectResponse:
         sender = self.transport or _urllib_transport
         headers: list[tuple[str, str]] = []
         if self.rider is not None:
             cookie = self.rider.cookie_header(record.url)
             if cookie:
                 headers.append(("Cookie", cookie))
-            if record.referer:
-                headers.append(("Referer", record.referer))
+        referer = record.referer or page_url
+        if referer:
+            # Referer policy belongs to the replay, not to whether a cookie
+            # rider happens to be configured.
+            headers.append(("Referer", referer))
         return sender(record.url, tuple(headers))
 
     def _harvest(self, record: RecordedRequest, response: ReflectResponse) -> list[Finding]:
         out: list[Finding] = []
         kind = media_kind(record.url)
         content_kind = _kind_from_content_type(response.content_type)
-        if response.status == 200 and (kind or content_kind):
-            out.append(Finding(url=record.url, technique=TECHNIQUE, kind=kind or content_kind,
+        payload_kind = _payload_kind(kind, content_kind, response)
+        if response.status == 200 and payload_kind:
+            out.append(Finding(url=record.url, technique=TECHNIQUE, kind=payload_kind,
                                 meta={"attribute": "replay"}))
             return out
         if response.status != 200:
@@ -121,7 +126,10 @@ class ApiReflector:
             absolute = absolutize(record.url, candidate)
             if absolute is None:
                 continue
-            out.append(Finding(url=absolute, technique=TECHNIQUE, kind=media_kind(absolute),
+            candidate_kind = media_kind(absolute)
+            if candidate_kind is None:
+                continue
+            out.append(Finding(url=absolute, technique=TECHNIQUE, kind=candidate_kind,
                                 meta={"attribute": "replay-body"}))
         if not out and self.logbook is not None:
             self.logbook.event("replay-empty", url=record.url, reason="no-media-in-body")
@@ -145,6 +153,29 @@ def _kind_from_content_type(content_type: str) -> str | None:
     if flat in ("application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml"):
         return "playlist"
     return None
+
+
+def _payload_kind(url_kind: str | None, content_kind: str | None,
+                  response: ReflectResponse) -> str | None:
+    """Validate the body before a URL suffix or MIME claim becomes a finding."""
+    if response.status != 200 or not response.body:
+        return None
+    declared = (response.content_type or "").split(";", 1)[0].strip().lower()
+    head = response.body[:512].lstrip().lower()
+    if url_kind == "playlist" or content_kind == "playlist":
+        if b"#extm3u" in head or re.search(br"<(?:[a-z_][\w.-]*:)?mpd(?:\s|>)", head):
+            return "playlist"
+        return None
+    if head.startswith(b"<") or declared in {
+        "text/html", "application/xhtml+xml", "text/xml", "application/xml"
+    }:
+        return None
+    if declared and declared not in ("application/octet-stream", "binary/octet-stream") \
+            and content_kind is None:
+        return None
+    if url_kind and content_kind and url_kind != content_kind:
+        return None
+    return content_kind or url_kind
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

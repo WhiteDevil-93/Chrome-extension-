@@ -99,7 +99,36 @@ function buildFixture(plainSamples, ivs) {
   const trun = fullBox('trun', 0, 0x201, u32(cipher.length), u32(dataOffset), ...sizes.map(u32));
   const moof = box('moof', box('traf', tfhd, trun, senc));
   const segment = Buffer.concat([moof, box('mdat', ...cipher)]);
-  return { init, segment, moofLength: moof.length, plainSamples };
+  return { init, segment, moofLength: moof.length, plainSamples, cipher, tfhd, senc };
+}
+
+// Two truns exercise both cross-trun senc indexing and the versioned
+// composition-offset width. The first trun has two samples, so a v1 reader
+// that skips four rather than eight bytes misreads the second sample size.
+function buildTrunVariant(fixture, version) {
+  const groups = [[0, 1], [2]];
+  const makeTruns = offsets => groups.map((group, groupIndex) => {
+    const parts = [u32(group.length), u32(offsets ? offsets[groupIndex] : 0)];
+    for (const index of group) {
+      parts.push(u32(fixture.plainSamples[index].length));
+      parts.push(Buffer.alloc(version === 1 ? 8 : 4, 0));
+    }
+    return fullBox('trun', version, 0xa01, ...parts);
+  });
+  const sizingMoof = box('moof', box('traf', fixture.tfhd, ...makeTruns(null), fixture.senc));
+  const offsets = [];
+  let dataOffset = sizingMoof.length + 8; // moof followed by mdat header
+  for (const group of groups) {
+    offsets.push(dataOffset);
+    dataOffset += group.reduce((sum, index) => sum + fixture.plainSamples[index].length, 0);
+  }
+  const moof = box('moof', box('traf', fixture.tfhd, ...makeTruns(offsets), fixture.senc));
+  return {
+    init: fixture.init,
+    segment: Buffer.concat([moof, box('mdat', ...fixture.cipher)]),
+    moofLength: moof.length,
+    plainSamples: fixture.plainSamples
+  };
 }
 
 const toU8 = buffer => new Uint8Array(buffer.buffer.slice(
@@ -309,5 +338,35 @@ describe('cbcs cross-subsample chaining', () => {
     );
 
     expect(Buffer.from(out).equals(Buffer.concat([rawA, rawB]))).toBe(true);
+  });
+
+  test('v0/v1 composition widths and multiple truns preserve every sample', async () => {
+    const plains = [Buffer.alloc(40, 1), Buffer.alloc(48, 2), Buffer.alloc(56, 3)];
+    const ivs = [Buffer.alloc(8, 4), Buffer.alloc(8, 5), Buffer.alloc(8, 6)];
+    for (const version of [0, 1]) {
+      const fixture = buildTrunVariant(buildFixture(plains, ivs), version);
+      const tracks = cenc.parseInitSegment(toU8(fixture.init));
+      const keys = cenc.keysByKidFromLicense([{ type: 'CONTENT', kid: KID, key: KEY.toString('hex') }]);
+      const result = await cenc.decryptSegment(toU8(fixture.segment), tracks, keys);
+      const out = Buffer.from(result.bytes);
+      expect(result.written).toBe(plains.reduce((sum, sample) => sum + sample.length, 0));
+      let cursor = fixture.moofLength + 8;
+      for (const plain of plains) {
+        expect(out.subarray(cursor, cursor + plain.length).equals(plain)).toBe(true);
+        cursor += plain.length;
+      }
+    }
+  });
+
+  test('constant IV is used when senc has no per-sample IV', async () => {
+    const plain = Buffer.from('constant-iv-payload');
+    const constantIv = Buffer.from('1020304050607080', 'hex');
+    const cipher = crypto.createCipheriv('aes-128-ctr', KEY, ctrIv(constantIv));
+    const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+    const out = await cenc.decryptSample(
+      new Uint8Array(encrypted),
+      { iv: new Uint8Array(0), subsamples: [] },
+      new Uint8Array(KEY), 'cenc', 0, { constantIv: new Uint8Array(constantIv) });
+    expect(Buffer.from(out).equals(plain)).toBe(true);
   });
 });

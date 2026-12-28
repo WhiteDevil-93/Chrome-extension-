@@ -3,7 +3,7 @@
 // The root manifest.json stays the Chrome source of truth. This script only applies the
 // Gecko deltas, so the two targets cannot drift apart. Run: node tor/build.mjs
 
-import { readFile, writeFile, mkdir, cp, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, cp, rm, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -33,12 +33,34 @@ const COPY = [
   'lib/browser-shim.js',
   'lib/host-normalizer.js',
   'lib/media-kinds.js',
+  'hub/hub/media-kinds.json',
   // The offscreen-document merge lane. Gecko builds ship no chrome.offscreen
   // and never open it; the files ride along so the two targets stay identical.
   'offscreen-merge.html',
   'offscreen-merge.js'
 ];
 const COPY_DIRS = ['icons'];
+const KNOWN_RULESETS = [
+  { file: 'ads.json', enabled: false },
+  { file: 'tracking.json', enabled: false },
+  { file: 'pmvhaven.json', enabled: true }
+];
+
+// One discovery feeds the manifest, copied files and digest. Known rules keep
+// their historical order/state; a new ruleset is present but disabled by default.
+export async function rulesetFiles(rootDir = root) {
+  const files = (await readdir(path.join(rootDir, 'rules')))
+    .filter((name) => name.endsWith('.json'))
+    .sort();
+  for (const known of KNOWN_RULESETS) {
+    if (!files.includes(known.file)) throw new Error(`missing source file: rules/${known.file}`);
+  }
+  const known = KNOWN_RULESETS.map((entry) => ({ ...entry }));
+  const extra = files
+    .filter((file) => !KNOWN_RULESETS.some((entry) => entry.file === file))
+    .map((file) => ({ file, enabled: false }));
+  return [...known, ...extra];
+}
 
 // Notes for anyone who opens the generated manifest.
 const GECKO_DELTAS = [
@@ -53,7 +75,7 @@ const GECKO_DELTAS = [
 
 
 
-function toFirefoxManifest(chromeManifest, addonVersion) {
+function toFirefoxManifest(chromeManifest, addonVersion, rulesets) {
   const m = JSON.parse(JSON.stringify(chromeManifest));
 
   if (m.background && m.background.service_worker) {
@@ -82,11 +104,11 @@ function toFirefoxManifest(chromeManifest, addonVersion) {
   };
 
   m.declarative_net_request = {
-    rule_resources: [
-      { id: 'ads', enabled: false, path: 'rules/ads.json' },
-      { id: 'tracking', enabled: false, path: 'rules/tracking.json' },
-      { id: 'pmvhaven', enabled: true, path: 'rules/pmvhaven.json' }
-    ]
+    rule_resources: rulesets.map(({ file, enabled }) => ({
+      id: path.basename(file, '.json'),
+      enabled,
+      path: `rules/${file}`
+    }))
   };
 
   m.version = addonVersion;
@@ -108,14 +130,16 @@ const DIGEST_INPUTS_STATIC = [
   'package.json',
   'adapters.json',
   ...COPY,
-  'rules/ads.json',
-  'rules/tracking.json',
-  'rules/pmvhaven.json',
   ...COPY_DIRS.flatMap((dir) => ['icon16.png', 'icon48.png', 'icon128.png'].map((name) => `${dir}/${name}`))
 ];
 
 export async function sourceDigest(rootDir) {
-  const DIGEST_INPUTS = [...DIGEST_INPUTS_STATIC, ...(await moduleFiles())];
+  const rulesets = await rulesetFiles(rootDir);
+  const DIGEST_INPUTS = [
+    ...DIGEST_INPUTS_STATIC,
+    ...(await moduleFiles()),
+    ...rulesets.map(({ file }) => `rules/${file}`)
+  ];
   const hash = createHash('sha256');
   for (const rel of [...new Set(DIGEST_INPUTS)].sort()) {
     hash.update(rel);
@@ -155,6 +179,7 @@ async function main() {
   // Gecko temporary installs ignore signatures, but the version still has to be
   // a plain dotted quad - keep package.json in step with manifest.json.
   const addonVersion = chromeManifest.version || pkg.version;
+  const rulesets = await rulesetFiles();
 
   await rm(outDir, { recursive: true, force: true });
   await mkdir(path.join(outDir, 'rules'), { recursive: true });
@@ -188,7 +213,7 @@ async function main() {
     await cp(src, path.join(outDir, dir), { recursive: true });
   }
 
-  for (const ruleset of ['ads.json', 'tracking.json', 'pmvhaven.json']) {
+  for (const { file: ruleset } of rulesets) {
     await cp(
       path.join(root, 'rules', ruleset),
       path.join(outDir, 'rules', ruleset)
@@ -202,7 +227,7 @@ async function main() {
 
   await writeFile(
     path.join(outDir, 'manifest.json'),
-    JSON.stringify(toFirefoxManifest(chromeManifest, addonVersion), null, 2) + '\n'
+    JSON.stringify(toFirefoxManifest(chromeManifest, addonVersion, rulesets), null, 2) + '\n'
   );
 
   // Runtime marker: background.js/popup.js only look for the presence of this file.

@@ -140,6 +140,9 @@ def test_an_asset_the_index_can_point_at_is_not_handed_off_again(targets_cfg, tm
         tmp_path / "dedup.sqlite3"
     ) as index:
         known = srv.url_for("/media/a.mp4")
+        artifact = tmp_path / "library" / "a.mp4"
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_bytes(b"\0" * 4096)
         index.remember(known, size=4096, path="library/a.mp4", status=COMPLETE)
         run = DiscoveryRun(targets_cfg, use_oracles=False, max_links=0, dedup=index)
         first = run.discover(srv.url_for("/watch"))

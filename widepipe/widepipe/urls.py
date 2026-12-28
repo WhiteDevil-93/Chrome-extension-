@@ -7,7 +7,7 @@ expression, so a TOML edit cannot smuggle code or a foreign origin through.
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 from ._http import request
@@ -27,12 +27,15 @@ def render_licence_url(template: str, *, kid: UUID, manifest_url: str,
                        session_id: str = "", targets: dict | None = None) -> str:
     if not template:
         raise UrlError("no licence URL template configured in targets.toml")
+    origin = f"{urlsplit(manifest_url).scheme}://{urlsplit(manifest_url).netloc}"
     values = {
-        "kid": str(kid),
-        "kid_hex": kid.hex,
-        "manifest_url": manifest_url,
-        "origin": f"{urlsplit(manifest_url).scheme}://{urlsplit(manifest_url).netloc}",
-        "session_id": session_id,
+        "kid": quote(str(kid), safe=""),
+        "kid_hex": quote(kid.hex, safe=""),
+        "manifest_url": quote(manifest_url, safe=""),
+        # An origin may be the template's base URL. Keep its scheme/host
+        # delimiters, but encode query delimiters and other unsafe characters.
+        "origin": quote(origin, safe="://[]"),
+        "session_id": quote(session_id, safe=""),
     }
     # Reject any field outside the allowlist before formatting.
     import string

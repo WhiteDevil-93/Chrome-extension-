@@ -268,7 +268,7 @@ describe('mint pass releases missed links and reuses its tab', () => {
     delete global.EventSource;
   });
 
-  test('a missed mint releases the original URL and closes the created tab', async () => {
+  test('a missed mint falls back to the source page and closes the created tab', async () => {
     const calls = [];
     const updates = [];
     let created = 0;
@@ -309,7 +309,7 @@ describe('mint pass releases missed links and reuses its tab', () => {
     expect(updates.map(update => update.id)).toEqual([42, 42]);
     const remints = calls.filter(call => call.path === '/remint');
     expect(remints.map(call => call.body.url)).toEqual([
-      'https://cdn.test/a.mp4', 'https://cdn.test/b.mp4'
+      'https://site.test/a', 'https://site.test/b'
     ]);
   });
 });
@@ -387,11 +387,43 @@ describe('hub client authenticates both lanes', () => {
       pageUrl: 'https://www.sex.com/en/videos/1045825'
     });
 
-    expect(asked).toEqual(['https://videos2.sex.com/1045825/video.m3u8']);
+    expect(asked).toEqual([
+      'https://videos2.sex.com/1045825/video.m3u8',
+      'https://www.sex.com/en/videos/1045825'
+    ]);
     const enqueue = calls.find((call) => call.path.startsWith('/enqueue'));
     expect(JSON.parse(enqueue.init.body).items[0].cookies).toEqual({
       'CloudFront-Key-Pair-Id': 'K2',
       'CloudFront-Signature': 'sig'
+    });
+  });
+
+  test('a page-only browser session rides along when the media URL has no cookies', async () => {
+    const calls = [];
+    const hub = hubHandler(calls);
+    const chromeStub = makeChrome({ useHub: true, hubUrl: 'http://127.0.0.1:18821', hubNonce: 'good-nonce' });
+    chromeStub.cookies = {
+      getAll: async (query) => {
+        if (query.url === 'https://justthegays.tv/video/example') {
+          return [{ name: 'cf_clearance', value: 'browser-session' }];
+        }
+        return [];
+      },
+      getAllCookieStores: async () => [{ id: 'default' }]
+    };
+    global.chrome = chromeStub;
+    global.fetch = hub;
+
+    const { hubEnqueue } = loadClient();
+    await hubEnqueue({
+      id: 'page-cookies',
+      url: 'https://justthegays.tv/video/example',
+      pageUrl: 'https://justthegays.tv/video/example'
+    });
+
+    const enqueue = calls.find((call) => call.path.startsWith('/enqueue'));
+    expect(JSON.parse(enqueue.init.body).items[0].cookies).toEqual({
+      cf_clearance: 'browser-session'
     });
   });
 

@@ -28,6 +28,27 @@ from .hostnames import host_of, is_loopback_host, normalize_host
 from .secret_box import seal_cookies, unseal_cookies
 
 
+_COOKIE_JAR_MARKER = "__ablierated_cookie_jar__"
+
+
+def _pack_cookie_jar(legacy, records):
+    """Keep scoped records inside the existing sealed cookie column."""
+    if records:
+        return {_COOKIE_JAR_MARKER: 1, "legacy": legacy or {}, "records": records}
+    return legacy
+
+
+def _unpack_cookie_jar(value):
+    if isinstance(value, dict) and value.get(_COOKIE_JAR_MARKER) == 1:
+        return value.get("legacy") or {}, value.get("records") or []
+    return value, None
+
+
+def _sealed_item_cookies(item):
+    jar = _pack_cookie_jar(item.get("cookies"), item.get("cookieRecords"))
+    return seal_cookies(json.dumps(jar)) if jar else None
+
+
 def _tighten_windows_acl(path) -> None:
     """Cut inherited ACEs so only the current user reads this file. os.chmod is
     a no-op on Windows, and an SMB share's inherited ACEs grant Authenticated
@@ -441,6 +462,9 @@ class LockedConnection:
     def __init__(self, path):
         self._lock = threading.RLock()
         self._sqlite = sqlite3.connect(str(path), check_same_thread=False)
+        # Keep ordinary statements in autocommit mode so create_job_with_items()
+        # can own an explicit BEGIN IMMEDIATE without inheriting an implicit one.
+        self._sqlite.isolation_level = None
 
     def execute(self, *args, **kwargs):
         with self._lock:
@@ -453,6 +477,10 @@ class LockedConnection:
     def commit(self):
         with self._lock:
             self._sqlite.commit()
+
+    def rollback(self):
+        with self._lock:
+            self._sqlite.rollback()
 
     def close(self):
         with self._lock:
@@ -525,6 +553,7 @@ class HubDB:
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
         self.conn = LockedConnection(self.path)
+        self._transaction_depth = 0
 
         self.conn.execute("PRAGMA journal_mode=WAL")
 
@@ -1439,7 +1468,8 @@ class HubDB:
 
             )
 
-            self.conn.commit()
+            if not self._transaction_depth:
+                self.conn.commit()
 
             return True
 
@@ -1447,6 +1477,65 @@ class HubDB:
 
             return False
 
+
+
+    def _insert_job_row(self, job: dict) -> None:
+        self.conn.execute(
+            "INSERT INTO jobs(jobId, created_at, updated_at, lane, priority, namingHint, source, downloadRoot, idempotency_key)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                job["jobId"], job["created_at"], job["updated_at"], job["lane"],
+                job.get("priority", 50), job.get("namingHint"), job.get("source"),
+                job.get("downloadRoot"), job.get("jobId"),
+            ),
+        )
+
+    def _insert_item_row(self, item: dict) -> None:
+        self.conn.execute(
+            "INSERT INTO items(itemId, jobId, url, urls, lane, status, bytesDone, bytesTotal,"
+            " errorClass, errorCode, retryAttempt, partPath, checksum, finalName, ackedChunks, proxy,"
+            " cookies, metadata, priority, referer, pageUrl, parentItem, headers, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                item["itemId"], item["jobId"], item["url"],
+                json.dumps(item.get("urls")) if item.get("urls") else None,
+                item["lane"], item.get("status", "queued"), item.get("bytesDone", 0),
+                item.get("bytesTotal"), item.get("errorClass"), item.get("errorCode"),
+                item.get("retryAttempt", 0), item.get("partPath"), item.get("checksum"),
+                item.get("finalName"), json.dumps(item.get("ackedChunks", [])), item.get("proxy"),
+                _sealed_item_cookies(item),
+                json.dumps(item.get("metadata")) if item.get("metadata") else None,
+                item.get("priority", 50), item.get("referer"), item.get("pageUrl"),
+                item.get("parentItem"),
+                seal_cookies(json.dumps(item.get("headers"))) if item.get("headers") else None,
+                item["created_at"], item["updated_at"],
+            ),
+        )
+
+    def create_job_with_items(self, job: dict, build_items) -> bool:
+        """Create a job and all of its items in one SQLite transaction.
+
+        ``build_items`` runs after the job insert, so JobManager.item_subdir()
+        can read the same uncommitted job row while deriving each part path.
+        The unique job ID decides which concurrent caller owns the creation.
+        """
+        with self.conn._lock:
+            self._transaction_depth += 1
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+                self._insert_job_row(job)
+                for item in build_items():
+                    self._insert_item_row(item)
+                self.conn.commit()
+                return True
+            except sqlite3.IntegrityError:
+                self.conn.rollback()
+                return False
+            except Exception:
+                self.conn.rollback()
+                raise
+            finally:
+                self._transaction_depth -= 1
 
 
     def get_job(self, jobId: str) -> Optional[dict]:
@@ -1466,20 +1555,10 @@ class HubDB:
 
 
     def list_jobs(self) -> list[dict]:
-
-        rows = self.conn.execute("SELECT jobId FROM jobs ORDER BY created_at ASC").fetchall()
-
-        out = []
-
-        for (jid,) in rows:
-
-            j = self.get_job(jid)
-
-            if j:
-
-                out.append(j)
-
-        return out
+        """All jobs in one cursor read, not one get_job() query per ID."""
+        cur = self.conn.execute("SELECT * FROM jobs ORDER BY created_at ASC")
+        names = [column[0] for column in cur.description]
+        return [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
 
 
 
@@ -1537,7 +1616,7 @@ class HubDB:
 
                     # M-36: the jar is sealed at rest; a None seal (no keychain)
                     # means the cookies ride the job, not the DB row.
-                    seal_cookies(json.dumps(item.get("cookies"))) if item.get("cookies") else None,
+                    _sealed_item_cookies(item),
 
                     json.dumps(item.get("metadata")) if item.get("metadata") else None,
 
@@ -1567,7 +1646,8 @@ class HubDB:
 
             )
 
-            self.conn.commit()
+            if not self._transaction_depth:
+                self.conn.commit()
 
             return True
 
@@ -1607,11 +1687,13 @@ class HubDB:
                 d["cookies"] = None
             else:
                 try:
-                    d["cookies"] = json.loads(sealed)
+                    d["cookies"], records = _unpack_cookie_jar(json.loads(sealed))
+                    if records is not None:
+                        d["cookieRecords"] = records
                 except Exception:
                     d["cookies"] = None
 
-        if d.get("headers"):
+        if d.get("headers"): 
             sealed = unseal_cookies(d["headers"])
             if sealed is None:
                 d["headers"] = None
@@ -1962,7 +2044,9 @@ class HubDB:
                 # The window is the whole window even when `host` narrows the
                 # list, so the coverage line cannot be read as host-wide.
                 "windowRows": len(rows),
-                "timedRows": sum(1 for _, _, d in rows if d and int(d) > 0),
+                "timedRows": sum(1 for _, b, d in rows
+                                    if d and int(d) > 0 and int(b or 0) > 0),
+                "durationRows": sum(1 for _, _, d in rows if d and int(d) > 0),
                 "tryRows": len(try_rows),
                 "timedTryRows": sum(1 for _, b, m in try_rows
                                     if m and int(m) > 0 and int(b or 0) > 0),
@@ -2060,16 +2144,12 @@ class HubDB:
         return out
 
     def list_active_items(self) -> list[dict]:
-        """Rows that still hold their final name: everything not terminal."""
-        rows = self.conn.execute(
-            "SELECT itemId FROM items WHERE status NOT IN ('complete','failed','expired','cancelled')"
-        ).fetchall()
-        out = []
-        for (iid,) in rows:
-            it = self.get_item(iid)
-            if it:
-                out.append(it)
-        return out
+        """Rows that still hold their final name, decoded in one cursor read."""
+        cur = self.conn.execute(
+            "SELECT * FROM items WHERE status NOT IN ('complete','failed','expired','cancelled')"
+        )
+        names = [column[0] for column in cur.description]
+        return [self._item_from_row(names, row) for row in cur.fetchall()]
 
     # ------------------------------------------------------ presentation
 
@@ -2359,7 +2439,7 @@ class HubDB:
             self.conn.commit()
         return reclaimed
 
-    def update_item(self, itemId: str, **fields) -> None:
+    def update_item(self, itemId: str, _expected_status: Optional[str] = None, **fields) -> bool:
 
         allowed = {
 
@@ -2409,6 +2489,16 @@ class HubDB:
 
         }
 
+        # cookieRecords has no separate SQL column: it shares the sealed
+        # cookies envelope. Preserve the existing scope when a caller updates
+        # only the legacy map, and honor an explicit empty record list as clear.
+        if "cookieRecords" in fields or isinstance(fields.get("cookies"), (dict, list)):
+            current = self.get_item(itemId) or {}
+            legacy = fields.get("cookies", current.get("cookies"))
+            records = fields.get("cookieRecords", current.get("cookieRecords"))
+            fields["cookies"] = _pack_cookie_jar(legacy, records)
+            fields.pop("cookieRecords", None)
+
         sets, vals = [], []
 
         for k, v in fields.items():
@@ -2444,17 +2534,22 @@ class HubDB:
 
         if not sets:
 
-            return
+            return False
 
         sets.append("updated_at=?")
 
         vals.append(_utcnow_iso())
 
         vals.append(itemId)
+        where = "itemId=?"
+        if _expected_status is not None:
+            where += " AND status=?"
+            vals.append(_expected_status)
 
-        self.conn.execute(f"UPDATE items SET {', '.join(sets)} WHERE itemId=?", vals)
+        cur = self.conn.execute(f"UPDATE items SET {', '.join(sets)} WHERE {where}", vals)
 
         self.conn.commit()
+        return cur.rowcount > 0
 
 
 
@@ -2683,10 +2778,14 @@ class HubDB:
             )
 
             ids = [r[0] for r in cur.fetchall()]
-
-            for iid in ids:
-
-                self.conn.execute("DELETE FROM items WHERE itemId=?", (iid,))
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                # Attempts are history of these items, not orphans to leave
+                # behind when the item row is pruned.
+                self.conn.execute(
+                    f"DELETE FROM attempts WHERE itemId IN ({placeholders})", ids)
+                self.conn.execute(
+                    f"DELETE FROM items WHERE itemId IN ({placeholders})", ids)
 
         cur = self.conn.execute(
 
@@ -2696,13 +2795,9 @@ class HubDB:
 
         keep = {r[0] for r in cur.fetchall()}
 
-        cur = self.conn.execute("SELECT ledgerId FROM ledger")
-
-        for (lid,) in cur.fetchall():
-
-            if lid not in keep:
-
-                self.conn.execute("DELETE FROM ledger WHERE ledgerId=?", (lid,))
+        self.conn.execute(
+            "DELETE FROM ledger WHERE ledgerId NOT IN "
+            "(SELECT ledgerId FROM ledger ORDER BY ts DESC LIMIT ?)", (keep_events,))
 
         # M-37: jobs were never pruned, so the ledger could keep the last 1000
         # events of jobs whose item rows were already gone. Prune the jobs in
@@ -2748,8 +2843,12 @@ class HubDB:
             tuple(statuses),
         )
         ids = [r[0] for r in cur.fetchall()]
-        for iid in ids:
-            self.conn.execute("DELETE FROM items WHERE itemId=?", (iid,))
+        if ids:
+            placeholders = ",".join("?" for _ in ids)
+            self.conn.execute(
+                f"DELETE FROM attempts WHERE itemId IN ({placeholders})", ids)
+            self.conn.execute(
+                f"DELETE FROM items WHERE itemId IN ({placeholders})", ids)
         cur = self.conn.execute(
             "DELETE FROM jobs WHERE NOT EXISTS "
             "(SELECT 1 FROM items WHERE items.jobId = jobs.jobId)")
@@ -2757,10 +2856,9 @@ class HubDB:
         cur = self.conn.execute(
             "SELECT ledgerId FROM ledger ORDER BY ts DESC LIMIT ?", (keep_events,))
         keep = {r[0] for r in cur.fetchall()}
-        cur = self.conn.execute("SELECT ledgerId FROM ledger")
-        for (lid,) in cur.fetchall():
-            if lid not in keep:
-                self.conn.execute("DELETE FROM ledger WHERE ledgerId=?", (lid,))
+        self.conn.execute(
+            "DELETE FROM ledger WHERE ledgerId NOT IN "
+            "(SELECT ledgerId FROM ledger ORDER BY ts DESC LIMIT ?)", (keep_events,))
         self.conn.commit()
         return {"itemsPruned": len(ids), "jobsPruned": jobs_pruned,
                 "statuses": list(statuses), "ledgerKept": len(keep)}

@@ -203,10 +203,10 @@ describe('ux surface rules — hub console', () => {
       /prefers-reduced-motion:\s*reduce[^]*?\.progress-track\.indeterminate \.progress-fill\s*\{[^}]*animation:\s*none/,
     );
 
-    // The JS side has to earn the class: unknown denominator, bytes actually
-    // moved, and not a terminal row (a dead 410 is not moving).
+    // The JS side has to earn the class: unknown denominator and a nonterminal
+    // row. Zero bytes so far is still unknown, not a fabricated 0%.
     expect(js).toMatch(/const unknownTotal = !Number\(job\.bytesTotal\)/);
-    expect(js).toMatch(/Number\(job\.bytesDone\) > 0/);
+    expect(js).toMatch(/const progress = job\.progress === null/);
     expect(js).toMatch(/!TERMINAL_STATUSES\.includes\(job\.status\)/);
     expect(js).toMatch(/progress-track indeterminate/);
     // role=progressbar with no aria-valuenow needs a text alternative, or the

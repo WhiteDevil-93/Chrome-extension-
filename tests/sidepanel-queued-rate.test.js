@@ -140,3 +140,19 @@ describe('a hub-handoff row shows its rate in the side panel (RT-PANELQUEUEDRATE
     expect(js).not.toMatch(/!\(download\.status === 'hub-queued' && tick\)/);
   });
 });
+
+
+test('unknown totals render as unknown, not a fabricated zero percent', () => {
+  const { paintProgress } = loadPainter();
+  const parts = partsStub();
+  const attributes = {};
+  parts.track.setAttribute = (name, value) => { attributes[name] = value; };
+  paintProgress({ download: { id: 'unknown', status: 'downloading' }, parts });
+  expect(parts.percent.textContent).toBe('\u2014');
+  expect(parts.bar.style.width).toBe('0%');
+  expect(attributes['aria-valuenow']).toBe('unknown');
+});
+
+test('the row window says when older rows are outside it', () => {
+  expect(js).toContain('Showing 40 of ${rows.length} rows; the rest are outside this window.');
+});

@@ -96,3 +96,26 @@ def test_spend_below_the_limit_is_never_trimmed_early():
     governor = Governor(Policy(pages_per_min=3), clock=lambda: 500.0)
     governor.acquire("a.test", PAGE)
     assert governor.used("a.test", PAGE) == 1
+
+
+
+def test_refund_grant_targets_the_issued_token_not_the_newest_equal_cost():
+    governor = Governor(Policy(pages_per_min=10))
+    first = governor.acquire("a.test", PAGE)
+    second = governor.acquire("a.test", PAGE)
+    assert first.token and second.token and first.token != second.token
+    governor.refund_grant(first)
+    assert governor.used("a.test", PAGE) == 1
+    governor.refund_grant(second)
+    assert governor.used("a.test", PAGE) == 0
+
+
+def test_partial_refund_reduces_only_the_named_grant():
+    governor = Governor(Policy(bytes_per_day=100))
+    first = governor.acquire("a.test", BYTES, cost=5)
+    governor.acquire("a.test", BYTES, cost=5)
+    governor.refund_grant(first, 2)
+    assert governor.used("a.test", BYTES) == 8
+    # Legacy callers retain newest-equal-cost behavior.
+    governor.refund("a.test", BYTES, 5)
+    assert governor.used("a.test", BYTES) == 3

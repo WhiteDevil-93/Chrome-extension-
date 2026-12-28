@@ -23,7 +23,7 @@ _STUB = """#!{python}
 import sys
 import urllib.request
 
-args = sys.argv[1:]
+args = [a.strip('"') for a in sys.argv[1:]]
 out = args[args.index("-o") + 1]
 url = next(a for a in args if a.startswith("http"))
 with urllib.request.urlopen(url) as resp, open(out, "wb") as fh:
@@ -325,7 +325,7 @@ def test_network_only_yt_dlp_never_merges_on_the_desktop(tmp_hub, pair_token, mo
     jobs = JobManager(tmp_hub.db, tmp_hub.disk, tmp_hub.telemetry)
     lane3 = Lane3Advanced(tmp_hub.disk, jobs, tmp_hub.telemetry, network_only=True)
     lane3.fetch_item(tmp_hub.db.get_item("item-lane3"))
-    for flag in ("--format", "best", "--hls-prefer-native"):
+    for flag in ("--format", "bestvideo+bestaudio/best", "--reject-title", "--hls-prefer-native"):
         assert flag in seen["cmd"]
 
 

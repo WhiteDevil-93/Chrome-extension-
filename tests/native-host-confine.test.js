@@ -8,12 +8,35 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { EventEmitter } = require('events');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-confine-'));
 const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'abl-outside-'));
 process.env.ABLIERATED_HOST_ROOTS = root;
 
 const host = require('../native-host/host.js');
+
+function replyFrom(writes) {
+  const bytes = Buffer.concat(writes);
+  const length = bytes.readUInt32LE(0);
+  return JSON.parse(bytes.subarray(4, 4 + length).toString('utf8'));
+}
+
+async function replyFor(handler, message) {
+  const writes = [];
+  const spy = jest.spyOn(process.stdout, 'write').mockImplementation((chunk, encoding, callback) => {
+    writes.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+    if (typeof encoding === 'function') encoding();
+    if (typeof callback === 'function') callback();
+    return true;
+  });
+  try {
+    await handler(message);
+  } finally {
+    spy.mockRestore();
+  }
+  return replyFrom(writes);
+}
 
 afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true });
@@ -55,6 +78,20 @@ describe('confinePath discriminates escapes (M-83)', () => {
       return;
     }
     expect(host.confinePath(link, 'input').ok).toBe(false);
+  });
+  test('a missing child beneath a symlinked grandparent is judged by its real target', () => {
+    const target = path.join(outside, 'actual');
+    const link = path.join(root, 'linked');
+    fs.mkdirSync(target, { recursive: true });
+    try {
+      fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      // Windows without symlink permission: the plain outside control above
+      // still pins refusal; do not claim this specific link ran.
+      return;
+    }
+    const candidate = path.join(link, 'missing-child', 'clip.mp4');
+    expect(host.confinePath(candidate, 'write', { mutating: true }).ok).toBe(false);
   });
 });
 describe('openFolder: the file-manager opener, confined and answered (UX pass 4)', () => {
@@ -274,5 +311,92 @@ describe('RT-001/RT-002: writers are confined, override is explicit, unset roots
     expect(bare.confinePath(devicePath, 'widevine device', { mutating: true }).ok).toBe(false);
     process.env.ABLIERATED_HOST_ROOTS = saved;
     delete require.cache[require.resolve('../native-host/host.js')];
+  });
+});
+
+describe('D26 write-handler roots-unset matrix', () => {
+  test('every write handler fails closed before touching a tool or file', async () => {
+    jest.resetModules();
+    const saved = process.env.ABLIERATED_HOST_ROOTS;
+    delete process.env.ABLIERATED_HOST_ROOTS;
+    delete require.cache[require.resolve('../native-host/host.js')];
+    const bare = require('../native-host/host.js');
+    const target = path.join(outside, 'matrix.mp4');
+    const gifInput = path.join(outside, 'matrix.webp');
+    const gifOutput = path.join(outside, 'matrix.gif');
+    const cases = [
+      ['remux', bare.handleRemux, { input: target, output: target }],
+      ['convertGif', bare.handleConvertGif, { input: gifInput, output: gifOutput }],
+      ['moveFile', bare.handleMoveFile, { input: target, output: target }],
+      ['mux', bare.handleMux, { inputs: [target, target], output: target }],
+      ['writeMetadata', bare.handleWriteMetadata, { path: target, metadata: {} }],
+      ['convert', bare.handleConvert, { input: target, output: target, format: 'mp4' }],
+      ['extractAudio', bare.handleExtractAudio, { input: target, output: target }],
+      ['mergeStart', bare.handleMergeStart, { output: target }],
+      ['download', bare.handleDownload, { url: 'http://127.0.0.1:1/x.mp4', outputDir: outside }]
+    ];
+    try {
+      for (const [name, handler, message] of cases) {
+        const reply = await replyFor(handler, { ...message, requestId: name });
+        expect(reply.success).toBe(false);
+        expect(reply.error).toMatch(/roots unconfigured/);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.ABLIERATED_HOST_ROOTS;
+      else process.env.ABLIERATED_HOST_ROOTS = saved;
+      jest.resetModules();
+      delete require.cache[require.resolve('../native-host/host.js')];
+    }
+  });
+});
+
+describe('D11 remux uses temporary sibling output', () => {
+  let dir;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(root, 'remux-'));
+  });
+  afterEach(() => {
+    host.setSpawnImpl(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function installProcess(code, bytes) {
+    host.setSpawnImpl((tool, args) => {
+      const child = new EventEmitter();
+      child.pid = 4242;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      setImmediate(() => {
+        if (bytes !== null) fs.writeFileSync(args[args.length - 1], bytes);
+        child.emit('exit', code);
+        child.emit('close', code);
+      });
+      return child;
+    });
+  }
+
+  test('nonzero same-path remux preserves the source and removes only temporary output', async () => {
+    installProcess(1, null);
+    const media = path.join(dir, 'same.mp4');
+    fs.writeFileSync(media, 'original');
+    const reply = await replyFor(host.handleRemux, {
+      requestId: 'remux-fail', input: media, output: media
+    });
+    expect(reply.success).toBe(false);
+    expect(fs.readFileSync(media, 'utf8')).toBe('original');
+    expect(fs.readdirSync(dir).filter((name) => name.includes('.remux-'))).toEqual([]);
+  });
+
+  test('successful same-path remux replaces output without deleting it as source', async () => {
+    installProcess(0, 'remuxed');
+    const media = path.join(dir, 'same.mp4');
+    fs.writeFileSync(media, 'original');
+    const reply = await replyFor(host.handleRemux, {
+      requestId: 'remux-ok', input: media, output: media, deleteSource: true
+    });
+    expect(reply.success).toBe(true);
+    expect(fs.readFileSync(media, 'utf8')).toBe('remuxed');
+    expect(fs.readdirSync(dir).filter((name) => name.includes('.remux-'))).toEqual([]);
   });
 });

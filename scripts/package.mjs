@@ -53,6 +53,7 @@ const COPY = [
   'lib/browser-shim.js',
   'lib/host-normalizer.js',
   'lib/media-kinds.js',
+  'hub/hub/media-kinds.json',
   // The blob-URL factory the service worker's merge downloads run through
   // (a Chrome MV3 service worker has no URL.createObjectURL).
   'offscreen-merge.html',

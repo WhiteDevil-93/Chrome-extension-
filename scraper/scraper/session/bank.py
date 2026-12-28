@@ -99,12 +99,11 @@ def is_ip_literal(host: str) -> bool:
     return True
 
 
-def domain_matches(cookie_domain: str, host: str) -> bool:
-    """RFC-6265 shape: a ``.example.com`` cookie covers ``example.com`` and its subdomains.
+def domain_matches(cookie_domain: str, host: str, host_only: bool = False) -> bool:
+    """Match a cookie domain, respecting an exact host-only grant.
 
-    One leading dot on the cookie domain is ignored, then the host must either be
-    the domain or a subdomain of it — the boundary has to be a dot, so
-    ``example.com`` never covers ``evil-example.com`` or ``notexample.com``.
+    Domain cookies cover the domain and its subdomains at a dot boundary.
+    Host-only cookies cover only the exact host, never a sibling subdomain.
     """
     cookie_domain = host_of(cookie_domain).lstrip(".")
     host = host_of(host)
@@ -112,6 +111,8 @@ def domain_matches(cookie_domain: str, host: str) -> bool:
         return False
     if host == cookie_domain:
         return True
+    if host_only:
+        return False
     return host.endswith(cookie_domain) and host[-len(cookie_domain) - 1] == "."
 
 
@@ -131,6 +132,9 @@ class Cookie:
     path: str = "/"
     expires: float | None = None
     secure: bool = False
+    # False preserves the original domain-cookie behavior for existing
+    # callers. Parsers set this from hostOnly/domain_specified/tail-match.
+    host_only: bool = False
 
     def live(self, now: float) -> bool:
         return self.expires is None or self.expires > now
@@ -163,7 +167,8 @@ class Session:
         return tuple(
             cookie
             for cookie in self.cookies
-            if cookie.live(now) and domain_matches(cookie.domain, target)
+            if cookie.live(now)
+            and domain_matches(cookie.domain, target, host_only=cookie.host_only)
         )
 
     def cookie_header(self, now: float, for_host: str | None = None) -> str:
@@ -193,9 +198,13 @@ def _coerce(item: Cookie | dict) -> Cookie:
     if not isinstance(item, dict):
         raise MalformedCookieStore(f"cookie entry must be a mapping, got {type(item).__name__}")
     name = str(item.get("name") or "")
-    domain = host_of(str(item.get("domain") or ""))
+    raw_domain = str(item.get("domain") or "")
+    domain = host_of(raw_domain)
     if not name or not domain:
         raise MalformedCookieStore("cookie entry needs both name and domain")
+    explicit_host_only = item.get("hostOnly", item.get("host_only"))
+    host_only = (bool(explicit_host_only) if explicit_host_only is not None
+                 else not raw_domain.startswith("."))
     return Cookie(
         name=name,
         value=str(item.get("value") or ""),
@@ -203,6 +212,7 @@ def _coerce(item: Cookie | dict) -> Cookie:
         path=str(item.get("path") or "/"),
         expires=_expiry_from(item.get("expires", item.get("expirationDate", item.get("expiry")))),
         secure=bool(item.get("secure", False)),
+        host_only=host_only,
     )
 
 
@@ -218,7 +228,7 @@ def parse_netscape(text: str) -> list[Cookie]:
         fields = line.split("\t")
         if len(fields) < 7:
             continue
-        domain, _tailmatch, path, secure, expiry, name = fields[:6]
+        domain, tailmatch, path, secure, expiry, name = fields[:6]
         value = "\t".join(fields[6:])
         if not name or not host_of(domain):
             continue
@@ -230,6 +240,7 @@ def parse_netscape(text: str) -> list[Cookie]:
                 path=path or "/",
                 expires=_expiry_from(expiry),
                 secure=secure.strip().upper() == "TRUE",
+                host_only=tailmatch.strip().upper() != "TRUE",
             )
         )
     return out
@@ -302,6 +313,9 @@ def load_browser_cookies(browser: str, domain: str) -> list[Cookie]:
                 path=str(getattr(item, "path", "") or "/"),
                 expires=_expiry_from(getattr(item, "expires", None)),
                 secure=bool(getattr(item, "secure", False)),
+                host_only=(not bool(getattr(item, "domain_specified", False))
+                           if hasattr(item, "domain_specified")
+                           else not str(getattr(item, "domain", "")).startswith(".")),
             )
         )
     kept = [cookie for cookie in out if cookie.name and cookie.domain]

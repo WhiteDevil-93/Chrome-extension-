@@ -38,6 +38,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["hub*"]
 
+[tool.setuptools.package-data]
+hub = ["media-kinds.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"

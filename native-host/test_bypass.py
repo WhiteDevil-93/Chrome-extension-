@@ -134,6 +134,17 @@ def test_embedded_json_lane_reads_script_payload(origins):
     assert "Embedded body sentence" in payload["text"]
 
 
+def test_embedded_json_lane_reads_inline_script_without_src(origins):
+    payload_json = json.dumps(
+        {"article": {"body": "<p>" + "Inline embedded sentence. " * 100 + "</p>"}})
+    html = ('<html><head><script type="application/json">'
+            + payload_json + "</script></head><body><main>stub</main></body></html>")
+    base, _ = origins({"/article": page(html)})
+    payload = json.loads(bypass.try_embedded_json(base + "/article"))
+    assert payload["source"] == "api"
+    assert "Inline embedded sentence" in payload["text"]
+
+
 def test_bot_lane_returns_full_text_only_for_googlebot(origins):
     stub = "<html><body><main>stub</main></body></html>"
 

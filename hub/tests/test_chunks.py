@@ -1,6 +1,7 @@
 """Chunk push → ack → .part growth → resume-after-drop → sha256 attestation."""
 
 import hashlib
+import pytest
 
 
 def _enqueue(tmp_hub, job_id="job-1", item_id="item-1", naming_hint="Presley elise"):
@@ -195,6 +196,35 @@ def test_complete_requires_full_bytes(tmp_hub, pair_token):
         "itemId": "item-incomplete",
     })
     assert r.status_code == 200
+
+
+def test_cancel_then_complete_stays_cancelled(tmp_hub, pair_token):
+    _enqueue(tmp_hub, item_id="item-cancel-complete")
+    jobs = tmp_hub.app.state.jobs
+    item = tmp_hub.db.get_item("item-cancel-complete")
+    jobs.cancel_item(item["itemId"])
+    part = tmp_hub.disk.part_path(item["finalName"], jobs.item_subdir(item))
+    part.parent.mkdir(parents=True, exist_ok=True)
+    part.write_bytes(b"")
+    event = jobs.complete_item(item["itemId"])
+    assert event["state"] == "cancelled"
+    assert tmp_hub.db.get_item(item["itemId"])["status"] == "cancelled"
+    assert tmp_hub.db.update_item(
+        item["itemId"], status="complete", _expected_status="downloading") is False
+    assert tmp_hub.db.get_item(item["itemId"])["status"] == "cancelled"
+
+
+def test_complete_rejects_over_total(tmp_hub, pair_token):
+    _enqueue(tmp_hub, item_id="item-over-total")
+    item = tmp_hub.db.get_item("item-over-total")
+    jobs = tmp_hub.app.state.jobs
+    part = tmp_hub.disk.part_path(item["finalName"], jobs.item_subdir(item))
+    part.parent.mkdir(parents=True, exist_ok=True)
+    part.write_bytes(b"xxxx")
+    tmp_hub.db.update_item(item["itemId"], bytesTotal=4, bytesDone=5, status="downloading")
+    with pytest.raises(ValueError, match="over-total"):
+        jobs.complete_item(item["itemId"])
+    assert tmp_hub.db.get_item(item["itemId"])["status"] == "downloading"
 
 
 def test_resume_ack_walks_contiguous_prefix(tmp_hub, pair_token):

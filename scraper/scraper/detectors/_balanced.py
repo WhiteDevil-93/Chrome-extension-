@@ -10,20 +10,22 @@ from __future__ import annotations
 
 def _balanced(text: str, start: int) -> str:
     depth = 0
-    in_string = False
+    quote: str | None = None
     escaped = False
     for index in range(start, len(text)):
         char = text[index]
-        if in_string:
+        if quote is not None:
             if escaped:
                 escaped = False
             elif char == "\\":
                 escaped = True
-            elif char == '"':
-                in_string = False
+            elif char == quote:
+                quote = None
             continue
-        if char == '"':
-            in_string = True
+        if char in ('"', "'"):
+            # JS hydration objects use both quote styles. A brace inside
+            # either kind of string is data, not the end of the object.
+            quote = char
         elif char == "{":
             depth += 1
         elif char == "}":

@@ -2,7 +2,7 @@
 
 A Chrome MV3 extension that sniffs and downloads web media through chunked, HLS, DASH and yt-dlp lanes — with side surfaces (context menus, panel, omnibox, shortcuts), an optional local native host, a token-gated coordination hub, and a widepipe acquisition path for authorized Widevine testing. See docs/integration.md for the surface and install runbooks.
 
-**Build status (verified 2026-12-02; counts refreshed 2026-12-09):** every npm workflow passes at version `2.5.6` — `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`inline` + `lint` + `test`; Jest, 35 suites / 841 tests that load the real `background.js`, popup and panel scripts through `node:vm`, plus the native host through plain `require` — no mock copies), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: on this box `npm install fake-indexeddb` had to be run first, because that devDependency is declared in `package.json` but was missing from `node_modules`, and without it `tests/hash-index-idb.test.js` has no IndexedDB to load; `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on, so plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment, and note that the Chromium build this box actually runs is the unpacked source tree on the share, not the `dist/` artifact `npm run build` produces.
+**Build status (source inventory verified 2026-12-27):** version `2.5.11`; the current inventory is **95 Jest suites / 1,682 tests**; individual verification uses `npm run lint` (ESLint over the shipped sources, config in `.eslintrc.json`), `npm run check` (`inline` + `lint` + `test`; use the current gate output for suite/test counts and pass/fail), and `npm run build`, which inlines `cenc.js`, regenerates `dist/firefox/` plus the installable `.zip`, and then runs `check` against the artifact. `dist/BUILD_INFO.json` records a digest of every build input, and a test fails when the two disagree, so a stale `dist/` cannot be committed unnoticed. `.github/workflows/ci.yml` runs the same sequence, so this is now CI rather than a claim. Caveats: on this box `npm install fake-indexeddb` had to be run first, because that devDependency is declared in `package.json` but was missing from `node_modules`, and without it `tests/hash-index-idb.test.js` has no IndexedDB to load; `npm run watch` uses a polling runner (`scripts/watch-tests.mjs`) because OS-level file watchers — and therefore `jest --watch` — fail on SMB/UNC network mounts like the one this checkout sits on, so plain `jest --watch` is fine on a locally mounted clone. The Gecko/Tor manifest and package contents are verified by test, but no real Firefox/Tor instance has loaded this build in this environment, and note that the Chromium debug browser loads `dist/pack/extension` after staging, not the repository root.
 
 ## Features
 
@@ -129,7 +129,7 @@ takes effect on the next host start, not mid-session.
 1. Clone this repository or download the extension files
 2. Navigate to the extension directory:
    ```
-   L:\ablierated-media-downloader
+   A:\ablierated-media-downloader
    ```
 
 **Host Python (native messaging: yt-dlp + `bypass.py` + GIF conversion):** `C:/Python314/` — the bypass imports `bs4`, so it needs `requests` + `beautifulsoup4` installed; `pysocks` additionally lets the Tor SOCKS proxy the host injects take effect for Python fetches, and `curl_cffi` enables Chrome TLS impersonation (without it Cloudflare-watched fetches fall back to plain requests, 403'd). GIF conversion uses `Pillow` (`PIL`). On this machine all five are installed; `C:/Users/USERPC/miniconda3/` has requests but no bs4.
@@ -137,6 +137,7 @@ takes effect on the next host start, not mid-session.
 3. Load the extension into your browser:
 
    **Chrome/Edge:**
+   - Run `node scripts/package.mjs --stage-only --allow-dirty` to refresh the runtime folder.
    - Open chrome://extensions/
    - Enable "Developer mode"
    - Click "Load unpacked"

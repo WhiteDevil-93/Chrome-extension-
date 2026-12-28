@@ -29,6 +29,7 @@ class Telemetry:
         except (TypeError, ValueError):
             self._last_seq = 0
         self._subscribers: list[asyncio.Queue] = []
+        self._subscriber_seq: dict[asyncio.Queue, int] = {}
         self._throughput: deque[tuple[float, int]] = deque()  # (ts, bytes)
 
     # ------------------------------------------------------------ seq
@@ -119,33 +120,49 @@ class Telemetry:
         seq = self.next_seq()
         event = {**event, "seq": seq}
         for q in list(self._subscribers):
+            previous = self._subscriber_seq.get(q, seq - 1)
             try:
                 q.put_nowait(event)
+                self._subscriber_seq[q] = seq
             except asyncio.QueueFull:
-                # M-38: a dropped event must leave a mark. The subscriber gets
-                # an explicit gap event carrying the seq it missed, so a lagging
-                # UI can say "events 41-77 were dropped" instead of guessing.
+                # A full queue cannot accept the gap mark either. Drain the
+                # pending events and replace them with one explicit range; the
+                # oldest discarded seq is the true start, not the current seq.
+                dropped: list[int] = []
+                while True:
+                    try:
+                        pending = q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    pending_seq = pending.get("seq") if isinstance(pending, dict) else None
+                    if isinstance(pending_seq, int):
+                        dropped.append(pending_seq)
+                first_missed = min(dropped) if dropped else previous + 1
                 try:
                     q.put_nowait({
                         "type": "telemetry-gap",
                         "seq": seq,
-                        "from": event.get("seq") or seq,
+                        "previous": previous,
+                        "from": first_missed,
                         "gap": True,
                     })
+                    self._subscriber_seq[q] = seq
                 except asyncio.QueueFull:
                     pass
         return event
 
     # ------------------------------------------------------------ subscriptions
 
-    def subscribe(self) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxsize=100)
+    def subscribe(self, maxsize: int = 100) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=maxsize)
         self._subscribers.append(q)
+        self._subscriber_seq[q] = self._last_seq
         return q
 
     def unsubscribe(self, q: asyncio.Queue) -> None:
         if q in self._subscribers:
             self._subscribers.remove(q)
+        self._subscriber_seq.pop(q, None)
 
     async def event_stream(self, snapshot: dict, disconnected=None) -> AsyncIterator[str]:
         """SSE generator — yields the snapshot then every emitted delta.

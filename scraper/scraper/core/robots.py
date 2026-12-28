@@ -122,22 +122,30 @@ class Robots:
     def invalidate(self, host: str | None = None) -> None:
         if host is None:
             self._cache.clear()
-        else:
-            self._cache.pop(host.lower(), None)
+            return
+        needle = host.lower()
+        for origin in list(self._cache):
+            parsed = urlsplit(origin)
+            if (origin.lower() == needle or parsed.netloc.lower() == needle
+                    or (parsed.hostname or "").lower() == needle):
+                self._cache.pop(origin, None)
 
     def _rules_for(self, url: str) -> tuple[list[_Group], list[str]]:
         parsed = urlsplit(url)
         host = (parsed.hostname or "").lower()
         if not host:
             raise RobotsUnreadable("host-less url")
+        # Robots rules belong to an origin, not a hostname: two ports can
+        # publish different policies on the same loopback host.
+        origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
         now = self.clock()
-        cached = self._cache.get(host)
+        cached = self._cache.get(origin)
         if cached and cached[0] > now:
             return cached[1], cached[2]
         robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
         status, body = self._get(robots_url)
         groups, sitemaps = parse_robots(body) if status == 200 else ([], [])
-        self._cache[host] = (now + self.ttl, groups, sitemaps)
+        self._cache[origin] = (now + self.ttl, groups, sitemaps)
         return groups, sitemaps
 
     def _get(self, url: str) -> tuple[int, str]:

@@ -151,15 +151,33 @@ MediaDetector = class MediaDetector {
     }
   }
 
+  mediaMutationCandidate(node) {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+    const tag = String(node.tagName || '').toLowerCase();
+    if (tag === 'video' || tag === 'audio') return true;
+    if (tag === 'source') return this.isMediaSource(node);
+    if (node.querySelector && node.querySelector('video, audio, source')) return true;
+    const url = this.getMediaUrl(node);
+    if (!url) return false;
+    try {
+      return isMediaForPath(new URL(url).pathname);
+    } catch (error) {
+      return false;
+    }
+  }
+
   handleMutations(mutations) {
     for (const mutation of mutations) {
       if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
         for (const node of mutation.addedNodes) {
           if (node.nodeType === Node.ELEMENT_NODE) {
-            // Any added element is a media-bearing candidate until proven not:
-            // a gallery card is a wrapper around real media.
-            this.lastMediaBearingMutationAt = Date.now();
-            this.settled = false;
+            // Only media-bearing additions restart the quiet window. A gallery
+            // wrapper counts through its descendants; an avatar or plain div
+            // does not keep a busy page artificially unsettled.
+            if (this.mediaMutationCandidate(node)) {
+              this.lastMediaBearingMutationAt = Date.now();
+              this.settled = false;
+            }
             this.processNodeTree(node);
             this.autoRevealLazy(node);
             this.inlineDataDownload(node);
@@ -168,6 +186,10 @@ MediaDetector = class MediaDetector {
       }
 
       if (mutation.type === 'attributes') {
+        if (this.mediaMutationCandidate(mutation.target)) {
+          this.lastMediaBearingMutationAt = Date.now();
+          this.settled = false;
+        }
         this.processNode(mutation.target);
         this.inlineDataDownload(mutation.target);
       }
@@ -423,10 +445,11 @@ MediaDetector = class MediaDetector {
         if (value && value.trim()) {
           try {
             const absolute = new URL(value.trim().split(' ')[0], window.location.href);
-            // Reject blob:, data:, and any other non-http(s) scheme at the source.
-            return /^https?:$/.test(absolute.protocol) ? absolute.href : null;
+            // A blob/data/placeholder src is not a reason to ignore a valid
+            // lazy attribute later in the list.
+            if (/^https?:$/.test(absolute.protocol)) return absolute.href;
           } catch {
-            return null;
+            // Try the next attribute rather than returning a placeholder null.
           }
         }
       }

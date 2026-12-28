@@ -14,16 +14,22 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
 
+from widepipe.media_kinds import (
+    KIND_CONTAINERS,
+    MANIFEST_EXTENSIONS as SHARED_MANIFEST_EXTENSIONS,
+    kind_for_url,
+)
+
 from ..core import policy
 from ..core.logbook import Logbook
 from ..core.targets import guard
 
-VIDEO_EXTENSIONS = frozenset(
-    {"mp4", "m4v", "webm", "mov", "mkv", "avi", "flv", "wmv", "ts", "m2ts", "3gp", "ogv"}
-)
-AUDIO_EXTENSIONS = frozenset({"mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac"})
-IMAGE_EXTENSIONS = frozenset({"jpg", "jpeg", "png", "gif", "webp", "avif", "bmp"})
-MANIFEST_EXTENSIONS = frozenset({"m3u8", "mpd"})
+# Compatibility views for existing imports. Classification itself goes through
+# widepipe.media_kinds.kind_for_url(), not these sets or a last-dot shortcut.
+VIDEO_EXTENSIONS = frozenset(KIND_CONTAINERS["video"] | {"3gp", "ogv"})
+AUDIO_EXTENSIONS = frozenset(KIND_CONTAINERS["audio"])
+IMAGE_EXTENSIONS = frozenset(KIND_CONTAINERS["image"] | KIND_CONTAINERS["gif"])
+MANIFEST_EXTENSIONS = frozenset(SHARED_MANIFEST_EXTENSIONS)
 
 AD_PATH_RE = re.compile(r"(?:^|/)(?:ads?|advert(?:ising)?|sponsor(?:ed)?|promoted)(?:[/_.-]|$)", re.I)
 AD_HOST_RE = re.compile(r"(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com|creative\.sexchatters\.com|exdynsrv\.com)$", re.I)
@@ -95,20 +101,24 @@ class Finding:
 
 
 def media_kind(url: str) -> str | None:
-    """Classify a URL by the extension in its path — query strings lie, paths don't."""
+    """Classify the final path segment through the shared media vocabulary."""
     if is_ad_url(url):
         return None
-    path = urlsplit(url).path.lower()
-    _, _, tail = path.rpartition(".")
-    ext = tail.split("/")[0]
-    if ext in VIDEO_EXTENSIONS:
-        return KIND_VIDEO
-    if ext in AUDIO_EXTENSIONS:
-        return KIND_AUDIO
-    if ext in IMAGE_EXTENSIONS:
-        return KIND_IMAGE
-    if ext in MANIFEST_EXTENSIONS:
-        return KIND_MANIFEST
+    shared = kind_for_url(url)
+    kinds = {
+        "video": KIND_VIDEO,
+        "audio": KIND_AUDIO,
+        # Scraper historically has no separate GIF finding kind.
+        "gif": KIND_IMAGE,
+        "image": KIND_IMAGE,
+        "playlist": KIND_MANIFEST,
+    }
+    if shared in kinds:
+        return kinds[shared]
+    try:
+        path = urlsplit(url).path.lower()
+    except (TypeError, ValueError):
+        return None
     # Pedohub and similar players use extensionless stream endpoints such as
     # /stream/<id>/80p. They are media endpoints, not ordinary page URLs;
     # keep the fallback narrow so /watch/ and other HTML pages are not guessed.

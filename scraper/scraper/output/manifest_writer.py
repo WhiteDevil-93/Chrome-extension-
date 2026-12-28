@@ -52,6 +52,23 @@ def _safe_name(name: str) -> str:
 # Headers that are credentials rather than request shape. The manifest names the
 # session to ride; it does not copy the session out of the bank.
 CREDENTIAL_HEADERS = frozenset({"cookie", "authorization", "proxy-authorization"})
+_BAD_TITLE_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
+
+
+def _clean_title(value: object) -> str:
+    """One line of XML-safe text for HLS EXTINF and MPD attributes."""
+    text = "" if value is None else str(value)
+    return re.sub(r"\s+", " ", _BAD_TITLE_CHARS.sub("", text)).strip()
+
+
+def _duration_seconds(value: object) -> float:
+    """HLS durations are finite and nonnegative; malformed metadata means 0."""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return number if math.isfinite(number) and number > 0 else 0.0
+
 
 WIDEVINE_SYSTEM_ID = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
 
@@ -135,10 +152,8 @@ def render_hls(
     that wants the headers or the session hint without the sidecar.
     """
     checked = _checked(items, targets)
-    durations = [
-        max(float(item.duration), 0.0) if item.duration is not None else 0.0
-        for item in checked
-    ]
+    durations = [_duration_seconds(item.duration) for item in checked]
+    titles = [_clean_title(item.title) for item in checked]
     target = max(MIN_TARGET_DURATION, math.ceil(max(durations, default=0.0)))
     lines = [HLS_HEADER, HLS_VERSION, f"#EXT-X-TARGETDURATION:{target}"]
     for index, item in enumerate(checked):
@@ -151,10 +166,10 @@ def render_hls(
             "referer": redact(item.referer) if item.referer else None,
             "headers": list(item.acquisition_headers()),
         }
-        if item.title:
-            record["title"] = item.title
+        if titles[index]:
+            record["title"] = titles[index]
         lines.append(f"{META_PREFIX}:{json.dumps(record, separators=(',', ':'))}")
-        lines.append(f"#EXTINF:{durations[index]:.3f},{escape(item.title or '')}")
+        lines.append(f"#EXTINF:{durations[index]:.3f},{escape(titles[index])}")
         lines.append(item.url)
     if not live:
         lines.append(HLS_ENDLIST)
@@ -173,9 +188,11 @@ def render_mpd(
     """
     checked = _checked(items, targets)
     period = ET.Element("Period", {"id": "p0"})
-    for item in checked:
+    for index, item in enumerate(checked):
         adaptation = ET.SubElement(period, "AdaptationSet", {"mimeType": "video/mp4"})
-        representation = ET.SubElement(adaptation, "Representation", {"id": item.title or "v"})
+        representation = ET.SubElement(
+            adaptation, "Representation", {"id": _clean_title(item.title) or f"v{index}"}
+        )
         ET.SubElement(representation, "BaseURL").text = item.url
         attributes: dict[str, str] = {}
         if item.protection_scheme:
@@ -207,7 +224,7 @@ def sidecar(
     for item in checked:
         record[item.url] = {
             "headers": list(item.acquisition_headers()),
-            "referer": item.referer,
+            "referer": redact(item.referer) if item.referer else None,
             "session": item.session,
             "title": item.title,
             "licences": list(item.licence_urls),
@@ -227,17 +244,20 @@ class ManifestWriter:
     def build(
         self, items: Iterable[AcquisitionItem], *, fmt: str = "hls", live: bool = False
     ) -> Handoff:
-        items = tuple(items)
+        # One filtered collection owns all three outputs. Returning the
+        # original tuple let an ad reach Handoff.items after the manifest and
+        # sidecar had already rejected it.
+        checked = _checked(tuple(items), self.targets)
         if fmt == "hls":
-            manifest = render_hls(items, self.targets, live=live)
+            manifest = render_hls(checked, self.targets, live=live)
         elif fmt == "dash":
-            manifest = render_mpd(items, self.targets, live=live)
+            manifest = render_mpd(checked, self.targets, live=live)
         else:
             raise ValueError(f"unknown manifest format {fmt!r}; want 'hls' or 'dash'")
         return Handoff(
             manifest=manifest,
-            sidecar=sidecar(items, self.targets),
-            items=items,
+            sidecar=sidecar(checked, self.targets),
+            items=checked,
             format=fmt,
         )
 

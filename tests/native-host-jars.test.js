@@ -103,3 +103,27 @@ test('the jar is written owner-only', () => {
     host.removeCookieJar(jar);
   }
 });
+
+
+test('scoped cookie records preserve their Netscape origin and path', () => {
+  const expiry = Math.floor(Date.now() / 1000) + 3600;
+  const jar = host.writeCookieJar('sid=legacy', 'https://media.test/video/movie.mp4', [
+    { name: 'sid', value: 'scoped', domain: 'media.test', path: '/video', hostOnly: true, secure: true, expirationDate: expiry },
+    { name: 'sid', value: 'other', domain: 'other.test', path: '/', hostOnly: true },
+    { name: 'domain', value: 'wide', domain: '.test', path: '/', hostOnly: false }
+  ]);
+  try {
+    expect(jar).toBeTruthy();
+    const text = fs.readFileSync(jar, 'utf8');
+    expect(text).toContain(`media.test\tFALSE\t/video\tTRUE\t${expiry}\tsid\tscoped`);
+    expect(text).toContain(`.test\tTRUE\t/\tFALSE\t`);
+    expect(text).toContain('domain\twide');
+    expect(text).not.toContain('other');
+    expect(text).not.toContain('legacy');
+    expect(host.writeCookieJar('sid=legacy', 'https://media.test/', [
+      { name: 'sid', value: 'scoped', domain: 'media.test', path: '/other', hostOnly: true }
+    ])).toBeNull();
+  } finally {
+    host.removeCookieJar(jar);
+  }
+});

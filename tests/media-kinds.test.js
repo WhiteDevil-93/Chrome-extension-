@@ -9,6 +9,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 const ROOT = path.resolve(__dirname, '..');
 const read = (name) => fs.readFileSync(path.join(ROOT, name), 'utf8');
@@ -122,4 +123,22 @@ test('the bundle inlines the vocabulary before the naming bridge', () => {
   expect(kinds).toBeGreaterThan(-1);
   expect(naming).toBeGreaterThan(-1);
   expect(kinds).toBeLessThan(naming);
+});
+
+test('Node and the plain-script browser fallback match the packaged JSON', () => {
+  const shared = JSON.parse(read('hub/hub/media-kinds.json'));
+  expect(JSON.parse(JSON.stringify(KIND_CONTAINERS))).toEqual(shared);
+  const sandbox = { console };
+  vm.createContext(sandbox);
+  vm.runInContext(`${read('lib/media-kinds.js')}\n;globalThis.browserKinds = KIND_CONTAINERS;`, sandbox);
+  expect(JSON.parse(JSON.stringify(sandbox.browserKinds))).toEqual(shared);
+});
+
+test('the staged Node vocabulary has its packaged JSON beside it', () => {
+  const stagedRoot = path.join(ROOT, 'dist', 'pack', 'extension');
+  const jsonPath = path.join(stagedRoot, 'hub', 'hub', 'media-kinds.json');
+  expect(fs.existsSync(jsonPath)).toBe(true);
+  const staged = require(path.join(stagedRoot, 'lib', 'media-kinds.js'));
+  expect(staged.KIND_CONTAINERS.audio).toContain('ogg');
+  expect(staged.KIND_CONTAINERS.video).toContain('ism');
 });

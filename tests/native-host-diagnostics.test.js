@@ -9,6 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { acceptPending, callWithPending, clearPending } = require('./security/helpers.js');
 
 const LOG = path.join(__dirname, '..', 'native-host', 'host-stderr.log');
 
@@ -43,13 +44,13 @@ describe('diagnostic log hygiene', () => {
         if (out.length < size + 4) return;
         const response = JSON.parse(out.subarray(4, size + 4).toString('utf8'));
         out = out.subarray(size + 4);
-        const resolve = pending.get(response.requestId);
-        if (resolve) resolve(response);
+        acceptPending(pending, response);
       }
     });
   });
 
   afterEach(() => {
+    clearPending(pending);
     child.stdin.end();
     child.stdout.removeAllListeners();
     child.kill('SIGKILL');
@@ -58,13 +59,7 @@ describe('diagnostic log hygiene', () => {
   });
 
   function call(message) {
-    const requestId = String(Math.random());
-    const done = new Promise((resolve, reject) => {
-      pending.set(requestId, resolve);
-      setTimeout(() => reject(new Error('no answer')), 15000);
-    });
-    child.stdin.write(frame({ ...message, requestId }));
-    return done;
+    return callWithPending(child, pending, frame, message);
   }
 
   function rebase() {

@@ -16,6 +16,9 @@ that pair.
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+
 from scraper.output import (
     COMPLETE,
     FAILED,
@@ -32,7 +35,24 @@ UNSIGNED_TWIN = "http://127.0.0.1:8099/media/a.mp4"
 
 
 def store(tmp_path, clock=None, **overrides) -> DedupStore:
-    return DedupStore(tmp_path / "dedup.sqlite3", clock=clock or (lambda: 1_000.0), **overrides)
+    index = DedupStore(tmp_path / "dedup.sqlite3", clock=clock or (lambda: 1_000.0), **overrides)
+    original_remember = index.remember
+
+    def remember(url, **kwargs):
+        # Keep the public row's relative path, but give the read-time artifact
+        # check a real file beside the temporary database.
+        value = kwargs.get("path")
+        if value:
+            candidate = Path(value)
+            if not candidate.is_absolute():
+                candidate = tmp_path / candidate
+            if not candidate.exists():
+                candidate.parent.mkdir(parents=True, exist_ok=True)
+                candidate.write_bytes(b"\0" * max(1, int(kwargs.get("size") or 1)))
+        return original_remember(url, **kwargs)
+
+    index.remember = remember
+    return index
 
 
 # -- TTL --------------------------------------------------------------------
@@ -143,11 +163,13 @@ def test_the_hash_remembers_bytes_that_moved(tmp_path):
     answerable in exactly one place — the row that actually has the artefact.
     """
     with store(tmp_path) as index:
-        index.remember(URL, content_hash="sha256:deadbeef", size=4096, path="a", status=COMPLETE)
+        payload = b"\0" * 7
+        digest = f"sha256:{hashlib.sha256(payload).hexdigest()}"
+        index.remember(URL, content_hash=digest, size=len(payload), path="a", status=COMPLETE)
         moved = "http://cdn.example.org/relocated/a.mp4"
-        alias = index.remember(moved, content_hash="sha256:deadbeef")
+        alias = index.remember(moved, content_hash=digest)
 
-        hit = index.known_hash("sha256:deadbeef")
+        hit = index.known_hash(digest)
         assert hit is not None and hit.key == index.known(URL).key
         assert alias.kind == "alias"
         assert index.entry(moved).hash is None
@@ -263,5 +285,26 @@ def test_a_fresh_machine_gets_its_index_directory(tmp_path, monkeypatch):
     assert not path.parent.exists()
     with DedupStore(path, clock=lambda: 1_000.0) as index:
         index.remember(URL, size=4096, path="library/a.mp4", status=COMPLETE)
+        artifact = path.parent / "library" / "a.mp4"
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_bytes(b"\0" * 4096)
         assert index.known(URL) is not None
     assert path.exists()
+
+
+
+def test_missing_or_changed_artifact_is_not_a_hit(tmp_path):
+    payload = b"\0" * 7
+    digest = f"sha256:{hashlib.sha256(payload).hexdigest()}"
+    with store(tmp_path) as index:
+        index.remember(URL, content_hash=digest, size=len(payload), path="a", status=COMPLETE)
+        artifact = tmp_path / "a"
+        artifact.unlink()
+        assert index.known(URL) is None
+        assert index.known_hash(digest) is None
+
+        artifact.write_bytes(payload)
+        assert index.known(URL) is not None
+        artifact.write_bytes(b"X" * len(payload))
+        assert index.known(URL) is None
+        assert index.known_hash(digest) is None

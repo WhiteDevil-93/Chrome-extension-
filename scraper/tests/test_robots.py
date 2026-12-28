@@ -147,3 +147,28 @@ def raising(status: int):
         raise http_error(url, status)
 
     return fetch
+
+
+
+def test_robots_cache_is_scoped_to_scheme_host_and_port():
+    calls = []
+
+    def fetch(url, ua):
+        calls.append(url)
+        if ":1/" in url:
+            return 200, "User-agent: *\nDisallow: /private/\n"
+        return 200, "User-agent: *\nDisallow: /other/\n"
+
+    robots = Robots(fetch=fetch)
+    first = robots.decide("http://127.0.0.1:1/private/clip.mp4")
+    second = robots.decide("http://127.0.0.1:2/private/clip.mp4")
+    assert first.allowed is False
+    assert second.allowed is True
+    assert len(calls) == 2
+    assert calls[0] != calls[1]
+
+    # Host-wide invalidation still clears every origin on that host.
+    robots.invalidate("127.0.0.1")
+    robots.decide("http://127.0.0.1:1/private/clip.mp4")
+    robots.decide("http://127.0.0.1:2/private/clip.mp4")
+    assert len(calls) == 4

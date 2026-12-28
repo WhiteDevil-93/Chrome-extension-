@@ -12,11 +12,23 @@
 // by scripts/build-background.mjs (its block must precede lib/media-naming.js,
 // which bridges these names), require()d by tests and the native host, and
 // loaded as a plain script by popup.html before popup.js.
+// Node and the Python hub read the packaged JSON.  The literal is the
+// plain-script browser fallback (popup.html does not provide CommonJS); the
+// media-kind tests compare both forms with the JSON so the fallback cannot
+// drift unnoticed.
+const KIND_CONTAINER_DATA = (typeof module !== 'undefined' && module.exports)
+  ? require('../hub/hub/media-kinds.json')
+  : {
+    video: ['mp4', 'webm', 'm4v', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ts', 'm2ts', 'mts', 'ism', 'mss', 'm4s', 'm3u8', 'mpd'],
+    image: ['jpg', 'jpeg', 'png', 'webp', 'avif', 'bmp', 'ico', 'svg', 'heic', 'heif', 'jxl', 'tiff', 'apng'],
+    gif: ['gif', 'gifv'],
+    audio: ['mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'wav', 'flac', 'mka']
+  };
 const KIND_CONTAINERS = Object.freeze({
-  video: Object.freeze(['mp4', 'webm', 'm4v', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ts', 'm2ts', 'mts', 'ism', 'mss', 'm4s', 'm3u8', 'mpd']),
-  image: Object.freeze(['jpg', 'jpeg', 'png', 'webp', 'avif', 'bmp', 'ico', 'svg', 'heic', 'heif', 'jxl', 'tiff', 'apng']),
-  gif: Object.freeze(['gif', 'gifv']),
-  audio: Object.freeze(['mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'wav', 'flac', 'mka'])
+  video: Object.freeze([...KIND_CONTAINER_DATA.video]),
+  image: Object.freeze([...KIND_CONTAINER_DATA.image]),
+  gif: Object.freeze([...KIND_CONTAINER_DATA.gif]),
+  audio: Object.freeze([...KIND_CONTAINER_DATA.audio])
 });
 
 // The derived forms are built from the vocabulary, never retyped, so they

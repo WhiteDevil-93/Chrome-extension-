@@ -478,3 +478,14 @@ def test_a_handed_seed_body_costs_no_request_and_settles_the_second_time(targets
         settled = again.discover(srv.url_for("/index"), seed_html=body.decode())
         assert settled.report.halt == "finished"
         assert settled.report.pages_read == 0
+
+
+
+def test_pagination_pages_are_persisted_for_resume(targets_cfg, tmp_path):
+    with serve(Router(routes=_gallery(3))) as srv:
+        with State(tmp_path / "resume.sqlite3") as state:
+            run = DiscoveryRun(
+                targets_cfg, use_oracles=False, max_links=0, state=state)
+            run.discover(srv.url_for("/page/1"))
+            for number in (1, 2, 3):
+                assert state.is_visited(srv.url_for(f"/page/{number}"))

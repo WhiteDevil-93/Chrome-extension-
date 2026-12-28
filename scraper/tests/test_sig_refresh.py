@@ -243,3 +243,12 @@ def test_an_unsigned_url_canonically_drops_what_a_signed_one_keeps(subscribed_cf
     signed = "https://media.test/a.mp4?Signature=abc&Policy=p&Key-Pair-Id=k&rnd=77"
     stripped = "https://media.test/a.mp4?Policy=p&Key-Pair-Id=k&rnd=77"
     assert canonical_url(signed) != canonical_url(stripped)
+
+
+
+def test_token_only_credential_is_not_canonicalized_away(subscribed_cfg):
+    token_only = "https://media.test/a.mp4?token=abc"
+    assert is_signed(token_only)
+    assert canonical_url(token_only) == token_only
+    # Refresh comparison still ignores the rotating credential itself.
+    assert asset_key(token_only) == asset_key("https://media.test/a.mp4?token=def")

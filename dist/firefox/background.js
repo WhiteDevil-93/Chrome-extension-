@@ -1,7 +1,8 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '4d6493b30beb345b', modules: 32 };
+const ABLIERATED_BUILD = { digest: '944bddccf2b7798a', modules: 32 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
+
 
 
 
@@ -563,7 +564,7 @@ async function handleHubStatusUpdate(data) {
 
 
 
-  noteHubJobSettled(data && data.state);
+  noteHubJobSettled(data && data.state, data && (data.itemId || data.jobId));
   const downloadId = await hubEventDownloadId(data);
   if (!downloadId) return;
   if (data.state === 'complete') {
@@ -706,6 +707,8 @@ const SENTINEL_BADGE_COLOR = '#1a73e8';
 const SENTINEL_BADGE_DONE_COLOR = '#2e7d32';
 
 let hubActiveJobs = 0;
+const hubActiveJobIds = new Set();
+const hubSettledJobIds = new Set();
 let badgeFlashing = false;
 let badgeFlashTimer = null;
 
@@ -741,16 +744,31 @@ function updateActionBadge() {
 }
 
 
-function noteHubJobAccepted() {
+
+function noteHubJobAccepted(itemId) {
+  const key = itemId == null ? '' : String(itemId);
+  if (key && hubActiveJobIds.has(key)) {
+    hubSettledJobIds.delete(key);
+    return;
+  }
+  if (key) {
+    hubActiveJobIds.add(key);
+    hubSettledJobIds.delete(key);
+  }
   hubActiveJobs += 1;
   updateActionBadge();
 }
 
 
 
-
-function noteHubJobSettled(state) {
+function noteHubJobSettled(state, itemId) {
   if (hubJobTerminal(state)) {
+    const key = itemId == null ? '' : String(itemId);
+    if (key && hubSettledJobIds.has(key)) return;
+    if (key) {
+      hubSettledJobIds.add(key);
+      hubActiveJobIds.delete(key);
+    }
     hubActiveJobs = Math.max(0, hubActiveJobs - 1);
   }
   if (state === 'complete') {
@@ -2007,11 +2025,23 @@ async function startWidepipeAcquire(request) {
 
 
 
+
+
+
+
+const KIND_CONTAINER_DATA = (typeof module !== 'undefined' && module.exports)
+  ? require('../hub/hub/media-kinds.json')
+  : {
+    video: ['mp4', 'webm', 'm4v', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ts', 'm2ts', 'mts', 'ism', 'mss', 'm4s', 'm3u8', 'mpd'],
+    image: ['jpg', 'jpeg', 'png', 'webp', 'avif', 'bmp', 'ico', 'svg', 'heic', 'heif', 'jxl', 'tiff', 'apng'],
+    gif: ['gif', 'gifv'],
+    audio: ['mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'wav', 'flac', 'mka']
+  };
 const KIND_CONTAINERS = Object.freeze({
-  video: Object.freeze(['mp4', 'webm', 'm4v', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ts', 'm2ts', 'mts', 'ism', 'mss', 'm4s', 'm3u8', 'mpd']),
-  image: Object.freeze(['jpg', 'jpeg', 'png', 'webp', 'avif', 'bmp', 'ico', 'svg', 'heic', 'heif', 'jxl', 'tiff', 'apng']),
-  gif: Object.freeze(['gif', 'gifv']),
-  audio: Object.freeze(['mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'wav', 'flac', 'mka'])
+  video: Object.freeze([...KIND_CONTAINER_DATA.video]),
+  image: Object.freeze([...KIND_CONTAINER_DATA.image]),
+  gif: Object.freeze([...KIND_CONTAINER_DATA.gif]),
+  audio: Object.freeze([...KIND_CONTAINER_DATA.audio])
 });
 
 
@@ -2614,22 +2644,25 @@ function smartRuleMatchesUrl(rule, url) {
   if (!needle) {
     return true;
   }
-  let host = '';
-  let href = String(url || '').toLowerCase();
+  const slash = needle.indexOf('/');
+  const hostNeedle = (slash >= 0 ? needle.slice(0, slash) : needle).replace(/^\./, '');
+  const pathNeedle = slash >= 0 ? needle.slice(slash) : '';
+  if (!hostNeedle) return false;
+  let parsed;
   try {
-    host = new URL(href).hostname;
+    parsed = new URL(String(url || '').toLowerCase());
   } catch (error) {
-    href = '';
+    return false;
   }
+  const host = parsed.host;
 
 
-  if (host === needle || host.endsWith(`.${needle}`)) {
-    return true;
-  }
-  if (host.includes(needle)) {
-    return true;
-  }
-  return Boolean(href && href.includes(needle));
+
+  if (host !== hostNeedle && !host.endsWith(`.${hostNeedle}`)) return false;
+  if (!pathNeedle) return true;
+  const path = parsed.pathname;
+  return path === pathNeedle || path.startsWith(
+    pathNeedle.endsWith('/') ? pathNeedle : `${pathNeedle}/`);
 }
 
 function matchSmartRule(rules, url) {
@@ -3961,6 +3994,7 @@ async function nativeScan(pageUrl) {
     url: pageUrl,
     mode: 'media',
     cookieHeader: ((site[new URL(pageUrl).origin] || {}).cookieHeader) || null,
+    cookieRecords: ((site[new URL(pageUrl).origin] || {}).cookieRecords) || null,
     authHeader: ((site[new URL(pageUrl).origin] || {}).authHeader) || null
   }, 45000);
 }
@@ -7247,7 +7281,10 @@ class DownloadEngine {
       downloadTask.status = 'hub-queued';
       downloadTask.hubJobId = hubResult.jobId;
 
-      noteHubJobAccepted();
+      const hubItemId = hubResult.items && hubResult.items[0] && hubResult.items[0].itemId
+        ? hubResult.items[0].itemId
+        : `item-${downloadTask.id}`;
+      noteHubJobAccepted(hubItemId);
       await this.updateDownloadIgnoreMissing(downloadTask.id, {
         status: 'hub-queued',
         hubJobId: hubResult.jobId
@@ -7534,8 +7571,19 @@ class DownloadEngine {
             downloadTask.pageUrl
           );
           if (result.success) {
+            downloadTask.cloudUploadError = null;
+            await this.updateDownloadIgnoreMissing(downloadTask.id, { cloudUploadError: null });
             console.log('Uploaded to Google Drive:', result.url);
           } else {
+            downloadTask.cloudUploadError = result.error || 'Google Drive upload failed';
+            await this.updateDownloadIgnoreMissing(downloadTask.id, {
+              cloudUploadError: downloadTask.cloudUploadError
+            });
+            await notifyOutcome({
+              action: 'downloadFailed',
+              downloadId: downloadTask.id,
+              error: `Google Drive upload failed: ${downloadTask.cloudUploadError}`
+            });
             console.error('Google Drive upload failed:', result.error);
           }
         }
@@ -9367,7 +9415,21 @@ class DownloadEngine {
     const downloads = await this.storage.getAllDownloads();
     const downloadTask = downloads.find(d => d.id === downloadId);
 
-    if (downloadTask && downloadTask.status === 'paused') {
+    if (downloadTask && (downloadTask.status === 'paused' ||
+        downloadTask.status === 'awaiting-session')) {
+      if (downloadTask.status === 'awaiting-session') {
+
+
+
+        this.downloadQueue.enqueue(downloadTask);
+        try {
+          const origin = new URL(downloadTask.url).origin;
+          await resumeAwaitingSessionTasks(origin);
+          return;
+        } catch (error) {
+
+        }
+      }
       downloadTask.status = 'pending';
       await this.storage.updateDownload(downloadId, { status: 'pending' });
       this.downloadQueue.enqueue(downloadTask);
@@ -9515,6 +9577,7 @@ class DownloadEngine {
           site: record.site || null,
           tags: record.tags || null,
           pageUrl: record.pageUrl || (await activeTabUrl()),
+          tabId: await tabIdForDownloadRetry(record),
           thumbnail: record.thumbnail || null,
           force: true
         });
@@ -10058,21 +10121,38 @@ class VideoScraper {
     ]);
   }
 
-  async saveToGoogleDrive(fileUrl, filename, pageUrl) {
+  async googleDriveBlobCapped(response, maxBytes) {
+    const type = response.headers.get('Content-Type') || 'video/mp4';
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const parts = [];
+      let size = 0;
+      for (;;) {
+        const piece = await reader.read();
+        if (piece.done) break;
+        parts.push(piece.value);
+        size += piece.value.byteLength;
+        if (size > maxBytes) {
+          try { await reader.cancel(); } catch (error) {   }
+          throw new Error(`Google Drive upload exceeds the ${maxBytes}-byte cap`);
+        }
+      }
+      return new Blob(parts, { type });
+    }
+    const blob = await response.blob();
+    if (blob.size > maxBytes) {
+      throw new Error(`Google Drive upload exceeds the ${maxBytes}-byte cap`);
+    }
+    return blob;
+  }
+
+  async saveToGoogleDrive(fileUrl, filename, pageUrl, authRetry = true) {
     if (await torBuildReady()) {
       return { success: false, error: 'Cloud uploads are disabled in the Tor build' };
     }
 
     try {
-      const settings = await chrome.storage.local.get('googleDriveAccessToken');
-      const accessToken = settings.googleDriveAccessToken;
-
-      if (!accessToken) {
-        throw new Error('Google Drive access token not found');
-      }
-
-
-
+      let accessToken = await googleDriveAccessToken();
       const headers = await mediaHeadersFor(fileUrl, pageUrl);
       const response = await fetchWithTimeout(fileUrl, {
         timeoutMs: FETCH_CHUNK_TIMEOUT_MS,
@@ -10081,33 +10161,87 @@ class VideoScraper {
       if (!response.ok) {
         throw new Error(`Failed to fetch ${fileUrl}: ${response.status}`);
       }
-      const blob = await response.blob();
+      const declared = Number(response.headers.get('Content-Length'));
+      const maxBytes = 5 * 1024 * 1024 * 1024;
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        throw new Error(`Google Drive upload exceeds the ${maxBytes}-byte cap`);
+      }
+      const mime = response.headers.get('Content-Type') || 'video/mp4';
+      const stream = response.body && typeof response.body.pipeThrough === 'function' &&
+        typeof TransformStream === 'function' ? response.body : null;
+      const resumable = stream && (!Number.isFinite(declared) || declared <= 0 ||
+        declared > 8 * 1024 * 1024);
+      let uploadUrl = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
+      let uploadBody;
+      let uploadHeaders = { 'Authorization': `Bearer ${accessToken}` };
+      let method = 'POST';
 
-      const metadata = JSON.stringify({
-        name: filename,
-        mimeType: blob.type || 'video/mp4'
-      });
+      if (resumable) {
 
-      const form = new FormData();
-      form.append('metadata', new Blob([metadata], { type: 'application/json' }));
-      form.append('file', blob);
 
-      const uploadResponse = await fetchWithTimeout(
-        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',
-        {
-          timeoutMs: FETCH_UPLOAD_TIMEOUT_MS,
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${accessToken}`
-          },
-          body: form
+        const session = await fetchWithTimeout(
+          'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable',
+          {
+            timeoutMs: FETCH_UPLOAD_TIMEOUT_MS,
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+              'X-Upload-Content-Type': mime,
+              ...(Number.isFinite(declared) && declared > 0
+                ? { 'X-Upload-Content-Length': String(declared) } : {})
+            },
+            body: JSON.stringify({ name: filename, mimeType: mime })
+          }
+        );
+        if (!session.ok) {
+          throw new Error(`Google Drive resumable session failed: ${session.status}`);
         }
-      );
+        uploadUrl = session.headers.get('Location') || session.headers.get('location');
+        if (!uploadUrl) throw new Error('Google Drive resumable session returned no upload URL');
+        let metered = stream;
+        let total = 0;
+        metered = stream.pipeThrough(new TransformStream({
+          transform(chunk, controller) {
+            total += chunk.byteLength;
+            if (total > maxBytes) {
+              controller.error(new Error(`Google Drive upload exceeds the ${maxBytes}-byte cap`));
+              return;
+            }
+            controller.enqueue(chunk);
+          }
+        }));
+        uploadBody = metered;
+        uploadHeaders = {
+          'Authorization': `Bearer ${accessToken}`,
+          'Content-Type': mime
+        };
+        method = 'PUT';
+      } else {
+        const blob = await this.googleDriveBlobCapped(response, maxBytes);
+        const metadata = JSON.stringify({ name: filename, mimeType: blob.type || mime });
+        const form = new FormData();
+        form.append('metadata', new Blob([metadata], { type: 'application/json' }));
+        form.append('file', blob);
+        uploadBody = form;
+      }
 
+      let uploadResponse = await fetchWithTimeout(uploadUrl, {
+        timeoutMs: FETCH_UPLOAD_TIMEOUT_MS,
+        method,
+        headers: uploadHeaders,
+        body: uploadBody,
+        ...(resumable ? { duplex: 'half' } : {})
+      });
+      if (uploadResponse.status === 401 && authRetry) {
+
+
+        await googleDriveAccessToken(true);
+        return this.saveToGoogleDrive(fileUrl, filename, pageUrl, false);
+      }
       if (!uploadResponse.ok) {
         throw new Error(`Google Drive upload failed: ${uploadResponse.status}`);
       }
-
       const { id } = await uploadResponse.json();
       return { success: true, id, url: `https://drive.google.com/file/d/${id}/view` };
     } catch (error) {
@@ -10897,6 +11031,7 @@ async function startYtDlpDownload(urlOrUrls, playlist, force, pageUrl = null, pa
       template,
       cookiesBrowser: settings.ytDlpCookiesBrowser || null,
       cookieHeader: (siteEntry && siteEntry.cookieHeader) || null,
+      cookieRecords: (siteEntry && siteEntry.cookieRecords) || null,
       embedMetadata: settings.embedMetadata !== false,
       playlist
     }, (event) => {
@@ -13446,7 +13581,16 @@ async function initialize() {
 
 
     const parkedRows = await downloadEngine.storage.getAllDownloads().catch(() => []);
-    hubActiveJobs = (parkedRows || []).filter(row => row && row.status === 'hub-queued').length;
+    const activeRows = (parkedRows || []).filter(row => row && row.status === 'hub-queued');
+    hubActiveJobIds.clear();
+    for (const row of activeRows) {
+      const key = String(row.hubHandoffItem || (row.hubJobId ? `item-${row.id}` : row.id) || '');
+      if (key) {
+        hubActiveJobIds.add(key);
+        hubSettledJobIds.delete(key);
+      }
+    }
+    hubActiveJobs = hubActiveJobIds.size;
     updateActionBadge();
 
     const settings = await chrome.storage.local.get(Object.keys(DEFAULT_SETTINGS));
@@ -13569,6 +13713,7 @@ const MESSAGE_HANDLERS = {
   'getSentinelStreams': handleMsgGetSentinelStreams,
   'getAllDetectedMedia': handleMsgGetAllDetectedMedia,
   'initiateGoogleAuth': handleMsgInitiateGoogleAuth,
+  'revokeGoogleDrive': handleMsgRevokeGoogleDrive,
 };
 
 function handleMessage(request, sender, sendResponse) {
@@ -14009,7 +14154,13 @@ async function decryptSample(sample, entry, keyBytes, scheme, _ivSize, track) {
   const isCtr = CENC_SCHEME_CTR.has(scheme);
 
   if (isCtr) {
-    const wholePlain = await aesCtrDecrypt(keyBytes, entry.iv.subarray(0, 8), sample);
+
+
+    const constantIv = track && track.constantIv ? track.constantIv : null;
+    const sampleIv = (entry && entry.iv && entry.iv.length)
+      ? entry.iv
+      : (constantIv || new Uint8Array(8));
+    const wholePlain = await aesCtrDecrypt(keyBytes, sampleIv.subarray(0, 8), sample);
     if (!entry.subsamples || entry.subsamples.length === 0) {
       return wholePlain;
     }
@@ -14094,27 +14245,11 @@ async function decryptSegment(segment, initTracks, keysByKid) {
       const key = keysByKid.get(track.kid);
       if (!key) continue;
 
-
-
-
-      let baseDataOffset = (tfFlags & 0x1) ? readU64(bytes, tfhd.bodyStart + 8) : moof.start;
       const senc = findBox(bytes, traf.bodyStart, traf.end, 'senc');
       if (!senc) continue;
       const entries = parseSenc(bytes, senc, track.ivSize ?? 8);
-      const trun = findBox(bytes, traf.bodyStart, traf.end, 'trun');
-      if (!trun) continue;
-
-      const trFlags = readU32(bytes, trun.bodyStart) & 0xffffff;
-      const sampleCount = readU32(bytes, trun.bodyStart + 4);
-      let pos = trun.bodyStart + 8;
-      if (trFlags & 0x1) {
-
-        const raw = readU32(bytes, pos);
-        const signed = raw & 0x80000000 ? raw - 0x100000000 : raw;
-        baseDataOffset += signed;
-        pos += 4;
-      }
-      if (trFlags & 0x4) pos += 4;
+      const truns = walkBoxes(bytes, traf.bodyStart, traf.end).filter(b => b.type === 'trun');
+      if (!truns.length) continue;
 
 
 
@@ -14127,28 +14262,53 @@ async function decryptSegment(segment, initTracks, keysByKid) {
         if (tfFlags & 0x10) { defaultSize = readU32(bytes, tfPos); }
       }
 
-      let dataPos = baseDataOffset;
-      for (let i = 0; i < sampleCount && i < entries.length; i++) {
-        let size = defaultSize;
-        if (trFlags & 0x100) { pos += 4; }
-        if (trFlags & 0x200) { size = readU32(bytes, pos); pos += 4; }
-        if (trFlags & 0x400) { pos += 4; }
-        if (trFlags & 0x800) { pos += 4; }
-        if (size === undefined) break;
-        const end = Math.min(dataPos + size, bytes.length);
-        if (end <= dataPos) break;
-        const plain = await decryptSample(
-          bytes.subarray(dataPos, end), entries[i], key, track.scheme, track.ivSize, track);
 
 
-        if (dataPos + plain.length > output.length) {
-          throw new RangeError(
-            `sample at ${dataPos} decrypts to ${plain.length} bytes but only ` +
-            `${output.length - dataPos} remain in the output buffer`);
+      let entryIndex = 0;
+      for (const trun of truns) {
+        const trVersion = fullBoxVersion(bytes, trun);
+        const trFlags = readU32(bytes, trun.bodyStart) & 0xffffff;
+        const sampleCount = readU32(bytes, trun.bodyStart + 4);
+        let pos = trun.bodyStart + 8;
+        let baseDataOffset = (tfFlags & 0x1) ? readU64(bytes, tfhd.bodyStart + 8) : moof.start;
+        if (trFlags & 0x1) {
+
+          const raw = readU32(bytes, pos);
+          const signed = raw & 0x80000000 ? raw - 0x100000000 : raw;
+          baseDataOffset += signed;
+          pos += 4;
         }
-        output.set(plain, dataPos);
-        written += plain.length;
-        dataPos = end;
+        if (trFlags & 0x4) pos += 4;
+
+        let dataPos = baseDataOffset;
+        for (let i = 0; i < sampleCount && entryIndex < entries.length; i++) {
+          const entry = entries[entryIndex++];
+          let size = defaultSize;
+          if (trFlags & 0x100) { pos += 4; }
+          if (trFlags & 0x200) { size = readU32(bytes, pos); pos += 4; }
+          if (trFlags & 0x400) { pos += 4; }
+          if (trFlags & 0x800) {
+
+
+
+            pos += trVersion === 1 ? 8 : 4;
+          }
+          if (size === undefined) break;
+          const end = Math.min(dataPos + size, bytes.length);
+          if (end <= dataPos) break;
+          const plain = await decryptSample(
+            bytes.subarray(dataPos, end), entry, key, track.scheme, track.ivSize, track);
+
+
+          if (dataPos + plain.length > output.length) {
+            throw new RangeError(
+              `sample at ${dataPos} decrypts to ${plain.length} bytes but only ` +
+              `${output.length - dataPos} remain in the output buffer`);
+          }
+          output.set(plain, dataPos);
+          written += plain.length;
+          dataPos = end;
+        }
       }
     }
   }
@@ -14430,7 +14590,7 @@ function dropClasses() {
   return DROP_CLASSES;
 }
 
-const FUNNEL_TERMINAL_STAGES = new Set(['complete', 'failed', 'skipped', 'cancelled']);
+const FUNNEL_TERMINAL_STAGES = new Set(['complete', 'failed', 'expired', 'skipped', 'cancelled']);
 const FUNNEL_RENDER_STAGES = new Set([
   'rendered',
   'filtered',
@@ -14817,15 +14977,22 @@ function collectPageOuterHtml() {
 
 
 
-function fetchMediaBytesInPage(url, startByte, endByte) {
+function fetchMediaBytesInPage(url, startByte, endByte, budgetMs = 120000) {
   const PAGE_FETCH_MAX_BYTES = 128 * 1024 * 1024;
   return (async () => {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller && typeof setTimeout === 'function'
+      ? setTimeout(() => controller.abort(), budgetMs)
+      : null;
     try {
       const headers = {};
       if (Number.isFinite(startByte) && Number.isFinite(endByte)) {
         headers.Range = `bytes=${startByte}-${endByte}`;
       }
-      const response = await fetch(url, { credentials: 'include', headers });
+      const response = await fetch(url, {
+        credentials: 'include', headers,
+        ...(controller ? { signal: controller.signal } : {})
+      });
       if (!response.ok) {
         return {
           ok: false,
@@ -14894,6 +15061,8 @@ function fetchMediaBytesInPage(url, startByte, endByte) {
       };
     } catch (error) {
       return { ok: false, error: String((error && error.message) || error) };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
   })();
 }
@@ -14902,20 +15071,67 @@ function fetchMediaBytesInPage(url, startByte, endByte) {
 
 
 
-function fetchTextInPage(url) {
+function fetchTextInPage(url, budgetMs = 120000) {
   const PAGE_TEXT_MAX_BYTES = 4 * 1024 * 1024;
   return (async () => {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller && typeof setTimeout === 'function'
+      ? setTimeout(() => controller.abort(), budgetMs)
+      : null;
     try {
-      const response = await fetch(url, { credentials: 'include' });
+      const response = await fetch(url, {
+        credentials: 'include',
+        ...(controller ? { signal: controller.signal } : {})
+      });
+      const declared = Number(response.headers.get('Content-Length'));
+      if (Number.isFinite(declared) && declared > PAGE_TEXT_MAX_BYTES) {
+        if (controller) controller.abort();
+        return { ok: false, status: response.status,
+          error: `body ${declared} bytes exceeds the page text cap` };
+      }
+      if (response.body && typeof response.body.getReader === 'function' &&
+          typeof TextDecoder === 'function') {
+        const reader = response.body.getReader();
+        const parts = [];
+        let size = 0;
+        for (;;) {
+          const piece = await reader.read();
+          if (piece.done) break;
+          parts.push(piece.value);
+          size += piece.value.byteLength;
+          if (size > PAGE_TEXT_MAX_BYTES) {
+            try { await reader.cancel(); } catch (cancelError) {   }
+            return { ok: false, status: response.status,
+              error: `body over ${size} bytes exceeds the page text cap` };
+          }
+        }
+        const bytes = new Uint8Array(size);
+        let offset = 0;
+        for (const part of parts) {
+          bytes.set(part, offset);
+          offset += part.byteLength;
+        }
+        return {
+          ok: response.ok,
+          status: response.status,
+          contentType: response.headers.get('Content-Type') || '',
+          text: new TextDecoder().decode(bytes)
+        };
+      }
+
+
       const text = await response.text();
       return {
         ok: response.ok,
         status: response.status,
         contentType: response.headers.get('Content-Type') || '',
-        text: text.length > PAGE_TEXT_MAX_BYTES ? text.slice(0, PAGE_TEXT_MAX_BYTES) : text
+        text: text.slice(0, PAGE_TEXT_MAX_BYTES),
+        truncated: text.length > PAGE_TEXT_MAX_BYTES
       };
     } catch (error) {
       return { ok: false, status: 0, error: String((error && error.message) || error) };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
   })();
 }
@@ -14937,7 +15153,7 @@ async function fetchTextInPageContext(tabId, url, budgetMs) {
     .then(() => chrome.scripting.executeScript({
       target: { tabId },
       func: fetchTextInPage,
-      args: [url]
+      args: [url, budget]
     }))
     .then((value) => { settled = true; injection = value; return value; },
       () => { settled = true; return null; });
@@ -15037,7 +15253,7 @@ async function fetchBytesInPageContext(tabId, url, startByte, endByte, budgetMs)
     .then(() => chrome.scripting.executeScript({
       target: { tabId },
       func: fetchMediaBytesInPage,
-      args: [url, startByte, endByte]
+      args: [url, startByte, endByte, budget]
     }))
     .then((value) => { settled = true; injection = value; return value; },
       (error) => { settled = true; failure = error; return null; });
@@ -15441,6 +15657,66 @@ async function getAllCookies(query, firstPartyDomain) {
   }
 }
 
+function sessionCookieRecord(cookie, targetUrl) {
+  if (typeof scopedCookieRecord === 'function') {
+    return scopedCookieRecord(cookie, '', targetUrl);
+  }
+  let domain = String(cookie.domain || '');
+  if (!domain) {
+    try { domain = new URL(targetUrl).hostname; } catch (error) {   }
+  }
+  return {
+    name: String(cookie.name), value: String(cookie.value == null ? '' : cookie.value),
+    domain, path: String(cookie.path || '/'), secure: Boolean(cookie.secure),
+    httpOnly: Boolean(cookie.httpOnly),
+    hostOnly: cookie.hostOnly === undefined ? !domain.startsWith('.') : Boolean(cookie.hostOnly),
+    storeId: String(cookie.storeId || ''),
+    sameSite: cookie.sameSite,
+    expirationDate: cookie.expirationDate,
+    partitionKey: cookie.partitionKey
+  };
+}
+
+function sessionCookieMatches(record, url) {
+  try {
+    const target = new URL(url);
+    const host = target.hostname.toLowerCase().replace(/\.$/, '');
+    const rawDomain = String(record.domain || '').toLowerCase();
+    const domain = rawDomain.replace(/^\./, '').replace(/\.$/, '');
+    if (!host || !domain) return false;
+    const hostOnly = record.hostOnly === undefined ? !rawDomain.startsWith('.') : Boolean(record.hostOnly);
+    if (hostOnly ? host !== domain : host !== domain && !host.endsWith(`.${domain}`)) return false;
+    const requestPath = target.pathname || '/';
+    const cookiePath = String(record.path || '/');
+    if (!requestPath.startsWith(cookiePath)) return false;
+    if (!cookiePath.endsWith('/') && requestPath.length > cookiePath.length &&
+        requestPath[cookiePath.length] !== '/') return false;
+    if (record.secure && target.protocol !== 'https:') return false;
+    if (record.expirationDate !== undefined && Number(record.expirationDate) <= Date.now() / 1000) return false;
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function sessionCookieHeader(entry, url) {
+  if (Array.isArray(entry.cookieRecords) && entry.cookieRecords.length) {
+    const pairs = [];
+    const seen = new Set();
+    for (const record of entry.cookieRecords) {
+      if (!record || !record.name || !sessionCookieMatches(record, url)) continue;
+      const key = JSON.stringify([record.name, record.value, record.domain,
+        record.path, record.partitionKey || null]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      pairs.push(`${record.name}=${record.value == null ? '' : record.value}`);
+      if (pairs.length >= 40) break;
+    }
+    return pairs.length ? pairs.join('; ') : null;
+  }
+  return entry.cookieHeader || null;
+}
+
 async function captureSiteAuth(url, pageUrl) {
   try {
     const target = new URL(url);
@@ -15484,8 +15760,17 @@ async function captureSiteAuth(url, pageUrl) {
     if (!cookies || cookies.length === 0) {
       return;
     }
+    const jar = typeof mediaCookieJarFor === 'function'
+      ? await mediaCookieJarFor(url, pageUrl)
+      : null;
+    const records = jar ? jar.records : cookies.map(cookie => sessionCookieRecord(cookie, url));
+    const legacy = jar ? jar.cookies : cookies.reduce((out, cookie) => {
+      if (!Object.prototype.hasOwnProperty.call(out, cookie.name)) out[cookie.name] = cookie.value;
+      return out;
+    }, {});
     await saveSiteAuth(target.origin, {
-      cookieHeader: cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
+      cookieHeader: Object.entries(legacy).map(([name, value]) => `${name}=${value}`).join('; '),
+      cookieRecords: records
     });
 
 
@@ -15641,24 +15926,37 @@ async function resumeAwaitingSessionTasks(origin) {
 
 async function authHeadersFor(url) {
   try {
-    const entry = (await getSiteAuthMap())[new URL(url).origin];
+    const map = await getSiteAuthMap();
+    const origin = new URL(url).origin;
+    const exact = map[origin];
+    let cookieEntry = exact;
+
+
+
+    if (!cookieEntry || (Array.isArray(cookieEntry.cookieRecords) &&
+        cookieEntry.cookieRecords.length && !sessionCookieHeader(cookieEntry, url))) {
+      cookieEntry = Object.values(map).find(candidate => candidate !== exact &&
+        Array.isArray(candidate.cookieRecords) && candidate.cookieRecords.length &&
+        sessionCookieHeader(candidate, url));
+    }
+    const entry = exact || cookieEntry;
     if (!entry) {
       return {};
     }
     const headers = {};
-    if (entry.cookieHeader &&
-        Date.now() - (entry.capturedAt || 0) < SITE_AUTH_COOKIE_TTL_MS) {
-      headers.Cookie = entry.cookieHeader;
+    if (cookieEntry && Date.now() - (cookieEntry.capturedAt || 0) < SITE_AUTH_COOKIE_TTL_MS) {
+      const cookie = sessionCookieHeader(cookieEntry, url);
+      if (cookie) headers.Cookie = cookie;
     }
-    if (entry.authHeader &&
-        Date.now() - (entry.capturedAt || 0) < SITE_AUTH_HEADER_TTL_MS) {
+    if (exact && exact.authHeader &&
+        Date.now() - (exact.capturedAt || 0) < SITE_AUTH_HEADER_TTL_MS) {
 
 
-      const at = entry.authHeader.indexOf(':');
+      const at = exact.authHeader.indexOf(':');
       if (at > 0) {
-        const name = entry.authHeader.slice(0, at).trim();
+        const name = exact.authHeader.slice(0, at).trim();
         if (name) {
-          headers[name] = entry.authHeader.slice(at + 1).trim();
+          headers[name] = exact.authHeader.slice(at + 1).trim();
         }
       }
     }
@@ -16597,6 +16895,25 @@ function hubScheduleEventRetry() {
   }, delay);
 }
 
+async function hubEventTicket(session) {
+  const send = typeof fetchWithTimeout === 'function' ? fetchWithTimeout : fetch;
+  const response = await send(`${session.hubUrl}/events-ticket`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session.token}` }
+  });
+
+
+  if (response.status === 404 || response.status === 405) return '';
+  if (!response.ok) {
+    throw new Error(`hub ticket mint failed: HTTP ${response.status}`);
+  }
+  const body = await response.json().catch(() => null);
+  if (!body || !body.ticket) {
+    throw new Error('hub ticket mint returned no ticket');
+  }
+  return String(body.ticket);
+}
+
 async function hubConnectEvents(handlers) {
   if (handlers) {
     hubEventHandlers = handlers;
@@ -16625,7 +16942,11 @@ async function hubConnectEvents(handlers) {
   }
 
   try {
-    hubEventSource = new EventSource(`${session.hubUrl}/events?token=${encodeURIComponent(session.token)}`);
+    const ticket = await hubEventTicket(session);
+    const credential = ticket
+      ? `ticket=${encodeURIComponent(ticket)}`
+      : `token=${encodeURIComponent(session.token)}`;
+    hubEventSource = new EventSource(`${session.hubUrl}/events?${credential}`);
   } catch (error) {
     console.warn('Failed to connect to hub events:', error.message);
     hubScheduleEventRetry();
@@ -16833,19 +17154,110 @@ async function hubDownloadRoot(absoluteTarget) {
 
 
 
-async function mediaCookiesFor(url) {
-  if (!chrome.cookies || !chrome.cookies.getAll) return null;
-  try {
-    const list = await chrome.cookies.getAll({ url });
-    if (!Array.isArray(list) || list.length === 0) return null;
-    const jar = {};
-    for (const cookie of list.slice(0, 40)) {
-      if (cookie && cookie.name) jar[cookie.name] = cookie.value;
-    }
-    return Object.keys(jar).length > 0 ? jar : null;
-  } catch (error) {
-    return null;
+function scopedCookieRecord(cookie, storeId, targetUrl) {
+  let rawDomain = String(cookie.domain || '');
+  if (!rawDomain && targetUrl) {
+    try { rawDomain = new URL(targetUrl).hostname; } catch (error) {   }
   }
+  const record = {
+    name: String(cookie.name),
+    value: String(cookie.value == null ? '' : cookie.value),
+    domain: rawDomain,
+    path: String(cookie.path || '/'),
+    secure: Boolean(cookie.secure),
+    httpOnly: Boolean(cookie.httpOnly),
+    hostOnly: cookie.hostOnly === undefined ? !rawDomain.startsWith('.') : Boolean(cookie.hostOnly),
+    storeId: String(cookie.storeId || storeId || '')
+  };
+  for (const field of ['sameSite', 'expirationDate', 'partitionKey']) {
+    if (cookie[field] !== undefined) record[field] = cookie[field];
+  }
+  return record;
+}
+
+function scopedCookieIdentity(record) {
+  return JSON.stringify([
+    record.name, record.domain, record.path, record.storeId,
+    record.partitionKey || null
+  ]);
+}
+
+function flatCookieJar(records) {
+  const jar = {};
+  for (const record of records) {
+
+
+    if (!Object.prototype.hasOwnProperty.call(jar, record.name)) {
+      jar[record.name] = record.value;
+    }
+  }
+  return jar;
+}
+
+async function mediaCookieRecordsFor(url, pageUrl) {
+  if (!chrome.cookies || !chrome.cookies.getAll) return null;
+  const records = new Map();
+  const addCookies = (list, storeId, targetUrl) => {
+    for (const cookie of list || []) {
+      if (!cookie || !cookie.name) continue;
+      const record = scopedCookieRecord(cookie, storeId, targetUrl);
+      const key = scopedCookieIdentity(record);
+      if (!records.has(key)) records.set(key, record);
+    }
+  };
+  const getAll = async (query, firstPartyDomain) => {
+    try {
+      return (await chrome.cookies.getAll(query)) || [];
+    } catch (error) {
+      if (!firstPartyDomain || query.firstPartyDomain) throw error;
+      return (await chrome.cookies.getAll({ ...query, firstPartyDomain })) || [];
+    }
+  };
+  const targets = [...new Set([url, pageUrl].filter(Boolean))];
+  let firstPartyDomain = null;
+  try {
+    firstPartyDomain = new URL(pageUrl || url).hostname;
+  } catch (error) {
+
+  }
+
+
+
+  for (const target of targets) {
+    try {
+      addCookies(await getAll({ url: target }, firstPartyDomain), '', target);
+    } catch (error) {
+
+    }
+  }
+  if (chrome.cookies.getAllCookieStores) {
+    try {
+      const stores = await chrome.cookies.getAllCookieStores();
+      for (const store of stores || []) {
+        if (!store || !store.id) continue;
+        for (const target of targets) {
+          try {
+            addCookies(await getAll({ url: target, storeId: store.id }, firstPartyDomain), store.id, target);
+          } catch (error) {
+
+          }
+        }
+      }
+    } catch (error) {
+
+    }
+  }
+  return records.size ? [...records.values()] : null;
+}
+
+async function mediaCookieJarFor(url, pageUrl) {
+  const records = await mediaCookieRecordsFor(url, pageUrl);
+  return records ? { cookies: flatCookieJar(records), records } : null;
+}
+
+async function mediaCookiesFor(url, pageUrl) {
+  const jar = await mediaCookieJarFor(url, pageUrl);
+  return jar ? jar.cookies : null;
 }
 
 
@@ -16915,9 +17327,10 @@ async function hubEnqueue(downloadTask) {
       item.proxy = socks;
     }
   }
-  const cookies = await mediaCookiesFor(downloadTask.url);
-  if (cookies) {
-    item.cookies = cookies;
+  const cookieJar = await mediaCookieJarFor(downloadTask.url, downloadTask.pageUrl);
+  if (cookieJar) {
+    item.cookies = cookieJar.cookies;
+    item.cookieRecords = cookieJar.records;
   }
 
 
@@ -17194,6 +17607,12 @@ async function hubRemint(session, itemId, url) {
   }).catch(() => null);
 }
 
+function mintFallbackUrl(item) {
+
+
+  return item.pageUrl || item.referer || item.url;
+}
+
 async function hubMintOne(session, item, state = {}) {
   const key = mintPathKey(item.url);
   if (!key) return false;
@@ -17202,7 +17621,9 @@ async function hubMintOne(session, item, state = {}) {
   if (hostname.endsWith('.onion')) {
 
 
-    const response = await hubRemint(session, item.itemId, item.url);
+
+    const fallback = mintFallbackUrl(item);
+    const response = await hubRemint(session, item.itemId, fallback);
     return Boolean(response && response.ok);
   }
   let tab = null;
@@ -17228,11 +17649,12 @@ async function hubMintOne(session, item, state = {}) {
 
 
   if (!tab || tab.id == null) {
-    const response = await hubRemint(session, item.itemId, item.url);
+    const fallback = mintFallbackUrl(item);
+    const response = await hubRemint(session, item.itemId, fallback);
     return Boolean(response && response.ok);
   }
   const freshPromise = mintWait(tab.id, key);
-  const target = item.referer || item.url;
+  const target = mintFallbackUrl(item);
   if (typeof chrome.tabs.update === 'function') {
     await chrome.tabs.update(tab.id, { url: target }).catch(() => null);
   } else if (typeof chrome.tabs.reload === 'function') {
@@ -17241,8 +17663,8 @@ async function hubMintOne(session, item, state = {}) {
   const fresh = await freshPromise;
 
 
-
-  const response = await hubRemint(session, item.itemId, fresh || item.url);
+  const fallback = mintFallbackUrl(item);
+  const response = await hubRemint(session, item.itemId, fresh || fallback);
   return Boolean(response && response.ok);
 }
 
@@ -17301,6 +17723,10 @@ if (typeof module !== 'undefined' && module.exports) {
     hubTokenFromPair,
     forgetHubSession,
     hubConnectEvents,
+    hubEventTicket,
+    mediaCookieJarFor,
+    mediaCookieRecordsFor,
+    mediaCookiesFor,
     hubCloseEvents,
     hubEnqueue,
     hubQueueBacklog,
@@ -17312,6 +17738,8 @@ if (typeof module !== 'undefined' && module.exports) {
     hubCancelItem,
     hubItemStates,
     hubMintPass,
+    hubMintOne,
+    mintFallbackUrl,
     mintMatch,
     hubLinkPeek,
     hubFailureSummary,
@@ -17812,16 +18240,75 @@ async function handleMsgInitiateGoogleAuth(request, respond, _sender) {
 
   await chrome.storage.local.set({
     googleDriveAccessToken: accessToken,
-    googleDriveEmail: email
+    googleDriveEmail: email,
+    googleDriveRefreshToken: (tokenResult && tokenResult.refreshToken) || null,
+    googleDriveTokenExpiry: googleDriveExpiryFromResult(tokenResult)
   });
-  await chrome.storage.local.remove([
-    'googleDriveRefreshToken',
-    'googleDriveTokenExpiry'
-  ]);
 
   respond({ success: true, email });
   return;
 }
+}
+
+function googleDriveExpiryFromResult(result) {
+  if (!result || typeof result === 'string') return null;
+  if (result.expirationTime) {
+    const value = Number(result.expirationTime);
+    return value < 1000000000000 ? value * 1000 : value;
+  }
+  if (result.expiresIn) return Date.now() + Number(result.expiresIn) * 1000;
+  return null;
+}
+
+async function googleDriveAccessToken(forceRefresh = false) {
+  const settings = await chrome.storage.local.get([
+    'googleDriveAccessToken', 'googleDriveRefreshToken', 'googleDriveTokenExpiry'
+  ]);
+  const expiry = Number(settings.googleDriveTokenExpiry || 0);
+  if (!forceRefresh && settings.googleDriveAccessToken && (!expiry || expiry > Date.now())) {
+    return settings.googleDriveAccessToken;
+  }
+  if (!chrome.identity || typeof chrome.identity.getAuthToken !== 'function') {
+    throw new Error('Google Drive grant expired; reconnect');
+  }
+  const result = await chrome.identity.getAuthToken({
+    interactive: false,
+    scopes: [GOOGLE_OAUTH.scope]
+  });
+  const token = typeof result === 'string' ? result : result && result.token;
+  if (!token) throw new Error('Google Drive grant expired; reconnect');
+  await chrome.storage.local.set({
+    googleDriveAccessToken: token,
+    googleDriveRefreshToken: (result && result.refreshToken) || settings.googleDriveRefreshToken || null,
+    googleDriveTokenExpiry: googleDriveExpiryFromResult(result)
+  });
+  return token;
+}
+
+async function handleMsgRevokeGoogleDrive(_request, respond, _sender) {
+  const settings = await chrome.storage.local.get([
+    'googleDriveAccessToken', 'googleDriveRefreshToken'
+  ]);
+  const token = settings.googleDriveRefreshToken || settings.googleDriveAccessToken;
+  try {
+    if (token) {
+      const response = await fetchWithTimeout(
+        `https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`,
+        { method: 'POST', timeoutMs: FETCH_TIMEOUT_MS }
+      );
+      if (!response.ok) throw new Error(`Google revocation failed: ${response.status}`);
+    }
+    await chrome.storage.local.remove([
+      'googleDriveAccessToken', 'googleDriveRefreshToken',
+      'googleDriveTokenExpiry', 'googleDriveEmail'
+    ]);
+    respond({ success: true, revoked: Boolean(token) });
+  } catch (error) {
+
+
+    respond({ success: false, error: error.message });
+  }
+  return;
 }
 
 
@@ -18444,6 +18931,7 @@ async function handleMsgFetchArticle(request, respond, _sender) {
         url: request.url,
         mode: request.mode || null,
         cookieHeader: (siteEntry && siteEntry.cookieHeader) || null,
+        cookieRecords: (siteEntry && siteEntry.cookieRecords) || null,
         authHeader: (siteEntry && siteEntry.authHeader) || null
       }, 45000);
     } catch (error) {
@@ -18970,6 +19458,20 @@ async function handleMsgClearFailureLog(request, respond, _sender) {
 
 
 
+
+
+
+async function tabIdForDownloadRetry(record) {
+  const url = record && (record.url || (record.urls && record.urls[0]));
+  if (!url) return null;
+  if (!isOnionUrl(url)) {
+    return Number.isFinite(record.tabId) ? record.tabId : null;
+  }
+
+
+  return await tabIdForPageUrl(record.pageUrl || url).catch(() => null);
+}
+
 async function handleMsgDownloadInlineData(request, respond, _sender) {
 {
   const mediaInfo = request.mediaInfo || {};
@@ -19326,6 +19828,7 @@ async function handleMsgRetryDownload(request, respond, _sender) {
 
 
     pageUrl: record.pageUrl || (await activeTabUrl()),
+    tabId: await tabIdForDownloadRetry(record),
     thumbnail: record.thumbnail || null,
     force: true
   });
@@ -19364,6 +19867,7 @@ async function handleMsgBypassDownload(request, respond, _sender) {
     site: record.site || null,
     tags: record.tags || null,
     pageUrl: record.pageUrl || (await activeTabUrl()),
+    tabId: await tabIdForDownloadRetry(record),
     thumbnail: record.thumbnail || null,
     bypass: true,
     force: true
@@ -20026,6 +20530,12 @@ function offscreenMergeLaneAvailable() {
 
 let offscreenMergeDocument = null;
 
+function resetOffscreenMergeDocument() {
+
+
+  offscreenMergeDocument = null;
+}
+
 async function ensureOffscreenMergeDocument() {
   if (offscreenMergeDocument) {
     return offscreenMergeDocument;
@@ -20051,7 +20561,7 @@ async function ensureOffscreenMergeDocument() {
     }
   })().catch((error) => {
 
-    offscreenMergeDocument = null;
+    resetOffscreenMergeDocument();
     throw error;
   });
   return offscreenMergeDocument;
@@ -20082,7 +20592,16 @@ function encodeMergePart(part) {
 
 async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
   await ensureOffscreenMergeDocument();
-  const port = chrome.runtime.connect();
+  let port;
+  try {
+    port = chrome.runtime.connect();
+  } catch (error) {
+    resetOffscreenMergeDocument();
+    throw error;
+  }
+  if (port.onDisconnect && typeof port.onDisconnect.addListener === 'function') {
+    port.onDisconnect.addListener(resetOffscreenMergeDocument);
+  }
   let keepPort = false;
   try {
     return await new Promise((resolve, reject) => {
@@ -20197,6 +20716,9 @@ async function downloadViaOffscreenDocument(chunks, mime, downloadOptions) {
       }
     });
   } finally {
+
+
+    resetOffscreenMergeDocument();
     if (!keepPort) {
       try {
         port.disconnect();
@@ -20254,6 +20776,7 @@ if (typeof module !== 'undefined' && module.exports) {
     OFFSCREEN_MERGE_ANSWER_MS,
     offscreenMergeLaneAvailable,
     ensureOffscreenMergeDocument,
+    resetOffscreenMergeDocument,
     downloadViaOffscreenDocument,
     scheduleObjectUrlRevocation
   };

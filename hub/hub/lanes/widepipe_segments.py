@@ -16,7 +16,8 @@ import re
 import shutil
 import time
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -163,6 +164,11 @@ class Track:
     # different KIDs, and the mux has to pick the key by it, not by position.
     # Empty when the manifest declares none (HLS carries no per-track KID).
     kid: str = ""
+    # HLS master rendition/group identity. These are empty for DASH and media
+    # playlists; they let choose_tracks keep the audio group belonging to the
+    # selected video variant instead of picking an unrelated rendition.
+    group_id: str = ""
+    audio_group: str = ""
 
 
 @dataclass
@@ -201,12 +207,60 @@ def _content_kid(element) -> str:
     return ""
 
 
+def _segment_node(rep, adaptation, period, tag: str):
+    """Merge a segment declaration by Representation > Adaptation > Period.
+
+    Attributes are inherited independently, so a representation can override
+    only `media` while retaining the adaptation's duration/timescale. Child
+    nodes (notably SegmentTimeline, Initialization and SegmentURL) use the
+    highest-precedence declaration of each local name.
+    """
+    nodes = []
+    for element in (period, adaptation, rep):
+        if element is None:
+            continue
+        node = next((child for child in list(element) if _local(child.tag) == tag), None)
+        if node is not None:
+            nodes.append(node)
+    if not nodes:
+        return None
+    merged = ET.Element(nodes[-1].tag)
+    for node in nodes:  # low precedence to high precedence
+        merged.attrib.update(node.attrib)
+    for node in reversed(nodes):  # high precedence children win by local name
+        groups = {}
+        for child in list(node):
+            groups.setdefault(_local(child.tag), []).append(child)
+        for local_name, children in groups.items():
+            # SegmentURL is repeatable: override the lower-precedence group,
+            # but retain every sibling within the winning declaration.
+            if any(_local(existing.tag) == local_name for existing in list(merged)):
+                continue
+            for child in children:
+                merged.append(deepcopy(child))
+    return merged
+
+
 def _track_from_representation(rep, base: str, kind: str, period_duration_ms: int = 0,
-                               adaption_kid: str = "") -> Track | None:
+                               adaption_kid: str = "", adaptation=None, period=None) -> Track | None:
     init = ""
     segments: list[str] = []
-    segment_list = next((c for c in list(rep) if _local(c.tag) == "segmentlist"), None)
-    template = next((c for c in list(rep) if _local(c.tag) == "segmenttemplate"), None)
+    segment_list = _segment_node(rep, adaptation, period, "segmentlist")
+    template = _segment_node(rep, adaptation, period, "segmenttemplate")
+    # Precedence is between declarations, not between syntax names. A
+    # representation template overrides an adaptation list; within one element
+    # the historical SegmentList-first choice is retained.
+    for element in (rep, adaptation, period):
+        if element is None:
+            continue
+        direct_list = next((c for c in list(element) if _local(c.tag) == "segmentlist"), None)
+        direct_template = next((c for c in list(element) if _local(c.tag) == "segmenttemplate"), None)
+        if direct_list is not None:
+            template = None
+            break
+        if direct_template is not None:
+            segment_list = None
+            break
     if segment_list is not None:
         init_node = next((c for c in list(segment_list) if _local(c.tag) == "initialization"), None)
         if init_node is not None and init_node.get("sourceURL"):
@@ -220,32 +274,52 @@ def _track_from_representation(rep, base: str, kind: str, period_duration_ms: in
             init = urljoin(base, _expand(init_tmpl, rep, 0))
         media_tmpl = template.get("media") or ""
         start = int(template.get("startNumber") or 1)
+        timescale = int(template.get("timescale") or 1)
         timeline = next((c for c in list(template) if _local(c.tag) == "segmenttimeline"), None)
         numbers: list[tuple[int, int]] = []
         if timeline is not None:
+            entries = [entry for entry in timeline if _local(entry.tag) == "s"]
             time_value = 0
             number = start
-            for entry in timeline:
-                if _local(entry.tag) != "s":
-                    continue
+            for index, entry in enumerate(entries):
                 duration = int(entry.get("d") or 0)
                 repeat = int(entry.get("r") or 0)
-                time_value = int(entry.get("t") or time_value)
-                for _ in range(repeat + 1):
+                if entry.get("t") is not None:
+                    time_value = int(entry.get("t"))
+                if repeat >= 0:
+                    count = repeat + 1
+                else:
+                    # r=-1 ends at the next explicit S@t, or at the Period
+                    # boundary. Without either there is no finite expansion;
+                    # name the malformed/unsupported manifest instead of
+                    # silently returning an empty track or looping forever.
+                    next_start = next((int(later.get("t")) for later in entries[index + 1:]
+                                       if later.get("t") is not None), None)
+                    period_end = (period_duration_ms * timescale / 1000
+                                  if period_duration_ms else None)
+                    end = next_start if next_start is not None else period_end
+                    if not duration or end is None:
+                        raise SegmentError(
+                            "engine-failed", "segment timeline negative repeat has no finite end")
+                    count = max(0, int((end - time_value + duration - 1) // duration))
+                for _ in range(count):
                     numbers.append((number, time_value))
                     number += 1
                     time_value += duration
         else:
             duration = int(template.get("duration") or 0)
-            timescale = int(template.get("timescale") or 1)
-            period_ms = period_duration_ms
-            if duration and period_ms:
-                count = max(1, period_ms * timescale // (duration * 1000))
+            if duration and period_duration_ms:
+                # Ceiling, not floor: the last segment may be shorter than the
+                # nominal duration but is still part of the Period.
+                count = max(1, int((period_duration_ms * timescale + duration * 1000 - 1)
+                                   // (duration * 1000)))
                 numbers = [(start + i, 0) for i in range(count)]
         for number, time_value in numbers:
             segments.append(urljoin(base, _expand(media_tmpl, rep, number, time_value)))
-    height = int(rep.get("height") or 0)
-    bandwidth = int(rep.get("bandwidth") or 0)
+    height = int(rep.get("height") or
+                 (adaptation.get("height") if adaptation is not None else 0) or 0)
+    bandwidth = int(rep.get("bandwidth") or
+                    (adaptation.get("bandwidth") if adaptation is not None else 0) or 0)
     if not segments and not init:
         return None
     return Track(kind=kind, height=height, bandwidth=bandwidth,
@@ -261,11 +335,31 @@ def _duration_ms(value: str | None) -> int:
     return int(((int(hours or 0) * 60 + int(minutes or 0)) * 60 + float(seconds or 0)) * 1000)
 
 
+_DASH_TOKEN = re.compile(
+    r"\$(RepresentationID|Bandwidth|Number|Time)(?:%([0-9]*d))?\$?")
+
+
 def _expand(template: str, rep, number: int, time_value: int = 0) -> str:
-    return (template.replace("$RepresentationID$", rep.get("id") or "")
-            .replace("$Bandwidth$", rep.get("bandwidth") or "")
-            .replace("$Number$", str(number))
-            .replace("$Time$", str(time_value)))
+    values = {
+        "RepresentationID": rep.get("id") or "",
+        "Bandwidth": rep.get("bandwidth") or "",
+        "Number": number,
+        "Time": time_value,
+    }
+
+    def substitute(match):
+        value = values[match.group(1)]
+        format_spec = match.group(2)
+        if not format_spec:
+            return str(value)
+        try:
+            return ( "%" + format_spec) % value
+        except (TypeError, ValueError):
+            # An unknown/unsupported format stays visible rather than being
+            # silently replaced with a different URL token.
+            return match.group(0)
+
+    return _DASH_TOKEN.sub(substitute, template)
 
 
 def _kind_of(adaptation) -> str:
@@ -299,7 +393,7 @@ def parse_dash(text: str, base_url: str) -> ParsedManifest:
             for rep in reps:
                 rep_base = _base_url(rep, adapting_base)
                 track = _track_from_representation(rep, rep_base, kind, period_duration,
-                                                   adaption_kid)
+                                                   adaption_kid, adaptation, period)
                 if track:
                     tracks.append(track)
     if not tracks:
@@ -319,7 +413,17 @@ def _key_marker(line: str) -> str:
     return "/".join(bits) or "unknown"
 
 
-def parse_hls(text: str, base_url: str) -> ParsedManifest:
+def _hls_attr(line: str, name: str) -> str:
+    """Read one attribute from an EXT-X tag, respecting quoted commas."""
+    attributes = line.split(":", 1)[1] if ":" in line else ""
+    match = re.search(r'(?:^|,)' + re.escape(name) + r'=("([^"]*)"|[^,]*)',
+                      attributes, re.IGNORECASE)
+    if not match:
+        return ""
+    return match.group(2) if match.group(2) is not None else match.group(1)
+
+
+def parse_hls(text: str, base_url: str, track_kind: str = "video") -> ParsedManifest:
     lines = [line.strip() for line in text.splitlines()]
     markers: list[str] = []
     for line in lines:
@@ -332,7 +436,19 @@ def parse_hls(text: str, base_url: str) -> ParsedManifest:
             markers.append(marker)
     encrypted = tuple(markers[:3])
     variants: list[Track] = []
+    renditions: list[Track] = []
     for index, line in enumerate(lines):
+        if line.startswith("#EXT-X-MEDIA"):
+            if (_hls_attr(line, "TYPE").upper() == "AUDIO"
+                    and _hls_attr(line, "URI")):
+                renditions.append(Track(
+                    kind="audio", height=0,
+                    bandwidth=int(_hls_attr(line, "BANDWIDTH") or 0),
+                    init_url="", segments=(),
+                    playlist_url=urljoin(base_url, _hls_attr(line, "URI")),
+                    group_id=_hls_attr(line, "GROUP-ID"),
+                ))
+            continue
         if not line.startswith("#EXT-X-STREAM-INF"):
             continue
         resolution = re.search(r"RESOLUTION=(\d+)x(\d+)", line)
@@ -347,9 +463,10 @@ def parse_hls(text: str, base_url: str) -> ParsedManifest:
             bandwidth=int(bandwidth.group(1)) if bandwidth else 0,
             init_url="", segments=(),
             playlist_url=urljoin(base_url, uri),
+            audio_group=_hls_attr(line, "AUDIO"),
         ))
     if variants:
-        return ParsedManifest(kind="hls-master", tracks=tuple(variants),
+        return ParsedManifest(kind="hls-master", tracks=tuple(variants + renditions),
                               encrypted=encrypted)
 
     init = ""
@@ -384,16 +501,71 @@ def parse_hls(text: str, base_url: str) -> ParsedManifest:
     if not segments:
         raise SegmentError("engine-failed", "HLS playlist declares no segments")
     return ParsedManifest(kind="hls", tracks=(Track(
-        kind="video", height=0, bandwidth=0, init_url=init,
+        kind=track_kind, height=0, bandwidth=0, init_url=init,
         segments=tuple(segments), ranges=tuple(ranges)),),
         encrypted=encrypted)
 
 
-def parse_manifest(text: str, base_url: str, kind: str | None = None) -> ParsedManifest:
+def _body_manifest_kind(text: str) -> str | None:
+    """Identify a manifest grammar from bounded body text, not its URL."""
+    head = (text or "").lstrip()[:8192]
+    if re.search(r"(?m)^#EXTM3U\b", head) or re.search(r"(?m)^#EXT-X-", head):
+        return "hls"
+    if re.search(r"<(?:[A-Za-z_][\w.-]*:)?MPD(?:\s|>)", head, re.IGNORECASE):
+        return "dash"
+    return None
+
+
+def detect_manifest_kind(text: str, base_url: str = "", kind: str | None = None) -> str | None:
+    """Return a body/hint/suffix manifest kind, or None when unknown."""
+    body_kind = _body_manifest_kind(text)
+    if body_kind:
+        return body_kind
+    hint = (kind or "").lower()
+    if hint == "dash":
+        return "dash"
+    if hint in ("hls", "hls-master", "audio"):
+        return "hls"
     path = urlsplit(base_url).path.lower()
-    if kind == "dash" or path.endswith(".mpd"):
+    if path.endswith(".mpd"):
+        return "dash"
+    if path.endswith((".m3u8", ".m3u")):
+        return "hls"
+    return None
+
+
+def parse_manifest(text: str, base_url: str, kind: str | None = None) -> ParsedManifest:
+    detected = detect_manifest_kind(text, base_url, kind)
+    if detected == "dash":
         return parse_dash(text, base_url)
-    return parse_hls(text, base_url)
+    # Unknown input retains the historical HLS attempt; its parser will name
+    # the absence of segments instead of silently selecting DASH by suffix.
+    # An explicit audio hint is the one case where a media playlist can name
+    # its only track's kind; unknown playlists remain video for compatibility.
+    return parse_hls(text, base_url, "audio" if (kind or "").lower() == "audio" else "video")
+
+
+def _audio_item_hint(item: dict) -> bool:
+    metadata = item.get("metadata") or {}
+    for source in (item, metadata):
+        kind = str(source.get("kind") or source.get("mediaKind") or "").lower()
+        if kind:
+            return kind in ("audio", "music")
+        mime = str(source.get("mimeType") or source.get("contentType") or "").lower()
+        if mime:
+            return mime.startswith("audio/")
+    return False
+
+
+def _parse_for_item(text: str, base_url: str, item: dict) -> ParsedManifest:
+    """Parse with the original two-argument seam, then apply an audio hint."""
+    parsed = parse_manifest(text, base_url)
+    if getattr(parsed, "kind", None) == "hls" and _audio_item_hint(item):
+        parsed = ParsedManifest(
+            kind=parsed.kind,
+            tracks=tuple(replace(track, kind="audio") for track in parsed.tracks),
+            encrypted=parsed.encrypted)
+    return parsed
 
 
 def choose_tracks(parsed: ParsedManifest, max_height: int | None = None,
@@ -402,6 +574,8 @@ def choose_tracks(parsed: ParsedManifest, max_height: int | None = None,
     audio = [track for track in parsed.tracks if track.kind == "audio"]
     if not video:
         video = audio
+    if not video:
+        return None, None
     if max_height:
         capped = [track for track in video if track.height and track.height <= max_height]
         video = capped or video
@@ -409,6 +583,11 @@ def choose_tracks(parsed: ParsedManifest, max_height: int | None = None,
         chosen_video = min(video, key=lambda t: (t.height or 10**9, t.bandwidth))
     else:
         chosen_video = max(video, key=lambda t: (t.height, t.bandwidth))
+    if chosen_video.audio_group:
+        # A master can carry several audio groups. Never lend the selected
+        # video a rendition belonging to a different group.
+        audio = [track for track in audio
+                 if track.group_id == chosen_video.audio_group]
     chosen_audio = max(audio, key=lambda t: t.bandwidth) if audio else None
     if chosen_audio is chosen_video:
         # Audio-only manifest: one track. Reporting it as video *and* audio
@@ -436,9 +615,12 @@ def cenc_requirement(parsed: ParsedManifest, url: str) -> SegmentError | None:
         f"and no engine is configured to decrypt them; nothing fetched")
 
 
-def looks_like_manifest(url: str) -> bool:
+def looks_like_manifest(url: str, text: str | None = None) -> bool:
     """A stream manifest, not a file: the segment lane owns these even when no
-    CENC engine is configured (parity plan Phase 3)."""
+    CENC engine is configured (parity plan Phase 3). When body text is
+    available, its grammar wins over an extensionless or misleading URL."""
+    if text is not None and _body_manifest_kind(text):
+        return True
     path = urlsplit(str(url or "")).path.lower()
     return path.endswith((".m3u8", ".m3u", ".mpd"))
 
@@ -688,9 +870,17 @@ class SegmentDownloader:
                         if fresh:
                             loaded, expired = self._fetch_manifest(item, fresh)
                             if not expired:
-                                parsed = parse_manifest(loaded[1], loaded[0])
-                                refreshed_track, _ = choose_tracks(
+                                parsed = _parse_for_item(loaded[1], loaded[0], item)
+                                refreshed_video, refreshed_audio = choose_tracks(
                                     parsed, item.get("maxHeight"), item.get("preferSd"))
+                                refreshed_track = (refreshed_audio if name == "audio"
+                                                   else refreshed_video)
+                                if (name == "audio" and refreshed_track is None
+                                        and refreshed_video is not None
+                                        and refreshed_video.kind == "audio"):
+                                    # Audio-only manifests use the primary
+                                    # return; there is no second audio return.
+                                    refreshed_track = refreshed_video
                                 if refreshed_track and index <= len(refreshed_track.segments):
                                     url = refreshed_track.segments[index - 1]
                                     new_range = (
@@ -767,14 +957,43 @@ class SegmentDownloader:
             stage = "manifest"
             loaded = self._load(item, item["url"])
             final_url, text = loaded
-            parsed = parse_manifest(text, final_url)
+            parsed = _parse_for_item(text, final_url, item)
             if parsed.kind == "hls-master":
-                video, _ = choose_tracks(parsed, item.get("maxHeight"), item.get("preferSd"))
-                if not video or not video.playlist_url:
+                master = parsed
+                primary, alternate = choose_tracks(
+                    master, item.get("maxHeight"), item.get("preferSd"))
+                if _audio_item_hint(item) and alternate:
+                    # An explicitly audio item wants the rendition, not the
+                    # video variant that happens to reference the same group.
+                    primary, alternate = alternate, None
+                if not primary or not primary.playlist_url:
                     raise SegmentError("engine-failed", "HLS master has no playable variant")
-                loaded = self._load(item, video.playlist_url)
+                loaded = self._load(item, primary.playlist_url)
                 final_url, text = loaded
-                parsed = parse_hls(text, final_url)
+                media = parse_hls(text, final_url)
+                if _audio_item_hint(item) and media.tracks:
+                    media = ParsedManifest(
+                        kind=media.kind,
+                        tracks=tuple(replace(track, kind="audio") for track in media.tracks),
+                        encrypted=media.encrypted)
+                tracks = list(media.tracks)
+                if primary.kind == "audio" and tracks:
+                    # Audio-only masters use the same primary transport field
+                    # downstream, but must not have their only track relabeled
+                    # as video merely because it occupies that field.
+                    tracks[0] = replace(tracks[0], kind="audio")
+                encrypted = list(master.encrypted) + list(media.encrypted)
+                if alternate and alternate.playlist_url:
+                    audio_loaded = self._load(item, alternate.playlist_url)
+                    audio_media = parse_hls(audio_loaded[1], audio_loaded[0])
+                    if audio_media.tracks:
+                        tracks.append(replace(
+                            audio_media.tracks[0], kind="audio",
+                            group_id=alternate.group_id))
+                        encrypted.extend(audio_media.encrypted)
+                parsed = ParsedManifest(
+                    kind="hls", tracks=tuple(tracks),
+                    encrypted=tuple(dict.fromkeys(encrypted)))
             requirement = cenc_requirement(parsed, final_url)
             if requirement is not None:
                 raise requirement
@@ -782,8 +1001,9 @@ class SegmentDownloader:
             if not video:
                 raise SegmentError("engine-failed", "manifest has no video track")
             stage = "segment"
+            primary_name = "audio" if video.kind == "audio" else "video"
             video_path, count = self._download_track(
-                item, video, "video", temp, on_progress=on_progress)
+                item, video, primary_name, temp, on_progress=on_progress)
             audio_path = None
             if audio:
                 audio_path, _ = self._download_track(

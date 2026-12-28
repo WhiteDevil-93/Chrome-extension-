@@ -14,7 +14,7 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..');
 
-function loadDocument({ downloadImpl = null } = {}) {
+function loadDocument({ downloadImpl = null, BlobImpl = Blob } = {}) {
   const source = fs.readFileSync(path.join(ROOT, 'offscreen-merge.js'), 'utf8');
   const state = {
     downloads: [],
@@ -23,6 +23,7 @@ function loadDocument({ downloadImpl = null } = {}) {
     closed: 0,
     revoked: [],
     blobs: [],
+    blobPartTypes: [],
     connectHandler: null
   };
   const chrome = {
@@ -54,7 +55,12 @@ function loadDocument({ downloadImpl = null } = {}) {
       createObjectURL: (blob) => { state.blobs.push(blob); return URL.createObjectURL(blob); },
       revokeObjectURL: (url) => state.revoked.push(url)
     },
-    Blob,
+    Blob: class TrackedBlob extends BlobImpl {
+      constructor(parts, options) {
+        super(parts, options);
+        state.blobPartTypes.push(parts.map(part => part instanceof BlobImpl ? 'blob' : 'raw'));
+      }
+    },
     atob,
     // The idle-close clock completes on the next tick: the guard checks
     // (ports, downloads) still run first, so an active merge never closes.
@@ -152,6 +158,19 @@ describe('offscreen-merge document', () => {
 
     expect(state.downloads).toHaveLength(1);
     expect(new Uint8Array(await state.blobs[0].arrayBuffer())).toEqual(expected);
+  });
+
+  test('multiple batches spill through Blobs and preserve exact bytes', async () => {
+    const { state } = loadDocument();
+    const port = fakePort(state);
+    port.__message({ type: 'chunk-batch', parts: [new Uint8Array([1, 2])] });
+    port.__message({ type: 'chunk-batch', parts: [new Uint8Array([3, 4])] });
+    port.__message({ type: 'save', mime: 'video/mp4', filename: 'merged.mp4' });
+    await settle();
+
+    expect(state.blobPartTypes.at(-1)).toEqual(['blob', 'blob']);
+    expect(new Uint8Array(await state.blobs[0].arrayBuffer())).toEqual(
+      Uint8Array.from([1, 2, 3, 4]));
   });
 
   test('a refused download answers the worker with an error, not a hang', async () => {

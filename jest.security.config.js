@@ -17,7 +17,7 @@ module.exports = {
   testMatch: [
     '**/tests/native-host-*.test.js',
     '**/tests/media-naming.test.js'
-  ],
-  // host.js is spawned by several suites; release the handles between files.
-  forceExit: true
+  ]
+  // No blanket forceExit: the security gate must expose leaked child processes,
+  // timers and sockets itself. Teardown helpers own pending-request cleanup.
 };

@@ -6,6 +6,7 @@ degrade to lane 2 (server-safe) — feature flag degrades, never hard-fails.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import tempfile
@@ -14,7 +15,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..binaries import probe_binaries
+from ..binaries import invalidate_binary_cache, probe_binaries
+from ..media_kinds import AUDIO_PATH_SUFFIXES
 from ..protocol import ErrorClass, http_error_class, names_proxy_failure
 from .lane2_direct import _acked_from_bytes, _named_error, _proxies_for, _route_name
 
@@ -48,6 +50,29 @@ def _write_cookie_file(jar: dict, url: str, directory: Path) -> Path:
     except OSError:
         pass
     return path
+
+
+def _is_audio_item(item: dict) -> bool:
+    """Whether the item explicitly names an audio deliverable.
+
+    A page URL is not enough to infer this; explicit kind/MIME metadata wins,
+    and only a direct audio suffix is the fallback. Unknown pages retain the
+    traditional video format policy rather than guessing away their video.
+    """
+    metadata = item.get("metadata") or {}
+    for source in (item, metadata):
+        kind = str(source.get("kind") or source.get("mediaKind") or "").lower()
+        if kind:
+            return kind in ("audio", "music")
+        mime = str(source.get("mimeType") or source.get("contentType") or "").lower()
+        if mime:
+            return mime.startswith("audio/")
+    return (urlsplit(item.get("url") or "").path or "").lower().endswith(AUDIO_PATH_SUFFIXES)
+
+
+def _is_numbered_fragment(path: Path, part_path: Path) -> bool:
+    """yt-dlp's disposable fNNN fragment, not an alternate final output."""
+    return re.match(r"^" + re.escape(part_path.name) + r"\.f\d+\.", path.name) is not None
 
 
 def _landed_bytes(part_path: Path) -> int:
@@ -204,9 +229,24 @@ class Lane3Advanced:
         subdir = self.jobs.item_subdir(item)
         part_path = self.disk.part_path(item["finalName"], subdir)
         part_path.parent.mkdir(parents=True, exist_ok=True)
-        base_cmd = [yt_dlp, "--no-playlist", "--force-overwrite"]
+        # The operator wants full-quality media, not a hover preview or trailer.
+        # Match the native host's yt-dlp policy: best available video+audio,
+        # reject preview-shaped titles, and mux the result to MP4.
+        reject_title = "preview|trailer|teaser|sample|promo|thumb|poster"
+        # A Windows .cmd shim lets cmd.exe interpret the regex's pipes unless
+        # the value is quoted. Real yt-dlp .exe launches need no quoting.
+        if os.name == "nt" and str(yt_dlp).lower().endswith((".cmd", ".bat")):
+            reject_title = f'"{reject_title}"'
+        audio_only = _is_audio_item(item)
+        base_cmd = [
+            yt_dlp, "--no-playlist", "--force-overwrite",
+            "--format", "bestaudio/best" if audio_only else "bestvideo+bestaudio/best",
+        ]
+        if not audio_only:
+            base_cmd += ["--reject-title", reject_title,
+                         "--merge-output-format", "mp4"]
         if self.network_only:
-            base_cmd += ["--format", "best", "--hls-prefer-native"]
+            base_cmd += ["--hls-prefer-native"]
         if item.get("referer"):
             base_cmd += ["--referer", item["referer"]]
         # RT-STAMP: only what this hub actually handed the engine. yt-dlp picks
@@ -239,6 +279,10 @@ class Lane3Advanced:
                 try:
                     code, output, timed_out = self._run(cmd, part_path, item_id, on_progress)
                 except OSError as e:
+                    # A binary can be repaired between attempts; do not let a
+                    # cached probe hide the recovery from the next item.
+                    invalidate_binary_cache()
+                    probe_binaries()
                     # RT-LANE3NAMED: `type(e).__name__` alone made a missing
                     # binary, a sharing violation and a forked-too-many-processes
                     # all read identically as `OSError`/`FileNotFoundError`, and
@@ -304,15 +348,24 @@ class Lane3Advanced:
         # yt-dlp appends the container suffix to a template without one, and a
         # merged HLS/DASH download lands as `<part>.<ext>` while its fragments
         # were `<part>.fNNN.<ext>`. The completion step renames the bare `.part`,
-        # so normalise here: keep the largest landing artifact as the `.part`
-        # and drop the leftovers.
+        # so normalise here. Largest wins for an ordinary video; a known audio
+        # item prefers an audio artifact. Only numbered fragments are disposable:
+        # deleting every smaller sibling used to discard a desired alternate
+        # audio/subtitle/final output along with the temporary fragments.
         if not part_path.exists():
             landed = [p for p in part_path.parent.glob(part_path.name + ".*") if p.is_file()]
             if not landed:
                 return {"error": "hub-internal", "code": "yt-dlp-wrote-nothing"}
-            landed.sort(key=lambda p: p.stat().st_size, reverse=True)
-            landed[0].rename(part_path)
-            for leftover in landed[1:]:
+            candidates = landed
+            if audio_only:
+                audio_landed = [p for p in landed if p.suffix.lower() in AUDIO_PATH_SUFFIXES]
+                if audio_landed:
+                    candidates = audio_landed
+            candidates.sort(key=lambda p: p.stat().st_size, reverse=True)
+            candidates[0].rename(part_path)
+            for leftover in candidates[1:]:
+                if not _is_numbered_fragment(leftover, part_path):
+                    continue
                 try:
                     leftover.unlink()
                 except OSError:

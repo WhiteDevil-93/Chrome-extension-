@@ -255,3 +255,25 @@ def test_empty_source_is_a_named_stop(clock):
     with pytest.raises(SessionUnavailable) as exc:
         session_bank.get("media.test")
     assert "no usable cookies" in str(exc.value)
+
+
+
+def test_host_only_cookie_does_not_leak_to_a_sibling_subdomain(clock):
+    session = SessionBank(clock=clock).put(
+        "media.test",
+        [Cookie("host", "exact", "media.test", host_only=True),
+         Cookie("domain", "wide", ".test", host_only=False)])
+    assert session.cookie_header(clock.now, "media.test") == "host=exact; domain=wide"
+    assert session.cookie_header(clock.now, "sub.media.test") == "domain=wide"
+
+
+def test_netscape_tailmatch_and_json_host_only_are_preserved():
+    netscape = bank.parse_netscape(
+        "media.test\tFALSE\t/\tFALSE\t0\thost\tvalue\n"
+        ".test\tTRUE\t/\tFALSE\t0\tdomain\tvalue")
+    assert netscape[0].host_only is True
+    assert netscape[1].host_only is False
+    parsed = bank.parse_json_cookies(
+        '[{"name":"host","domain":"media.test","value":"v","hostOnly":true},'
+        '{"name":"domain","domain":".test","value":"v","hostOnly":false}]')
+    assert [cookie.host_only for cookie in parsed] == [True, False]

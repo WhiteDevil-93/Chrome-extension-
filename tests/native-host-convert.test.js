@@ -15,6 +15,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const initialRoots = process.env.ABLIERATED_HOST_ROOTS;
+process.env.ABLIERATED_HOST_ROOTS = os.tmpdir();
 const host = require('../native-host/host.js');
 
 // Capture the host's stdout writes (4-byte LE length + JSON) as parsed messages.
@@ -74,6 +76,7 @@ function spawnStub(overrides) {
         if (listeners['stderr:data']) listeners['stderr:data'](Buffer.from(overrides.stderr));
       }
       if (listeners.exit) listeners.exit(overrides.code, null);
+      if (listeners.close) listeners.close(overrides.code, null);
     }, 1);
     return child;
   };
@@ -86,6 +89,8 @@ describe('native host convert / extractAudio', () => {
   });
   afterAll(() => {
     fs.rmSync(dir, { recursive: true, force: true });
+    if (initialRoots === undefined) delete process.env.ABLIERATED_HOST_ROOTS;
+    else process.env.ABLIERATED_HOST_ROOTS = initialRoots;
   });
 
   test('convert to mp4 stream-copies and replies success', async () => {

@@ -22,7 +22,7 @@ a 404).
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urldefrag, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -198,8 +198,13 @@ class PaginationSolver:
         self.logbook = logbook
         self.max_pages = max(1, int(max_pages))
 
-    def crawl(self, seed_url: str, seed_html: str | None = None) -> list[tuple[str, str]]:
+    def crawl(self, seed_url: str, seed_html: str | None = None, *,
+              on_page: Callable[[str, str], None] | None = None) -> list[tuple[str, str]]:
         """(url, html) for every page until the first repeat; page 1 is the seed.
+
+        `on_page` runs immediately after each successful fetch, before repeat
+        filtering and before the next request, so a caller can persist resume
+        state even when a later page interrupts the walk.
 
         The seed's own URL counts as an exemplar: a gallery that prints
         ``?page=2`` and ``?page=3`` while sitting on ``?page=1`` is describing a
@@ -211,6 +216,8 @@ class PaginationSolver:
         if seed_page is None:
             self._event("pagination-halt", seed_url, "dead-end")
             return []
+        if on_page is not None:
+            on_page(seed_url, seed_page)
         pages: list[tuple[str, str]] = [(seed_url, seed_page)]
         grammar = infer_grammar(extract_links(seed_page, seed_url) + [seed_url])
         seen_bodies = {seed_page}
@@ -234,6 +241,8 @@ class PaginationSolver:
             if body is None:
                 self._event("pagination-halt", next_url, "dead-end")
                 break
+            if on_page is not None:
+                on_page(next_url, body)
             if body in seen_bodies:
                 # 200 with a body we already read is the generator gallery.
                 self._event("pagination-halt", next_url, "repetition")

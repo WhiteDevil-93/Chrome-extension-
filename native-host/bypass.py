@@ -282,7 +282,9 @@ def try_embedded_json(url):
     # Raw parser (not soup_of): the lane reads inline JSON out of the very
     # <script> tags soup_of would decompose.
     soup = BeautifulSoup(response.text, "html.parser")
-    for script in soup.find_all("script", src=re.compile(r"article|story|content|embed", re.I)):
+    for script in soup.find_all("script"):
+        # Inline JSON has no src attribute; selecting only script[src] hid it.
+        # External tags still have empty get_text() and are skipped by json.loads.
         try:
             data = json.loads(script.get_text())
         except (ValueError, TypeError):

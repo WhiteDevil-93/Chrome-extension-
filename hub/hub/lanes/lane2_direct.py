@@ -7,6 +7,7 @@ pushes the whole file in one request.
 A mid-stream cut (the field's IncompleteRead shape) is the lane's own retry,
 not the item's death: see LANE2_STREAM_ATTEMPTS below.
 """
+import json
 import os
 import re
 import sys
@@ -16,6 +17,7 @@ from urllib.parse import urljoin, urlsplit
 import requests
 
 from ..disk import CHUNK_SIZE
+from ..media_kinds import MEDIA_PATH_SUFFIXES, MANIFEST_EXTENSIONS, STREAM_EXTENSIONS
 from ..protocol import http_error_class, names_proxy_failure
 
 # A bare "Mozilla/5.0" is a scanner's calling card: the Aylo stack (Pornhub,
@@ -204,11 +206,10 @@ NOT_A_FILE_SCRAPE_CODE = (
     "(embed/iframe or a login-walled page - scrape it, a download will not help)")
 
 # The lane's own page/stream split, hoisted out of fetch_item so the verdict and
-# the decision cannot drift. Mirrors lib/media-kinds.js KIND_CONTAINERS.
-MEDIA_PATH_SUFFIXES = (
-    ".mp4", ".webm", ".m3u8", ".mkv", ".mov", ".m4v", ".avi", ".flv",
-    ".wmv", ".m2ts", ".mts", ".ts", ".mpd", ".mp3", ".m4a", ".wav", ".flac",
-)
+# the decision cannot drift.  This is the same packaged vocabulary read by
+# lib/media-kinds.js; images and GIFs deliberately are not stream inputs.
+STREAM_SUFFIX_PATTERN = "|".join(re.escape(extension) for extension in STREAM_EXTENSIONS)
+MANIFEST_SUFFIX_PATTERN = "|".join(re.escape(extension) for extension in MANIFEST_EXTENSIONS)
 
 
 def path_is_media(url) -> bool:
@@ -266,39 +267,52 @@ MANIFEST_ESCALATION_CODE = ("playlist body under a non-manifest URL "
                             "(segment lane owns it)")
 
 
-def _manifest_body(part_path, size, content_type):
-    """True when the bytes that landed are an HLS playlist, not a media file.
+def _manifest_kind(part_path, size, content_type):
+    """Return ``hls``/``dash`` when bounded body bytes name a manifest.
 
-    Fires on the declaration (application/vnd.apple.mpegurl,
-    application/x-mpegurl, application/x-mpegURL) or on the first line
-    (#EXTM3U / #EXT-X- / #EXTINF). Bounded by size: a 3 GB body is not a
-    manifest however it starts.
+    URL suffixes are only a dispatch hint.  A signed extensionless URL can
+    serve either grammar, and an XML declaration can precede the MPD root, so
+    inspect a bounded head rather than treating the first byte as the whole
+    answer.  The boolean `_manifest_body` wrapper remains for older callers.
     """
     if size <= 0 or size > MANIFEST_ESCALATE_MAX_BYTES:
-        return False
+        return None
     declared = (content_type or "").split(";", 1)[0].strip().lower()
     if declared in ("application/vnd.apple.mpegurl", "application/x-mpegurl"):
-        return True
+        return "hls"
+    if declared in ("application/dash+xml", "application/mpd"):
+        return "dash"
     try:
         with open(part_path, "rb") as probe:
-            head = probe.read(64).lstrip()
+            head = probe.read(512).lstrip()
     except OSError:
-        return False
-    return head.startswith((b"#EXTM3U", b"#EXT-X-", b"#EXTINF"))
+        return None
+    if head.startswith((b"#EXTM3U", b"#EXT-X-", b"#EXTINF")):
+        return "hls"
+    if re.search(br"<(?:[A-Za-z_][\w.-]*:)?MPD(?:\s|>)", head, re.IGNORECASE):
+        return "dash"
+    return None
 
 
-def _escalate_manifest(part_path):
+def _manifest_body(part_path, size, content_type):
+    """Boolean compatibility wrapper around `_manifest_kind`."""
+    return _manifest_kind(part_path, size, content_type) is not None
+
+
+def _escalate_manifest(part_path, kind="hls"):
     """Result the worker reads as 'hand this to the segment lane'.
 
     The manifest bytes are dropped: they are not the deliverable, and leaving
     a playlist body in the .part invites the segment lane's remux output to be
-    compared against the wrong size.
+    compared against the wrong size.  The detected grammar travels with the
+    escalation so the next lane need not guess from the URL suffix.
     """
     try:
         os.remove(part_path)
     except OSError:
         pass
-    return {"escalate": ESCALATE_MANIFEST, "code": MANIFEST_ESCALATION_CODE}
+    return {"escalate": ESCALATE_MANIFEST, "manifestKind": kind,
+            "code": MANIFEST_ESCALATION_CODE}
 
 
 # The 2026-12-06 hub log is the evidence: a 305 MB ahcdn body died at 48 MB
@@ -311,34 +325,57 @@ def _escalate_manifest(part_path):
 # LANE2_STREAM_BACKOFF_S * attempt number, so three attempts cost 1s + 2s.
 LANE2_STREAM_ATTEMPTS = 3
 LANE2_STREAM_BACKOFF_S = 1.0
+LANE2_MAX_REDIRECTS = 6
 
 
 class BodyTooLarge(Exception):
     pass
 
 
+def _decode_embedded_url(value: str) -> str:
+    """Decode the JSON string escapes commonly found in player config."""
+    value = (value or "").strip()
+    if "\\" in value:
+        try:
+            value = json.loads(f'"{value}"')
+        except (TypeError, ValueError):
+            # An HTML attribute can contain a backslash without being JSON;
+            # escaped slashes are still safe to normalize on their own.
+            value = value.replace("\\/", "/")
+    return value.replace("&amp;", "&")
+
+
 def extract_video_url(page_html, page_url):
-    """Extract video stream URL from page HTML."""
+    """Extract a stream URL from HTML attributes or embedded JSON config."""
     # M-114: the fetch boundary caps the body before it gets here; the regex
     # sees whatever it is handed. Belt and braces for a future caller that
     # passes a whole body.
     if len(page_html) > SCRAPE_HTML_CAP_BYTES:
         page_html = page_html[:SCRAPE_HTML_CAP_BYTES]
-    # Look for stream manifests (mirrors lib/media-kinds.js KIND_CONTAINERS.video)
-    m3u8_matches = re.findall(r'src=["\']([^"\']+\.(?:m3u8|ism|mss|m4s|mpd)[^"\']*)["\']', page_html, re.IGNORECASE)
-    if m3u8_matches:
-        return urljoin(page_url, m3u8_matches[0])
 
-    # Look for mp4/webm sources
-    video_matches = re.findall(r'src=["\']([^"\']+\.(?:mp4|webm|m4v|mkv|avi|flv|wmv|m2ts|mts)[^"\']*)["\']', page_html, re.IGNORECASE)
-    if video_matches:
-        return urljoin(page_url, video_matches[0])
+    def first(pattern):
+        for value in re.findall(pattern, page_html, re.IGNORECASE):
+            decoded = _decode_embedded_url(value)
+            if decoded:
+                return urljoin(page_url, decoded)
+        return None
 
-    # Look for data-src attributes
-    data_src_matches = re.findall(r'data-src=["\']([^"\']+\.(?:mp4|webm|m3u8|avi|flv|wmv|m4v)[^"\']*)["\']', page_html, re.IGNORECASE)
-    if data_src_matches:
-        return urljoin(page_url, data_src_matches[0])
-
+    # JSON uses `"src": "..."` rather than HTML's `src="..."`; accept both
+    # forms and decode `\\/` / `\\u0026` before resolving relative URLs.
+    attribute = r'(?:src|data-src)'
+    json_attribute = r'["\']?' + attribute + r'["\']?\s*:\s*["\']'
+    html_attribute = attribute + r'\s*=\s*["\']'
+    for prefix, suffixes in (
+        (json_attribute, MANIFEST_SUFFIX_PATTERN),
+        (html_attribute, MANIFEST_SUFFIX_PATTERN),
+        (json_attribute, STREAM_SUFFIX_PATTERN),
+        (html_attribute, STREAM_SUFFIX_PATTERN),
+    ):
+        # Keep the extension restriction in the capture, as the old expressions
+        # did, so a player config's unrelated src cannot become a download.
+        match = first(prefix + r'([^"\']+\.(?:' + suffixes + r')[^"\']*)["\']')
+        if match:
+            return match
     return None
 
 
@@ -574,9 +611,11 @@ class Lane2Direct:
                 if _markup_body(part_path, part_size,
                                 resp.headers.get("Content-Type") if resp else None):
                     return _markup_verdict(page_fetch)
-                if _manifest_body(part_path, part_size,
-                                  resp.headers.get("Content-Type") if resp else None):
-                    return _escalate_manifest(part_path)
+                manifest_kind = _manifest_kind(
+                    part_path, part_size,
+                    resp.headers.get("Content-Type") if resp else None)
+                if manifest_kind:
+                    return _escalate_manifest(part_path, manifest_kind)
                 acked_full = _acked_from_bytes(part_size)
                 self.jobs.db.update_item(item_id, ackedChunks=acked_full, bytesDone=part_size)
                 elapsed = max(time.time() - started, 1e-6)
@@ -745,11 +784,13 @@ class Lane2Direct:
         if _markup_body(part_path, total_now,
                         resp.headers.get("Content-Type") if resp else None):
             return _markup_verdict(page_fetch)
-        if _manifest_body(part_path, total_now,
-                          resp.headers.get("Content-Type") if resp else None):
+        manifest_kind = _manifest_kind(
+            part_path, total_now,
+            resp.headers.get("Content-Type") if resp else None)
+        if manifest_kind:
             # A manifest under an extensionless URL: this lane can only deliver
             # the playlist text, which is not what the operator asked for.
-            return _escalate_manifest(part_path)
+            return _escalate_manifest(part_path, manifest_kind)
         # Record the full acked set from what actually landed
         acked_full = _acked_from_bytes(total_now)
         self.jobs.db.update_item(item_id, ackedChunks=acked_full, bytesDone=total_now)
@@ -860,12 +901,60 @@ def _acked_from_bytes(total):
     ]
 
 
-def _cookie_header(item):
-    """Sizeable Cookie header from the item's own jar, or None.
+def _cookie_scope_matches(record, url, now=None):
+    """Whether one scoped browser cookie belongs on this request."""
+    try:
+        split = urlsplit(url or "")
+        host = (split.hostname or "").lower().rstrip(".")
+        raw_domain = str(record.get("domain") or "").lower()
+        domain = raw_domain.lstrip(".").rstrip(".")
+        if not host or not domain:
+            return False
+        host_only = record.get("hostOnly")
+        if host_only is None:
+            host_only = not raw_domain.startswith(".")
+        if host_only:
+            if host != domain:
+                return False
+        elif host != domain and not host.endswith("." + domain):
+            return False
+        request_path = split.path or "/"
+        cookie_path = str(record.get("path") or "/")
+        if not request_path.startswith(cookie_path):
+            return False
+        if (not cookie_path.endswith("/") and len(request_path) > len(cookie_path)
+                and request_path[len(cookie_path)] != "/"):
+            return False
+        if record.get("secure") and split.scheme.lower() != "https":
+            return False
+        expires = record.get("expirationDate", record.get("expires"))
+        if expires is not None and float(expires) <= (time.time() if now is None else now):
+            return False
+        return True
+    except (TypeError, ValueError, OSError):
+        return False
 
-    CloudFront-signed CDNs (sex.com) answer the master and then 403 every variant
-    with "Missing Key-Pair-Id" unless the signed cookies ride along.
-    """
+
+def _cookie_header(item, url=None):
+    """Cookie header from the item's legacy map or origin-scoped records."""
+    records = item.get("cookieRecords")
+    if isinstance(records, list) and records:
+        target = url or item.get("url") or ""
+        matching = [record for record in records
+                    if record.get("name") and _cookie_scope_matches(record, target)]
+        pairs = []
+        seen = set()
+        for record in matching:
+            key = (record.get("name"), record.get("value", ""),
+                   record.get("domain"), record.get("path"),
+                   json.dumps(record.get("partitionKey"), sort_keys=True))
+            if key in seen:
+                continue
+            seen.add(key)
+            pairs.append(f"{record.get('name')}={record.get('value', '')}")
+            if len(pairs) >= 40:
+                break
+        return "; ".join(pairs) or None
     jar = item.get("cookies") or {}
     if not isinstance(jar, dict) or not jar:
         return None
@@ -892,11 +981,15 @@ def _impersonating_get(url: str, headers: dict, proxies, timeout: int):
 def _confined_get(url: str, headers: dict, proxies, timeout: int):
     """Follow redirects by hand so the item's jar and Referer ride only while
     the origin holds (M-35). requests keeps explicit headers across a redirect
-    chain, so without this a 302 to any host received the session too."""
+    chain, so without this a 302 to any host received the session too.
+
+    Exhaustion is an error, not a successful empty body.  The response is
+    closed before raising so a loop cannot leak a socket or be saved as media.
+    """
     original = _origin_of(url)
     current = url
     resp = None
-    for _ in range(6):
+    for hop in range(LANE2_MAX_REDIRECTS + 1):
         hop_headers = dict(headers)
         if _origin_of(current) != original:
             hop_headers = {
@@ -906,18 +999,26 @@ def _confined_get(url: str, headers: dict, proxies, timeout: int):
         try:
             resp = requests.get(current, headers=hop_headers, stream=True, timeout=timeout,
                                 proxies=proxies, allow_redirects=False)
-        except requests.exceptions.ConnectionError:
+        except requests.exceptions.ConnectionError as connection_error:
             # The TLS/UA gate speaks first with a dead socket, not a 403 (the
             # Aylo stack does exactly this). Impersonate the handshake instead
-            # of failing the item at the door; no curl_cffi -> propagate.
-            resp = _impersonating_get(current, hop_headers, proxies, timeout)
+            # of failing the item at the door; no curl_cffi -> propagate the
+            # original ConnectionError, not a ModuleNotFoundError.
+            try:
+                resp = _impersonating_get(current, hop_headers, proxies, timeout)
+            except ModuleNotFoundError:
+                raise connection_error
             if resp is None:
                 raise
         if resp.status_code in (301, 302, 303, 307, 308):
             location = resp.headers.get("Location")
             resp.close()
             if not location:
-                break
+                raise requests.RequestException(
+                    f"HTTP {resp.status_code} redirect had no Location: {current}")
+            if hop >= LANE2_MAX_REDIRECTS:
+                raise requests.TooManyRedirects(
+                    f"redirect limit ({LANE2_MAX_REDIRECTS}) exceeded at {current}")
             current = urljoin(current, location)
             continue
         if resp.status_code not in (200, 206):
@@ -926,6 +1027,10 @@ def _confined_get(url: str, headers: dict, proxies, timeout: int):
             split = urlsplit(current)
             print(f"lane2: {resp.status_code} from {split.netloc}{split.path[:80]}",
                   file=sys.stderr)
+        if 300 <= resp.status_code < 400:
+            status = resp.status_code
+            resp.close()
+            raise requests.RequestException(f"unfollowed HTTP {status}: {current}")
         break
     return resp
 
@@ -943,7 +1048,7 @@ def _browser_headers(item, url=None):
     host = (urlsplit(url or item.get("url") or "").netloc or "").lower()
     if referer and host not in REFERER_HOSTILE:
         headers["Referer"] = referer
-    cookie = _cookie_header(item)
+    cookie = _cookie_header(item, url or item.get("url"))
     if cookie:
         headers["Cookie"] = cookie
     # M-116: item-supplied headers ride last and win, case-insensitively —

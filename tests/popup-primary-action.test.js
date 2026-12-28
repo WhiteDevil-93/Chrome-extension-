@@ -7,6 +7,8 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('node:vm');
+const { classifyMedia } = require('../lib/media-kinds.js');
+const { chaseLinkPattern } = require('../lib/chase-classifier.js');
 
 function element() {
   const listeners = {};
@@ -76,6 +78,83 @@ function boot(media, extras = {}) {
           injections.push(message.tabId);
           tabDead = false;
           return { success: true };
+        }
+        if (message.action === 'downloadScope') {
+          let items;
+          if (message.scope === 'tabs' && extras.tabGroups) {
+            items = extras.tabGroups.flatMap(group => (group.media || []).map(item => ({
+              ...item,
+              pageUrl: item.pageUrl || group.tabUrl || pageUrl
+            })));
+          } else {
+            items = media.map(item => ({ ...item, pageUrl: item.pageUrl || pageUrl }));
+          }
+          for (const page of linkedPages) {
+            for (const item of page.items || []) {
+              items.push({ ...item, pageUrl: item.pageUrl || page.pageUrl, detailPage: true });
+            }
+            for (const url of [...(page.video_sources || []), ...(page.hls_streams || [])]) {
+              items.push({ url, pageUrl: page.pageUrl, title: page.listingTitle || null, detailPage: true });
+            }
+          }
+          if (extras.gifMedia) {
+            const own = (pageUrl.match(/\/watch\/([^/?]+)/) || [])[1];
+            const slugs = extras.gifSlugs || (own ? [own] : []);
+            const resolved = slugs.map(slug => ({
+              url: extras.gifMedia[slug],
+              pageUrl: `https://www.redgifs.com/watch/${slug}`,
+              title: slug
+            })).filter(item => item.url);
+            items = items.filter(item => !/redgifs\.com/i.test(item.pageUrl || pageUrl)).concat(resolved);
+          }
+          const preview = item => /preview|trailer|teaser|sample|promo|thumb|poster|sprite|heatmap|[._-]tr\d{2,4}|pv_[0-9a-f]{8,}/i.test(item.url || '');
+          const detailPage = url => {
+            try { return Boolean(chaseLinkPattern(new URL(url)).pattern); } catch (error) { return false; }
+          };
+          const rank = { video: 0, audio: 1, gif: 2, image: 3 };
+          items = items.filter(item => {
+            const kind = classifyMedia(item);
+            if (message.kind === 'video' && kind !== 'video') return false;
+            if (/(?:^|\/)(?:icons?|logos?|favicons?)(?:\/|$)/i.test(new URL(item.url).pathname)) return false;
+            const realHere = items.some(candidate => candidate.pageUrl === item.pageUrl &&
+              classifyMedia(candidate) === 'video' && !preview(candidate));
+            if (preview(item) && item.detailPage !== true && !detailPage(item.pageUrl)) return false;
+            if (realHere && preview(item)) return false;
+            if (realHere && (kind === 'image' || kind === 'gif')) return false;
+            return true;
+          });
+          const substantialImages = items.some(item => classifyMedia(item) === 'image' && (item.size || 0) >= 25 * 1024);
+          if (substantialImages) {
+            items = items.filter(item => classifyMedia(item) !== 'image' || (item.size || 0) >= 25 * 1024);
+          }
+          items.sort((a, b) => {
+            const kindDifference = (rank[classifyMedia(a)] ?? 9) - (rank[classifyMedia(b)] ?? 9);
+            if (kindDifference) return kindDifference;
+            const previewDifference = Number(preview(a)) - Number(preview(b));
+            return previewDifference || (b.size || 0) - (a.size || 0);
+          });
+          for (const item of items) {
+            queued.push({
+              ...item,
+              targetFormat: message.targetFormat === undefined ? null : message.targetFormat,
+              extractAudio: message.extractAudio === true,
+              mimeType: item.mimeType || item.contentType || null,
+              contentDispositionName: item.contentDispositionName || item.serverFilename || item.filename || null
+            });
+          }
+          return {
+            success: true,
+            mode: message.scope === 'tab' ? 2 : 3,
+            directQueued: items.length,
+            chasedQueued: 0,
+            chasedYield: 0,
+            deduped: 0,
+            drops: {},
+            purityDrops: {},
+            managedTabs: 0,
+            displayCount: items.length,
+            errors: []
+          };
         }
         if (message.action === 'crawlCardsInTabs') {
           for (const page of linkedPages) {
@@ -263,10 +342,7 @@ test('brand art does not outrank content of the same class', async () => {
   elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
   await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
 
-  expect(queued.map((q) => q.url)).toEqual([
-    'https://cdn.test/real-content.mp4',
-    'https://cdn.test/icons/brand-intro.mp4'
-  ]);
+  expect(queued.map((q) => q.url)).toEqual(['https://cdn.test/real-content.mp4']);
 });
 
 test('a bulk pass drops the card previews when the real file is there', async () => {
@@ -293,10 +369,10 @@ test('a page offering only a preview still hands it over', async () => {
   expect(queued.map((q) => q.url)).toEqual(['https://cdn.test/preview_240p.mp4']);
 });
 
-test('a tab with no content script is injected before the scroll is retried', async () => {
-  // A tab open across an extension reload has no content script: every message
-  // fails and the DOM half of a bulk scrape silently disappears.
-  const { ready, elements, toTab, injections } = boot(ITEMS, { tabDead: true });
+test('a tab with no content script is revived by the worker before chase', async () => {
+  // A tab open across an extension reload has no content script: the worker
+  // revives it during harvest instead of the popup scoring it as empty.
+  const { ready, elements, sent } = boot(ITEMS, { tabDead: true });
   await ready[0]();
   const scope = element();
   scope.dataset = { scope: 'tab' };
@@ -304,8 +380,7 @@ test('a tab with no content script is injected before the scroll is retried', as
 
   await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
 
-  expect(injections).toEqual([1]);
-  expect(toTab).toContain('driveScroll');
+  expect(sent.some(message => message.action === 'downloadScope')).toBe(true);
 });
 
 test('a queued item always carries a page url, for the Referer', async () => {
@@ -337,11 +412,9 @@ test('a listing crawls its cards even with the toggle off', async () => {
 
   await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
 
-  expect(sent.some((m) => m.action === 'crawlCardsInTabs')).toBe(true);
-  // -1 is CARD_CRAWL_MAX_ALL: a tab scrape asks for every card the page holds. It used
-  // to be 60, which on a 178-video listing is the difference between "downloaded this
-  // page" and "sampled this page".
-  expect(sent.find((m) => m.action === 'crawlCardsInTabs').max).toBe(-1);
+  expect(sent.some((m) => m.action === 'downloadScope')).toBe(true);
+  expect(sent.find((m) => m.action === 'downloadScope').scope).toBe('tab');
+  expect(sent.some((m) => m.action === 'crawlCardsInTabs')).toBe(false);
   expect(sent.some((m) => m.action === 'scanLinks')).toBe(false);
   expect(queued.map((q) => q.url)).toContain('https://thumb.test/x/preview/big-720-one.mp4');
 });
@@ -351,7 +424,7 @@ test('a site root becomes a card crawl once the rendered page shows cards', asyn
   // looksLikeListing, and a static fetch sees no anchors because the cards are
   // drawn by script. The live DOM is the only place that proves it is a listing.
   const dom = Array.from({ length: 8 }, (_, i) => `https://youporn.test/videos/card-${i}-slug`);
-  const { ready, elements, sent, toTab } = boot([], {
+  const { ready, elements, sent } = boot([], {
     pageUrl: 'https://youporn.test/',
     domLinks: dom,
     linkedPages: [{ pageUrl: dom[0], video_sources: ['https://cdn.test/one.mp4'] }]
@@ -363,19 +436,18 @@ test('a site root becomes a card crawl once the rendered page shows cards', asyn
 
   await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
 
-  expect(toTab).toContain('collectMediaLinks');
-  const crawlMessage = sent.find((m) => m.action === 'crawlCardsInTabs');
-  expect(crawlMessage).toBeTruthy();
-  expect(crawlMessage.url).toBe('https://youporn.test/');
-  expect(crawlMessage.links).toEqual(dom);
+  const chaseMessage = sent.find((m) => m.action === 'downloadScope');
+  expect(chaseMessage).toBeTruthy();
+  expect(chaseMessage.pageUrl).toBe('https://youporn.test/');
+  expect(chaseMessage.scope).toBe('tab');
 });
 
-test('a card page does not turn its related strip into a card crawl', async () => {
+test('a card page chases its related strip as pointers, not as direct loot', async () => {
   // Every watch page advertises other clips, so DOM links alone cannot decide
   // the scope: content.js marks the page itself as media-bearing and the floor
   // is ignored, leaving the single-page behaviour unchanged.
   const related = Array.from({ length: 8 }, (_, i) => `https://youporn.test/videos/related-${i}-slug`);
-  const { ready, elements, sent, toTab } = boot([{ url: 'https://cdn.test/full.mp4', mimeType: 'video/mp4', size: 20 * 1024 * 1024 }], {
+  const { ready, elements, sent } = boot([{ url: 'https://cdn.test/full.mp4', mimeType: 'video/mp4', size: 20 * 1024 * 1024 }], {
     pageUrl: 'https://youporn.test/videos/one-real-card-slug',
     domLinks: related,
     domOwn: true
@@ -387,7 +459,7 @@ test('a card page does not turn its related strip into a card crawl', async () =
 
   await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
 
-  expect(toTab).toContain('collectMediaLinks');
+  expect(sent.some((m) => m.action === 'downloadScope')).toBe(true);
   expect(sent.some((m) => m.action === 'crawlCardsInTabs')).toBe(false);
 });
 
@@ -406,7 +478,7 @@ test('a nested card detail page is not mistaken for its category listing', async
 });
 
 test('a redgifs listing queues the clips, not their posters', async () => {
-  const { ready, elements, queued, toTab, toTabFrames } = boot([
+  const { ready, elements, queued, toTabFrames } = boot([
     { url: 'https://media.redgifs.com/One-poster.jpg', mimeType: 'image/jpeg', size: 90 * 1024 },
     { url: 'https://media.redgifs.com/Two-poster.jpg', mimeType: 'image/jpeg', size: 80 * 1024 }
   ], {
@@ -427,11 +499,8 @@ test('a redgifs listing queues the clips, not their posters', async () => {
     'https://media.redgifs.com/One.mp4',
     'https://media.redgifs.com/Two.mp4'
   ]);
-  // Content scripts run in every frame; an ad iframe must not answer the
-  // listing's census with its own empty DOM.
-  const census = toTab.lastIndexOf('collectGifSlugs');
-  expect(census).toBeGreaterThan(-1);
-  expect(toTabFrames[census]).toBe(0);
+  // The worker owns the listing harvest and destination resolves.
+  expect(toTabFrames).toEqual([]);
 });
 
 test('a redgifs watch page resolves its own clip', async () => {
@@ -550,7 +619,7 @@ test('a real clip outranks a preview of the same size class', async () => {
 });
 
 test('only a bulk click scrolls the tab', async () => {
-  const { ready, elements, toTab } = boot(ITEMS);
+  const { ready, elements, toTab, sent } = boot(ITEMS);
   await ready[0]();
 
   await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
@@ -560,12 +629,12 @@ test('only a bulk click scrolls the tab', async () => {
   scope.dataset = { scope: 'tab' };
   elements.get('scopeToggle').listeners.click({ target: { closest: () => scope } });
   await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
-  expect(toTab).toContain('driveScroll');
+  expect(sent.some(message => message.action === 'downloadScope')).toBe(true);
 });
 
 test('an all-pages pass starts every tab playing, muted', async () => {
   // A player that never ran has fetched nothing, so there is nothing to sniff.
-  const { ready, elements, toTab, delays } = boot(ITEMS, {
+  const { ready, elements, sent } = boot(ITEMS, {
     tabs: [
       ...Array.from({ length: 22 }, (_, index) => ({
         id: index + 1,
@@ -582,8 +651,7 @@ test('an all-pages pass starts every tab playing, muted', async () => {
 
   await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
 
-  expect(toTab.filter((action) => action === 'wakeForSniff')).toHaveLength(22);
-  expect(delays).toContain(2500);
+  expect(sent.some(message => message.action === 'downloadScope' && message.scope === 'tabs')).toBe(true);
 });
 
 test('an explicit type chip still narrows the pick', async () => {
@@ -666,7 +734,7 @@ test('include linked pages folds the crawl into a bulk pass', async () => {
   // The linked items keep their own page as the source, not the tab that was open.
   expect(queued.find((q) => q.url === 'https://cdn.test/linked.mp4').pageUrl)
     .toBe('https://a.test/gallery');
-  expect(sent.some((message) => message.action === 'downloadRelatedWithYtDlp')).toBe(true);
+  expect(sent.some((message) => message.action === 'downloadScope')).toBe(true);
 });
 test('structured linked items keep their naming metadata into the queue', async () => {
   const { ready, elements, queued } = boot(ITEMS, {
@@ -740,7 +808,7 @@ test('an all-tabs pass drops teaser clips and keeps the stills beside them', asy
         tabUrl: pageB,
         media: [
           { url: 'https://cdn.test/b-preview.mp4', mimeType: 'video/mp4', size: 1024 * 1024 },
-          { url: 'https://cdn.test/b-poster.jpg', mimeType: 'image/jpeg', size: 900 * 1024 }
+          { url: 'https://cdn.test/b-image.jpg', mimeType: 'image/jpeg', size: 900 * 1024 }
         ]
       }
     ]
@@ -755,7 +823,7 @@ test('an all-tabs pass drops teaser clips and keeps the stills beside them', asy
   // The preview clip is never a bulk item now; the poster on the page that
   // has no real video still is, because a still is the page's content.
   expect(queued.map((item) => item.url).sort()).toEqual([
-    'https://cdn.test/b-poster.jpg',
+    'https://cdn.test/b-image.jpg',
     'https://cdn.test/full.mp4'
   ]);
   expect(queued.every((item) => Boolean(item.pageUrl))).toBe(true);
@@ -769,7 +837,7 @@ test('a resolved RedGifs clip does not suppress another page\'s posters', async 
     tabs: [{ id: 1, url: listing }, { id: 2, url: other }],
     tabGroups: [
       { tabUrl: listing, media: [{ url: 'https://media.redgifs.com/One-poster.jpg', mimeType: 'image/jpeg' }] },
-      { tabUrl: other, media: [{ url: 'https://cdn.test/other-poster.jpg', mimeType: 'image/jpeg', size: 900 * 1024 }] }
+      { tabUrl: other, media: [{ url: 'https://cdn.test/other-image.jpg', mimeType: 'image/jpeg', size: 900 * 1024 }] }
     ],
     gifSlugs: ['one'],
     gifMedia: { one: 'https://media.redgifs.com/One.mp4' }
@@ -782,7 +850,7 @@ test('a resolved RedGifs clip does not suppress another page\'s posters', async 
   await drain(async () => { elements.get('downloadPrimary').listeners.click(); });
 
   expect(queued.map((item) => item.url).sort()).toEqual([
-    'https://cdn.test/other-poster.jpg',
+    'https://cdn.test/other-image.jpg',
     'https://media.redgifs.com/One.mp4'
   ]);
 });
@@ -809,7 +877,7 @@ test('a queued pass names the folder the files land in', async () => {
     'https://cdn.test/clip.mp4',
     'https://cdn.test/vo.mp3'
   ]);
-  expect(elements.get('toast').textContent).toContain('Queued 2 items');
+  expect(elements.get('toast').textContent).toContain('2 direct queued');
   expect(elements.get('toast').textContent).toContain(` -> ${library}`);
 });
 

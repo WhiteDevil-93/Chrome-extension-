@@ -1591,3 +1591,17 @@ body.sidepanel-body {
   line-height: 1.35;
   color: var(--muted);
 }
+
+/* One line per source tab: "chasing x/y linked videos". Multiple lines are
+   intentional in Mode 3; drop classes stay visible instead of becoming a toast
+   that disappears before the reader can inspect them. */
+.chase-progress {
+  margin: 8px 0;
+  padding: 7px 9px;
+  border-left: 3px solid var(--accent, #6c8cff);
+  background: var(--surface-alt, rgba(128, 128, 128, 0.08));
+  color: var(--text-strong);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-line;
+}

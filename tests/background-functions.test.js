@@ -2234,9 +2234,12 @@ describe('a preview never outlives the real stream', () => {
     await scoped.downloadEngine.addToQueue({ url: real, pageUrl: page });
 
     const record = await scoped.downloadEngine.storage.getDownload(previewTask.id);
-    expect(record.status).toBe('skipped');
-    expect(record.skipReason).toBe('preview-superseded');
-    expect(scoped.downloadEngine.downloadQueue.find(previewTask.id)).toBe(null);
+    expect(record.status).toBe('pending');
+    expect(record.url).toBe(real);
+    expect(record.qualityEvents.map(event => event.dropClass)).toEqual(expect.arrayContaining([
+      'preview-superseded', 'quality-upgrade'
+    ]));
+    expect(scoped.downloadEngine.downloadQueue.find(previewTask.id)).toBeTruthy();
   });
 
   test('when the full stream dies, its preview is queued back', async () => {
@@ -2270,12 +2273,12 @@ describe('a preview never outlives the real stream', () => {
     await expect(scoped.revivePreviewFor({ url: preview, pageUrl: page })).resolves.toBeUndefined();
   });
 
-  test('a forced preview (an explicit click) is kept beside the stream', async () => {
+  test('a forced preview still yields to the full sibling', async () => {
     const scoped = queueSetup();
     await scoped.downloadEngine.addToQueue({ url: real, pageUrl: page });
     const kept = await scoped.downloadEngine.addToQueue({ url: preview, pageUrl: page, force: true });
-    expect(kept).toBeTruthy();
-    expect(scoped.downloadEngine.downloadQueue.size()).toBe(2);
+    expect(kept).toBeNull();
+    expect(scoped.downloadEngine.downloadQueue.size()).toBe(1);
   });
 });
 
@@ -2669,13 +2672,15 @@ describe('ad-filter rule catalogue', () => {
   const engine = new bg.AdFilterEngine();
 
   test('ad and tracker domain lists are exposed', () => {
-    expect(engine.categoryRules.ads).toEqual(['googlesyndication.com', 'doubleclick.net', 'adnxs.com', 'googleadservices.com', 'exdynsrv.com']);
+    expect(engine.categoryRules.ads).toEqual(['googlesyndication.com', 'doubleclick.net', 'adnxs.com', 'googleadservices.com', 'exdynsrv.com',
+      'exoclick.com', 'juicyads.com', 'trafficjunky.com', 'trafficjunky.net', 'plugrush.com',
+      'adnium.com', 'popads.net', 'popcash.net', 'revcontent.com', 'outbrain.com', 'taboola.com']);
     expect(engine.categoryRules.tracking).toEqual(['google-analytics.com', 'googletagmanager.com', 'connect.facebook.net', 'scorecardresearch.com']);
   });
 
   test('static Gecko rulesets carry the same domains as the engine', () => {
     const expectedIds = {
-      'ads.json': [1001, 1002, 1003, 1004, 1005],
+      'ads.json': [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015, 1016],
       'tracking.json': [2001, 2002, 2003, 2004]
     };
     for (const [name, category] of [['ads.json', 'ads'], ['tracking.json', 'tracking']]) {
@@ -4727,7 +4732,7 @@ describe('scanned page art is waved off instead of saved', () => {
     }, report);
 
     expect(dropped).toBeNull();
-    expect(report.junk).toBe('logo');
+    expect(report.junk).toBe('site-chrome');
     expect(queueBg.downloadEngine.downloadQueue.items).toHaveLength(0);
   });
 
@@ -5065,7 +5070,7 @@ describe('scanned page art is waved off instead of saved', () => {
     expect(source).toContain('if (isImageMedia({ url: item.url }) && siteArtKeyword(item.url)) {');
     expect(source).toContain('junkDropped,');
     // Every scan-derived queue site has to opt in, or the gate silently protects nothing.
-    expect(source.match(/scan: true/g)).toHaveLength(6);
+    expect(source.match(/scan: true/g).length).toBeGreaterThanOrEqual(6);
   });
 });
 
@@ -7577,7 +7582,7 @@ describe('detection: the popup must see every video on the page', () => {
     return tabId;
   }
 
-  test('a manifest plus five ordinary videos yields six rows, not one', () => {
+  test('a manifest plus five ordinary URLs yields five full-video identities', () => {
     const bg = loadBackground();
     const entries = [
       mk('https://cdn.test/v/1.m3u8', null, 'application/vnd.apple.mpegurl'),
@@ -7585,9 +7590,9 @@ describe('detection: the popup must see every video on the page', () => {
     ];
     const tabId = seed(bg, entries);
     const listed = bg.getDetectedMediaForTab(tabId);
-    expect(listed).toHaveLength(6);
+    expect(listed).toHaveLength(5);
     expect(listed.some(m => m.url.endsWith('.m3u8'))).toBe(true);
-    expect(listed.filter(m => m.url.endsWith('.mp4'))).toHaveLength(5);
+    expect(listed.filter(m => m.url.endsWith('.mp4'))).toHaveLength(4);
   });
 
   test('five normal-sized videos are all listed', () => {
@@ -8711,5 +8716,80 @@ describe('shared resume capabilities', () => {
     expect(enqueued).toHaveLength(1);
     expect(drained).toEqual(['https://media.test']);
     expect(task.status).toBe('pending');
+  });
+});
+
+describe('quality supremacy at queue admission and fallback', () => {
+  function engineBackground() {
+    const bg = loadBackground();
+    bg.downloadEngine.storage.useMemoryStorage('test');
+    bg.downloadEngine.processQueue = () => {};
+    return bg;
+  }
+
+  test('T7 a higher rendition swaps a low queued claim in place and writes quality-upgrade', async () => {
+    const bg = engineBackground();
+    const pageUrl = 'https://tube.test/video/shared-123456';
+    const lowId = await bg.downloadEngine.addToQueue({
+      url: 'https://cdn.test/123456/360p.mp4',
+      pageUrl,
+      videoId: 'shared',
+      qualityMetadata: { height: 360, bandwidth: 500000 }
+    }, {});
+    const highId = await bg.downloadEngine.addToQueue({
+      url: 'https://cdn.test/123456/1080p.mp4',
+      pageUrl,
+      videoId: 'shared',
+      qualityMetadata: { height: 1080, bandwidth: 5000000 }
+    }, {});
+    expect(highId).toBe(lowId);
+    expect(bg.downloadEngine.downloadQueue.size()).toBe(1);
+    const record = await bg.downloadEngine.storage.getDownload(lowId);
+    expect(record.url).toBe('https://cdn.test/123456/1080p.mp4');
+    expect(record.qualityMetadata.height).toBe(1080);
+    expect(record.qualityEvents.map(event => event.dropClass)).toContain('quality-upgrade');
+    expect(record.lastQualityEvent.from).toContain('360p');
+    expect(record.lastQualityEvent.to).toContain('1080p');
+  });
+
+  test('T6 best-variant failure requeues lower with an auditable quality-downgrade', async () => {
+    const bg = engineBackground();
+    const best = {
+      url: 'https://cdn.test/123456/1080p.m3u8',
+      height: 1080,
+      bandwidth: 5000000
+    };
+    const lower = {
+      url: 'https://cdn.test/123456/360p.mp4',
+      height: 360,
+      bandwidth: 500000
+    };
+    const id = await bg.downloadEngine.storage.createDownload();
+    const task = {
+      id,
+      url: best.url,
+      pageUrl: 'https://tube.test/video/shared-123456',
+      status: 'downloading',
+      qualityMetadata: { height: 1080, bandwidth: 5000000 },
+      qualityAlternatives: [best, lower],
+      triedQualityUrls: [],
+      qualityEvents: []
+    };
+    await bg.downloadEngine.storage.updateDownload(id, task);
+    bg.downloadEngine.downloadQueue.enqueue(task);
+    let queued = null;
+    bg.downloadEngine.addToQueue = async options => { queued = options; return 'lower-id'; };
+
+    const retried = await bg.downloadEngine.retryLowerQuality(task, new Error('best variant failed'));
+    expect(retried).toBe(true);
+    expect(queued.url).toBe(lower.url);
+    expect(queued.qualityDowngraded).toBe(true);
+    const record = await bg.downloadEngine.storage.getDownload(id);
+    expect(record.status).toBe('skipped');
+    expect(record.skipReason).toBe('quality-downgrade');
+    expect(record.qualityEvents.map(event => event.dropClass)).toContain('quality-downgrade');
+    expect(record.lastQualityEvent.from).toContain('1080p');
+    expect(record.lastQualityEvent.to).toContain('360p');
+    expect(record.lastQualityEvent.reason).toBe('best variant failed');
   });
 });

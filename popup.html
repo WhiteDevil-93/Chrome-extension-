@@ -146,9 +146,9 @@
     <p class="page-title-line" id="pageTitleLine" hidden></p>
     <div class="primary-action">
     <div class="scope-toggle" id="scopeToggle" role="group" aria-label="How much to take">
-      <button type="button" data-scope="single" data-label="Download item" class="active" aria-pressed="true" title="Only the best item on this page">Item</button>
-      <button type="button" data-scope="tab" data-label="Download this page" aria-pressed="false" title="Every piece of media on this page">This page</button>
-      <button type="button" data-scope="tabs" data-label="Download all pages" aria-pressed="false" title="Every page the sniffer has seen in any tab">All pages</button>
+      <button type="button" data-scope="single" data-label="Download single video" class="active" aria-pressed="true" title="Mode 1: only the explicitly selected item at best quality; no chase">Single video</button>
+      <button type="button" data-scope="tab" data-label="Download tab + chase" aria-pressed="false" title="Mode 2: harvest this tab, then chase each qualifying video-detail link one hop">Tab + chase</button>
+      <button type="button" data-scope="tabs" data-label="Download all tabs + chase" aria-pressed="false" title="Mode 3: Mode 2 on every open tab, including discarded tabs, with cross-tab dedupe">All tabs + chase</button>
     </div>
     <div class="kind-chips" id="kindChips" role="group" aria-label="Media type">
       <button type="button" data-kind="auto" class="filter-chip active" aria-pressed="true">Auto</button>
@@ -192,6 +192,7 @@
     <p class="auto-hint" id="autoHint"></p>
     </div>
 
+    <p id="chaseProgress" class="chase-progress" role="status" aria-live="polite" hidden></p>
 
     <div class="secondary-row">
       <label class="linked-toggle">

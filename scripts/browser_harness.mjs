@@ -9,7 +9,8 @@
 //
 // Usage: node scripts/package.mjs --allow-dirty --stage-only && node scripts/browser_harness.mjs [--keep]
 // (the harness loads dist/pack, so the stage must be current)
-// Needs the rt4 lab up (curl https://rt4.themyscira.app/health -> ok).
+// Needs the rt4 lab up (curl https://rt4.themyscira.app/health -> ok), or set
+// ABLIERATED_BROWSER_PAGE to a controlled page with five id-bearing links and a video.
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -20,10 +21,12 @@ import path from 'node:path';
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const EXT = path.resolve('dist/pack/extension');
-const PAGE = 'https://rt4.themyscira.app/page';
+const PAGE = process.env.ABLIERATED_BROWSER_PAGE || 'https://rt4.themyscira.app/page';
+const PAGE_HOST = new URL(PAGE).hostname;
 const PORT = 9444;
 const keep = process.argv.includes('--keep');
 const headless = process.argv.includes('--headless');
+const scope = process.env.ABLIERATED_BROWSER_SCOPE || '';
 
 const results = [];
 const check = (name, ok, obs) => {
@@ -141,7 +144,8 @@ async function enableDeveloperMode(id) {
         disabled: toggle?.disabled ?? true
       };
     })()`);
-    if (state?.ready && state?.checked && !state?.disabled) {
+    const enabled = /(?:^|\s)enabled(?:\s|$)/.test(state?.item || '');
+    if (state?.ready && state?.checked && !state?.disabled && enabled) {
       return { ok: true, obs: JSON.stringify(state) };
     }
     await sleep(500);
@@ -217,31 +221,45 @@ try {
   check('extension service worker is running', Boolean(worker), worker?.url ?? 'not found');
 
   if (worker) {
-    const native = await evaluate(worker.webSocketDebuggerUrl, `(async () => {
-      return await new Promise((resolve) => {
-        let finished = false;
-        const finish = (value) => { if (!finished) { finished = true; resolve(value); } };
-        try {
-          const port = chrome.runtime.connectNative('com.ablierated.media_downloader');
-          const timer = setTimeout(() => {
-            try { port.disconnect(); } catch { /* already closed */ }
-            finish({ success: false, error: 'native host ping timeout' });
-          }, 20000);
-          port.onMessage.addListener((message) => {
-            clearTimeout(timer);
-            finish(message);
-            port.disconnect();
-          });
-          port.onDisconnect.addListener(() => {
-            clearTimeout(timer);
-            finish({ success: false, error: chrome.runtime.lastError?.message || 'native host disconnected' });
-          });
-          port.postMessage({ action: 'ping', requestId: 'release-headless-smoke' });
-        } catch (error) {
-          finish({ success: false, error: error.message });
-        }
-      });
-    })()`);
+    let native = null;
+    // Enabling developer mode can reload the worker after its target appears.
+    // Reacquire that target and retry only context-lifecycle failures; a real
+    // native-host refusal must remain visible instead of being retried away.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const targets = await cdp('/json/list');
+      worker = targets.find((t) => t.type.includes('worker') && t.url === `chrome-extension://${extensionId()}/background.js`)
+        ?? targets.find((t) => t.type.includes('worker') && t.url.endsWith('/background.js'))
+        ?? worker;
+      native = await evaluate(worker.webSocketDebuggerUrl, `(async () => {
+        return await new Promise((resolve) => {
+          let finished = false;
+          const finish = (value) => { if (!finished) { finished = true; resolve(value); } };
+          try {
+            const port = chrome.runtime.connectNative('com.ablierated.media_downloader');
+            const timer = setTimeout(() => {
+              try { port.disconnect(); } catch { /* already closed */ }
+              finish({ success: false, error: 'native host ping timeout' });
+            }, 20000);
+            port.onMessage.addListener((message) => {
+              clearTimeout(timer);
+              finish(message);
+              port.disconnect();
+            });
+            port.onDisconnect.addListener(() => {
+              clearTimeout(timer);
+              finish({ success: false, error: chrome.runtime.lastError?.message || 'native host disconnected' });
+            });
+            port.postMessage({ action: 'ping', requestId: 'release-headless-smoke' });
+          } catch (error) {
+            finish({ success: false, error: error.message });
+          }
+        });
+      })()`);
+      const lifecycleFailure = /chrome is not defined|context invalidated|navigated or closed|native host disconnected/i
+        .test(native?.error || '');
+      if (native?.success === true || !lifecycleFailure) break;
+      await sleep(500);
+    }
     check('native host ping', native?.success === true, JSON.stringify(native));
   }
 
@@ -255,7 +273,7 @@ try {
   let tab = null;
   for (let i = 0; i < 20 && !tab; i++) {
     const tabs = await cdp('/json/list');
-    tab = tabs.find((t) => t.type === 'page' && t.url.includes('rt4.themyscira.app'));
+    tab = tabs.find((t) => t.type === 'page' && t.url.includes(PAGE_HOST));
     if (!tab) await sleep(500);
   }
   check('lab page target exists', Boolean(tab), tab?.url ?? 'not found');
@@ -269,7 +287,7 @@ try {
     v: document.querySelectorAll('video').length
   }))()`;
   const page = await evaluate(tab.webSocketDebuggerUrl, probe);
-  check('lab page loaded', page?.href?.includes('rt4.themyscira.app'), JSON.stringify(page));
+  check('lab page loaded', page?.href?.includes(PAGE_HOST), JSON.stringify(page));
   check('fixture markup present', (page?.a ?? 0) >= 5 && (page?.v ?? 0) >= 1, JSON.stringify(page));
   }
 
@@ -294,6 +312,10 @@ try {
 
   if (popup) {
     await sleep(3000);
+    if (scope) {
+      await evaluate(popup.webSocketDebuggerUrl,
+        `(() => { const button = document.querySelector('[data-scope="${scope}"]'); if (button) button.click(); return Boolean(button); })()`);
+    }
     const countRows = () => evaluate(popup.webSocketDebuggerUrl,
       `document.querySelectorAll('[data-action="download"], .detected-item, .media-item, .detected-media-item').length`);
     let rows = await countRows();
@@ -307,8 +329,23 @@ try {
     }
     const strip = await evaluate(popup.webSocketDebuggerUrl,
       `new Promise((r) => chrome.tabs.query({ currentWindow: true }, (tabs) => r(tabs.map((t) => ({ id: t.id, url: (t.url || '').slice(0, 60), active: t.active })))))`);
-    const contentState = tab ? await evaluate(tab.webSocketDebuggerUrl,
-      `({ loaded: window.__ablieratedContentLoaded === true, detector: typeof MediaDetector, videos: document.querySelectorAll('video').length })`) : null;
+    const contentState = tab ? await evaluate(worker.webSocketDebuggerUrl,
+      `(async () => {
+        const tabs = await chrome.tabs.query({});
+        const target = tabs.find((t) => (t.url || '').includes(${JSON.stringify(PAGE_HOST)}));
+        if (!target) return { error: 'lab tab not found through chrome.tabs' };
+        const [injection] = await chrome.scripting.executeScript({
+          target: { tabId: target.id },
+          func: () => ({
+            loaded: window.__ablieratedContentLoaded === true,
+            detector: typeof MediaDetector,
+            videos: document.querySelectorAll('video').length
+          })
+        });
+        return injection?.result;
+      })()`) : null;
+    check('content script injected', contentState?.loaded === true && contentState?.detector === 'function',
+      JSON.stringify(contentState));
     const detectedByTab = await evaluate(popup.webSocketDebuggerUrl,
       `(async () => { const tabs = await chrome.tabs.query({ currentWindow: true }); const out = []; for (const t of tabs) { if (!/^https?:/i.test(t.url || '')) continue; try { out.push({ tab: { id: t.id, url: t.url, active: t.active }, response: await chrome.runtime.sendMessage({ action: 'getDetectedMedia', tabId: t.id }) }); } catch (error) { out.push({ tab: { id: t.id, url: t.url }, error: error.message }); } } return out; })()`);
     console.log('content-state', JSON.stringify(contentState));
@@ -321,7 +358,7 @@ try {
         `new Promise((r) => chrome.downloads.search({}, (d) => r(d.length)))`);
       const beforeClickText = await evaluate(popup.webSocketDebuggerUrl, `document.body.innerText`);
       await evaluate(popup.webSocketDebuggerUrl,
-        `(() => { const b = document.querySelector('.detected-media-item .action-btn, [data-action="download"], .detected-item, .media-item'); b.click(); return b.className; })()`);
+        `(() => { const b = document.querySelector(${JSON.stringify(scope ? '#downloadPrimary' : '.detected-media-item .action-btn, [data-action="download"], .detected-item, .media-item')}); b.click(); return b.className; })()`);
       let after = before;
       for (let i = 0; i < 24 && after <= before; i++) {
         await sleep(500);
@@ -338,6 +375,44 @@ try {
         && /Already in library|RECENTLY FINISHED|done/i.test(clickState?.text || '');
       check('popup click produces a download outcome', after > before || nativeOutcome,
         `before=${before} after=${after} nativeOutcome=${nativeOutcome}`);
+
+      if (scope) {
+        let chase = null;
+        for (let i = 0; i < 60; i += 1) {
+          chase = await evaluate(popup.webSocketDebuggerUrl,
+            `(async () => {
+              const library = await chrome.runtime.sendMessage({ action: 'getLibraryDownloads' });
+              const tabs = await chrome.tabs.query({});
+              const source = tabs.find(tab => (tab.url || '').includes(${JSON.stringify(PAGE_HOST)}));
+              const status = source ? await chrome.runtime.sendMessage({ action: 'chaseStatus', tabId: source.id }) : null;
+              return {
+                text: document.body.innerText,
+                records: (library && library.downloads) || [],
+                tabs: tabs.map(tab => ({ id: tab.id, url: tab.url || '' })),
+                status
+              };
+            })()`);
+          if (chase?.status?.run && chase.status.run.active === false) break;
+          await sleep(500);
+        }
+        console.log('chase-status', JSON.stringify(chase?.status));
+        const finalText = await evaluate(popup.webSocketDebuggerUrl, 'document.body.innerText');
+        const records = chase?.records || [];
+        const yielded = records.filter(record => record.origin === 'chased' && record.chaseDepth === 1 && !record.dropClass);
+        const dead = records.filter(record => record.dropClass === 'chase-no-video-found');
+        const detailTabs = (chase?.tabs || []).filter(tab => /\/watch\?v=/.test(tab.url));
+        check('chase yields one full destination video with destination naming',
+          yielded.length === 1 && (yielded[0].title || '').includes('Destination 1000'), JSON.stringify(yielded));
+        check('popup candidate count is unique full videos, not raw pointers',
+          chase?.status?.run?.displayCount === 2 && /Full videos obtainable: 2/.test(finalText || ''),
+          JSON.stringify(chase?.status?.run));
+        check('chase dead-end has Retry chase and Open link actions',
+          dead.length === 1 && /Retry chase/.test(finalText || '') && /Open link/.test(finalText || ''),
+          JSON.stringify(dead));
+        check('chase depth stops at one hop',
+          !records.some(record => String(record.chaseUrl || '').includes('v=1002')), JSON.stringify(records.map(record => record.chaseUrl)));
+        check('chase contexts close immediately', detailTabs.length === 0, JSON.stringify(detailTabs));
+      }
     }
   }
 

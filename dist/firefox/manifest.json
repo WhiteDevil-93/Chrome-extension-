@@ -37,6 +37,7 @@
         "<all_urls>"
       ],
       "js": [
+        "lib/drop-classes.js",
         "lib/host-normalizer.js",
         "content.js"
       ],

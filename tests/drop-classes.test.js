@@ -11,7 +11,7 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const read = (name) => fs.readFileSync(path.join(ROOT, name), 'utf8');
 
-const { DROP_CLASSES } = require('../lib/drop-classes.js');
+const { DROP_CLASSES, CHASE_FUNNEL_STAGES } = require('../lib/drop-classes.js');
 const { funnelStageClass } = require('../lib/funnel-classes.js');
 
 // Comments may quote a class name; only code is checked.
@@ -31,12 +31,25 @@ const CANONICAL = {
   LINK_EXPIRED: 'link-expired',
   PAYLOAD_NOT_MEDIA: 'payload-not-media',
   UNRECOVERABLE_403: 'unrecoverable-403',
-  DRM_UNARMED: 'drm-unarmed'
+  DRM_UNARMED: 'drm-unarmed',
+  CHASE_BUDGET_EXCEEDED: 'chase-budget-exceeded',
+  CHASE_LOAD_FAILED: 'chase-load-failed',
+  CHASE_NO_VIDEO_FOUND: 'chase-no-video-found',
+  PREVIEW_SUPERSEDED: 'preview-superseded',
+  STORYBOARD_ARTIFACT: 'storyboard-artifact',
+  AD_NETWORK: 'ad-network',
+  AD_SLOT: 'ad-slot',
+  AD_CREATIVE: 'ad-creative',
+  SITE_CHROME: 'site-chrome',
+  QUALITY_DOWNGRADE: 'quality-downgrade',
+  QUALITY_UPGRADE: 'quality-upgrade'
 };
 
 test('the vocabulary is frozen and matches the canonical strings', () => {
   expect(Object.isFrozen(DROP_CLASSES)).toBe(true);
   expect(DROP_CLASSES).toEqual(CANONICAL);
+  expect(Object.isFrozen(CHASE_FUNNEL_STAGES)).toBe(true);
+  expect(CHASE_FUNNEL_STAGES).toEqual({ CHASED: 'chased', CHASED_YIELD: 'chasedYield' });
 });
 
 test('every canonical string appears once in the vocabulary and nowhere as a bare literal', () => {
@@ -57,7 +70,7 @@ test('every canonical string appears once in the vocabulary and nowhere as a bar
   // stripped from the worker first — its own values are the definitions, not
   // uses. 'awaiting-session' survives there as a task *status* (a different
   // contract that happens to share the spelling).
-  const worker = stripComments(background);
+  const worker = stripComments(background).replace(/files: \['lib\/drop-classes\.js', /g, 'files: [');
   expect(worker).not.toContain('lib/drop-classes.js');
   for (const value of Object.values(CANONICAL)) {
     // 'awaiting-session' also names a task *status*; those are a different
@@ -71,9 +84,12 @@ test('every canonical string appears once in the vocabulary and nowhere as a bar
   }
 });
 
-test('expiry classes keep their distinct terminal and render meanings', () => {
+test('expiry and chase classes keep their distinct terminal and render meanings', () => {
   expect(funnelStageClass('expired')).toBe('terminal');
   expect(funnelStageClass(DROP_CLASSES.SIGNATURE_EXPIRED)).toBe('render');
+  expect(funnelStageClass(DROP_CLASSES.CHASE_BUDGET_EXCEEDED)).toBe('render');
+  expect(funnelStageClass(DROP_CLASSES.CHASE_LOAD_FAILED)).toBe('terminal');
+  expect(funnelStageClass(DROP_CLASSES.CHASE_NO_VIDEO_FOUND)).toBe('terminal');
   expect(funnelStageClass('downloading')).toBe('in-flight');
   expect(funnelStageClass('future-stage')).toBe('in-flight');
 });

@@ -262,6 +262,7 @@ function loadContent(html) {
     Date
   };
   const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
   ].join('\n');
@@ -398,7 +399,7 @@ describe('content.js enrichment layer: Content-Disposition and content-type', ()
     expect(filename).toBe('My Photo.webp');
   });
 
-  test('the Content-Disposition name is the cascade tier above alt', () => {
+  test('alt outranks Content-Disposition in the binding cascade', () => {
     const enriched = {
       figcaption: null,
       figure: null,
@@ -412,7 +413,7 @@ describe('content.js enrichment layer: Content-Disposition and content-type', ()
       title: null,
       contentType: 'image/jpeg'
     };
-    expect(naming.resolveItemTitle(enriched, 0)).toBe('Header Name');
+    expect(naming.resolveItemTitle(enriched, 0)).toBe('DOM Alt');
   });
 });
 

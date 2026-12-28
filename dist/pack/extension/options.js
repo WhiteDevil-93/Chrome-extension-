@@ -41,7 +41,9 @@ const SLIDER_SETTINGS = [
   'chunkSize',
   'retryAttempts',
   'maxStorageQuota',
-  'maxRelatedPages'
+  'maxRelatedPages',
+  'chaseCapPerTab',
+  'chasePoolSize'
 ];
 
 const DEFAULTS = {
@@ -59,6 +61,8 @@ const DEFAULTS = {
   retryAttempts: 3,
   maxStorageQuota: 5120,
   maxRelatedPages: 10,
+  chaseCapPerTab: 50,
+  chasePoolSize: 2,
   storageLocation: 'browser',
   customLocationPath: '',
   // The native host decides where the library is on this machine; on by default so

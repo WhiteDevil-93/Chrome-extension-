@@ -340,8 +340,8 @@
         // RT-QUEUEDTALLY popup suite, the side-panel tile arms and the pack-freshness arm:
         // the ceiling was reached before these slices, so `npm run lint` was already red.
         // 7200 → 7250 for the Phase 5 Google Drive upload regression control.
-        // 7250 → 7350 for the Phase 7 upload/resume/status controls.
-        "max-lines": ["error", { "max": 7350, "skipBlankLines": true, "skipComments": true }]
+        // 7350 → 7500 for the Phase 7 controls and the chase quality-admission arms.
+        "max-lines": ["error", { "max": 7500, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -371,7 +371,8 @@
       "globals": {
         "normalizeHost": "readonly",
         "hostFromUrl": "readonly",
-        "hostIs": "readonly"
+        "hostIs": "readonly",
+        "DROP_CLASSES": "readonly"
       }
     },
     {
@@ -441,8 +442,9 @@
         // shared media-vocabulary fallback inlined into the generated worker.
         // 15550 → 15700 for the Phase 5 ticket/cookie/cloud/offscreen modules.
         // 15700 → 15800 for scoped site-auth capture and native cookie records.
-        // 15800 → 15900 for the Phase 7 resumable upload and resume/status paths.
-        "max-lines": ["error", { "max": 15900, "skipBlankLines": true, "skipComments": true }]
+        // 15900 → 18500 for the one-hop chase classifier/scheduler/runtime and
+        // the shared content-purity + quality-admission modules.
+        "max-lines": ["error", { "max": 18500, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -514,6 +516,37 @@
         "aesEncryptBlock": "readonly",
         "aesDecryptBlock": "readonly",
         "DROP_CLASSES": "readonly",
+        "CHASE_FUNNEL_STAGES": "readonly",
+        "CHASE_DEFAULTS": "readonly",
+        "ChaseScheduler": "readonly",
+        "classifyChaseLinks": "readonly",
+        "chaseLinkPattern": "readonly",
+        "collectChasePageData": "readonly",
+        "settleChasePageInPage": "readonly",
+        "peekChasePageInPage": "readonly",
+        "contentIdentityKeys": "readonly",
+        "previewEvidence": "readonly",
+        "partitionContentItems": "readonly",
+        "selectBestVariant": "readonly",
+        "contentQuality": "readonly",
+        "contentQualityEvent": "readonly",
+        "contentQualityContest": "readonly",
+        "learnContentAdEvidence": "readonly",
+        "contentAdDropFor": "readonly",
+        "learnContentMainPoster": "readonly",
+        "contentMainMediaFor": "readonly",
+        "qualityMarker": "readonly",
+        "chaseTitleCandidate": "readonly",
+        "chaseCollisionSuffix": "readonly",
+        "previewOwnerUrl": "readonly",
+        "ASSET_IDENTITY": "readonly",
+        "deriveVideoId": "readonly",
+        "funnelStage": "readonly",
+        "funnelItem": "readonly",
+        "chaseContexts": "readonly",
+        "discoverQualityVariants": "readonly",
+        "classifyMedia": "readonly",
+        "loadAdapters": "readonly",
         "FORBIDDEN_DOWNLOAD_HEADERS": "readonly",
         "downloadHeaderPairs": "readonly",
         "applyDownloadHeaders": "readonly",

@@ -113,7 +113,7 @@ describe('native host convert / extractAudio', () => {
     expect(reply.output).toBe(output);
   });
 
-  test('convert to webm re-encodes to VP9/Opus', async () => {
+  test('convert to webm stream-copies instead of transcoding to VP9/Opus', async () => {
     const out = captureStdout();
     const calls = [];
     host.setSpawnImpl(spawnStub({ calls, code: 0 }));
@@ -123,8 +123,10 @@ describe('native host convert / extractAudio', () => {
     await host.handleConvert({ requestId: 'r-webm', input, output, format: 'webm', deleteSource: false });
     out.restore();
     host.setSpawnImpl(require('child_process').spawn);
-    expect(calls[0].args).toContain('libvpx-vp9');
-    expect(calls[0].args).toContain('libopus');
+    expect(calls[0].args[calls[0].args.indexOf('-c:v') + 1]).toBe('copy');
+    expect(calls[0].args[calls[0].args.indexOf('-c:a') + 1]).toBe('copy');
+    expect(calls[0].args).not.toContain('libvpx-vp9');
+    expect(calls[0].args).not.toContain('libopus');
     expect(out.captured.find(m => m.requestId === 'r-webm').success).toBe(true);
   });
 
@@ -137,7 +139,7 @@ describe('native host convert / extractAudio', () => {
     expect(reply.error).toMatch(/Unknown convert format/);
   });
 
-  test('extractAudio maps the first audio stream to mp3', async () => {
+  test('extractAudio stream-copies the first audio stream instead of transcoding', async () => {
     const out = captureStdout();
     const calls = [];
     host.setSpawnImpl(spawnStub({ calls, code: 0 }));
@@ -149,7 +151,8 @@ describe('native host convert / extractAudio', () => {
     host.setSpawnImpl(require('child_process').spawn);
     const args = calls[0].args;
     expect(args).toContain('-vn');
-    expect(args).toContain('libmp3lame');
+    expect(args[args.indexOf('-c:a') + 1]).toBe('copy');
+    expect(args).not.toContain('libmp3lame');
     expect(args[args.indexOf('-map') + 1]).toBe('0:a:0?');
     expect(out.captured.find(m => m.requestId === 'r-aud').success).toBe(true);
   });

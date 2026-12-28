@@ -1689,6 +1689,10 @@ def make_app(
                 lane = lane3_widepipe
                 item = dict(item, manifestByContent=True,
                             manifestKind=result.get("manifestKind") or "hls")
+                # Use the minted stream URL, not the original page URL —
+                # the segment lane must fetch the HLS manifest, not HTML.
+                if result.get("streamUrl"):
+                    item = dict(item, url=result["streamUrl"])
                 result = lane.fetch_item(item, on_progress=on_progress)
             if result.get("degraded") and lane_name != "Lane2Direct":
                 # The degraded lane already failed this host's item once; the

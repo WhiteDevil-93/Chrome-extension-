@@ -40,7 +40,10 @@ function loadPopup(pick) {
     console,
     URL
   };
-  const source = fs.readFileSync(path.join(ROOT, 'popup.js'), 'utf8');
+  const source = [
+    fs.readFileSync(path.join(ROOT, 'lib', 'drop-classes.js'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'popup.js'), 'utf8')
+  ].join('\n');
   return vm.runInNewContext(`${source}\n;(${pick});`, sandbox);
 }
 

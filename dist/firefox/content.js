@@ -326,6 +326,19 @@ MediaDetector = class MediaDetector {
       /^(?:ad|promoted|sponsored)$/i.test(String(label.textContent || '').trim()));
   }
 
+  reportAd(node, url, dropClass) {
+    if (!url || !/^https?:/i.test(url)) return;
+    this.mediaElements.set(node, { detectedUrl: url, ad: true });
+    try {
+      chrome.runtime.sendMessage({
+        action: 'adDetected',
+        mediaInfo: { detectedUrl: url, dropClass }
+      }).catch(() => {});
+    } catch (error) {
+      this.destroy();
+    }
+  }
+
   processNode(node) {
     if (!node || node.nodeType !== Node.ELEMENT_NODE) {
       return;
@@ -333,7 +346,14 @@ MediaDetector = class MediaDetector {
 
     const mediaTag = node.tagName.toLowerCase();
     if (mediaTag === 'video' || mediaTag === 'audio' || mediaTag === 'source') {
-      if (this.isPromotedPost(node) || isAdContainer(node)) {
+      const detectedUrl = this.getMediaUrl(node);
+      const previous = this.mediaElements.get(node);
+      if (previous && previous.detectedUrl === detectedUrl) {
+        return;
+      }
+      const promoted = this.isPromotedPost(node);
+      if (promoted || isAdContainer(node)) {
+        this.reportAd(node, detectedUrl, promoted ? DROP_CLASSES.AD_CREATIVE : DROP_CLASSES.AD_SLOT);
         return;
       }
       // A <source> with no media MIME on its parent is almost always an
@@ -344,13 +364,12 @@ MediaDetector = class MediaDetector {
       if (mediaTag === 'source' && !this.isMediaSource(node)) {
         return;
       }
-      const detectedUrl = this.getMediaUrl(node);
       // Skip blob:, data:, and anything else the worker can't fetch.
-      if (!detectedUrl || !/^https?:/i.test(detectedUrl) || isAdUrl(detectedUrl)) {
+      if (!detectedUrl || !/^https?:/i.test(detectedUrl)) {
         return;
       }
-      const previous = this.mediaElements.get(node);
-      if (previous && previous.detectedUrl === detectedUrl) {
+      if (isAdUrl(detectedUrl)) {
+        this.reportAd(node, detectedUrl, DROP_CLASSES.AD_NETWORK);
         return;
       }
 

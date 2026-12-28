@@ -3,42 +3,62 @@
   {
    "file": "tests/native-host-cancel.test.js",
    "test": "<platform helper>",
-   "reason": "Windows process-tree and ACL semantics; skipped on non-Windows platforms"
+   "reason": "taskkill is Windows-only; POSIX uses plain kill"
+  },
+  {
+   "file": "tests/native-host-identity.test.js",
+   "test": "<platform helper>",
+   "reason": "case-only rename is a Windows filesystem behaviour"
   },
   {
    "file": "tests/native-host-jars.test.js",
    "test": "<platform helper>",
-   "reason": "ACL checks read icacls output, which only exists on Windows"
+   "reason": "Windows ACL/jar semantics"
+  },
+  {
+   "file": "tests/native-host-tools.test.js",
+   "test": "<platform helper>",
+   "reason": "PATH walk tries .exe/.cmd/.bat on Windows only"
   },
   {
    "file": "tests/native-host-winfs.test.js",
    "test": "<platform helper>",
-   "reason": "reserved names, ADS and junctions are Windows semantics"
+   "reason": "icacls ACL semantics are Windows-only"
+  },
+  {
+   "file": "tests/tor-daemon.test.js",
+   "test": "<platform helper>",
+   "reason": "vendored tor.exe and hub/config.json are Windows-local"
   },
   {
    "file": "widepipe/tests/adversarial-access/test_batch.py",
    "test": "test_run_jff_batch_gates_its_exit_on_the_summary_ok",
-   "reason": "needs a real run-jff batch; marked twice in the file"
+   "reason": "requires optional fixture dependency"
+  },
+  {
+   "file": "widepipe/tests/adversarial-access/test_batch.py",
+   "test": "test_run_jff_batch_gates_its_exit_on_the_summary_ok",
+   "reason": "requires optional fixture dependency"
   },
   {
    "file": "widepipe/tests/adversarial-access/test_boundary.py",
    "test": "<module-level skip>",
-   "reason": "pytest.skip when no operator plugin is installed"
+   "reason": "requires optional fixture dependency"
   },
   {
    "file": "widepipe/tests/adversarial-access/test_executor.py",
    "test": "<module-level skip>",
-   "reason": "skips unless mp4decrypt and ffmpeg are on PATH"
+   "reason": "requires optional fixture dependency"
   },
   {
    "file": "widepipe/tests/adversarial-access/test_hub_app_auth.py",
    "test": "<module-level skip>",
-   "reason": "importorskip httpx/uvicorn so the hub dependency set stays optional"
+   "reason": "requires hub dependency set"
   },
   {
    "file": "widepipe/tests/adversarial-access/test_socks_tls.py",
    "test": "<module-level skip>",
-   "reason": "importorskip cryptography for certificate fixtures"
+   "reason": "requires cryptography for fixture certs"
   }
  ]
 }

@@ -8,7 +8,9 @@
 // Loaded three ways, same as the other lib modules: inlined into background.js
 // by scripts/build-background.mjs, require()d by tests, and loaded as a plain
 // script by popup.html (popup.js runs as a classic script and reads the global).
-const DROP_CLASSES = Object.freeze({
+// var + globalThis makes a second content-script injection idempotent: const
+// redeclaration used to kill the entire reinjected script before its guard ran.
+var DROP_CLASSES = globalThis.DROP_CLASSES || Object.freeze({
   // popup-side filters, applied before an item reaches the worker
   BELOW_FLOOR: 'below-size-floor',
   DUPLICATE: 'dup',
@@ -38,9 +40,28 @@ const DROP_CLASSES = Object.freeze({
   // configured: the keys cannot be obtained, so the row stops named instead
   // of saving a junk file or reading as "no media". The remedy lives in the
   // humanized message; this word is the ledger and console contract.
-  DRM_UNARMED: 'drm-unarmed'
+  DRM_UNARMED: 'drm-unarmed',
+  // One-hop link chase: visible budget truncation, destination load failure,
+  // and a successfully loaded detail page that yielded no full video.
+  CHASE_BUDGET_EXCEEDED: 'chase-budget-exceeded',
+  CHASE_LOAD_FAILED: 'chase-load-failed',
+  CHASE_NO_VIDEO_FOUND: 'chase-no-video-found',
+  // Content purity and quality are admission/ledger contracts in every mode.
+  PREVIEW_SUPERSEDED: 'preview-superseded',
+  STORYBOARD_ARTIFACT: 'storyboard-artifact',
+  AD_NETWORK: 'ad-network',
+  AD_SLOT: 'ad-slot',
+  AD_CREATIVE: 'ad-creative',
+  SITE_CHROME: 'site-chrome',
+  QUALITY_DOWNGRADE: 'quality-downgrade',
+  QUALITY_UPGRADE: 'quality-upgrade'
+});
+
+var CHASE_FUNNEL_STAGES = globalThis.CHASE_FUNNEL_STAGES || Object.freeze({
+  CHASED: 'chased',
+  CHASED_YIELD: 'chasedYield'
 });
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { DROP_CLASSES };
+  module.exports = { DROP_CLASSES, CHASE_FUNNEL_STAGES };
 }

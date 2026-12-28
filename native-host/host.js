@@ -1899,18 +1899,19 @@ async function handleWriteMetadata(message) {
   });
 }
 
-// Container map: the user picks a target container, ffmpeg re-wraps (stream copy
-// when the codecs fit) or re-encodes when they do not. 'source' is a no-op handled
-// by the caller, so it never reaches ffmpeg.
+// Container map: the user picks a target container, ffmpeg only re-wraps with
+// stream copy. If the source codecs do not fit that container ffmpeg refuses the
+// output and the caller keeps the original bytes; it never re-encodes to make a
+// codec "compatible". 'source' is a no-op handled by the caller.
 const CONVERT_CONTAINERS = Object.freeze({
   mp4: { ext: 'mp4', vcodec: 'copy', acodec: 'copy' },
   mkv: { ext: 'mkv', vcodec: 'copy', acodec: 'copy' },
-  webm: { ext: 'webm', vcodec: 'libvpx-vp9', acodec: 'libopus' }
+  webm: { ext: 'webm', vcodec: 'copy', acodec: 'copy' }
 });
 
-// A general re-wrap/convert of a saved media file into a chosen container. Stream
-// copy for MP4/MKV (fast, lossless) where the source codecs already fit; WebM must
-// re-encode because MP4's H.264/AAC do not play in a WebM/VP9 container.
+// A general re-wrap/convert of a saved media file into a chosen container.
+// Every video/audio stream is copied; an incompatible container is an error,
+// never a silent transcode.
 async function handleConvert(message) {
   if (!message.input || !message.output || !message.format) {
     sendMessage({ requestId: message.requestId, success: false, error: 'convert requires input, output and format' });
@@ -1936,11 +1937,7 @@ async function handleConvert(message) {
   const output = convertOutput.resolved;
 
   const args = ['-y', '-loglevel', 'error', '-i', input];
-  if (plan.vcodec === 'copy') {
-    args.push('-c:v', 'copy');
-  } else {
-    args.push('-c:v', plan.vcodec, '-b:v', '2M');
-  }
+  args.push('-c:v', plan.vcodec);
   args.push('-c:a', plan.acodec);
   if (message.format === 'mp4') {
     args.push('-movflags', '+faststart');
@@ -1988,13 +1985,13 @@ async function handleExtractAudio(message) {
   const output = audioOutput.resolved;
 
   // -vn drops any video; -map 0:a:0? keeps the first audio stream but fails clean
-  // (and keeps the source) when the file carries none, so an all-video capture is
-  // reported as "no audio" rather than a corrupt empty MP3.
+  // (and keeps the source) when the file carries none. Stream copy is mandatory:
+  // an AAC/other source that MP3 cannot hold is refused, never transcoded.
   const args = [
     '-y', '-loglevel', 'error',
     '-i', input,
     '-map', '0:a:0?', '-vn',
-    '-c:a', 'libmp3lame', '-q:a', '2',
+    '-c:a', 'copy',
     output
   ];
 

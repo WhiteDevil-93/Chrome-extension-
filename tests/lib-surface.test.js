@@ -26,7 +26,7 @@ function libOverrideGlobals() {
 }
 
 function declarationsIn(text, name) {
-  const re = new RegExp(`(?:const|let|var|function)\\s+${name}\\b`, 'g');
+  const re = new RegExp(`(?:const|let|var|function|class)\\s+${name}\\b`, 'g');
   return (text.match(re) || []).length;
 }
 

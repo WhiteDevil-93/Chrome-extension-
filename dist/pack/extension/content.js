@@ -40,7 +40,7 @@ function isAdUrl(url) {
 function isAdContainer(node) {
   if (!node || !node.closest) return false;
   const container = node.closest(
-    '.ads, .ad, .ad-container, .ad-slot, [data-ad], [data-ad-slot], [data-testid*="ad-" i], [aria-label*="advertisement" i]'
+    '.ads, .ad, .ad-container, .ad-slot, .slot-frame, .slot-place, [class*="slot-band"], [data-ad], [data-ad-slot], [data-testid*="ad-" i], [aria-label*="advertisement" i]'
   );
   if (!container) return false;
   // Some test doubles return a card for every selector. Require an actual ad
@@ -52,7 +52,7 @@ function isAdContainer(node) {
     container.getAttribute?.('data-testid') || '',
     container.getAttribute?.('aria-label') || '',
   ].join(' ');
-  return /(?:^|\s)(?:ads?|ad-container|ad-slot)(?:\s|$)|data-ad|advertisement|ad-/i.test(marker);
+  return /(?:^|\s)(?:ads?|ad-container|ad-slot|slot-frame|slot-place|slot-band)(?:\s|$)|data-ad|advertisement|ad-/i.test(marker);
 }
 
 // FamilypornER and similar sites keep the real per-video title in a
@@ -197,7 +197,7 @@ MediaDetector = class MediaDetector {
   }
 
   processExistingMedia() {
-    const mediaElements = document.querySelectorAll('video, audio, source');
+    const mediaElements = document.querySelectorAll('video, audio, source, img');
     for (const element of mediaElements) {
       this.processNode(element);
     }
@@ -312,6 +312,9 @@ MediaDetector = class MediaDetector {
       for (const element of node.querySelectorAll('video, audio, source')) {
         this.processNode(element);
       }
+      for (const element of node.querySelectorAll('img')) {
+        this.processNode(element);
+      }
     }
   }
 
@@ -326,14 +329,71 @@ MediaDetector = class MediaDetector {
       /^(?:ad|promoted|sponsored)$/i.test(String(label.textContent || '').trim()));
   }
 
+  reportAd(node, url, dropClass) {
+    if (!url || !/^https?:/i.test(url)) return;
+    this.mediaElements.set(node, { detectedUrl: url, ad: true });
+    try {
+      chrome.runtime.sendMessage({
+        action: 'adDetected',
+        mediaInfo: { detectedUrl: url, dropClass }
+      }).catch(() => {});
+    } catch (error) {
+      this.destroy();
+    }
+  }
+
+  isMainMedia(node) {
+    return Boolean(node && node.closest && node.closest('.gff-player, .jtg-watch, .watch-main, .video-container'));
+  }
+
   processNode(node) {
     if (!node || node.nodeType !== Node.ELEMENT_NODE) {
       return;
     }
 
     const mediaTag = node.tagName.toLowerCase();
+    if (mediaTag === 'img') {
+      const detectedUrl = this.getMediaUrl(node);
+      const previous = this.mediaElements.get(node);
+      if (previous && previous.detectedUrl === detectedUrl) return;
+      const promoted = this.isPromotedPost(node);
+      if (promoted || isAdContainer(node)) {
+        this.reportAd(node, detectedUrl, promoted ? DROP_CLASSES.AD_CREATIVE : DROP_CLASSES.AD_SLOT);
+        return;
+      }
+      if (!detectedUrl || !/^https?:/i.test(detectedUrl) || !this.isMainMedia(node)) return;
+      const mediaInfo = {
+        visible: this.isVisible(node),
+        streamType: 'image',
+        detectedUrl,
+        filename: this.suggestFilename(detectedUrl),
+        title: this.pageTitle(),
+        itemTitle: this.tidyItemTitle(this.itemTitle(node)),
+        metadata: this.itemMetadata(node),
+        site: this.siteName(),
+        tags: this.pageTags(),
+        thumbnail: detectedUrl,
+        pageUrl: location.href,
+        mediaCount: document.querySelectorAll('video, audio').length,
+        timestamp: Date.now()
+      };
+      this.mediaElements.set(node, mediaInfo);
+      try {
+        chrome.runtime.sendMessage({ action: 'mediaDetected', mediaInfo }).catch(() => {});
+      } catch (error) {
+        this.destroy();
+      }
+      return;
+    }
     if (mediaTag === 'video' || mediaTag === 'audio' || mediaTag === 'source') {
-      if (this.isPromotedPost(node) || isAdContainer(node)) {
+      const detectedUrl = this.getMediaUrl(node);
+      const previous = this.mediaElements.get(node);
+      if (previous && previous.detectedUrl === detectedUrl) {
+        return;
+      }
+      const promoted = this.isPromotedPost(node);
+      if (promoted || isAdContainer(node)) {
+        this.reportAd(node, detectedUrl, promoted ? DROP_CLASSES.AD_CREATIVE : DROP_CLASSES.AD_SLOT);
         return;
       }
       // A <source> with no media MIME on its parent is almost always an
@@ -344,13 +404,12 @@ MediaDetector = class MediaDetector {
       if (mediaTag === 'source' && !this.isMediaSource(node)) {
         return;
       }
-      const detectedUrl = this.getMediaUrl(node);
       // Skip blob:, data:, and anything else the worker can't fetch.
-      if (!detectedUrl || !/^https?:/i.test(detectedUrl) || isAdUrl(detectedUrl)) {
+      if (!detectedUrl || !/^https?:/i.test(detectedUrl)) {
         return;
       }
-      const previous = this.mediaElements.get(node);
-      if (previous && previous.detectedUrl === detectedUrl) {
+      if (isAdUrl(detectedUrl)) {
+        this.reportAd(node, detectedUrl, DROP_CLASSES.AD_NETWORK);
         return;
       }
 
@@ -660,6 +719,7 @@ MediaDetector = class MediaDetector {
     } catch {
       // Malformed __NEXT_DATA__ is common; fall through.
     }
+    if (this.isMainMedia(node)) out.mainMedia = true;
     return out;
   }
 

@@ -239,7 +239,7 @@ describe('Gecko DNR rulesets', () => {
     for (const rel of ['rules/ads.json', 'rules/tracking.json']) {
       const file = path.join(firefoxDir, ...rel.split('/'));
       const rules = JSON.parse(fs.readFileSync(file, 'utf8'));
-      expect(rules.length).toBe(rel === 'rules/ads.json' ? 5 : 4);
+      expect(rules.length).toBe(rel === 'rules/ads.json' ? 16 : 4);
       for (const rule of rules) {
         expect(rule.action.type).toBe('block');
       }

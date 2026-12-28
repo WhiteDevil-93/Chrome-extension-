@@ -84,6 +84,7 @@ function loadContent(window) {
     }
   };
   const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
   ].join('\n');

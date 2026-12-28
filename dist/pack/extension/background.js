@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '371476c161a45c5e', modules: 32 };
+const ABLIERATED_BUILD = { digest: 'ee19a961b293af50', modules: 36 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -109,6 +109,8 @@ const DEFAULT_SETTINGS = {
   retryAttempts: 3,
   maxStorageQuota: 5120,
   maxRelatedPages: 10,
+  chaseCapPerTab: 50,
+  chasePoolSize: 2,
   storageLocation: 'browser',
   customLocationPath: '',
 
@@ -162,7 +164,9 @@ const DEFAULT_SETTINGS = {
 const NUMERIC_SETTING_RANGES = {
   concurrentDownloads: { min: 1, max: 8 },
   chunkSize: { min: 0.05 },
-  retryAttempts: { min: 0, max: 10 }
+  retryAttempts: { min: 0, max: 10 },
+  chaseCapPerTab: { min: 0, max: 500 },
+  chasePoolSize: { min: 1, max: 8 }
 };
 
 function coerceNumericSetting(value, name) {
@@ -473,21 +477,29 @@ async function hubEventDownloadId(data) {
 
 
 async function revivePreviewFor(record) {
-  if (!record || PREVIEW_URL_PATTERN.test(record.url || '')) return;
-  const ownerId = (deriveVideoId(record.url, record.pageUrl) || {}).id;
-  if (!ownerId) return;
+  if (!record || previewEvidence(record)) return;
+  const ownerKeys = new Set(contentIdentityKeys(record, record.pageUrl));
+  if (record.canonicalKey) ownerKeys.add(record.canonicalKey);
+  if (record.assetKey) ownerKeys.add(record.assetKey);
+  if (ownerKeys.size === 0) return;
   const rows = await downloadEngine.storage.getAllDownloads().catch(() => []);
-  const preview = rows.find((row) => row && row.status === 'skipped' &&
-    row.skipReason === 'preview-superseded' &&
-    PREVIEW_URL_PATTERN.test(row.url || '') &&
-    (deriveVideoId(row.url, row.pageUrl) || {}).id === ownerId);
+  const preview = rows.find((row) => {
+    if (!row || row.status !== 'skipped' || row.skipReason !== DROP_CLASSES.PREVIEW_SUPERSEDED ||
+        !previewEvidence(row)) return false;
+    const keys = contentIdentityKeys(row, row.pageUrl);
+    if (row.canonicalKey) keys.push(row.canonicalKey);
+    if (row.assetKey) keys.push(row.assetKey);
+    return keys.some(key => ownerKeys.has(key));
+  });
   if (!preview) return;
+  await recordQualityEvent(downloadEngine, DROP_CLASSES.QUALITY_DOWNGRADE, record, preview, 'full stream failed');
   await downloadEngine.deleteDownload(preview.id).catch(() => {});
   await downloadEngine.addToQueue({
-    url: preview.url,
-    pageUrl: preview.pageUrl,
-    title: preview.title || null,
-    force: true
+    ...preview,
+    force: true,
+    quality: qualityMarker(preview),
+    qualityMetadata: contentQuality(preview),
+    qualityDowngraded: true
   }).catch(() => null);
   console.log('Full stream failed; preview re-queued for', shortKey(record.url));
 }
@@ -1097,7 +1109,7 @@ function flushRunSummary(entry) {  if (entry.timer) { clearTimeout(entry.timer);
 
 function funnelFor(pageUrl) {
   const entry = runEntryFor(pageUrl);
-  if (!entry.funnel) entry.funnel = { scanned: 0, candidates: 0, postFilter: 0, dedupe: 0, rendered: 0, dispatched: 0, complete: 0, failed: 0, skipped: 0, cancelled: 0, items: new Map() };
+  if (!entry.funnel) entry.funnel = { scanned: 0, candidates: 0, postFilter: 0, dedupe: 0, rendered: 0, chased: 0, chasedYield: 0, dispatched: 0, complete: 0, failed: 0, skipped: 0, cancelled: 0, items: new Map() };
   return entry.funnel;
 }
 
@@ -1125,7 +1137,7 @@ function funnelReport(pageUrl, payload) {
   if (!pageUrl || !payload || typeof payload !== 'object') return;
   const f = funnelFor(pageUrl);
   const stages = payload.stages || {};
-  for (const s of ['scanned', 'candidates', 'postFilter', 'dedupe']) if (stages[s] !== undefined) f[s] = Math.max(f[s] || 0, Number(stages[s]) || 0);
+  for (const s of ['scanned', 'candidates', 'postFilter', 'dedupe', 'chased', 'chasedYield']) if (stages[s] !== undefined) f[s] = Math.max(f[s] || 0, Number(stages[s]) || 0);
   if (payload.rendered !== undefined) f.rendered = Math.max(f.rendered || 0, Number(payload.rendered) || 0);
   for (const item of Array.isArray(payload.items) ? payload.items : []) funnelItem(pageUrl, item, item.stage || 'rendered', item.reason);
 }
@@ -1154,7 +1166,7 @@ function funnelSummary(entry) {
     const reason = item.reason || 'unspecified';
     filteredReasons[reason] = (filteredReasons[reason] || 0) + 1;
   }
-  return { scanned: f.scanned, candidates: f.candidates, postFilter: f.postFilter, dedupe: f.dedupe, rendered: f.rendered, queued: entry.queued, dispatched: f.dispatched, complete: f.complete, failed: f.failed, skipped: f.skipped, cancelled: f.cancelled, unfinished: unfinished.length, pending: entry.pending, itemStages: stageCounts, unfinishedCount: unfinished.length, unfinishedSample, notPursued: notPursued.length, notPursuedCount: notPursued.length, notPursuedSample, filteredReasons };
+  return { scanned: f.scanned, candidates: f.candidates, postFilter: f.postFilter, dedupe: f.dedupe, rendered: f.rendered, chased: f.chased || 0, chasedYield: f.chasedYield || 0, queued: entry.queued, dispatched: f.dispatched, complete: f.complete, failed: f.failed, skipped: f.skipped, cancelled: f.cancelled, unfinished: unfinished.length, pending: entry.pending, itemStages: stageCounts, unfinishedCount: unfinished.length, unfinishedSample, notPursued: notPursued.length, notPursuedCount: notPursued.length, notPursuedSample, filteredReasons };
 }
 
 
@@ -1445,6 +1457,16 @@ async function rememberDownloadKeyWrite(canonicalKey, status, meta) {
 
     if (meta && meta.direct === true) {
       entry.direct = true;
+    }
+    if (meta && meta.quality) {
+      entry.quality = meta.quality;
+    } else if (previous.quality) {
+      entry.quality = previous.quality;
+    }
+    if (meta && meta.qualityMetadata) {
+      entry.qualityMetadata = meta.qualityMetadata;
+    } else if (previous.qualityMetadata) {
+      entry.qualityMetadata = previous.qualityMetadata;
     }
     recent[canonicalKey] = entry;
 
@@ -2397,13 +2419,64 @@ function resolveItemTitle(sources, index) {
   const s = sources || {};
   const pageTitle = String(s.pageTitle || '').trim();
   const contentType = String(s.contentType || '').trim();
-  const candidates = [s.figcaption, s.figure, s.contentDispositionName, s.alt, s.nextDataAlt, s.ariaLabel, s.datasetName, s.jsonLdName, s.title, pageTitle ? `${pageTitle}_${i + 1}` : null, contentType ? contentTypeNoun(contentType) : null, `item_${i + 1}`];
+  const candidates = [s.figcaption, s.figure, s.alt, s.ariaLabel, s.datasetName, s.jsonLdName, s.nextDataAlt, s.contentDispositionName, s.title, pageTitle ? `${pageTitle}_${i + 1}` : null, contentType ? contentTypeNoun(contentType) : null, `item_${i + 1}`];
   for (const candidate of candidates) {
     const cleaned = sanitizeFilename(tidyTitle(candidate));
-    if (cleaned) return cleaned;
+    if (cleaned && !GENERIC_FILENAME_PATTERN.test(cleaned)) return cleaned;
   }
   return `item_${i + 1}`;
 }
+
+function cleanChaseTitle(value) {
+  const cleaned = sanitizeFilename(tidyTitle(value));
+  return cleaned && !GENERIC_FILENAME_PATTERN.test(cleaned) ? cleaned : '';
+}
+
+
+
+
+function chaseTitleCandidate(media, pageMetadata, pageUrl) {
+  const item = media || {};
+  const page = pageMetadata || {};
+  const metadata = { ...page, ...(item.metadata || {}) };
+  const shared = new Set([page.title, page.ogTitle]
+    .map(value => cleanChaseTitle(value).toLowerCase()).filter(Boolean));
+  const sources = [
+    metadata.figcaption, metadata.figure, metadata.alt, metadata.ariaLabel,
+    metadata.datasetName, metadata.jsonLdName, metadata.nextDataAlt,
+    item.contentDispositionName || metadata.contentDispositionName,
+    item.itemTitle, item.title
+  ];
+  let specific = '';
+  for (const source of sources) {
+    const cleaned = cleanChaseTitle(source);
+    if (!cleaned || shared.has(cleaned.toLowerCase())) continue;
+    specific = cleaned;
+    break;
+  }
+  const slug = cleanChaseTitle(slugTitleFromUrl(pageUrl));
+  const title = specific || slug || cleanChaseTitle(page.ogTitle) || cleanChaseTitle(page.title) || null;
+  return {
+    title,
+    specific: Boolean(specific || slug),
+    sharedFallbackTitle: page.title || page.ogTitle || null,
+    metadata
+  };
+}
+
+
+
+
+function chaseCollisionSuffix(state, candidate, key) {
+  const titles = state && state.titles instanceof Map ? state.titles : new Map();
+  if (state && !(state.titles instanceof Map)) state.titles = titles;
+  const base = cleanChaseTitle(candidate && candidate.title) || 'item';
+  const prior = titles.get(base);
+  const suffix = !candidate || !candidate.specific || Boolean(prior && prior !== key);
+  if (!prior) titles.set(base, key);
+  return suffix;
+}
+
 
 
 
@@ -3865,6 +3938,8 @@ if (typeof module !== 'undefined' && module.exports) {
     extensionFromContentType,
     contentTypeNoun,
     resolveItemTitle,
+    chaseTitleCandidate,
+    chaseCollisionSuffix,
     deriveVideoId,
     composeTitleWithId,
     deriveSiteName,
@@ -4691,7 +4766,18 @@ class AdFilterEngine {
         'doubleclick.net',
         'adnxs.com',
         'googleadservices.com',
-        'exdynsrv.com'
+        'exdynsrv.com',
+        'exoclick.com',
+        'juicyads.com',
+        'trafficjunky.com',
+        'trafficjunky.net',
+        'plugrush.com',
+        'adnium.com',
+        'popads.net',
+        'popcash.net',
+        'revcontent.com',
+        'outbrain.com',
+        'taboola.com'
       ],
       tracking: [
         'google-analytics.com',
@@ -6335,6 +6421,8 @@ function parseDashManifest(mpdText, downloadTask) {
   if (!result) { throw new Error('No representations found in MPD'); }
 
   const { best: bestRep, container: repContainer } = result;
+  downloadTask.quality = qualityMarker(bestRep);
+  downloadTask.qualityMetadata = contentQuality(bestRep);
   const repId = (bestRep.attrs.match(/id="([^"]+)"/) || [])[1] || '';
 
   const repBase = (bestRep.body.match(/<BaseURL>([^<]+)<\/BaseURL>/) || [])[1] ||
@@ -6469,6 +6557,63 @@ async function smartDocumentTitleFor(downloadOptions, rule) {
   } catch (error) {
     return fallback;
   }
+}
+
+async function recordQualityEvent(engine, dropClass, from, to, reason = null) {
+  if (dropClass === DROP_CLASSES.QUALITY_UPGRADE && previewEvidence(from) && !previewEvidence(to)) {
+    const previewEvent = await recordQualityEvent(engine, DROP_CLASSES.PREVIEW_SUPERSEDED, from, to, 'full sibling arrived');
+    from = { ...from, qualityEvents: [...(from.qualityEvents || []), previewEvent] };
+  }
+  const event = contentQualityEvent(dropClass, from, to, reason);
+  const pageUrl = (to && to.pageUrl) || (from && from.pageUrl) || null;
+  funnelStage(pageUrl, dropClass, 1);
+  funnelItem(pageUrl, {
+    url: (to && to.url) || (from && from.url),
+    key: (to && to.canonicalKey) || (from && from.canonicalKey) || (to && to.url) || (from && from.url),
+    kind: (to && to.kind) || (from && from.kind) || 'video'
+  }, dropClass, dropClass);
+  logNativeEvent(dropClass, { from: event.from, to: event.to, reason, pageUrl: redactUrl(pageUrl) });
+  if (from && from.id) {
+    const qualityEvents = [...(from.qualityEvents || []), event].slice(-20);
+    await engine.updateDownloadIgnoreMissing(from.id, { qualityEvents, lastQualityEvent: event }).catch(() => {});
+  }
+  return event;
+}
+
+async function swapQueuedQuality(engine, contest, downloadOptions, primaryUrl, canonicalKey, assetKey) {
+  const existing = contest.existing;
+  if (!existing || existing.status !== 'pending' || engine.activeDownloads.has(existing.id)) return null;
+  const task = engine.downloadQueue.items.find(item => item && item.id === existing.id);
+  if (!task) return null;
+  const previous = { ...existing, qualityEvents: [...(existing.qualityEvents || [])] };
+  engine.downloadQueue.remove(existing.id);
+  const patch = {
+    url: primaryUrl,
+    urls: downloadOptions.urls || null,
+    canonicalKey,
+    assetKey,
+    pageUrl: downloadOptions.pageUrl || existing.pageUrl || null,
+    quality: downloadOptions.quality || qualityMarker(downloadOptions),
+    qualityMetadata: downloadOptions.qualityMetadata || contentQuality(downloadOptions),
+    qualityAlternatives: downloadOptions.qualityAlternatives || [downloadOptions],
+    origin: downloadOptions.origin || existing.origin || 'direct',
+    chaseDepth: Number.isFinite(downloadOptions.chaseDepth) ? downloadOptions.chaseDepth : existing.chaseDepth || 0,
+    chaseUrl: downloadOptions.chaseUrl || existing.chaseUrl || null,
+    runId: downloadOptions.runId || existing.runId || null,
+    sourceTabs: downloadOptions.sourceTabs || existing.sourceTabs || null,
+    sourceTabIds: downloadOptions.sourceTabIds || existing.sourceTabIds || null
+  };
+  Object.assign(task, patch);
+  await engine.storage.updateDownload(existing.id, patch).catch(() => {});
+  const qualityMeta = {
+    quality: patch.quality,
+    qualityMetadata: patch.qualityMetadata
+  };
+  await rememberDownloadKey(canonicalKey, 'pending', qualityMeta);
+  if (assetKey) await rememberDownloadKey(assetKey, 'pending', qualityMeta);
+  await recordQualityEvent(engine, DROP_CLASSES.QUALITY_UPGRADE, previous, { ...downloadOptions, url: primaryUrl, canonicalKey, assetKey }, 'higher-quality candidate replaced the queued claim');
+  engine.downloadQueue.enqueue(task);
+  return existing.id;
 }
 
 class DownloadEngine {
@@ -6723,6 +6868,25 @@ class DownloadEngine {
         ? `${videoId}-${shortUrlHash(primaryUrl)}`
         : videoId);
     const assetKey = assetRegistryKey(deriveSiteName(downloadOptions.pageUrl || primaryUrl), assetIdentity);
+    const admissionItem = { ...downloadOptions, url: primaryUrl, canonicalKey, assetKey };
+    let purityDrop = classifyContentItem(admissionItem, { pageUrl: downloadOptions.pageUrl || null });
+
+
+
+    if (purityDrop === DROP_CLASSES.SITE_CHROME &&
+        (downloadOptions.scan !== true || downloadOptions.force === true)) {
+      purityDrop = null;
+    }
+    if (purityDrop) {
+      logNativeEvent('queue-junk', { reason: purityDrop, key: shortKey(canonicalKey) });
+      noteRunJunk(downloadOptions.pageUrl || null);
+      funnelItem(downloadOptions.pageUrl, { url: primaryUrl, key: canonicalKey, kind: downloadOptions.kind }, purityDrop, purityDrop);
+      if (report) {
+        report.junk = purityDrop;
+        report.dropClass = purityDrop;
+      }
+      return null;
+    }
 
 
 
@@ -6751,28 +6915,20 @@ class DownloadEngine {
 
 
 
-
-
-    const isPreviewUrl = PREVIEW_URL_PATTERN.test(primaryUrl);
+    const isPreviewUrl = previewEvidence(admissionItem);
     const ownerMediaId = (deriveVideoId(primaryUrl, downloadOptions.pageUrl) || {}).id || null;
-    if (isPreviewUrl && !downloadOptions.force) {
-      const live = await this.storage.getAllDownloads().catch(() => []);
-      const real = live.find((row) => row && !PREVIEW_URL_PATTERN.test(row.url || '') &&
-        ['pending', 'downloading', 'complete'].includes(row.status) &&
-        (ownerMediaId
-          ? (deriveVideoId(row.url, row.pageUrl) || {}).id === ownerMediaId
-          : (row.pageUrl && row.pageUrl === downloadOptions.pageUrl)));
-      if (real) {
-        console.log('Queue skip: preview of an asset already queued', shortKey(canonicalKey));
-        logNativeEvent('queue-skip', {
-          reason: 'preview-superseded',
-          key: shortKey(canonicalKey)
-        });
-        if (report) {
-          report.previewSuperseded = true;
-        }
-        return null;
+    const qualityRecords = await this.storage.getAllDownloads().catch(() => []);
+    let qualityContest = contentQualityContest(admissionItem, qualityRecords);
+    if (qualityContest.verdict === 'drop') {
+      console.log('Queue skip: preview superseded by full identity', shortKey(canonicalKey));
+      logNativeEvent('queue-skip', { reason: qualityContest.dropClass, key: shortKey(canonicalKey) });
+      noteRunDedup(downloadOptions.pageUrl || null);
+      funnelItem(downloadOptions.pageUrl, { url: primaryUrl, key: canonicalKey, kind: downloadOptions.kind }, qualityContest.dropClass, qualityContest.dropClass);
+      if (report) {
+        report.previewSuperseded = true;
+        report.dropClass = qualityContest.dropClass;
       }
+      return null;
     }
 
 
@@ -6790,7 +6946,8 @@ class DownloadEngine {
         });
         noteRunJunk(downloadOptions.pageUrl || null);
         if (report) {
-          report.junk = keyword;
+          report.junk = DROP_CLASSES.SITE_CHROME;
+          report.dropClass = DROP_CLASSES.SITE_CHROME;
         }
         return null;
       }
@@ -6822,6 +6979,17 @@ class DownloadEngine {
 
     const recent = await getRecentDownloadKeys();
     const indexHit = recent[canonicalKey] || (assetKey ? recent[assetKey] : null) || null;
+    if (!qualityContest.existing && indexHit && indexHit.qualityMetadata) {
+      qualityContest = contentQualityContest(admissionItem, [{
+        url: primaryUrl,
+        pageUrl: downloadOptions.pageUrl || null,
+        canonicalKey,
+        assetKey,
+        status: indexHit.status === 'complete' ? 'complete' : 'pending',
+        quality: indexHit.quality || null,
+        qualityMetadata: indexHit.qualityMetadata
+      }]);
+    }
 
 
 
@@ -6863,6 +7031,16 @@ class DownloadEngine {
             report.escalated = true;
           }
         }
+      } else if (qualityContest.verdict === 'upgrade') {
+        const swapped = await swapQueuedQuality(this, qualityContest, downloadOptions, primaryUrl, canonicalKey, assetKey);
+        if (swapped) {
+          if (report) report.qualityUpgrade = { from: qualityContest.from, to: qualityContest.to };
+          return swapped;
+        }
+
+
+        await recordQualityEvent(this, DROP_CLASSES.QUALITY_UPGRADE, qualityContest.existing, admissionItem, 'higher-quality candidate arrived');
+        if (report) report.qualityUpgrade = { from: qualityContest.from, to: qualityContest.to };
       } else {
         console.log('Queue dedup: already downloaded', shortKey(canonicalKey));
 
@@ -6900,22 +7078,35 @@ class DownloadEngine {
         }
       }
       const current = await this.storage.getAllDownloads();
-      const duplicate = current.find(record => record &&
+      const contested = qualityContest.existing ? current.find(record => record &&
+        record.id === qualityContest.existing.id &&
+        ['pending', 'downloading', 'complete'].includes(record.status)) : null;
+      const duplicate = contested || current.find(record => record &&
         (record.canonicalKey === canonicalKey || (assetKey && record.assetKey === assetKey)) &&
         ['pending', 'downloading', 'complete'].includes(record.status));
       if (duplicate) {
-        console.log('Queue dedup: already have', shortKey(canonicalKey), '(', duplicate.status, ')');
-        logNativeEvent('queue-dedup', {
-          reason: 'record',
-          key: shortKey(canonicalKey),
-          status: duplicate.status,
-          id: duplicate.id
-        });
-        noteRunDedup(downloadOptions.pageUrl || null);
+        if (qualityContest.verdict === 'upgrade') {
+          const swapped = await swapQueuedQuality(this, qualityContest, downloadOptions, primaryUrl, canonicalKey, assetKey);
+          if (swapped) {
+            if (report) report.qualityUpgrade = { from: qualityContest.from, to: qualityContest.to };
+            return swapped;
+          }
+          await recordQualityEvent(this, DROP_CLASSES.QUALITY_UPGRADE, qualityContest.existing, admissionItem, 'higher-quality candidate arrived');
+          if (report) report.qualityUpgrade = { from: qualityContest.from, to: qualityContest.to };
+        } else {
+          console.log('Queue dedup: already have', shortKey(canonicalKey), '(', duplicate.status, ')');
+          logNativeEvent('queue-dedup', {
+            reason: 'record',
+            key: shortKey(canonicalKey),
+            status: duplicate.status,
+            id: duplicate.id
+          });
+          noteRunDedup(downloadOptions.pageUrl || null);
 
 
-        if (report) { report.deduped = 'record'; }
-        return duplicate.id;
+          if (report) { report.deduped = 'record'; }
+          return duplicate.id;
+        }
       }
     } catch (error) {
       console.warn('Queue dedup check failed; queueing anyway:', error.message);
@@ -7040,6 +7231,19 @@ class DownloadEngine {
 
 
       source: downloadOptions.fromSurface || null,
+      origin: downloadOptions.origin || (Number(downloadOptions.chaseDepth) > 0 ? 'chased' : 'direct'),
+      chaseDepth: Number.isFinite(downloadOptions.chaseDepth) ? downloadOptions.chaseDepth : 0,
+      chaseUrl: downloadOptions.chaseUrl || null,
+      runId: downloadOptions.runId || null,
+      sourceTabs: Array.isArray(downloadOptions.sourceTabs) ? downloadOptions.sourceTabs : null,
+      sourceTabIds: Array.isArray(downloadOptions.sourceTabIds) ? downloadOptions.sourceTabIds : null,
+      sharedFallbackTitle: downloadOptions.sharedFallbackTitle || null,
+      quality: downloadOptions.quality || null,
+      qualityMetadata: downloadOptions.qualityMetadata || null,
+      qualityAlternatives: Array.isArray(downloadOptions.qualityAlternatives) ? downloadOptions.qualityAlternatives : null,
+      triedQualityUrls: Array.isArray(downloadOptions.triedQualityUrls) ? downloadOptions.triedQualityUrls : [],
+      qualityDowngraded: downloadOptions.qualityDowngraded === true,
+      qualityEvents: Array.isArray(downloadOptions.qualityEvents) ? downloadOptions.qualityEvents : [],
       widepipeTarget: downloadOptions.widepipeTarget || null,
       drmKeys: downloadOptions.drmKeys instanceof Map ? downloadOptions.drmKeys : null,
       status: 'pending',
@@ -7048,9 +7252,13 @@ class DownloadEngine {
     };
 
     await this.storage.updateDownload(downloadId, downloadTask);
-    await rememberDownloadKey(canonicalKey, 'pending');
+    const pendingQuality = {
+      quality: downloadTask.quality || qualityMarker(downloadTask),
+      qualityMetadata: downloadTask.qualityMetadata || contentQuality(downloadTask)
+    };
+    await rememberDownloadKey(canonicalKey, 'pending', pendingQuality);
     if (assetKey) {
-      await rememberDownloadKey(assetKey, 'pending');
+      await rememberDownloadKey(assetKey, 'pending', pendingQuality);
     }
     this.downloadQueue.enqueue(downloadTask);
     noteRunQueued(downloadTask.pageUrl);
@@ -7073,7 +7281,7 @@ class DownloadEngine {
         }
         await this.updateDownloadIgnoreMissing(row.id, {
           status: 'skipped',
-          skipReason: 'preview-superseded'
+          skipReason: DROP_CLASSES.PREVIEW_SUPERSEDED
         }).catch(() => {});
         this.downloadQueue.remove(row.id);
       }
@@ -7253,6 +7461,38 @@ class DownloadEngine {
     } else {
       this.idleDrains = 0;
     }
+  }
+
+  async retryLowerQuality(downloadTask, error) {
+    const alternatives = (downloadTask.qualityAlternatives || []).filter(item => item && item.url);
+    if (alternatives.length < 2) return false;
+    const tried = new Set(downloadTask.triedQualityUrls || []);
+    tried.add(downloadTask.url);
+    const lower = alternatives.filter(item => !tried.has(item.url) && compareContentQuality(item, downloadTask) < 0);
+    const best = selectBestVariant(lower);
+    if (!best) return false;
+    await recordQualityEvent(this, DROP_CLASSES.QUALITY_DOWNGRADE, downloadTask, best, error && error.message);
+    downloadTask.status = 'skipped';
+    downloadTask.skipReason = DROP_CLASSES.QUALITY_DOWNGRADE;
+    this.downloadQueue.remove(downloadTask.id);
+    await this.updateDownloadIgnoreMissing(downloadTask.id, {
+      status: 'skipped',
+      skipReason: DROP_CLASSES.QUALITY_DOWNGRADE
+    }).catch(() => {});
+    const queued = await this.addToQueue({
+      ...downloadTask,
+      url: best.url,
+      urls: best.urls || null,
+      canonicalKey: null,
+      assetKey: null,
+      quality: qualityMarker(best),
+      qualityMetadata: contentQuality(best),
+      qualityAlternatives: alternatives,
+      triedQualityUrls: [...tried, best.url],
+      qualityDowngraded: true,
+      force: true
+    }, {});
+    return Boolean(queued);
   }
 
   async startDownload(downloadTask) {
@@ -7634,7 +7874,9 @@ class DownloadEngine {
 
       const artifactMeta = {
         size: downloadTask.totalSize || null,
-        path: downloadTask.savedPath || null
+        path: downloadTask.savedPath || null,
+        quality: downloadTask.quality || qualityMarker(downloadTask),
+        qualityMetadata: downloadTask.qualityMetadata || contentQuality(downloadTask)
       };
       await rememberDownloadKey(downloadTask.canonicalKey, 'complete', artifactMeta);
       if (downloadTask.assetKey) {
@@ -7749,6 +7991,12 @@ class DownloadEngine {
 
         terminalReason = error.dropClass
           || (pageReScrapeExhausted(downloadTask.pageUrl) ? DROP_CLASSES.UNRECOVERABLE_403 : 'expired');
+      }
+
+
+
+      if (await this.retryLowerQuality(downloadTask, error)) {
+        return;
       }
       await logFailure('startDownload', error, {
         downloadId: downloadTask.id,
@@ -7932,6 +8180,10 @@ class DownloadEngine {
     if (!savedPath) {
       return savedPath;
     }
+    const keepSource = async note => {
+      await this.updateDownloadIgnoreMissing(downloadTask.id, { warning: note }).catch(() => {});
+      return savedPath;
+    };
 
     if (downloadTask.extractAudio) {
       const outputPath = savedPath.replace(/\.[^./\\]*$/, '') + '.mp3';
@@ -7947,13 +8199,13 @@ class DownloadEngine {
         }
         if (response && response.noAudio) {
           console.warn('Audio extraction: the file carries no audio track; original kept');
-          return savedPath;
+          return keepSource('Audio extraction kept source bytes: no audio track');
         }
         console.warn('Audio extraction failed; original kept:', (response && response.error) || 'no response');
-        return savedPath;
+        return keepSource(`Audio extraction kept source bytes (stream-copy only): ${(response && response.error) || 'no response'}`);
       } catch (error) {
         console.warn('Audio extraction unavailable (native host); original kept:', error.message);
-        return savedPath;
+        return keepSource(`Audio extraction kept source bytes (stream-copy only): ${error.message}`);
       }
     }
 
@@ -7978,10 +8230,10 @@ class DownloadEngine {
         return response.output;
       }
       console.warn(`Conversion to ${format} failed; original kept:`, (response && response.error) || 'no response');
-      return savedPath;
+      return keepSource(`Conversion to ${format} kept source bytes (stream-copy only): ${(response && response.error) || 'no response'}`);
     } catch (error) {
       console.warn(`Conversion to ${format} unavailable (native host); original kept:`, error.message);
-      return savedPath;
+      return keepSource(`Conversion to ${format} kept source bytes (stream-copy only): ${error.message}`);
     }
   }
 
@@ -8508,6 +8760,7 @@ class DownloadEngine {
       const audioRenditions = parseHlsAudioRenditions(playlistText, playlistUrl);
       let best = null;
       let bestAudioGroup = null;
+      const variantCandidates = [];
       const lines = playlistText.split(/\r?\n/);
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i].trim();
@@ -8524,6 +8777,8 @@ class DownloadEngine {
             } catch {
               continue;
             }
+            const candidate = { height: variantHeight, bandwidth, url: variantUrl };
+            variantCandidates.push(candidate);
 
 
             if (!best
@@ -8539,6 +8794,14 @@ class DownloadEngine {
 
       if (best) {
         console.log(`HLS: selected variant ${best.url} (${best.bandwidth} bps)`);
+        downloadTask.quality = qualityMarker(best);
+        downloadTask.qualityMetadata = contentQuality(best);
+        downloadTask.qualityAlternatives = variantCandidates;
+        await this.updateDownloadIgnoreMissing(downloadTask.id, {
+          quality: downloadTask.quality,
+          qualityMetadata: downloadTask.qualityMetadata,
+          qualityAlternatives: variantCandidates
+        }).catch(() => {});
         const rendition = bestAudioGroup ? audioRenditions.get(bestAudioGroup) : null;
         audioPlaylistUrl = rendition ? rendition.uri : null;
         if (audioOnly && audioPlaylistUrl) {
@@ -10324,6 +10587,9 @@ downloadEngine.videoScraper = videoScraper;
 const memoryManager = new MemoryManager(downloadEngine);
 
 const detectedMediaByTab = new Map();
+
+
+const chaseContexts = new Map();
 const MAX_MEDIA_PER_TAB = 100;
 
 
@@ -10419,6 +10685,8 @@ function recordMediaResponse(details) {
     contentType: (contentTypeHeader && contentTypeHeader.value) || null,
     size: contentLengthHeader ? parseInt(contentLengthHeader.value, 10) : (existing.size || null),
     contentDispositionName: contentDispositionName || existing.contentDispositionName || null,
+    metadata: existing.metadata || null,
+    dropClass: existing.dropClass || contentAdDropFor(details.url) || null,
 
 
     thumbnail: existing.thumbnail || null,
@@ -10490,6 +10758,7 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
 );
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  chaseContexts.delete(tabId);
   detectedMediaByTab.delete(tabId);
   seenAutoDownloadUrls.delete(tabId);
   autoDownloadTitles.delete(tabId);
@@ -10602,7 +10871,7 @@ async function harvestTabHistory(tabId) {
   return added;
 }
 
-function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.get(tabId);
+function getDetectedMediaForTabLegacy(tabId) {  const tabMedia = detectedMediaByTab.get(tabId);
   if (!tabMedia) return [];
 
   const all = Array.from(tabMedia.values())
@@ -10682,8 +10951,7 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
     const otherStreams = consolidated.filter(media =>
       !isSegmentMedia(media) && !isManifestMedia(media));
     return consolidatedManifests
-      .concat(otherStreams.filter(media => !PREVIEW_URL_PATTERN.test(media.url) ||
-        !otherStreams.some(other => other !== media && (other.size || 0) >= 5 * 1024 * 1024)))
+      .concat(otherStreams)
       .concat(images);
   }
 
@@ -10705,8 +10973,7 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
 
   const rankingPool = consolidated;
   const bySize = rankingPool.slice().sort((a, b) => (b.size || 0) - (a.size || 0));
-  const hasRealCandidate = bySize.some(media => (media.size || 0) >= 5 * 1024 * 1024);
-  const ranked = hasRealCandidate ? bySize.filter(media => !PREVIEW_URL_PATTERN.test(media.url)) : bySize;
+  const ranked = bySize;
 
 
 
@@ -10724,6 +10991,17 @@ function getDetectedMediaForTab(tabId) {  const tabMedia = detectedMediaByTab.ge
       label: `${media.label || 'Stream'} (partial: ${ranked.length} segment${ranked.length === 1 ? '' : 's'} only)`
     }))
     .concat(images);
+}
+
+function getDetectedMediaForTab(tabId) {
+  const legacy = getDetectedMediaForTabLegacy(tabId);
+  if (legacy.length === 0) return legacy;
+  const pageUrl = (legacy.find(item => item && item.pageUrl) || {}).pageUrl || null;
+  const partitioned = partitionContentItems(legacy, {
+    pageUrl,
+    detailPage: chaseDetailPage(pageUrl)
+  });
+  return partitioned.keep.concat(partitioned.needsDetail.map(item => ({ ...item, needsDetail: true })));
 }
 
 
@@ -11830,6 +12108,8 @@ const autoDownloadTimers = new Map();
 
 
 function compareMediaQuality(a, b) {
+  const purity = compareContentQuality(a, b);
+  if (purity !== 0) return purity > 0 ? -1 : 1;
   if (ASSET_IDENTITY.better(a, b)) return -1;
   if (ASSET_IDENTITY.better(b, a)) return 1;
   return 0;
@@ -11838,18 +12118,15 @@ function compareMediaQuality(a, b) {
 function pickBestCandidate(candidates) {
   const usable = (candidates || []).filter(media =>
     media && media.url && !isSegmentMedia(media));
-  if (usable.length === 0) {
-    return null;
-  }
+  if (usable.length === 0) return null;
+  const pageUrl = usable.find(item => item.pageUrl) || {};
+  const partitioned = partitionContentItems(usable, {
+    pageUrl: pageUrl.pageUrl || null,
+    detailPage: true
+  });
 
-  const manifest = usable.find(isManifestMedia);
-  if (manifest) {
-    return manifest;
-  }
 
-  const real = usable.filter(media => !PREVIEW_URL_PATTERN.test(media.url));
-  const pool = real.length > 0 ? real : usable;
-  return pool.slice().sort(compareMediaQuality)[0];
+  return selectBestVariant(partitioned.keep);
 }
 
 
@@ -12102,24 +12379,23 @@ async function resolveSiteTitle(url) {
 
 
 
-function captureGateAndConsolidate(list, pageUrl) {
-  const kept = [];
+function captureGateAndConsolidate(list, pageUrl, context = {}) {
+  const partitioned = partitionContentItems(list || [], {
+    pageUrl,
+    detailPage: context.detailPage !== false
+  });
+  const survivors = partitioned.keep.concat(partitioned.needsDetail.map(item => ({ ...item, needsDetail: true })));
   let gated = 0;
-  for (const media of list || []) {
-    const gate = ASSET_IDENTITY.kindGate(media, pageUrl);
-    if (!gate.keep) {
-      gated += 1;
-      continue;
-    }
-    kept.push(media);
+  let collapsed = 0;
+  for (const entry of partitioned.drops) {
+    if (entry.dropClass === DROP_CLASSES.DUPLICATE || entry.dropClass === DROP_CLASSES.PREVIEW_SUPERSEDED) collapsed += 1;
+    else gated += 1;
   }
-  const consolidated = ASSET_IDENTITY.consolidate(kept, pageUrl);
-  const collapsed = kept.length - consolidated.length;
   if (pageUrl && (gated || collapsed)) {
     funnelStage(pageUrl, 'postFilter', gated);
     funnelStage(pageUrl, 'dedupe', collapsed);
   }
-  return consolidated;
+  return survivors;
 }
 
 async function queueBestForTab(tabId, mediaInfo) {
@@ -12161,7 +12437,9 @@ async function queueBestForTab(tabId, mediaInfo) {
 
 
 
-  const candidates = captureGateAndConsolidate(raw, mediaInfo && mediaInfo.pageUrl);
+  const candidates = captureGateAndConsolidate(raw, mediaInfo && mediaInfo.pageUrl, {
+    detailPage: chaseDetailPage(mediaInfo && mediaInfo.pageUrl)
+  });
 
 
 
@@ -12198,8 +12476,8 @@ async function queueBestForTab(tabId, mediaInfo) {
     console.log('Auto-download cap reached for tab', tabId);
     return null;
   }
-  if (PREVIEW_URL_PATTERN.test(winner.url) || IMAGE_ENDPOINT_PATTERN.test(winner.url)) {
-    console.log('Auto-download: only a trailer/preview/image-endpoint was on offer, skipping', winner.url.slice(0, 80));
+  if (winner.needsDetail || IMAGE_ENDPOINT_PATTERN.test(winner.url)) {
+    console.log('Auto-download: detail page must confirm this candidate before queueing', winner.url.slice(0, 80));
     return null;
   }
   const identity = ASSET_IDENTITY.identityFor(winner.url, mediaInfo && mediaInfo.pageUrl);
@@ -13644,6 +13922,11 @@ const MESSAGE_HANDLERS = {
   'downloadComplete': handleMsgSelfBroadcast,
   'downloadFailed': handleMsgSelfBroadcast,
   'crawlCardsProgress': handleMsgSelfBroadcast,
+  'chaseProgress': handleMsgSelfBroadcast,
+  'chaseComplete': handleMsgSelfBroadcast,
+  'downloadScope': handleMsgDownloadScope,
+  'chaseStatus': handleMsgChaseStatus,
+  'retryChase': handleMsgRetryChase,
   'driveScroll': handleMsgDriveScroll,
   'runStart': handleMsgRunStart,
   'funnelReport': handleMsgFunnelReport,
@@ -13652,6 +13935,7 @@ const MESSAGE_HANDLERS = {
   'saveSiteTokens': handleMsgSaveSiteTokens,
   'downloadInlineData': handleMsgDownloadInlineData,
   'mediaDetected': handleMsgMediaDetected,
+  'adDetected': handleMsgAdDetected,
   'arsenalRun': handleMsgArsenalRun,
   'testNativeHost': handleMsgNativeStatus,
   'nativeStatus': handleMsgNativeStatus,
@@ -14526,7 +14810,9 @@ if (typeof module !== 'undefined' && module.exports) {
 
 
 
-const DROP_CLASSES = Object.freeze({
+
+
+var DROP_CLASSES = globalThis.DROP_CLASSES || Object.freeze({
 
   BELOW_FLOOR: 'below-size-floor',
   DUPLICATE: 'dup',
@@ -14556,11 +14842,30 @@ const DROP_CLASSES = Object.freeze({
 
 
 
-  DRM_UNARMED: 'drm-unarmed'
+  DRM_UNARMED: 'drm-unarmed',
+
+
+  CHASE_BUDGET_EXCEEDED: 'chase-budget-exceeded',
+  CHASE_LOAD_FAILED: 'chase-load-failed',
+  CHASE_NO_VIDEO_FOUND: 'chase-no-video-found',
+
+  PREVIEW_SUPERSEDED: 'preview-superseded',
+  STORYBOARD_ARTIFACT: 'storyboard-artifact',
+  AD_NETWORK: 'ad-network',
+  AD_SLOT: 'ad-slot',
+  AD_CREATIVE: 'ad-creative',
+  SITE_CHROME: 'site-chrome',
+  QUALITY_DOWNGRADE: 'quality-downgrade',
+  QUALITY_UPGRADE: 'quality-upgrade'
+});
+
+var CHASE_FUNNEL_STAGES = globalThis.CHASE_FUNNEL_STAGES || Object.freeze({
+  CHASED: 'chased',
+  CHASED_YIELD: 'chasedYield'
 });
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { DROP_CLASSES };
+  module.exports = { DROP_CLASSES, CHASE_FUNNEL_STAGES };
 }
 
 
@@ -14590,7 +14895,11 @@ function dropClasses() {
   return DROP_CLASSES;
 }
 
-const FUNNEL_TERMINAL_STAGES = new Set(['complete', 'failed', 'expired', 'skipped', 'cancelled']);
+const FUNNEL_TERMINAL_STAGES = new Set([
+  'complete', 'failed', 'expired', 'skipped', 'cancelled',
+  dropClasses().CHASE_LOAD_FAILED,
+  dropClasses().CHASE_NO_VIDEO_FOUND
+]);
 const FUNNEL_RENDER_STAGES = new Set([
   'rendered',
   'filtered',
@@ -14598,7 +14907,8 @@ const FUNNEL_RENDER_STAGES = new Set([
   dropClasses().SITE_ART,
   'rejected',
   'dedupe',
-  dropClasses().SIGNATURE_EXPIRED
+  dropClasses().SIGNATURE_EXPIRED,
+  dropClasses().CHASE_BUDGET_EXCEEDED
 ]);
 
 function funnelStageClass(stage) {
@@ -18321,6 +18631,23 @@ async function handleMsgRevokeGoogleDrive(_request, respond, _sender) {
 
 
 
+async function handleMsgAdDetected(request, respond, sender) {
+  const info = request.mediaInfo || {};
+  const url = String(info.detectedUrl || info.url || '');
+  const dropClass = info.dropClass || DROP_CLASSES.AD_SLOT;
+  if (/^https?:/i.test(url)) {
+
+
+    learnContentAdEvidence(url, dropClass);
+    const tabId = sender && sender.tab && sender.tab.id;
+    const tabMedia = tabId != null ? detectedMediaByTab.get(tabId) : null;
+    const existing = tabMedia && tabMedia.get(url);
+    if (existing) existing.dropClass = dropClass;
+    logNativeEvent('ad-detected', { url: redactUrl(url), dropClass, tabId: tabId == null ? null : tabId });
+  }
+  respond({ success: true });
+}
+
 async function handleMsgMediaDetected(request, respond, sender) {
 {
   const settings = await chrome.storage.local.get('autoDownloadEnabled');
@@ -18358,10 +18685,22 @@ async function handleMsgMediaDetected(request, respond, sender) {
       mimeType: domPrior.mimeType || domInfo.streamType || 'unknown',
       thumbnail: domInfo.thumbnail || domPrior.thumbnail || null,
       itemTitle: domInfo.itemTitle || priorTitle || null,
+      metadata: domInfo.metadata || domPrior.metadata || null,
+      contentDispositionName: domInfo.contentDispositionName || domPrior.contentDispositionName || null,
       pageUrl: nextPageUrl,
       timestamp: Date.now()
     });
     scheduleDetectedMediaPersist();
+  }
+
+
+
+
+  const chaseContext = tabId != null && typeof chaseContexts !== 'undefined'
+    ? chaseContexts.get(tabId) : null;
+  if (chaseContext && chaseContext.chaseDepth >= 1) {
+    respond({ success: true, downloadId: null, chaseDepth: chaseContext.chaseDepth, suppressed: true });
+    return;
   }
 
   if (settings.autoDownloadEnabled === false) {
@@ -18721,7 +19060,7 @@ async function handleMsgScrapeAllTabs(request, respond, _sender) {
       try {
         await chrome.scripting.executeScript({
           target: { tabId: tab.id, allFrames },
-          files: ['lib/host-normalizer.js', 'content.js']
+          files: ['lib/drop-classes.js', 'lib/host-normalizer.js', 'content.js']
         });
         return true;
       } catch (error) {
@@ -19822,8 +20161,20 @@ async function handleMsgRetryDownload(request, respond, _sender) {
     urls: record.urls || null,
     kind: record.kind || null,
     title: record.title || null,
+    sharedFallbackTitle: record.sharedFallbackTitle || null,
+    metadata: record.metadata || null,
+    contentDispositionName: record.contentDispositionName || null,
     site: record.site || null,
     tags: record.tags || null,
+    origin: record.origin || null,
+    chaseDepth: record.chaseDepth || 0,
+    chaseUrl: record.chaseUrl || null,
+    runId: record.runId || null,
+    sourceTabs: record.sourceTabs || null,
+    sourceTabIds: record.sourceTabIds || null,
+    quality: record.quality || null,
+    qualityMetadata: record.qualityMetadata || null,
+    qualityAlternatives: record.qualityAlternatives || null,
 
 
 
@@ -19864,8 +20215,20 @@ async function handleMsgBypassDownload(request, respond, _sender) {
     urls: record.urls || null,
     kind: record.kind || null,
     title: record.title || null,
+    sharedFallbackTitle: record.sharedFallbackTitle || null,
+    metadata: record.metadata || null,
+    contentDispositionName: record.contentDispositionName || null,
     site: record.site || null,
     tags: record.tags || null,
+    origin: record.origin || null,
+    chaseDepth: record.chaseDepth || 0,
+    chaseUrl: record.chaseUrl || null,
+    runId: record.runId || null,
+    sourceTabs: record.sourceTabs || null,
+    sourceTabIds: record.sourceTabIds || null,
+    quality: record.quality || null,
+    qualityMetadata: record.qualityMetadata || null,
+    qualityAlternatives: record.qualityAlternatives || null,
     pageUrl: record.pageUrl || (await activeTabUrl()),
     tabId: await tabIdForDownloadRetry(record),
     thumbnail: record.thumbnail || null,
@@ -20250,6 +20613,8 @@ async function handleMsgDownload(request, respond, sender) {
     downloadId,
     deduped: dedupeReport.deduped || null,
     junk: dedupeReport.junk || null,
+    dropClass: dedupeReport.dropClass || null,
+    qualityUpgrade: dedupeReport.qualityUpgrade || null,
     signatureExpired: dedupeReport.signatureExpired === true
   });
   return;
@@ -20358,14 +20723,14 @@ async function handleMsgEnsureContentScript(request, respond, _sender) {
 
     await chrome.scripting.executeScript({
       target: { tabId: request.tabId, allFrames: true },
-      files: ['lib/host-normalizer.js', 'content.js']
+      files: ['lib/drop-classes.js', 'lib/host-normalizer.js', 'content.js']
     });
     respond({ success: true });
   } catch (frameError) {
     try {
       await chrome.scripting.executeScript({
         target: { tabId: request.tabId, allFrames: false },
-        files: ['lib/host-normalizer.js', 'content.js']
+        files: ['lib/drop-classes.js', 'lib/host-normalizer.js', 'content.js']
       });
       respond({ success: true });
     } catch (error) {
@@ -21418,6 +21783,2145 @@ async function handleMsgArsenalRun(request, respond, _sender) {
     respond({ success: false, error: error.message });
   }
   return;
+}
+
+
+
+
+
+
+
+
+
+
+
+const CHASE_PATTERNS = Object.freeze({
+  WATCH: 'watch-query',
+  VIDEO: 'video',
+  VIDEOS: 'videos-slug-id',
+  VIEW: 'view',
+  EMBED: 'embed',
+  NUMERIC: 'numeric-terminal',
+  SLUG_ID: 'slug-id'
+});
+
+const CHASE_DROP_PARAM = /^(?:utm_[a-z0-9_]+|sort|order|orderby|page|p|ref|referrer|source|campaign|fbclid|gclid)$/i;
+const CHASE_ASSET_PATH = /\.(?:mp4|webm|m4v|mkv|mov|mp3|m4a|ogg|opus|m3u8|mpd|ts|m4s|jpe?g|png|webp|avif|gif|svg|css|js|json|xml|ico)(?:$|\/)/i;
+const CHASE_NAV_PATH = /(?:^|\/)(?:login|signin|signout|signup|register|account|settings|profile|profiles|author|authors|model|models|performer|performers|pornstar|pornstars|channel|channels|tag|tags|category|categories|search|page|pages|playlists?|rewind|about|faq|contact|upload|uploads)(?:\/|$)/i;
+const CHASE_AD_HOST = /(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|adnxs\.com|googleadservices\.com|adservice\.google\.com|adserver\.com|tracking\.com|analytics\.com|exdynsrv\.com)$/i;
+const CHASE_SIBLING_LABEL = /^(?:www|m|mobile|media|video|videos|view|watch)$/i;
+
+function chaseHosts(url, pageUrl, knownHosts = []) {
+  let link;
+  let page;
+  try {
+    link = new URL(String(url || ''), pageUrl);
+    page = new URL(String(pageUrl || ''));
+  } catch (error) {
+    return { ok: false, reason: 'bad-url' };
+  }
+  if (!/^https?:$/.test(link.protocol)) return { ok: false, reason: 'scheme' };
+  const host = link.hostname.toLowerCase().replace(/^www\./, '');
+  const source = page.hostname.toLowerCase().replace(/^www\./, '');
+  const known = new Set((knownHosts || []).map(value => String(value).toLowerCase().replace(/^www\./, '')));
+  if (host === source || known.has(host) || known.has(link.hostname.toLowerCase())) {
+    return { ok: true, link, page };
+  }
+  const sourceParts = source.split('.');
+  const hostParts = host.split('.');
+  const sameRegistrable = sourceParts.length >= 2 && hostParts.length >= 2 &&
+    sourceParts.slice(-2).join('.') === hostParts.slice(-2).join('.');
+  const sibling = sameRegistrable && hostParts.length === sourceParts.length + 1 &&
+    CHASE_SIBLING_LABEL.test(hostParts[0]);
+  return sibling ? { ok: true, link, page } : { ok: false, reason: 'host' };
+}
+
+
+
+function chaseLinkPattern(candidate) {
+  let url;
+  try {
+    url = candidate instanceof URL ? candidate : new URL(String(candidate || ''));
+  } catch (error) {
+    return { pattern: null, id: null, reason: 'bad-url' };
+  }
+  const path = url.pathname;
+  const lower = path.toLowerCase();
+  if (CHASE_AD_HOST.test(url.hostname)) return { pattern: null, id: null, reason: 'ad-host' };
+  if (CHASE_ASSET_PATH.test(lower)) return { pattern: null, id: null, reason: 'asset' };
+  if (CHASE_NAV_PATH.test(lower)) return { pattern: null, id: null, reason: 'navigation' };
+
+  let match = lower.match(/^\/watch\/?$/);
+  if (match && (url.searchParams.get('v') || url.searchParams.get('viewkey'))) {
+    return { pattern: CHASE_PATTERNS.WATCH, id: url.searchParams.get('v') || url.searchParams.get('viewkey') };
+  }
+  match = path.match(/\/video\/([^/]+)\/?$/i);
+  if (match) return { pattern: CHASE_PATTERNS.VIDEO, id: decodeURIComponent(match[1]) };
+  match = path.match(/\/videos\/([a-z0-9][a-z0-9-]*-(?:\d{3,}|[0-9a-f]{6,}))\/?$/i);
+  if (match) return { pattern: CHASE_PATTERNS.VIDEOS, id: decodeURIComponent(match[1]) };
+  match = path.match(/\/view\/([^/]+)\/?$/i);
+  if (match) return { pattern: CHASE_PATTERNS.VIEW, id: decodeURIComponent(match[1]) };
+  match = path.match(/\/embed\/([^/]+)\/?$/i);
+  if (match) return { pattern: CHASE_PATTERNS.EMBED, id: decodeURIComponent(match[1]) };
+  match = path.match(/\/(\d{3,})\/?$/);
+  if (match) return { pattern: CHASE_PATTERNS.NUMERIC, id: match[1] };
+  match = path.match(/\/([a-z0-9]+(?:-[a-z0-9]+)*-(?:\d{3,}|[0-9a-f]{6,}))\/?$/i);
+  if (match) return { pattern: CHASE_PATTERNS.SLUG_ID, id: decodeURIComponent(match[1]) };
+
+  const queryOnly = ['page', 'p', 'sort', 'order', 'orderby', 'search', 'q', 'tag', 'category']
+    .some(key => url.searchParams.has(key));
+  return { pattern: null, id: null, reason: queryOnly ? 'navigation-query' : 'grammar' };
+}
+
+function chaseDetailUrl(url, found, counts) {
+  const cleaned = new URL(url.href);
+  cleaned.hash = '';
+  for (const key of [...cleaned.searchParams.keys()]) {
+    if (CHASE_DROP_PARAM.test(key)) cleaned.searchParams.delete(key);
+  }
+  if (found.pattern !== CHASE_PATTERNS.EMBED) return cleaned.href;
+
+
+
+
+  const id = encodeURIComponent(found.id || '');
+  const priority = [CHASE_PATTERNS.WATCH, CHASE_PATTERNS.VIDEO, CHASE_PATTERNS.VIEW,
+    CHASE_PATTERNS.VIDEOS, CHASE_PATTERNS.NUMERIC, CHASE_PATTERNS.SLUG_ID];
+  const target = priority.find(pattern => (counts[pattern] || 0) > 0);
+  if (!target) return cleaned.href;
+  if (target === CHASE_PATTERNS.WATCH) {
+    cleaned.pathname = '/watch';
+    cleaned.search = `?v=${id}`;
+  } else {
+    const directory = target === CHASE_PATTERNS.VIDEO ? 'video'
+      : target === CHASE_PATTERNS.VIEW ? 'view'
+        : target === CHASE_PATTERNS.VIDEOS ? 'videos' : 'video';
+    cleaned.pathname = `/${directory}/${id}`;
+    cleaned.search = '';
+  }
+  return cleaned.href;
+}
+
+function chaseLinkInput(entry, pageUrl) {
+  const value = typeof entry === 'string' ? { url: entry } : (entry || {});
+  const raw = String(value.url || value.href || '');
+  let url;
+  try {
+    url = new URL(raw, pageUrl);
+  } catch (error) {
+    return { ...value, url: raw, valid: false };
+  }
+  const container = value.container || {};
+  const metadata = value.metadata || {};
+  const thumbnail = value.thumbnail || value.poster || container.thumbnail || container.poster || null;
+  return {
+    ...value,
+    url: url.href,
+    title: value.title || metadata.title || metadata.alt || null,
+    thumbnail,
+    hasMediaThumb: value.hasMediaThumb === true || value.containerMedia === true ||
+      Boolean(thumbnail || container.hasMediaThumb || container.mediaThumb),
+    metadata
+  };
+}
+
+function classifyChaseLinks(entries, pageUrl, options = {}) {
+  const inputs = (entries || []).map(entry => chaseLinkInput(entry, pageUrl));
+  const counts = {};
+  const parsed = inputs.map(entry => {
+    const hosts = chaseHosts(entry.url, pageUrl, options.knownHosts || []);
+    const found = hosts.ok ? chaseLinkPattern(hosts.link) : { pattern: null, id: null, reason: hosts.reason };
+    if (found.pattern) counts[found.pattern] = (counts[found.pattern] || 0) + 1;
+    return { entry, hosts, found };
+  });
+  const byKey = new Map();
+  const excluded = [];
+  for (const item of parsed) {
+    const { entry, hosts, found } = item;
+    if (!entry.valid && entry.valid !== undefined) {
+      excluded.push({ ...entry, reason: 'bad-url' });
+      continue;
+    }
+    if (!hosts.ok || !found.pattern) {
+      excluded.push({ ...entry, reason: found.reason || hosts.reason || 'grammar' });
+      continue;
+    }
+    const url = chaseDetailUrl(hosts.link, found, counts);
+    let self = false;
+    try {
+      self = url === new URL(pageUrl).href;
+    } catch (error) {   }
+    if (self) {
+      excluded.push({ ...entry, url, reason: 'self' });
+      continue;
+    }
+    const prior = byKey.get(url);
+    if (prior) {
+      prior.hasMediaThumb = prior.hasMediaThumb || entry.hasMediaThumb;
+      prior.thumbnail = prior.thumbnail || entry.thumbnail;
+      prior.title = prior.title || entry.title;
+      prior.metadata = { ...entry.metadata, ...prior.metadata };
+      prior.sources.push(entry.url);
+      continue;
+    }
+    byKey.set(url, {
+      ...entry,
+      url,
+      canonicalKey: url,
+      pattern: found.pattern,
+      patternId: found.id,
+      sources: [entry.url]
+    });
+  }
+
+
+
+  const uniqueCounts = {};
+  for (const entry of byKey.values()) {
+    uniqueCounts[entry.pattern] = (uniqueCounts[entry.pattern] || 0) + 1;
+  }
+  const qualified = [];
+  const weak = [];
+  for (const entry of byKey.values()) {
+    const repeated = (uniqueCounts[entry.pattern] || 0) >= 2;
+    const strong = repeated && entry.hasMediaThumb;
+    const classified = {
+      ...entry,
+      confidence: strong ? 'strong' : 'weak',
+      repeated,
+      needsProbe: !strong
+    };
+    if (strong) qualified.push(classified);
+    else weak.push(classified);
+  }
+  return { qualified, weak, excluded, patterns: uniqueCounts, total: inputs.length };
+}
+
+function scoreChaseClassification(classified, annotations) {
+  const expected = new Map((annotations || []).map(entry => [
+    String(entry.url || entry), entry.chaseable !== false
+  ]));
+  const actual = new Set((classified.qualified || []).map(entry => entry.url));
+  let tp = 0;
+  let fp = 0;
+  let fn = 0;
+  for (const [url, chaseable] of expected) {
+    if (chaseable && actual.has(url)) tp += 1;
+    else if (chaseable) fn += 1;
+    else if (actual.has(url)) fp += 1;
+  }
+  const precision = tp + fp === 0 ? 1 : tp / (tp + fp);
+  const recall = tp + fn === 0 ? 1 : tp / (tp + fn);
+  return { tp, fp, fn, precision, recall };
+}
+
+
+
+
+
+function collectChasePageData() {
+  const links = [];
+  const media = [];
+  const clean = value => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+  const attr = (node, name) => {
+    try { return clean(node && node.getAttribute && node.getAttribute(name)); } catch (error) { return ''; }
+  };
+  const pageMetadata = {
+    title: clean(document.title) || null,
+    ogTitle: null,
+    ogType: null,
+    jsonLdName: null,
+    nextDataAlt: null
+  };
+  const ogTitle = document.querySelector('meta[property="og:title"],meta[name="twitter:title"]');
+  const ogType = document.querySelector('meta[property="og:type"]');
+  pageMetadata.ogTitle = attr(ogTitle, 'content') || null;
+  pageMetadata.ogType = attr(ogType, 'content') || null;
+
+  const walkObject = (value, visit, depth = 0, seen = new Set()) => {
+    if (!value || typeof value !== 'object' || depth > 7 || seen.has(value)) return;
+    seen.add(value);
+    visit(value);
+    for (const child of Object.values(value)) {
+      if (child && typeof child === 'object') walkObject(child, visit, depth + 1, seen);
+    }
+  };
+  for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      const data = JSON.parse(script.textContent || 'null');
+      walkObject(data, entry => {
+        const type = String(entry['@type'] || entry.type || '');
+        if (!pageMetadata.jsonLdName && /video/i.test(type)) {
+          pageMetadata.jsonLdName = clean(entry.name || entry.headline || entry.title) || null;
+        }
+      });
+    } catch (error) {   }
+  }
+  const frameworkRoots = [];
+  const next = document.querySelector('script#__NEXT_DATA__');
+  if (next) {
+    try { frameworkRoots.push(JSON.parse(next.textContent || 'null')); } catch (error) {   }
+  }
+  frameworkRoots.push(window.__NUXT__, window.INITIAL_STATE);
+  for (const root of frameworkRoots) {
+    if (!root) continue;
+    walkObject(root, entry => {
+      if (!pageMetadata.nextDataAlt) {
+        pageMetadata.nextDataAlt = clean(entry.alt || entry.altText || entry.alt_description || entry.title || entry.name) || null;
+      }
+      for (const value of Object.values(entry)) {
+        if (typeof value !== 'string' || value.length > 2048) continue;
+        if (!/^(?:https?:\/\/|\/)/i.test(value)) continue;
+        try {
+          const url = new URL(value, location.href);
+          if (!/^https?:$/.test(url.protocol)) continue;
+          links.push({ url: url.href, title: pageMetadata.nextDataAlt, hasMediaThumb: false, metadata: { nextDataAlt: pageMetadata.nextDataAlt } });
+        } catch (error) {   }
+      }
+    });
+  }
+
+  const metadataFor = (node, container) => {
+    const scope = container || node;
+    const figcaption = scope && scope.querySelector && scope.querySelector('figcaption');
+    const figure = scope && scope.closest && scope.closest('figure');
+    const figureCaption = figure && figure.querySelector && figure.querySelector('figcaption');
+    const detailAnchor = scope && scope.closest && scope.closest('a[href]') ||
+      scope && scope.querySelector && scope.querySelector('a[href]');
+    let detailUrl = null;
+    try {
+      const href = attr(detailAnchor, 'href');
+      if (href) detailUrl = new URL(href, location.href).href;
+    } catch (error) {   }
+    const metadata = {
+      detailUrl,
+      figcaption: clean(figcaption && figcaption.textContent) || null,
+      figure: clean(figureCaption && figureCaption.textContent) || null,
+      alt: attr(node, 'alt') || attr(scope, 'alt') || attr(scope, 'title') || null,
+      ariaLabel: attr(node, 'aria-label') || attr(scope, 'aria-label') || null,
+      datasetName: attr(node, 'data-name') || attr(node, 'data-title') || attr(scope, 'data-title') || null,
+      jsonLdName: pageMetadata.jsonLdName,
+      nextDataAlt: pageMetadata.nextDataAlt,
+      title: attr(node, 'title') || clean(node && node.textContent).slice(0, 180) || null
+    };
+    if (node.closest && node.closest('.gff-player, .jtg-watch, .watch-main, .video-container')) {
+      metadata.mainMedia = true;
+    }
+    return metadata;
+  };
+  const walkDom = root => {
+    if (!root || !root.querySelectorAll) return;
+    for (const anchor of root.querySelectorAll('a[href]')) {
+      const raw = attr(anchor, 'href');
+      if (!raw || /^(?:javascript|mailto|data):|^#/i.test(raw)) continue;
+      try {
+        const url = new URL(raw, location.href);
+        if (!/^https?:$/.test(url.protocol)) continue;
+        const container = anchor.closest && anchor.closest('article,figure,li,[data-title],[data-video-id],[data-id]');
+        const thumb = container && container.querySelector && container.querySelector('img[src],video[poster],[poster]');
+        const thumbnail = thumb ? (thumb.currentSrc || thumb.src || attr(thumb, 'poster') || attr(thumb, 'src')) : null;
+        links.push({
+          url: url.href,
+          title: attr(anchor, 'title') || attr(anchor, 'aria-label') || clean(anchor.textContent).slice(0, 180) || null,
+          thumbnail: thumbnail ? new URL(thumbnail, location.href).href : null,
+          hasMediaThumb: Boolean(thumb),
+          metadata: metadataFor(anchor, container)
+        });
+      } catch (error) {   }
+    }
+    for (const node of root.querySelectorAll('video,audio,source,img,meta[property="og:video"],meta[property="og:video:url"]')) {
+      const container = node.closest && node.closest('article,figure,li,[data-title],[data-video-id],[data-id]');
+      const metadata = metadataFor(node, container);
+      const srcset = attr(node, 'srcset') || String(node.srcset || '');
+      for (const part of srcset.split(',')) {
+        const match = part.trim().match(/^(\S+)(?:\s+(\d+(?:\.\d+)?)(w|x))?$/i);
+        if (!match) continue;
+        try {
+          const url = new URL(match[1], location.href);
+          const amount = match[2] ? Number(match[2]) : 1;
+          const widthDescriptor = match[3] && match[3].toLowerCase() === 'w';
+          media.push({
+            url: url.href,
+            metadata,
+            width: widthDescriptor ? amount : 0,
+            height: widthDescriptor ? amount : 0,
+            density: !widthDescriptor && match[3] ? amount : 0
+          });
+        } catch (error) {   }
+      }
+      const raw = node.currentSrc || node.src || attr(node, 'src') || attr(node, 'content');
+      if (!raw) continue;
+      try {
+        const url = new URL(raw, location.href);
+        media.push({ url: url.href, metadata });
+      } catch (error) {   }
+    }
+    for (const node of root.querySelectorAll('*')) {
+      if (node.shadowRoot) walkDom(node.shadowRoot);
+    }
+  };
+  walkDom(document);
+  return {
+    links: links.slice(0, 2000),
+    media: media.slice(0, 500),
+    pageMetadata,
+    href: location.href
+  };
+}
+
+
+
+
+function settleChasePageInPage(budgetMs = 12000, quietMs = 900) {
+  return new Promise(resolve => {
+    const startedAt = Date.now();
+    let lastMutationAt = startedAt;
+    let observer = null;
+    let timer = null;
+    const finish = () => {
+      if (observer) observer.disconnect();
+      if (timer !== null) clearInterval(timer);
+      const elapsedMs = Date.now() - startedAt;
+      const quiet = Date.now() - lastMutationAt >= quietMs;
+      resolve({ settled: quiet, quietMs, elapsedMs, capped: elapsedMs >= budgetMs && !quiet });
+    };
+    const noteMutations = mutations => {
+      for (const mutation of mutations) {
+        if (mutation.type === 'attributes') {
+          lastMutationAt = Date.now();
+          continue;
+        }
+        for (const node of mutation.addedNodes || []) {
+          if (!node || node.nodeType !== 1) continue;
+          const element = node;
+          if (element.matches && element.matches('a,video,audio,source,img,article,figure,li')) {
+            lastMutationAt = Date.now();
+            break;
+          }
+          if (element.querySelector && element.querySelector('a,video,audio,source,img,article,figure,li')) {
+            lastMutationAt = Date.now();
+            break;
+          }
+        }
+      }
+    };
+    try {
+      if (typeof MutationObserver === 'function' && document.documentElement) {
+        observer = new MutationObserver(noteMutations);
+        observer.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['src', 'poster', 'href', 'data-src']
+        });
+      }
+    } catch (error) {   }
+    timer = setInterval(() => {
+      if (Date.now() - lastMutationAt >= quietMs || Date.now() - startedAt >= budgetMs) finish();
+    }, 250);
+  });
+}
+
+
+
+function peekChasePageInPage(url, budgetMs = 5000) {
+  return (async () => {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), budgetMs) : null;
+    try {
+      const response = await fetch(url, {
+        credentials: 'include',
+        headers: { Range: 'bytes=0-131071' },
+        ...(controller ? { signal: controller.signal } : {})
+      });
+      if (!response.ok) return { ok: false, status: response.status, ogType: null };
+      let text = '';
+      if (response.body && response.body.getReader && typeof TextDecoder === 'function') {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let size = 0;
+        while (size < 131072) {
+          const part = await reader.read();
+          if (part.done) break;
+          size += part.value.byteLength;
+          text += decoder.decode(part.value, { stream: true });
+        }
+        try { await reader.cancel(); } catch (error) {   }
+      } else {
+        text = (await response.text()).slice(0, 131072);
+      }
+      const doc = new DOMParser().parseFromString(text, 'text/html');
+      const meta = name => {
+        const node = doc.querySelector(`meta[property="${name}"],meta[name="${name}"]`);
+        return node ? String(node.getAttribute('content') || '').trim() : null;
+      };
+      return {
+        ok: true,
+        status: response.status,
+        ogType: meta('og:type'),
+        title: meta('og:title') || (doc.title || null),
+        text: text.slice(0, 4096)
+      };
+    } catch (error) {
+      return { ok: false, status: 0, ogType: null, error: String((error && error.message) || error) };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  })();
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    CHASE_PATTERNS,
+    chaseLinkPattern,
+    classifyChaseLinks,
+    scoreChaseClassification,
+    collectChasePageData,
+    settleChasePageInPage,
+    peekChasePageInPage
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+const CONTENT_AD_HOSTS = Object.freeze([
+  'doubleclick.net', 'googlesyndication.com', 'exoclick.com', 'exdynsrv.com',
+  'juicyads.com', 'trafficjunky.com', 'trafficjunky.net', 'plugrush.com',
+  'adnium.com', 'popads.net', 'popcash.net', 'revcontent.com', 'outbrain.com',
+  'taboola.com', 'adnxs.com', 'googleadservices.com', 'adservice.google.com'
+]);
+
+const CONTENT_PREVIEW_RE = /(?:^|[/._-])(?:preview|previews|trailer|teaser|short|thumbs?|thumbnails?|sprite|sprites|heatmap|tr\d{2,4}|pv_[0-9a-f]{8,})(?:[/._-]|$)/i;
+const CONTENT_STORYBOARD_RE = /(?:^|\/)(?:storyboards?|sprites?|vtt|scrub|scrubbers)(?:\/|$)/i;
+const CONTENT_CHROME_RE = /(?:^|[/._-])(?:logos?|favicons?|icons?|svg|header|footer|avatars?|performers?|android-chrome|apple-touch-icon|lqip|placeholders?|spinners?|ratings?|stars?|payment|app-?store|badges?)(?:[/._-]|$)/i;
+const CONTENT_AD_TREE_RE = /(?:^|\/)(?:ads?|banners?|promo|promos|sponsored)(?:\/|$)/i;
+const CONTENT_ROTATING_BANNER_RE = /(?:^|[/._-])(?:rotating|banner)[-_.]?\d+(?:[/._-]|$)/i;
+const CONTENT_ORIGINAL_RE = /(?:^|[/._-])(?:original|source|raw)(?:[/._-]|$)/i;
+const learnedContentAdHosts = new Set();
+const contentAdEvidence = new Map();
+
+function contentTools() {
+  if (typeof module !== 'undefined' && module.exports) {
+    const identity = require('./asset-identity.js');
+    const naming = require('./media-naming.js');
+    const classifier = require('./chase-classifier.js');
+    return {
+      identity,
+      deriveVideoId: naming.deriveVideoId,
+      deriveSiteName: naming.deriveSiteName,
+      normalizeMediaUrl: naming.normalizeMediaUrl,
+      isImageMedia: naming.isImageMedia,
+      classifier,
+      drops: require('./drop-classes.js').DROP_CLASSES
+    };
+  }
+  return {
+    identity: ASSET_IDENTITY,
+    deriveVideoId,
+    deriveSiteName,
+    normalizeMediaUrl,
+    isImageMedia,
+    classifier: { chaseLinkPattern },
+    drops: DROP_CLASSES
+  };
+}
+
+function contentHostname(url) {
+  try {
+    return new URL(String(url || '')).hostname.toLowerCase().replace(/^www\./, '');
+  } catch (error) {
+    return '';
+  }
+}
+
+function contentHostMatches(host, domain) {
+  return Boolean(host && domain && (host === domain || host.endsWith(`.${domain}`)));
+}
+
+function learnContentAdHost(urlOrHost) {
+  const host = String(urlOrHost || '').toLowerCase().replace(/^www\./, '').split('/')[0];
+  if (host) learnedContentAdHosts.add(host);
+  return host;
+}
+
+function clearLearnedContentAdHosts() {
+  learnedContentAdHosts.clear();
+  contentAdEvidence.clear();
+}
+
+function learnContentAdEvidence(url, dropClass) {
+  const value = String(url || '');
+  if (value && dropClass) contentAdEvidence.set(value, dropClass);
+  return dropClass || null;
+}
+
+function contentAdDropFor(url) {
+  return contentAdEvidence.get(String(url || '')) || null;
+}
+
+function contentNumber(...values) {
+  for (const value of values) {
+    const number = Number(value);
+    if (Number.isFinite(number) && number > 0) return number;
+  }
+  return 0;
+}
+
+function contentQuality(item) {
+  const value = item || {};
+  const metadata = value.metadata && typeof value.metadata === 'object' ? value.metadata : {};
+  const explicit = value.quality && typeof value.quality === 'object'
+    ? value.quality
+    : (value.qualityMetadata && typeof value.qualityMetadata === 'object' ? value.qualityMetadata : {});
+  const url = String(value.url || '');
+  let pathname = url;
+  let query = '';
+  try {
+    const parsed = new URL(url);
+    pathname = parsed.pathname;
+    query = parsed.search;
+  } catch (error) {   }
+  const qualityText = typeof value.quality === 'string' ? value.quality : '';
+  const resolution = contentTools().identity.resolutionOf(url);
+  const heightMatch = `${qualityText} ${pathname}`.match(/(?:^|[^0-9])(\d{3,4})p(?:[^0-9]|$)/i);
+  const widthMatch = pathname.match(/(\d{3,4})x(\d{3,4})(?:[/._-]|$)/i);
+  const height = contentNumber(explicit.height, value.height, metadata.height,
+    resolution, heightMatch && heightMatch[1], widthMatch && widthMatch[2]);
+  const width = contentNumber(explicit.width, value.width, metadata.width,
+    widthMatch && widthMatch[1]);
+  const bandwidth = contentNumber(explicit.bandwidth, value.bandwidth, metadata.bandwidth,
+    explicit.bitrate, value.bitrate, metadata.bitrate,
+    (query.match(/[?&](?:bandwidth|bitrate|br)=(\d+)/i) || [])[1]);
+  const density = contentNumber(explicit.density, value.density, metadata.density);
+  const codec = String(explicit.codec || value.codec || value.videoCodec || metadata.codec ||
+    (query.match(/[?&](?:codec|codecs)=([^&]+)/i) || [])[1] || '').trim() || null;
+  const original = explicit.original === true || value.original === true ||
+    CONTENT_ORIGINAL_RE.test(pathname) || /[?&](?:quality|rendition|download|format)=(?:original|source|raw)(?:&|$)/i.test(query);
+  const manifest = /\.(?:m3u8|mpd)(?:[?#]|$)/i.test(url) ||
+    /mpegurl|dash\+xml/i.test(String(value.mimeType || value.contentType || ''));
+  return {
+    original,
+    width,
+    height,
+    resolution: height,
+    density,
+    bandwidth,
+    bitrate: bandwidth,
+    codec,
+    manifest,
+    size: contentNumber(value.size, value.claimedBytes)
+  };
+}
+
+
+
+function compareContentQuality(a, b) {
+  const left = contentQuality(a);
+  const right = contentQuality(b);
+  for (const key of ['original', 'height', 'density', 'bandwidth']) {
+    const av = key === 'original' ? Number(left[key]) : left[key];
+    const bv = key === 'original' ? Number(right[key]) : right[key];
+    if (av !== bv) return av > bv ? 1 : -1;
+  }
+  if (left.manifest !== right.manifest) return left.manifest ? 1 : -1;
+  if (left.size !== right.size) return left.size > right.size ? 1 : -1;
+  return 0;
+}
+
+function qualityMarker(item) {
+  const quality = contentQuality(item);
+  const bits = [];
+  if (quality.original) bits.push('original');
+  if (quality.height) bits.push(`${quality.height}p`);
+  if (quality.density) bits.push(`${quality.density}x`);
+  if (quality.bandwidth) bits.push(`${Math.round(quality.bandwidth / 1000)}kbps`);
+  if (quality.codec) bits.push(quality.codec);
+  return bits.length > 0 ? bits.join(' · ') : 'unknown';
+}
+
+function materialQualityUpgrade(candidate, current) {
+  const next = contentQuality(candidate);
+  const prior = contentQuality(current);
+  if (next.original !== prior.original) return next.original;
+  if (next.height !== prior.height) {
+    return prior.height === 0 ? next.height > 0 : next.height - prior.height >= 120;
+  }
+  if (next.density !== prior.density) return next.density > prior.density;
+  if (next.bandwidth !== prior.bandwidth) {
+    return prior.bandwidth === 0 ? next.bandwidth > 0 : next.bandwidth >= prior.bandwidth * 1.25;
+  }
+  return false;
+}
+
+function selectBestVariant(items) {
+  let best = null;
+  for (const item of items || []) {
+    if (!item || !item.url) continue;
+    if (!best || compareContentQuality(item, best) > 0) best = item;
+  }
+  return best;
+}
+
+function parseSrcset(value, baseUrl) {
+  const out = [];
+  for (const part of String(value || '').split(',')) {
+    const match = part.trim().match(/^(\S+)(?:\s+(\d+(?:\.\d+)?)(w|x))?$/i);
+    if (!match) continue;
+    try {
+      const url = new URL(match[1], baseUrl).href;
+      const amount = match[2] ? Number(match[2]) : 1;
+      out.push({
+        url,
+        width: match[3] && match[3].toLowerCase() === 'w' ? amount : 0,
+        height: match[3] && match[3].toLowerCase() === 'w' ? amount : 0,
+        density: match[3] && match[3].toLowerCase() === 'x' ? amount : 0
+      });
+    } catch (error) {   }
+  }
+  return out;
+}
+
+function contentIdentityKeys(item, pageUrl) {
+  if (!item || !item.url) return [];
+  const tools = contentTools();
+  const keys = new Set();
+  const imageItem = tools.isImageMedia(item);
+  const preview = previewEvidence(item);
+  const explicitRendition = Boolean(item.qualityMetadata || item.height || item.width ||
+    item.density || item.bandwidth || item.bitrate || item.original);
+
+
+
+  const metadata = item.metadata && typeof item.metadata === 'object' ? item.metadata : {};
+  const mainMedia = item.mainMedia === true || metadata.mainMedia === true;
+  const linkedDetail = item.chaseUrl || metadata.detailUrl || (mainMedia ? (pageUrl || item.pageUrl) : null);
+  if (imageItem && !preview && !explicitRendition && !linkedDetail) {
+    return [`url:${tools.normalizeMediaUrl(item.url) || item.url}`];
+  }
+  const site = tools.deriveSiteName(pageUrl || item.pageUrl || item.url) || '';
+  const derived = tools.deriveVideoId(item.url, pageUrl || item.pageUrl);
+  if (derived && derived.id && (derived.fromLeaf !== false || preview)) {
+    keys.add(`video:${site}:${derived.id}`);
+  }
+  for (const candidate of [pageUrl, item.pageUrl, metadata.detailUrl, item.chaseUrl]) {
+    if (!candidate) continue;
+    const ownDetail = candidate === metadata.detailUrl || candidate === item.chaseUrl || mainMedia;
+    if (imageItem && !ownDetail) continue;
+    try {
+      const parsed = new URL(candidate);
+      const found = tools.classifier.chaseLinkPattern(parsed);
+      if (found.pattern) keys.add(`detail:${tools.normalizeMediaUrl(parsed.href) || parsed.href}`);
+    } catch (error) {   }
+  }
+  const family = tools.identity.identityFor(item.url, pageUrl || item.pageUrl || item.url);
+  if (family.key) keys.add(`asset:${family.key}`);
+  return [...keys];
+}
+
+function previewEvidence(item) {
+  const value = item || {};
+  const url = String(value.url || '');
+  if (value.preview === true || value.isPreview === true) return true;
+  if (value.segmentedLoop === true || value.mutedLowBitrate === true) return true;
+  return CONTENT_PREVIEW_RE.test(url) || /[?&](?:preview|trailer|teaser)=1(?:&|$)/i.test(url);
+}
+
+function classifyContentItem(item, context = {}) {
+  const value = item || {};
+  const tools = contentTools();
+  const url = String(value.url || '');
+  const host = contentHostname(url);
+  const learned = context.learnedAdHosts || learnedContentAdHosts;
+  const learnedList = typeof learned.has === 'function' ? [...learned] : (Array.isArray(learned) ? learned : []);
+  const adHost = CONTENT_AD_HOSTS.some(domain => contentHostMatches(host, domain)) ||
+    learnedList.some(domain => contentHostMatches(host, domain));
+  if (adHost) {
+    learnContentAdHost(host);
+    return tools.drops.AD_NETWORK;
+  }
+  const evidence = contentAdDropFor(url);
+  if (evidence) return evidence;
+
+  let pathname = url;
+  try { pathname = new URL(url).pathname; } catch (error) {   }
+  const animatedWebp = /\.webp(?:$|\?)/i.test(pathname) &&
+    /(?:animated|preview|sprite|storyboard|thumb)/i.test(pathname);
+  if (/\.vtt(?:$|\?)/i.test(pathname) || CONTENT_STORYBOARD_RE.test(pathname) || animatedWebp) {
+    return tools.drops.STORYBOARD_ARTIFACT;
+  }
+
+  const metadata = value.metadata && typeof value.metadata === 'object' ? value.metadata : {};
+  const container = value.container && typeof value.container === 'object' ? value.container : {};
+  const inlineAd = value.adContainer === true || value.dataAd === true || value.sponsored === true ||
+    metadata.adContainer === true || metadata.sponsored === true || container.ad === true ||
+    container.sponsored === true || /\bdata-ad\b/i.test(String(container.id || value.containerId || ''));
+  if (inlineAd) return tools.drops.AD_CREATIVE;
+  if (CONTENT_ROTATING_BANNER_RE.test(pathname)) return tools.drops.AD_CREATIVE;
+  if (CONTENT_AD_TREE_RE.test(pathname)) {
+    return /\/(?:promo|promos|sponsored)(?:\/|$)/i.test(pathname) ? tools.drops.AD_CREATIVE : tools.drops.AD_SLOT;
+  }
+
+
+
+  const gate = tools.identity.kindGate(value, context.pageUrl || value.pageUrl);
+  if (!gate.keep || CONTENT_CHROME_RE.test(pathname)) return tools.drops.SITE_CHROME;
+  return null;
+}
+
+
+
+
+
+function partitionContentItems(items, context = {}) {
+  const keep = [];
+  const drops = [];
+  const groups = [];
+  for (const item of items || []) {
+    if (!item || !item.url) continue;
+    const dropClass = classifyContentItem(item, context);
+    if (dropClass) {
+      drops.push({ item, dropClass });
+      continue;
+    }
+    const keys = new Set(contentIdentityKeys(item, context.pageUrl || item.pageUrl));
+    if (keys.size === 0) keys.add(`url:${item.url}`);
+    const group = groups.find(candidate => contentIdentityMatch(item, candidate.items[0], keys, candidate.keys));
+    if (group) {
+      group.items.push(item);
+      for (const key of keys) group.keys.add(key);
+    } else {
+      groups.push({ keys, items: [item] });
+    }
+  }
+  const needsDetail = [];
+  for (const { items: group } of groups) {
+    const full = group.filter(item => !previewEvidence(item));
+    if (full.length > 0) {
+      for (const item of group) {
+        if (previewEvidence(item)) drops.push({ item, dropClass: contentTools().drops.PREVIEW_SUPERSEDED });
+      }
+      const best = selectBestVariant(full);
+      if (best) keep.push(best);
+      for (const item of full) {
+        if (item !== best) drops.push({ item, dropClass: contentTools().drops.DUPLICATE });
+      }
+      continue;
+    }
+    const best = selectBestVariant(group);
+    if (!best) continue;
+    if (context.detailPage !== true && previewEvidence(best)) needsDetail.push(best);
+    else keep.push(best);
+    for (const item of group) {
+      if (item !== best) drops.push({ item, dropClass: contentTools().drops.DUPLICATE });
+    }
+  }
+  return { keep, drops, needsDetail };
+}
+
+function contentQualityEvent(dropClass, from, to, reason = null) {
+  return {
+    dropClass,
+    from: qualityMarker(from),
+    to: qualityMarker(to),
+    fromQuality: contentQuality(from),
+    toQuality: contentQuality(to),
+    reason,
+    at: Date.now()
+  };
+}
+
+function contentIdentityMatch(candidate, record, candidateKeys, recordKeys) {
+  const shared = [...candidateKeys].filter(key => recordKeys.has(key));
+  if (shared.some(key => !key.startsWith('detail:'))) return true;
+  const candidateVideo = [...candidateKeys].filter(key => key.startsWith('video:'));
+  const recordVideo = [...recordKeys].filter(key => key.startsWith('video:'));
+
+
+
+  if (candidateVideo.length > 0 && recordVideo.length > 0) return false;
+  if (!shared.some(key => key.startsWith('detail:'))) return false;
+  if (previewEvidence(candidate) !== previewEvidence(record)) return true;
+  const candidateSpecific = [...candidateKeys].some(key => !key.startsWith('detail:'));
+  const recordSpecific = [...recordKeys].some(key => !key.startsWith('detail:'));
+  return !candidateSpecific && !recordSpecific;
+}
+
+function contentQualityContest(candidate, records) {
+  const keys = new Set(contentIdentityKeys(candidate, candidate && candidate.pageUrl));
+  if (candidate && candidate.canonicalKey) keys.add(candidate.canonicalKey);
+  if (candidate && candidate.assetKey) keys.add(candidate.assetKey);
+  let existing = null;
+  for (const record of records || []) {
+    if (!record || !['pending', 'downloading', 'complete', 'hub-queued', 'queued'].includes(record.status)) continue;
+    const recordKeys = new Set(contentIdentityKeys(record, record.pageUrl));
+    if (record.canonicalKey) recordKeys.add(record.canonicalKey);
+    if (record.assetKey) recordKeys.add(record.assetKey);
+    if (!contentIdentityMatch(candidate, record, keys, recordKeys)) continue;
+    if (!existing || compareContentQuality(record, existing) > 0) existing = record;
+  }
+  if (!existing) return { verdict: 'admit', identityKeys: [...keys], quality: contentQuality(candidate) };
+  const candidatePreview = previewEvidence(candidate);
+  const existingPreview = previewEvidence(existing);
+  const base = {
+    existing,
+    identityKeys: [...keys],
+    quality: contentQuality(candidate),
+    existingQuality: contentQuality(existing),
+    from: qualityMarker(existing),
+    to: qualityMarker(candidate)
+  };
+  if (candidatePreview && !existingPreview) {
+    return { ...base, verdict: 'drop', dropClass: contentTools().drops.PREVIEW_SUPERSEDED };
+  }
+  if (existingPreview && !candidatePreview) {
+    return { ...base, verdict: 'upgrade', material: true };
+  }
+  const comparison = compareContentQuality(candidate, existing);
+  const material = comparison > 0 && (existing.status !== 'complete' || materialQualityUpgrade(candidate, existing));
+  return comparison > 0 && material
+    ? { ...base, verdict: 'upgrade', material: true }
+    : { ...base, verdict: 'duplicate', material: false };
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    CONTENT_AD_HOSTS,
+    learnContentAdHost,
+    clearLearnedContentAdHosts,
+    learnContentAdEvidence,
+    contentAdDropFor,
+    contentQuality,
+    compareContentQuality,
+    qualityMarker,
+    materialQualityUpgrade,
+    selectBestVariant,
+    parseSrcset,
+    contentIdentityKeys,
+    previewEvidence,
+    classifyContentItem,
+    partitionContentItems,
+    contentQualityContest,
+    contentQualityEvent
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+const CHASE_DEFAULTS = Object.freeze({
+  capPerTab: 50,
+  poolSize: 2,
+  loadTimeoutMs: 90000,
+  maxDepth: 1
+});
+
+const CHASE_DROP = (typeof module !== 'undefined' && module.exports)
+  ? require('./drop-classes.js').DROP_CLASSES
+  : DROP_CLASSES;
+const CHASE_STAGE_VOCAB = (typeof module !== 'undefined' && module.exports)
+  ? require('./drop-classes.js').CHASE_FUNNEL_STAGES
+  : CHASE_FUNNEL_STAGES;
+
+function chaseClassifier() {
+  return (typeof module !== 'undefined' && module.exports)
+    ? require('./chase-classifier.js')
+    : { classifyChaseLinks };
+}
+
+function chasePurity() {
+  return (typeof module !== 'undefined' && module.exports)
+    ? require('./content-purity.js')
+    : { contentIdentityKeys, previewEvidence };
+}
+
+
+
+
+function chaseMediaIdentities(media, pageUrl) {
+  return chasePurity().contentIdentityKeys(media, pageUrl);
+}
+
+function isChasePreview(media) {
+  return chasePurity().previewEvidence(media);
+}
+
+function suppressChasePreview(direct, chasedIdentities) {
+  if (!isChasePreview(direct)) return false;
+  const yielded = chasedIdentities instanceof Set ? chasedIdentities : new Set(chasedIdentities || []);
+  return chaseMediaIdentities(direct, direct && direct.pageUrl)
+    .some(key => yielded.has(key));
+}
+
+function chaseSourceKey(tab) {
+  return String((tab && tab.tabId) || (tab && tab.pageUrl) || 'unknown');
+}
+
+function addChaseSource(claim, tab) {
+  if (!claim || !tab) return;
+  claim.sources.set(chaseSourceKey(tab), {
+    tabId: Number.isFinite(tab.tabId) ? tab.tabId : null,
+    pageUrl: tab.pageUrl || null
+  });
+}
+
+class ChaseScheduler {
+  constructor(options = {}) {
+    this.capPerTab = Number.isFinite(options.capPerTab)
+      ? Math.max(0, Math.floor(options.capPerTab)) : CHASE_DEFAULTS.capPerTab;
+    this.poolSize = Number.isFinite(options.poolSize)
+      ? Math.max(1, Math.floor(options.poolSize)) : CHASE_DEFAULTS.poolSize;
+    this.loadTimeoutMs = Number.isFinite(options.loadTimeoutMs) && options.loadTimeoutMs > 0
+      ? options.loadTimeoutMs : CHASE_DEFAULTS.loadTimeoutMs;
+    this.hooks = options.hooks || {};
+    this.claims = new Map();
+    this.active = 0;
+    this.waiters = [];
+    this.runId = options.runId || `chase-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  claim(key, tab) {
+    const existing = this.claims.get(key);
+    if (existing) {
+      addChaseSource(existing, tab);
+      return { claimed: false, claim: existing };
+    }
+    const claim = {
+      key,
+      sources: new Map(),
+      aliases: new Set(),
+      state: 'claimed',
+      managedTabId: null,
+      downloadId: null
+    };
+    addChaseSource(claim, tab);
+    this.claims.set(key, claim);
+    return { claimed: true, claim };
+  }
+
+  claimAlias(claim, alias, tab) {
+    const existing = this.claims.get(alias);
+    if (existing && existing !== claim) {
+      addChaseSource(existing, tab);
+      return { claimed: false, claim: existing };
+    }
+    if (!existing) this.claims.set(alias, claim);
+    claim.aliases.add(alias);
+    addChaseSource(claim, tab);
+    return { claimed: true, claim };
+  }
+
+  sourcesFor(key) {
+    const claim = this.claims.get(key);
+    return claim ? Array.from(claim.sources.values()) : [];
+  }
+
+  async schedule(task) {
+    if (this.active >= this.poolSize) {
+      await new Promise(resolve => this.waiters.push(resolve));
+    }
+    this.active += 1;
+    try {
+      return await task();
+    } finally {
+      this.active -= 1;
+      const next = this.waiters.shift();
+      if (next) next();
+    }
+  }
+
+  async mapPool(entries, worker) {
+    return Promise.all((entries || []).map(entry => this.schedule(() => worker(entry))));
+  }
+
+  drop(summary, tab, entry, dropClass, error, count = 1, claim = null) {
+    summary.drops[dropClass] = (summary.drops[dropClass] || 0) + count;
+    if (this.hooks.drop) {
+      return this.hooks.drop({ tab, entry, dropClass, error: error || null, count, claim, runId: this.runId });
+    }
+    return null;
+  }
+
+  progress(tab, summary) {
+    if (this.hooks.progress) {
+      return this.hooks.progress({
+        runId: this.runId,
+        tabId: tab.tabId,
+        pageUrl: tab.pageUrl,
+        done: summary.done,
+        total: summary.selected,
+        qualified: summary.qualified,
+        chasedYield: summary.yield,
+        deduped: summary.deduped,
+        drops: { ...summary.drops }
+      });
+    }
+    return null;
+  }
+
+  async probeWeak(weak, tab, summary) {
+    const confirmed = [];
+    for (const entry of weak) {
+      let proof = null;
+      try {
+        proof = this.hooks.probe ? await this.hooks.probe(entry, tab) : null;
+      } catch (error) {
+        proof = null;
+      }
+      const ogType = typeof proof === 'string' ? proof : proof && proof.ogType;
+      if (proof === true || /^video(?:\.|$)/i.test(String(ogType || ''))) {
+        confirmed.push({
+          ...entry,
+          confidence: 'probed',
+          needsProbe: false,
+          metadata: { ...(entry.metadata || {}), ...(proof && proof.metadata ? proof.metadata : {}) },
+          title: entry.title || (proof && proof.title) || null
+        });
+      } else {
+        summary.probeRejected += 1;
+      }
+    }
+    return confirmed;
+  }
+
+  async runTab(tab) {
+    const summary = {
+      tabId: tab.tabId,
+      pageUrl: tab.pageUrl,
+      chaseDepth: Number(tab.chaseDepth) || 0,
+      scanned: Array.isArray(tab.links) ? tab.links.length : 0,
+      qualified: 0,
+      selected: 0,
+      done: 0,
+      yield: 0,
+      deduped: 0,
+      probeRejected: 0,
+      suppressed: false,
+      drops: {}
+    };
+
+    if (summary.chaseDepth >= CHASE_DEFAULTS.maxDepth) {
+      summary.suppressed = true;
+      await this.progress(tab, summary);
+      return summary;
+    }
+
+    const classify = this.hooks.classify || (links => chaseClassifier().classifyChaseLinks(links, tab.pageUrl, tab.classifierOptions));
+    const classified = await classify(tab.links || [], tab.pageUrl, tab.classifierOptions || {});
+    const candidates = [...(classified.qualified || [])];
+    candidates.push(...await this.probeWeak(classified.weak || [], tab, summary));
+    summary.qualified = candidates.length;
+    if (this.hooks.qualified) {
+      await this.hooks.qualified({ tab, classified, candidates, count: candidates.length, runId: this.runId });
+    }
+
+    const excess = Math.max(0, candidates.length - this.capPerTab);
+    if (excess > 0) {
+      const entries = candidates.slice(this.capPerTab);
+      await this.drop(summary, tab, { entries, url: tab.pageUrl }, CHASE_DROP.CHASE_BUDGET_EXCEEDED, null, excess);
+    }
+    const selected = candidates.slice(0, this.capPerTab);
+    summary.selected = selected.length;
+    await this.progress(tab, summary);
+    await this.mapPool(selected, entry => this.process(entry, tab, summary));
+
+    if (summary.qualified >= 10 && summary.yield / Math.max(1, summary.qualified) < 0.2 && this.hooks.starvation) {
+      await this.hooks.starvation({
+        runId: this.runId,
+        tab,
+        scanned: summary.scanned,
+        qualified: summary.qualified,
+        chasedYield: summary.yield,
+        signature: 'classifier-under-selecting'
+      });
+    }
+    return summary;
+  }
+
+  async process(entry, tab, summary) {
+    const key = entry.canonicalKey || entry.url;
+    const claimed = this.claim(key, tab);
+    if (!claimed.claimed) {
+      summary.deduped += 1;
+      if (this.hooks.duplicate) {
+        await this.hooks.duplicate({ tab, entry, claim: claimed.claim, runId: this.runId });
+      }
+      summary.done += 1;
+      await this.progress(tab, summary);
+      return { deduped: true, claim: claimed.claim };
+    }
+
+    const claim = claimed.claim;
+    let result = null;
+    try {
+      const loading = Promise.resolve(this.hooks.load ? this.hooks.load(entry, tab, claim) : null);
+      let timer = null;
+      const expiry = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`Chase load timed out after ${this.loadTimeoutMs}ms`)), this.loadTimeoutMs);
+        timer.unref?.();
+      });
+      try {
+        result = await Promise.race([loading, expiry]);
+      } finally {
+        clearTimeout(timer);
+      }
+      const media = result && result.media ? result.media : result;
+      if (!media || !media.url) {
+        await this.drop(summary, tab, entry, CHASE_DROP.CHASE_NO_VIDEO_FOUND, null, 1, claim);
+      } else {
+        const pageUrl = (result && result.pageUrl) || entry.url;
+        const identities = chaseMediaIdentities(media, pageUrl);
+        let aliased = true;
+        for (const alias of identities) {
+          const answer = this.claimAlias(claim, alias, tab);
+          if (!answer.claimed) {
+            aliased = false;
+            summary.deduped += 1;
+            if (this.hooks.duplicate) {
+              await this.hooks.duplicate({ tab, entry, claim: answer.claim, alias, runId: this.runId });
+            }
+            break;
+          }
+        }
+        if (aliased) {
+          claim.state = 'yielded';
+          summary.yield += 1;
+          if (this.hooks.yield) {
+            await this.hooks.yield({
+              media,
+              pageUrl,
+              entry,
+              tab,
+              claim,
+              result,
+              pageData: result && result.pageData,
+              identities,
+              sourceTabs: this.sourcesFor(key),
+              chaseDepth: 1,
+              runId: this.runId
+            });
+          }
+        }
+      }
+    } catch (error) {
+      await this.drop(summary, tab, entry, CHASE_DROP.CHASE_LOAD_FAILED, error, 1, claim);
+    } finally {
+
+
+      if (this.hooks.close) {
+        try {
+          await this.hooks.close({ entry, tab, claim, result, runId: this.runId });
+        } catch (error) {
+          if (this.hooks.closeError) await this.hooks.closeError({ entry, tab, claim, error });
+        }
+      }
+      claim.state = claim.state === 'yielded' ? 'closed' : 'closed-failed';
+      summary.done += 1;
+      await this.progress(tab, summary);
+    }
+    return { claim, result };
+  }
+
+  async run(tabs) {
+    const summaries = [];
+
+
+    for (const tab of tabs || []) summaries.push(await this.runTab(tab));
+    return summaries;
+  }
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    CHASE_DEFAULTS,
+    CHASE_FUNNEL_STAGES: CHASE_STAGE_VOCAB,
+    ChaseScheduler,
+    chaseMediaIdentities,
+    isChasePreview,
+    suppressChasePreview
+  };
+}
+
+
+
+
+
+
+
+const chaseRuns = new Map();
+const CHASE_RUN_LIMIT = 20;
+
+function chaseTools() {
+  if (typeof module !== 'undefined' && module.exports) {
+    const scheduler = require('./chase-scheduler.js');
+    const purity = require('./content-purity.js');
+    const naming = require('./media-naming.js');
+    const classifier = require('./chase-classifier.js');
+    return {
+      defaults: scheduler.CHASE_DEFAULTS,
+      Scheduler: scheduler.ChaseScheduler,
+      stages: scheduler.CHASE_FUNNEL_STAGES,
+      drops: require('./drop-classes.js').DROP_CLASSES,
+      purity,
+      naming,
+      classifier
+    };
+  }
+  return {
+    defaults: CHASE_DEFAULTS,
+    Scheduler: ChaseScheduler,
+    stages: CHASE_FUNNEL_STAGES,
+    drops: DROP_CLASSES,
+    purity: {
+      partitionContentItems,
+      previewEvidence,
+      selectBestVariant,
+      contentIdentityKeys,
+      contentQuality,
+      contentQualityEvent,
+      contentQualityContest,
+      qualityMarker
+    },
+    naming: {
+      chaseTitleCandidate,
+      chaseCollisionSuffix,
+      previewOwnerUrl,
+      slugTitleFromUrl,
+      filenameFromUrl,
+      normalizeMediaUrl,
+      deriveSiteName
+    },
+    classifier: { collectChasePageData, settleChasePageInPage, peekChasePageInPage, chaseLinkPattern }
+  };
+}
+
+function chaseDelay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function chaseSources(value) {
+  if (value == null) return [];
+  const list = Array.isArray(value) ? value : [value];
+  return list.filter(Boolean).map(source => typeof source === 'object'
+    ? { tabId: Number.isFinite(source.tabId) ? source.tabId : null, pageUrl: source.pageUrl || null }
+    : { tabId: Number.isFinite(source) ? source : null, pageUrl: null });
+}
+
+function mergeChaseSources(...groups) {
+  const merged = new Map();
+  for (const source of groups.flatMap(group => chaseSources(group))) {
+    const key = String(source.tabId == null ? source.pageUrl || 'unknown' : source.tabId);
+    const prior = merged.get(key) || source;
+    merged.set(key, { tabId: source.tabId, pageUrl: source.pageUrl || prior.pageUrl || null });
+  }
+  return [...merged.values()];
+}
+
+function chaseSourceIds(sources) {
+  return chaseSources(sources).map(source => source.tabId).filter(Number.isFinite);
+}
+
+function createChaseRunState(runId, mode) {
+  return {
+    runId,
+    mode,
+    active: true,
+    sourceTabIds: new Set(),
+    pageUrls: new Set(),
+    managedTabs: new Set(),
+    progress: new Map(),
+    drops: {},
+    purityDrops: {},
+    directFullCount: 0,
+    directQueued: 0,
+    chased: 0,
+    chasedYield: 0,
+    chasedQueued: 0,
+    deduped: 0,
+    displayCount: 0,
+    displayCandidates: new Map(),
+    chasedIdentities: new Set(),
+    directIdentities: new Map(),
+    naming: { titles: new Map() },
+    nextIndex: 0,
+    errors: []
+  };
+}
+
+function chasePublicStatus(state) {
+  if (!state) return null;
+  return {
+    runId: state.runId,
+    active: state.active,
+    mode: state.mode,
+    displayCount: state.displayCount,
+    directFullCount: state.directFullCount,
+    directQueued: state.directQueued,
+    chased: state.chased,
+    chasedYield: state.chasedYield,
+    chasedQueued: state.chasedQueued,
+    deduped: state.deduped,
+    drops: { ...state.drops },
+    purityDrops: { ...state.purityDrops },
+    managedTabs: state.managedTabs.size,
+    progress: [...state.progress.values()],
+    errors: state.errors.slice(-5)
+  };
+}
+
+function directDisplayKey(item, identities = null) {
+  const keys = identities || chaseTools().purity.contentIdentityKeys(item, item && item.pageUrl);
+  return `direct:${keys[0] || (item && item.url) || 'unknown'}`;
+}
+
+function chaseDisplayKey(entry) {
+  return `chase:${entry.canonicalKey || entry.url}`;
+}
+
+function addDirectDisplayCandidates(state, items) {
+  for (const item of items || []) {
+    if (!item || !item.url || chaseTools().purity.previewEvidence(item)) continue;
+    const identities = chaseTools().purity.contentIdentityKeys(item, item.pageUrl);
+    const key = directDisplayKey(item, identities);
+    const prior = state.displayCandidates.get(key);
+    state.displayCandidates.set(key, {
+      origin: 'direct',
+      identities: new Set([...(prior ? prior.identities : []), ...identities])
+    });
+  }
+}
+
+function addChaseDisplayCandidates(state, entries) {
+  for (const entry of entries || []) {
+    const key = chaseDisplayKey(entry);
+    if (!state.displayCandidates.has(key)) {
+      state.displayCandidates.set(key, { origin: 'chase', identities: new Set() });
+    }
+  }
+}
+
+function reconcileChaseDisplayYield(state, payload) {
+  const key = chaseDisplayKey(payload.entry);
+  const identities = new Set(payload.identities || []);
+  for (const [candidateKey, candidate] of [...state.displayCandidates.entries()]) {
+    if (candidateKey !== key && [...candidate.identities].some(identity => identities.has(identity))) {
+      state.displayCandidates.delete(candidateKey);
+    }
+  }
+  state.displayCandidates.set(key, { origin: 'chase', identities });
+}
+
+function updateChaseDisplay(state) {
+  state.displayCount = state.displayCandidates.size;
+  state.directFullCount = [...state.displayCandidates.values()]
+    .filter(candidate => candidate.origin === 'direct').length;
+  return state.displayCount;
+}
+
+async function chaseSettings() {
+  const tools = chaseTools();
+  const stored = await chrome.storage.local.get(['chaseCapPerTab', 'chasePoolSize']).catch(() => ({}));
+  const cap = Number(stored.chaseCapPerTab);
+  const pool = Number(stored.chasePoolSize);
+  return {
+    capPerTab: Number.isFinite(cap) ? Math.max(0, Math.min(500, Math.floor(cap))) : tools.defaults.capPerTab,
+    poolSize: Number.isFinite(pool) ? Math.max(1, Math.min(8, Math.floor(pool))) : tools.defaults.poolSize,
+    loadTimeoutMs: tools.defaults.loadTimeoutMs
+  };
+}
+
+async function chaseExecuteFrames(tabId, func, args = []) {
+  for (const allFrames of [true, false]) {
+    try {
+      return await chrome.scripting.executeScript({ target: { tabId, allFrames }, func, args }) || [];
+    } catch (error) {   }
+  }
+  return [];
+}
+
+async function ensureChaseContentScript(tabId) {
+  for (const allFrames of [true, false]) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId, allFrames },
+        files: ['lib/drop-classes.js', 'lib/host-normalizer.js', 'content.js']
+      });
+      return true;
+    } catch (error) {   }
+  }
+  return false;
+}
+
+async function waitForChaseTab(tabId, timeoutMs) {
+  const startedAt = Date.now();
+  for (;;) {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab && tab.status === 'complete') return tab;
+    if (Date.now() - startedAt >= timeoutMs) throw new Error(`Chase load timed out after ${timeoutMs}ms`);
+    await chaseDelay(100);
+  }
+}
+
+async function reviveChaseSourceTab(tab) {
+  let current = await chrome.tabs.get(tab.id);
+  if (current.discarded === true) {
+
+
+    await chrome.tabs.reload(tab.id);
+    current = await waitForChaseTab(tab.id, chaseTools().defaults.loadTimeoutMs);
+  }
+  await ensureChaseContentScript(tab.id);
+  return chrome.tabs.get(tab.id).catch(() => current);
+}
+
+async function collectChaseData(tabId) {
+  const tools = chaseTools();
+  const frames = await chaseExecuteFrames(tabId, tools.classifier.collectChasePageData);
+  const merged = { links: [], media: [], pageMetadata: {}, href: null };
+  for (const frame of frames) {
+    const data = frame && frame.result;
+    if (!data) continue;
+    merged.links.push(...(data.links || []));
+    merged.media.push(...(data.media || []));
+    merged.href = merged.href || data.href || null;
+    for (const [key, value] of Object.entries(data.pageMetadata || {})) {
+      if (!merged.pageMetadata[key] && value) merged.pageMetadata[key] = value;
+    }
+  }
+  return merged;
+}
+
+async function settleChaseContext(tabId) {
+  const tools = chaseTools();
+  await chrome.tabs.sendMessage(tabId, { action: 'wakeForSniff' }).catch(() => null);
+  await chaseExecuteFrames(tabId, tools.classifier.settleChasePageInPage, [12000, 900]);
+}
+
+function enrichChaseMedia(items, data, pageUrl) {
+  const metadata = new Map((data.media || []).map(item => [item.url, item.metadata || {}]));
+  const enriched = (items || []).map(item => {
+    const found = metadata.get(item.url) || {};
+    const combined = { ...(data.pageMetadata || {}), ...found, ...(item.metadata || {}) };
+    return {
+      ...item,
+      pageUrl: item.pageUrl || pageUrl,
+      metadata: combined,
+      itemTitle: item.itemTitle || found.title || found.alt || found.figcaption || null
+    };
+  });
+  const known = new Set(enriched.map(item => item.url));
+  for (const item of data.media || []) {
+    if (known.has(item.url)) continue;
+    enriched.push({
+      ...item,
+      kind: item.kind || 'media',
+      scan: true,
+      pageUrl,
+      metadata: { ...(data.pageMetadata || {}), ...(item.metadata || {}) },
+      itemTitle: item.itemTitle || item.metadata && (item.metadata.title || item.metadata.alt) || null
+    });
+  }
+  return enriched;
+}
+
+async function harvestChaseContext(tabId, pageUrl, detailPage) {
+  await ensureChaseContentScript(tabId);
+  await suppressPageDialogs(tabId).catch(() => false);
+  await settleChaseContext(tabId);
+  const raw = [];
+  const plan = planScraping({ tabId, pageUrl, exclude: ['native'], order: ['harvest', 'scrape', 'sniff'] });
+  for (const method of plan) {
+    try {
+      const result = await scrapeByMethod(method);
+      if (method.method === 'harvest' || method.method === 'sniff') {
+        raw.push(...getDetectedMediaForTab(tabId));
+      } else if (Array.isArray(result)) {
+        raw.push(...result);
+      }
+    } catch (error) {
+      noteScrapeFailure(`chase-${method.method}`, pageUrl, error);
+    }
+  }
+
+
+  const data = await collectChaseData(tabId);
+  const enriched = enrichChaseMedia(raw, data, pageUrl);
+  const partitioned = chaseTools().purity.partitionContentItems(enriched, { pageUrl, detailPage });
+  return { ...partitioned, data, pageUrl, raw: enriched };
+}
+
+function recordPurityDrops(state, pageUrl, drops, origin = 'direct') {
+  const tools = chaseTools();
+  for (const entry of drops || []) {
+    const dropClass = entry.dropClass;
+    state.purityDrops[dropClass] = (state.purityDrops[dropClass] || 0) + 1;
+    funnelStage(pageUrl, dropClass, 1);
+    funnelItem(pageUrl, { url: entry.item.url, key: entry.item.canonicalKey || entry.item.url, kind: entry.item.kind }, dropClass, dropClass);
+    logNativeEvent('content-drop', { pageUrl: redactUrl(pageUrl), url: redactUrl(entry.item.url), dropClass, origin });
+    if (dropClass === tools.drops.PREVIEW_SUPERSEDED) {
+
+
+      createChaseDropRecord(state, {
+        tab: { tabId: null, pageUrl },
+        entry: entry.item,
+        dropClass,
+        origin,
+        sourceTabs: []
+      }).catch(() => {});
+    }
+  }
+}
+
+function chaseDetailPage(url) {
+  try {
+    return Boolean(chaseTools().classifier.chaseLinkPattern(new URL(url)).pattern);
+  } catch (error) {
+    return false;
+  }
+}
+
+async function loadChaseDestination(entry, tab, claim, state) {
+  const created = await chrome.tabs.create({ url: entry.url, active: false });
+  claim.managedTabId = created.id;
+  state.managedTabs.add(created.id);
+  chaseContexts.set(created.id, { chaseDepth: 1, runId: state.runId, sourceTabs: chaseSources(tab) });
+  const loaded = await waitForChaseTab(created.id, chaseTools().defaults.loadTimeoutMs);
+  const pageUrl = loaded.url || entry.url;
+  const harvested = await harvestChaseContext(created.id, pageUrl, true);
+  recordPurityDrops(state, tab.pageUrl, harvested.drops, 'chased');
+  const usable = harvested.keep.filter(item => item && item.url && !isSegmentMedia(item) &&
+    (!looksLikePageUrl(item.url) || isManifestMedia(item)));
+  let winner = pickBestCandidate(usable);
+  if (!winner) return { media: null, pageUrl, managedTabId: created.id, pageData: harvested.data };
+  try {
+    const variants = await discoverQualityVariants(winner.url, created.id);
+    if (variants.best && variants.best !== winner.url) winner = { ...winner, url: variants.best };
+  } catch (error) {   }
+  winner = {
+    ...winner,
+    pageUrl,
+    qualityAlternatives: usable,
+    qualityMetadata: chaseTools().purity.contentQuality(winner)
+  };
+  return { media: winner, pageUrl, managedTabId: created.id, pageData: harvested.data };
+}
+
+async function closeChaseDestination(state, tab, claim, result) {
+  const tabId = claim.managedTabId || (result && result.managedTabId);
+  if (!Number.isFinite(tabId) || tabId === tab.tabId) return;
+  await chrome.tabs.remove(tabId).catch(() => {});
+  chaseContexts.delete(tabId);
+  state.managedTabs.delete(tabId);
+}
+
+async function tagChaseRecord(state, { downloadId = null, identities = [], sourceTabs = [] }) {
+  const all = await downloadEngine.storage.getAllDownloads().catch(() => []);
+  const keys = new Set(identities || []);
+  const record = all.find(row => row && row.id === downloadId) || all.find(row => {
+    if (!row) return false;
+    const own = chaseTools().purity.contentIdentityKeys(row, row.pageUrl);
+    if (row.canonicalKey) own.push(row.canonicalKey);
+    if (row.assetKey) own.push(row.assetKey);
+    return own.some(key => keys.has(key));
+  });
+  if (!record) return null;
+  const sourceTabsMerged = mergeChaseSources(record.sourceTabs, sourceTabs);
+  const patch = {
+    sourceTabs: sourceTabsMerged,
+    sourceTabIds: chaseSourceIds(sourceTabsMerged),
+    runId: record.runId || state.runId
+  };
+  await downloadEngine.storage.updateDownload(record.id, patch).catch(() => {});
+  return record.id;
+}
+
+async function queueChaseYield(state, payload) {
+  const tools = chaseTools();
+  const media = payload.media;
+  const pageData = payload.pageData || { pageMetadata: {}, media: [] };
+  const naming = tools.naming.chaseTitleCandidate(media, pageData.pageMetadata, payload.pageUrl);
+  const key = payload.entry.canonicalKey || payload.entry.url;
+  const uniqueSuffix = tools.naming.chaseCollisionSuffix(state.naming, naming, key);
+  for (const identity of payload.identities || []) state.chasedIdentities.add(identity);
+  reconcileChaseDisplayYield(state, payload);
+  state.chasedYield += 1;
+  const report = {};
+  const id = await downloadEngine.addToQueue({
+    url: media.url,
+    urls: media.urls || null,
+    kind: 'video',
+    filename: media.filename || tools.naming.filenameFromUrl(media.url),
+    title: naming.title,
+    sharedFallbackTitle: naming.sharedFallbackTitle,
+    metadata: naming.metadata,
+    contentDispositionName: media.contentDispositionName || media.serverFilename || media.filename || naming.metadata.contentDispositionName || null,
+    mimeType: media.mimeType || media.contentType || null,
+    size: media.size || null,
+    site: media.site || tools.naming.deriveSiteName(payload.pageUrl),
+    tags: media.tags || null,
+    pageUrl: payload.pageUrl,
+    tabId: payload.claim.managedTabId,
+    thumbnail: media.thumbnail || null,
+    uniqueSuffix,
+    index: state.nextIndex++,
+    scan: true,
+    origin: 'chased',
+    chaseDepth: 1,
+    chaseUrl: payload.entry.url,
+    runId: state.runId,
+    sourceTabs: payload.sourceTabs,
+    sourceTabIds: chaseSourceIds(payload.sourceTabs),
+    quality: tools.purity.qualityMarker(media),
+    qualityMetadata: tools.purity.contentQuality(media),
+    qualityAlternatives: media.qualityAlternatives || [media],
+    targetFormat: state.targetFormat || null,
+    extractAudio: state.extractAudio === true,
+    force: payload.force === true
+  }, report);
+  payload.claim.downloadId = id || payload.claim.downloadId;
+  if (id && !report.deduped) state.chasedQueued += 1;
+  await tagChaseRecord(state, {
+    downloadId: id,
+    identities: payload.identities,
+    sourceTabs: payload.sourceTabs
+  });
+  return { id, report };
+}
+
+async function createChaseDropRecord(state, payload) {
+  const tools = chaseTools();
+  const entry = payload.entry || {};
+  const url = entry.url || entry.canonicalKey || payload.tab.pageUrl;
+  const pageUrl = payload.tab.pageUrl || entry.pageUrl || url;
+  const naming = tools.naming.chaseTitleCandidate(entry, entry.pageMetadata || {}, url);
+  const dropClass = payload.dropClass;
+  const canonicalKey = tools.naming.normalizeMediaUrl(url) || url;
+  const existingRecords = await downloadEngine.storage.getAllDownloads().catch(() => []);
+  const existing = existingRecords.find(record => record && record.runId === state.runId &&
+    record.dropClass === dropClass &&
+    (tools.naming.normalizeMediaUrl(record.chaseUrl || record.url) || record.chaseUrl || record.url) === canonicalKey);
+  if (existing) {
+    const sourceTabs = mergeChaseSources(existing.sourceTabs, payload.sourceTabs, payload.tab);
+    await downloadEngine.storage.updateDownload(existing.id, {
+      sourceTabs,
+      sourceTabIds: chaseSourceIds(sourceTabs)
+    }).catch(() => {});
+    return existing.id;
+  }
+  const id = await downloadEngine.storage.createDownload();
+  const skipped = dropClass === tools.drops.CHASE_BUDGET_EXCEEDED ||
+    dropClass === tools.drops.PREVIEW_SUPERSEDED || dropClass === tools.drops.DUPLICATE;
+  const sourceTabs = mergeChaseSources(payload.sourceTabs, payload.tab);
+  const record = {
+    id,
+    url,
+    canonicalKey,
+    assetKey: null,
+    kind: entry.kind || 'video',
+    filename: tools.naming.filenameFromUrl(url),
+    title: naming.title || tools.naming.slugTitleFromUrl(url) || null,
+    metadata: naming.metadata,
+    pageUrl,
+    chaseUrl: entry.chaseUrl || url,
+    status: skipped ? 'skipped' : 'failed',
+    reason: dropClass,
+    dropClass,
+    skipReason: skipped ? dropClass : null,
+    errorMessage: skipped ? null : `${dropClass}${payload.error && payload.error.message ? `: ${payload.error.message}` : ''}`,
+    origin: payload.origin || 'chased',
+    chaseDepth: payload.origin === 'direct' ? 0 : 1,
+    runId: state.runId,
+    sourceTabs,
+    sourceTabIds: chaseSourceIds(sourceTabs),
+    quality: tools.purity.qualityMarker(entry),
+    qualityMetadata: tools.purity.contentQuality(entry),
+    statusTime: Date.now(),
+    startTime: Date.now(),
+    retryCount: 0
+  };
+  await downloadEngine.storage.updateDownload(id, record);
+  safeSendMessage({ action: skipped ? 'downloadSkipped' : 'downloadFailed', downloadId: id, reason: dropClass });
+  return id;
+}
+
+async function recordChaseDrop(state, payload) {
+  const tools = chaseTools();
+  const entries = Array.isArray(payload.entry && payload.entry.entries)
+    ? payload.entry.entries : [payload.entry || { url: payload.tab.pageUrl }];
+  state.drops[payload.dropClass] = (state.drops[payload.dropClass] || 0) + payload.count;
+  const claimSources = payload.claim ? [...payload.claim.sources.values()] : [];
+  for (const entry of entries) {
+    const url = entry.url || entry.canonicalKey || payload.tab.pageUrl;
+    if (payload.dropClass === tools.drops.CHASE_LOAD_FAILED ||
+        payload.dropClass === tools.drops.CHASE_NO_VIDEO_FOUND) {
+      state.displayCandidates.delete(chaseDisplayKey(entry));
+    }
+    funnelStage(payload.tab.pageUrl, payload.dropClass, 1);
+    funnelItem(payload.tab.pageUrl, { url, key: entry.canonicalKey || url, kind: 'video' }, payload.dropClass, payload.dropClass);
+    await createChaseDropRecord(state, {
+      tab: payload.tab,
+      entry,
+      dropClass: payload.dropClass,
+      error: payload.error,
+      origin: 'chased',
+      sourceTabs: mergeChaseSources(claimSources, payload.tab)
+    });
+  }
+  logNativeEvent('chase-drop', {
+    runId: state.runId,
+    pageUrl: redactUrl(payload.tab.pageUrl),
+    dropClass: payload.dropClass,
+    count: payload.count,
+    error: payload.error && payload.error.message || null
+  });
+}
+
+async function queueDirectItems(state, tab, harvested, kind) {
+  const tools = chaseTools();
+  const candidates = [...harvested.keep, ...harvested.needsDetail];
+  for (const item of candidates) {
+    if (!item || !item.url || isSegmentMedia(item)) continue;
+    if (kind !== 'auto' && isImageMedia(item)) continue;
+    if (looksLikePageUrl(item.url) && !isManifestMedia(item)) continue;
+    const identities = tools.purity.contentIdentityKeys(item, item.pageUrl || tab.pageUrl);
+    const chasedHit = identities.some(key => state.chasedIdentities.has(key));
+    if (chasedHit) {
+      const dropClass = tools.purity.previewEvidence(item) ? tools.drops.PREVIEW_SUPERSEDED : tools.drops.DUPLICATE;
+      state.deduped += 1;
+      state.displayCandidates.delete(directDisplayKey(item, identities));
+      funnelStage(tab.pageUrl, dropClass, 1);
+      funnelItem(tab.pageUrl, { url: item.url, key: item.canonicalKey || item.url, kind: item.kind }, dropClass, dropClass);
+      await tagChaseRecord(state, { identities, sourceTabs: [tab] });
+      continue;
+    }
+    if (tools.purity.previewEvidence(item)) {
+
+
+      const owner = item.metadata && item.metadata.detailUrl || item.chaseUrl ||
+        tools.naming.previewOwnerUrl(item.url, item.pageUrl || tab.pageUrl) || item.pageUrl || tab.pageUrl;
+      await recordChaseDrop(state, {
+        tab,
+        entry: { ...item, url: owner, chaseUrl: owner },
+        dropClass: tools.drops.CHASE_NO_VIDEO_FOUND,
+        count: 1,
+        error: null
+      });
+      continue;
+    }
+    const priorKey = identities.find(key => state.directIdentities.has(key));
+    if (priorKey) {
+      state.deduped += 1;
+      state.displayCandidates.delete(directDisplayKey(item, identities));
+      await tagChaseRecord(state, {
+        downloadId: state.directIdentities.get(priorKey),
+        identities,
+        sourceTabs: [tab]
+      });
+      continue;
+    }
+    const pageData = harvested.data || { pageMetadata: {} };
+    const report = {};
+    const id = await downloadEngine.addToQueue({
+      url: item.url,
+      urls: item.urls || null,
+      kind: kind === 'auto' ? classifyMedia(item) : 'video',
+      filename: item.filename || tools.naming.filenameFromUrl(item.url),
+      title: item.itemTitle || item.title || null,
+      sharedFallbackTitle: pageData.pageMetadata.title || null,
+      metadata: item.metadata || null,
+      contentDispositionName: item.contentDispositionName || item.serverFilename || item.filename || null,
+      mimeType: item.mimeType || item.contentType || null,
+      size: item.size || null,
+      site: item.site || tools.naming.deriveSiteName(tab.pageUrl),
+      tags: item.tags || null,
+      pageUrl: item.pageUrl || tab.pageUrl,
+      tabId: tab.tabId,
+      thumbnail: item.thumbnail || null,
+      uniqueSuffix: !item.title && !item.itemTitle,
+      index: state.nextIndex++,
+      scan: true,
+      origin: 'direct',
+      chaseDepth: 0,
+      chaseUrl: item.pageUrl || tab.pageUrl,
+      runId: state.runId,
+      sourceTabs: [tab],
+      sourceTabIds: [tab.tabId],
+      quality: tools.purity.qualityMarker(item),
+      qualityMetadata: tools.purity.contentQuality(item),
+      qualityAlternatives: [item],
+      targetFormat: state.targetFormat || null,
+      extractAudio: state.extractAudio === true
+    }, report);
+    if (id && !report.deduped) state.directQueued += 1;
+    for (const identity of identities) {
+      if (!state.directIdentities.has(identity)) state.directIdentities.set(identity, id);
+    }
+    await tagChaseRecord(state, { downloadId: id, identities, sourceTabs: [tab] });
+    if (report.deduped || report.junk || report.dropClass || report.previewSuperseded) {
+      state.displayCandidates.delete(directDisplayKey(item, identities));
+    }
+    updateChaseDisplay(state);
+  }
+}
+
+async function knownChaseHosts() {
+  const adapters = await loadAdapters().catch(() => null);
+  return Object.values(adapters || {}).flatMap(entry => entry.hosts || []);
+}
+
+async function handleMsgDownloadScope(request, respond, _sender) {
+  const tools = chaseTools();
+  const scope = request.scope;
+  if (scope !== 'tab' && scope !== 'tabs') {
+    respond({ success: false, error: 'downloadScope requires tab or tabs; Mode 1 uses the existing single-item path' });
+    return;
+  }
+  const settings = await chaseSettings();
+  const state = createChaseRunState(`chase-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, scope === 'tab' ? 2 : 3);
+  state.targetFormat = request.targetFormat || null;
+  state.extractAudio = request.extractAudio === true;
+  chaseRuns.set(state.runId, state);
+  while (chaseRuns.size > CHASE_RUN_LIMIT) chaseRuns.delete(chaseRuns.keys().next().value);
+  let tabs;
+  if (scope === 'tab') {
+    const active = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tabId = Number.isFinite(request.tabId) ? request.tabId : (active[0] || {}).id;
+    const tab = Number.isFinite(tabId) ? await chrome.tabs.get(tabId).catch(() => null) : null;
+    tabs = tab && /^https?:/i.test(tab.url || '') ? [tab] : [];
+  } else {
+    tabs = (await chrome.tabs.query({})).filter(tab => /^https?:/i.test(tab.url || ''));
+  }
+  if (tabs.length === 0) {
+    state.active = false;
+    respond({ success: false, error: 'No open HTTP(S) tab is available to harvest' });
+    return;
+  }
+
+  const knownHosts = await knownChaseHosts();
+  const scheduler = new tools.Scheduler({
+    capPerTab: settings.capPerTab,
+    poolSize: settings.poolSize,
+    loadTimeoutMs: settings.loadTimeoutMs,
+    runId: state.runId,
+    hooks: {
+      classify: (links, pageUrl, options) => tools.classifier.classifyChaseLinks
+        ? tools.classifier.classifyChaseLinks(links, pageUrl, options)
+        : classifyChaseLinks(links, pageUrl, options),
+      probe: async (entry, tab) => {
+        const frames = await chaseExecuteFrames(tab.tabId, tools.classifier.peekChasePageInPage, [entry.url, 5000]);
+        const proof = frames.map(frame => frame && frame.result).find(result => result && result.ok);
+        return proof || { ok: false, ogType: null };
+      },
+      qualified: async ({ tab, count, candidates }) => {
+        state.chased += count;
+        addChaseDisplayCandidates(state, candidates.slice(0, settings.capPerTab));
+        funnelStage(tab.pageUrl, tools.stages.CHASED, count);
+      },
+      load: (entry, tab, claim) => loadChaseDestination(entry, tab, claim, state),
+      yield: async payload => {
+        funnelStage(payload.tab.pageUrl, tools.stages.CHASED_YIELD, 1);
+        await queueChaseYield(state, { ...payload, pageData: payload.pageData || (payload.result && payload.result.pageData) });
+      },
+      drop: payload => recordChaseDrop(state, payload),
+      duplicate: async ({ claim, alias }) => {
+        state.deduped += 1;
+        await tagChaseRecord(state, {
+          downloadId: claim.downloadId,
+          identities: alias ? [alias] : [claim.key],
+          sourceTabs: [...claim.sources.values()]
+        });
+      },
+      close: ({ tab, claim, result }) => closeChaseDestination(state, tab, claim, result),
+      progress: payload => {
+        state.progress.set(String(payload.tabId), payload);
+        updateChaseDisplay(state);
+        safeSendMessage({ action: 'chaseProgress', ...payload, displayCount: state.displayCount, status: chasePublicStatus(state) });
+      },
+      starvation: payload => {
+        logNativeEvent('chase-starvation', payload);
+        console.warn('[chase] classifier-under-selecting', JSON.stringify(payload));
+      }
+    }
+  });
+
+  const summaries = [];
+  try {
+    for (const source of tabs) {
+      state.sourceTabIds.add(source.id);
+      state.pageUrls.add(source.url);
+      let tab = { tabId: source.id, pageUrl: source.url };
+      try {
+        const live = await reviveChaseSourceTab(source);
+        tab = { tabId: live.id, pageUrl: live.url || source.url };
+        await captureSiteAuth(tab.pageUrl, tab.pageUrl).catch(() => {});
+        const detailPage = chaseDetailPage(tab.pageUrl);
+        const harvested = await harvestChaseContext(tab.tabId, tab.pageUrl, detailPage);
+        recordPurityDrops(state, tab.pageUrl, harvested.drops, 'direct');
+        const directFull = harvested.keep.filter(item => !chaseTools().purity.previewEvidence(item) &&
+          (request.kind === 'auto' || !isImageMedia(item)) && !isSegmentMedia(item) &&
+          (!looksLikePageUrl(item.url) || isManifestMedia(item)));
+        addDirectDisplayCandidates(state, directFull);
+        updateChaseDisplay(state);
+        reportRunStart(tab.pageUrl, directFull.length + harvested.needsDetail.length);
+        const ownerLinks = harvested.needsDetail.map(item => ({
+          url: chaseTools().naming.previewOwnerUrl(item.url, item.pageUrl || tab.pageUrl) || item.pageUrl || tab.pageUrl,
+          hasMediaThumb: true,
+          title: item.itemTitle || item.title || null,
+          metadata: item.metadata || null
+        }));
+        const summary = await scheduler.runTab({
+          ...tab,
+          links: [...(harvested.data.links || []), ...ownerLinks],
+          chaseDepth: 0,
+          classifierOptions: { knownHosts }
+        });
+        summaries.push(summary);
+        await queueDirectItems(state, tab, harvested, request.kind || 'video');
+      } catch (error) {
+        state.errors.push({ tabId: tab.tabId, pageUrl: tab.pageUrl, error: error.message });
+        await recordChaseDrop(state, {
+          tab,
+          entry: { url: tab.pageUrl },
+          dropClass: tools.drops.CHASE_LOAD_FAILED,
+          error,
+          count: 1
+        });
+      }
+    }
+  } finally {
+    for (const tabId of [...state.managedTabs]) {
+      await chrome.tabs.remove(tabId).catch(() => {});
+      chaseContexts.delete(tabId);
+      state.managedTabs.delete(tabId);
+    }
+    state.active = false;
+    updateChaseDisplay(state);
+  }
+
+  safeSendMessage({ action: 'chaseComplete', status: chasePublicStatus(state) });
+  const result = {
+    success: true,
+    runId: state.runId,
+    mode: state.mode,
+    tabs: summaries.length,
+    directQueued: state.directQueued,
+    chased: state.chased,
+    chasedYield: state.chasedYield,
+    chasedQueued: state.chasedQueued,
+    deduped: state.deduped,
+    drops: state.drops,
+    purityDrops: state.purityDrops,
+    displayCount: state.displayCount,
+    managedTabs: state.managedTabs.size,
+    errors: state.errors,
+    status: chasePublicStatus(state)
+  };
+  logNativeEvent('chase-run', result);
+  respond(result);
+}
+
+async function handleMsgChaseStatus(request, respond, _sender) {
+  let found = null;
+  for (const state of chaseRuns.values()) {
+    if (Number.isFinite(request.tabId) && state.sourceTabIds.has(request.tabId)) found = state;
+    else if (request.pageUrl && state.pageUrls.has(request.pageUrl)) found = state;
+    if (request.runId && state.runId === request.runId) found = state;
+  }
+  respond({ success: true, run: chasePublicStatus(found) });
+}
+
+async function handleMsgRetryChase(request, respond, _sender) {
+  const tools = chaseTools();
+  const all = await downloadEngine.storage.getAllDownloads();
+  const record = all.find(entry => entry.id === request.downloadId);
+  if (!record) {
+    respond({ success: false, error: 'Unknown chase entry' });
+    return;
+  }
+  const state = createChaseRunState(`chase-retry-${Date.now()}`, 2);
+  state.targetFormat = record.targetFormat || null;
+  state.extractAudio = record.extractAudio === true;
+  const url = record.chaseUrl || record.url;
+  const tab = {
+    tabId: chaseSourceIds(record.sourceTabs)[0] || null,
+    pageUrl: record.pageUrl || url
+  };
+  state.sourceTabIds.add(tab.tabId);
+  state.pageUrls.add(tab.pageUrl);
+  const entry = { url, canonicalKey: record.canonicalKey || url, title: record.title, metadata: record.metadata || {} };
+  const claim = { key: entry.canonicalKey, managedTabId: null, sources: new Map(), aliases: new Set(), downloadId: null };
+  claim.sources.set(String(tab.tabId || tab.pageUrl), tab);
+  try {
+    let timer = null;
+    const expiry = new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`Chase load timed out after ${tools.defaults.loadTimeoutMs}ms`)), tools.defaults.loadTimeoutMs);
+      timer.unref?.();
+    });
+    const result = await Promise.race([loadChaseDestination(entry, tab, claim, state), expiry]).finally(() => clearTimeout(timer));
+    if (!result.media) throw new Error(tools.drops.CHASE_NO_VIDEO_FOUND);
+    const payload = {
+      media: result.media,
+      pageUrl: result.pageUrl,
+      pageData: result.pageData,
+      entry,
+      tab,
+      claim,
+      identities: tools.purity.contentIdentityKeys(result.media, result.pageUrl),
+      sourceTabs: mergeChaseSources(record.sourceTabs, tab),
+      force: true
+    };
+    const queued = await queueChaseYield(state, payload);
+    if (!queued.id) throw new Error('Could not queue the chase retry');
+    await downloadEngine.deleteDownload(record.id).catch(() => {});
+    respond({ success: true, downloadId: queued.id });
+  } catch (error) {
+    await downloadEngine.storage.updateDownload(record.id, {
+      status: 'failed',
+      reason: tools.drops.CHASE_LOAD_FAILED,
+      dropClass: tools.drops.CHASE_LOAD_FAILED,
+      errorMessage: error.message
+    }).catch(() => {});
+    respond({ success: false, error: error.message });
+  } finally {
+    await closeChaseDestination(state, tab, claim, null);
+  }
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    mergeChaseSources,
+    chaseSourceIds,
+    createChaseRunState,
+    chasePublicStatus,
+    harvestChaseContext,
+    queueChaseYield,
+    createChaseDropRecord,
+    handleMsgDownloadScope,
+    handleMsgChaseStatus,
+    handleMsgRetryChase
+  };
 }
 
 

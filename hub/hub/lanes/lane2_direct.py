@@ -299,19 +299,22 @@ def _manifest_body(part_path, size, content_type):
     return _manifest_kind(part_path, size, content_type) is not None
 
 
-def _escalate_manifest(part_path, kind="hls"):
+def _escalate_manifest(part_path, kind="hls", stream_url=None):
     """Result the worker reads as 'hand this to the segment lane'.
 
     The manifest bytes are dropped: they are not the deliverable, and leaving
     a playlist body in the .part invites the segment lane's remux output to be
     compared against the wrong size.  The detected grammar travels with the
     escalation so the next lane need not guess from the URL suffix.
+    `stream_url` is the minted signed URL — the segment lane must fetch THIS,
+    not the original page URL (which returns HTML).
     """
     try:
         os.remove(part_path)
     except OSError:
         pass
     return {"escalate": ESCALATE_MANIFEST, "manifestKind": kind,
+            "streamUrl": stream_url,
             "code": MANIFEST_ESCALATION_CODE}
 
 
@@ -343,6 +346,50 @@ def _decode_embedded_url(value: str) -> str:
             # escaped slashes are still safe to normalize on their own.
             value = value.replace("\\/", "/")
     return value.replace("&amp;", "&")
+
+
+def _mint_playback_url(page_html, page_url, item=None):
+    """Mint a fresh stream URL via the site's playback API (called at download start).
+
+    justthegays.tv: POST /api/video/playback {videoId, native:false}
+    gayforfans/rawforfans: POST /videos/<id>/playback {native:false}
+    Uses the item's cookies (cf_clearance) so Cloudflare lets the POST through.
+    Returns the signed stream URL (300s expiry) or None.
+    """
+    item = item or {}
+    headers = _browser_headers(item, page_url)
+    headers["Content-Type"] = "application/json"
+    proxies = _proxies_for(item)
+    # justthegays: videoId is in __data.json as a devalue string
+    if 'justthegays' in page_url:
+        try:
+            data_url = page_url.rstrip('/') + '/__data.json'
+            resp = _confined_get(data_url, headers, proxies, 20)
+            if resp.status_code == 200:
+                body = resp.read().decode('utf-8', 'replace')
+                resp.close()
+                vm = re.search(r'"(\d{10,}-[a-z0-9]+)"', body)
+                if vm:
+                    video_id = vm.group(1)
+                    pb_url = f"{urlsplit(page_url).scheme}://{urlsplit(page_url).netloc}/api/video/playback"
+                    r = requests.post(pb_url, json={"videoId": video_id, "native": False},
+                        headers=headers, proxies=proxies, timeout=20)
+                    if r.status_code == 200:
+                        return r.json().get("src")
+        except Exception:
+            pass
+    # gayforfans/rawforfans: playback id is in the HTML
+    pm = re.search(r'/videos/([A-Za-z0-9_-]{8,})/playback', page_html)
+    if pm:
+        try:
+            pb_url = f"{urlsplit(page_url).scheme}://{urlsplit(page_url).netloc}/videos/{pm.group(1)}/playback"
+            r = requests.post(pb_url, json={"native": False},
+                headers=headers, proxies=proxies, timeout=20)
+            if r.status_code == 200:
+                return r.json().get("src")
+        except Exception:
+            pass
+    return None
 
 
 def extract_video_url(page_html, page_url):
@@ -459,7 +506,13 @@ class Lane2Direct:
                         if len(body) >= SCRAPE_HTML_CAP_BYTES:
                             break
                     resp.close()
-                    stream_url = extract_video_url(body.decode("utf-8", "replace"), url)
+                    page_text = body.decode("utf-8", "replace")
+                    # Playback API FIRST: the HTML contains preview.mp4
+                    # thumbnails, not the full video. The playback API mints
+                    # the full HLS stream URL at download start.
+                    stream_url = _mint_playback_url(page_text, url, item)
+                    if not stream_url:
+                        stream_url = extract_video_url(page_text, url)
                     if stream_url:
                         print(f"Worker: scraped stream URL from {url[:50]}...")
                         url = stream_url
@@ -615,7 +668,7 @@ class Lane2Direct:
                     part_path, part_size,
                     resp.headers.get("Content-Type") if resp else None)
                 if manifest_kind:
-                    return _escalate_manifest(part_path, manifest_kind)
+                    return _escalate_manifest(part_path, manifest_kind, url)
                 acked_full = _acked_from_bytes(part_size)
                 self.jobs.db.update_item(item_id, ackedChunks=acked_full, bytesDone=part_size)
                 elapsed = max(time.time() - started, 1e-6)
@@ -790,7 +843,7 @@ class Lane2Direct:
         if manifest_kind:
             # A manifest under an extensionless URL: this lane can only deliver
             # the playlist text, which is not what the operator asked for.
-            return _escalate_manifest(part_path, manifest_kind)
+            return _escalate_manifest(part_path, manifest_kind, url)
         # Record the full acked set from what actually landed
         acked_full = _acked_from_bytes(total_now)
         self.jobs.db.update_item(item_id, ackedChunks=acked_full, bytesDone=total_now)

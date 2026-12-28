@@ -45,6 +45,7 @@ function loadContent({ autoScrollFeeds = true, primaryScope } = {}) {
     Date
   };
   const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
   ].join('\n');
@@ -230,6 +231,7 @@ test('auto-scroll does not activate on passive media detection', async () => {
 test('a second injection does not stack a second listener', () => {
   let listeners = 0;
   const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
   ].join('\n');
@@ -285,6 +287,7 @@ test('a driveScroll message initialises a detector it has to create', async () =
   let listener = null;
   let observed = 0;
   const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
   ].join('\n');
@@ -345,6 +348,7 @@ test('driveScroll actually scrolls only while the setting is on', async () => {
     let listener = null;
     let scrolls = 0;
     const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
   ].join('\n');
@@ -394,6 +398,7 @@ test('wakeForSniff starts a player muted and reports it', async () => {
     play() { played.push(this.muted); return Promise.resolve(); }
   };
   const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
   ].join('\n');
@@ -442,6 +447,7 @@ test('wakeForSniff starts a player muted and reports it', async () => {
 function runWakeMessage(media, control = null, docOverrides = null) {
   let listener = null;
   const source = [
+    fs.readFileSync(path.join(__dirname, '..', 'lib', 'drop-classes.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'lib', 'host-normalizer.js'), 'utf8'),
     fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8')
   ].join('\n');
@@ -593,4 +599,66 @@ test('only media-bearing mutations restart the settle clock', () => {
   expect(detector.lastMediaBearingMutationAt).toBe(0);
   detector.handleMutations([{ type: 'childList', addedNodes: [mediaNode('https://media.test/new.mp4')] }]);
   expect(detector.lastMediaBearingMutationAt).toBeGreaterThan(0);
+});
+
+test('ad-slot containers report the exact creative URL and class', () => {
+  const { MediaDetector, messages } = loadContent();
+  const detector = new MediaDetector();
+  const container = {
+    className: 'ad-slot',
+    getAttribute: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => []
+  };
+  const creative = mediaNode('https://publisher-media.gff.media/01a1581a/media/ad-creative.mp4');
+  creative.closest = () => container;
+  detector.processNode(creative);
+  detector.processNode(creative); // a second mutation must not duplicate the report
+
+  const reports = messages.filter(message => message.action === 'adDetected');
+  expect(reports).toHaveLength(1);
+  expect(reports[0].mediaInfo).toEqual({
+    detectedUrl: 'https://publisher-media.gff.media/01a1581a/media/ad-creative.mp4',
+    dropClass: 'ad-slot'
+  });
+});
+
+test('slot-frame and slot-place containers carry the same ad evidence', () => {
+  const { MediaDetector, messages } = loadContent();
+  const detector = new MediaDetector();
+  const container = {
+    className: 'slot-frame slot-place isolate slot-band',
+    getAttribute: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => []
+  };
+  const creative = mediaNode('https://publisher-media.gff.media/01a1581a/media/slot-creative.mp4');
+  creative.tagName = 'IMG';
+  creative.closest = () => container;
+  detector.processNode(creative);
+
+  const reports = messages.filter(message => message.action === 'adDetected');
+  expect(reports).toHaveLength(1);
+  expect(reports[0].mediaInfo.dropClass).toBe('ad-slot');
+  expect(reports[0].mediaInfo.detectedUrl).toBe('https://publisher-media.gff.media/01a1581a/media/slot-creative.mp4');
+});
+
+test('main-player posters carry mainMedia identity for preview suppression', () => {
+  const { MediaDetector, messages } = loadContent();
+  const detector = new MediaDetector();
+  const player = {
+    className: 'gff-player',
+    getAttribute: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => []
+  };
+  const poster = mediaNode('https://cdn.gff.network/019e2547/videos/axel/thumb-card.jpg');
+  poster.tagName = 'IMG';
+  poster.closest = () => player;
+  detector.processNode(poster);
+
+  const detected = messages.find(message => message.action === 'mediaDetected');
+  expect(detected.mediaInfo.streamType).toBe('image');
+  expect(detected.mediaInfo.metadata.mainMedia).toBe(true);
+  expect(detected.mediaInfo.detectedUrl).toBe('https://cdn.gff.network/019e2547/videos/axel/thumb-card.jpg');
 });

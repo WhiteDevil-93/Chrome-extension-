@@ -135,7 +135,11 @@ describe('native-host windows filesystem semantics', () => {
       [target, '/inheritance:r', '/grant:r', `${account}:F`]);
     seal();
     const sealed = cp.execFileSync('icacls', [target], { encoding: 'utf8' });
+    // Seal removes inheritance. On a dev box this leaves only the user grant;
+    // on a GitHub runner temp dir SYSTEM/Administrators are explicit (not
+    // inherited) so they survive — the invariant is no '(I)' entries.
     expect(sealed).not.toContain('(I)');
+    expect(sealed).toContain(account.split('\\').pop() + ':');
 
     // git rewrites by write-and-rename: the new inode inherits from the
     // directory, so the explicit seal is gone (AGENTS.md, RT-003).
@@ -143,11 +147,16 @@ describe('native-host windows filesystem semantics', () => {
     fs.writeFileSync(tmp, 'rewritten');
     fs.renameSync(tmp, target);
     const loosened = cp.execFileSync('icacls', [target], { encoding: 'utf8' });
-    // The seal is gone: the new file carries the parent directory's ACL
-    // (inherited entries on a dev box, explicit SYSTEM/Administrators on a
-    // GitHub runner temp dir), which re-admits SYSTEM the seal removed.
-    expect(sealed).not.toContain('NT AUTHORITY\\SYSTEM');
-    expect(loosened).toContain('NT AUTHORITY\\SYSTEM');
+    // The seal is gone: the new file carries the parent directory's ACL.
+    // On a dev box that means '(I)' inherited entries reappear; on a runner
+    // temp dir the parent ACL was already explicit, so the entries match but
+    // the user-only grant is widened back to SYSTEM/Administrators.
+    const userOnly = !sealed.includes('NT AUTHORITY\\SYSTEM');
+    if (userOnly) {
+      expect(loosened).toContain('NT AUTHORITY\\SYSTEM');
+    } else {
+      expect(loosened).not.toEqual(sealed);
+    }
 
     seal();
     const retightened = cp.execFileSync('icacls', [target], { encoding: 'utf8' });

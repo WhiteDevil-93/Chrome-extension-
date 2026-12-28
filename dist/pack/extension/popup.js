@@ -1,4 +1,4 @@
-/* global DROP_CLASSES, MEDIA_EXTENSIONS, classifyMedia, hasTypeClaim */
+/* global MEDIA_EXTENSIONS, classifyMedia, hasTypeClaim */
 'use strict';
 
 let downloadList;
@@ -791,6 +791,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     await refreshDownloads();
   }
 
+  function chaseRunSummary(result) {
+    const parts = [
+      `Mode ${result.mode}`,
+      `${result.directQueued || 0} direct queued`,
+      `${result.chasedQueued || 0} chased queued`,
+      `${result.chasedYield || 0} full-video yields`
+    ];
+    for (const [reason, count] of Object.entries(result.drops || {})) {
+      parts.push(`${reason}: ${count}`);
+    }
+    for (const [reason, count] of Object.entries(result.purityDrops || {})) {
+      parts.push(`purity ${reason}: ${count}`);
+    }
+    if (result.deduped) parts.push(`${result.deduped} deduped`);
+    if (result.managedTabs) parts.push(`${result.managedTabs} chase contexts still open`);
+    if (result.errors && result.errors.length) parts.push(`${result.errors.length} tab errors`);
+    if (libraryTarget) parts.push(`-> ${libraryTarget}`);
+    return parts.join(' · ');
+  }
+
   async function runMatrix(button, forcedScope) {
     const kind = primaryKind;
     // The Download all button names its scope for this click only; the saved
@@ -802,6 +822,26 @@ document.addEventListener('DOMContentLoaded', async () => {
       const tab = await activePageTab();
       if (pageCannotBeScanned(tab)) {
         showStatus(RESTRICTED_PAGE_MESSAGE, true);
+        return;
+      }
+      // Modes 2 and 3 are worker-owned end to end. Mode 1 never enters this
+      // branch and keeps the existing explicit-item path unchanged.
+      if (scope !== 'single' && (kind === 'video' || kind === 'auto')) {
+        const chased = await chrome.runtime.sendMessage({
+          action: 'downloadScope',
+          scope,
+          tabId: tab.id,
+          pageUrl: tab.url,
+          kind,
+          targetFormat: outputFormat !== 'source' ? outputFormat : null,
+          extractAudio: extractAudioMp3
+        });
+        if (!chased || chased.success === false) {
+          throw new Error((chased && chased.error) || 'tab + chase failed');
+        }
+        showStatus(chaseRunSummary(chased));
+        await refreshDownloads();
+        await refreshDetectedMedia();
         return;
       }
       // A page showing several real files is a timeline/gallery, not a
@@ -2307,8 +2347,8 @@ function applyPrimaryLabel(scope) {
     : pagePaywalled
       ? 'Log in, then Retry'
       : currentPrimaryScope === 'tabs'
-      ? 'Download all pages'
-      : currentPrimaryScope === 'tab' ? 'Download this page' : 'Download item';
+      ? 'Download all tabs + chase'
+      : currentPrimaryScope === 'tab' ? 'Download tab + chase' : 'Download single video';
 }
 
 function createMediaEntry(item) {
@@ -2531,7 +2571,16 @@ async function refreshDetectedMedia() {
       return;
     }
 
-    const media = response.media || [];
+    let media = response.media || [];
+    let chaseRun = null;
+    if (currentPrimaryScope !== 'single') {
+      chaseRun = await chrome.runtime.sendMessage({ action: 'chaseStatus', tabId })
+        .then(answer => answer && answer.run)
+        .catch(() => null);
+      // needsDetail is the worker's identity-based pointer marker, not a
+      // duration guess. Short standalone detail-page clips remain visible.
+      media = media.filter(item => item.needsDetail !== true);
+    }
     lastDetectedMedia = media;
     detectedMediaList.innerHTML = '';
     selectedMedia.clear();
@@ -2541,8 +2590,9 @@ async function refreshDetectedMedia() {
     // without scrolling the list.
     const countBadge = document.getElementById('detectedCount');
     if (countBadge) {
-      countBadge.textContent = media.length > 0
-        ? `${media.length}${media.length > 15 ? ' (showing 15)' : ''}`
+      const displayCount = chaseRun ? chaseRun.displayCount : media.length;
+      countBadge.textContent = displayCount > 0
+        ? `${displayCount}${!chaseRun && media.length > 15 ? ' (showing 15)' : ''}`
         : '';
     }
     pagePaywalled = Boolean(response.paywall && response.paywall.paywalled);
@@ -2551,12 +2601,16 @@ async function refreshDetectedMedia() {
     if (hint) {
       hint.textContent = pagePaywalled
         ? 'Paywalled — log in on this page, then press Retry. What lands now is a preview.'
-        : detectedSummary(media);
+        : chaseRun
+          ? `Full videos obtainable: ${chaseRun.displayCount}${chaseRun.active ? ' · chase live' : ''}`
+          : detectedSummary(media);
     }
     applyPrimaryLabel();
 
     if (media.length === 0) {
-      detectedMediaList.innerHTML = '<p class="no-downloads">Nothing detected on this page. Players that stream through blob/MSE hide the video from detection — use Get under Video → Single for those.</p>';
+      detectedMediaList.innerHTML = chaseRun && chaseRun.displayCount > 0
+        ? '<p class="no-downloads">Chase is live — full-video candidates appear as destinations yield.</p>'
+        : '<p class="no-downloads">Nothing detected on this page. Players that stream through blob/MSE hide the video from detection — use Get under Video → Single for those.</p>';
       return;
     }
 
@@ -3126,19 +3180,27 @@ function renderEmptyState(filter) {
 // says what the file is, not just where it came from.
 function buildMetaLine(download) {
   const bits = [];
+  if (download.origin === 'chased' || download.chaseDepth > 0) bits.push('chased');
+  if (download.quality) bits.push(download.quality);
   if (download.site) {
     bits.push(download.site);
   }
   if (Array.isArray(download.tags) && download.tags.length > 0) {
     bits.push(download.tags.slice(0, 3).join(', '));
   }
+  if (Array.isArray(download.sourceTabIds) && download.sourceTabIds.length > 1) {
+    bits.push(`${download.sourceTabIds.length} source tabs`);
+  }
   if (bits.length === 0) {
     return null;
   }
   const line = el('div', 'download-meta', bits.join(' · '));
-  if (Array.isArray(download.tags) && download.tags.length > 3) {
-    line.title = download.tags.join(', ');
+  const titles = [];
+  if (Array.isArray(download.tags) && download.tags.length > 3) titles.push(download.tags.join(', '));
+  if (Array.isArray(download.sourceTabs)) {
+    titles.push(download.sourceTabs.map(source => source.pageUrl).filter(Boolean).join('\n'));
   }
+  if (titles.length > 0) line.title = titles.filter(Boolean).join('\n');
   return line;
 }
 
@@ -3155,6 +3217,14 @@ function sessionHostOf(url) {
 }
 
 function downloadStatusReason(download) {
+  const dropClass = download.dropClass || download.reason;
+  if (dropClass === DROP_CLASSES.CHASE_LOAD_FAILED) return ' — chase load failed; Retry chase reopens the detail page';
+  if (dropClass === DROP_CLASSES.CHASE_NO_VIDEO_FOUND) return ' — no full video found; Retry chase harvests the detail page again';
+  if (dropClass === DROP_CLASSES.CHASE_BUDGET_EXCEEDED) return ' — chase budget exceeded; raise Chase Links per Tab in Settings';
+  if (dropClass === DROP_CLASSES.QUALITY_DOWNGRADE || dropClass === DROP_CLASSES.QUALITY_UPGRADE) {
+    const event = download.lastQualityEvent;
+    return event ? ` — ${dropClass}: ${event.from} → ${event.to}` : ` — ${dropClass}`;
+  }
   if (download.receiptUnverified) return ' — existing receipt is unverified; Retry saves a fresh copy';
   if (download.warning) return ` — ${download.warning}`;
   if (['failed', 'awaiting-browser', 'complete-no-path'].includes(download.status) && download.errorMessage) {
@@ -3232,7 +3302,12 @@ function rowSignature(download) {
     download.warning,
     download.receiptUnverified,
     download.direct,
-    download.filename
+    download.filename,
+    download.origin,
+    download.chaseDepth,
+    download.dropClass,
+    download.quality,
+    download.lastQualityEvent && download.lastQualityEvent.at
   ].join('|');
 }
 
@@ -3309,6 +3384,12 @@ function updateDownloadRow(item, download) {
         queued: 'Queued on the hub',
         skipped: 'Already in library'
       }[download.status] || download.status;
+      const dropClass = download.dropClass || download.reason;
+      let statusText = statusLabel;
+      if (dropClass === DROP_CLASSES.CHASE_BUDGET_EXCEEDED) statusText = 'Chase budget exceeded';
+      else if (dropClass === DROP_CLASSES.PREVIEW_SUPERSEDED) statusText = 'Preview superseded';
+      else if (dropClass === DROP_CLASSES.QUALITY_DOWNGRADE) statusText = 'Quality downgrade';
+      else if (dropClass === DROP_CLASSES.QUALITY_UPGRADE) statusText = 'Quality upgrade';
       // A bare "Error" in the header says something broke but not what, so the
       // reason travels with the row that failed.
       const reason = downloadStatusReason(download);
@@ -3324,7 +3405,7 @@ function updateDownloadRow(item, download) {
         info.appendChild(metaLine);
       }
       info.appendChild(el('div', `download-status status-${download.status}`,
-        `${statusLabel}${reason}`));
+        `${statusText}${reason}`));
 
       // RT-HUBTICKROW: a hub-handoff row is live work — the hub is pulling bytes right now — but
       // this branch built no progress bar, so applyTick (which paints .download-progress-bar on
@@ -3364,13 +3445,27 @@ function updateDownloadRow(item, download) {
       item.appendChild(info);
 
       const actions = el('div', 'download-actions');
+      const chaseDeadEnd = (download.origin === 'chased' || download.chaseDepth > 0) &&
+        [DROP_CLASSES.CHASE_LOAD_FAILED, DROP_CLASSES.CHASE_NO_VIDEO_FOUND].includes(dropClass);
+      if (chaseDeadEnd) {
+        const retryChase = el('button', 'action-btn retry-btn', 'Retry chase');
+        retryChase.dataset.action = 'retryChase';
+        retryChase.dataset.id = download.id;
+        retryChase.title = 'Open the detail page, run the full harvest and select the best full video again';
+        actions.appendChild(retryChase);
+        const openLink = el('button', 'action-btn clear-btn', 'Open link');
+        openLink.dataset.action = 'openLink';
+        openLink.dataset.url = download.chaseUrl || download.url;
+        openLink.title = download.chaseUrl || download.url;
+        actions.appendChild(openLink);
+      }
       if (download.status === 'paused' || download.status === 'awaiting-session') {
         const resume = el('button', 'action-btn resume-btn', 'Resume');
         resume.dataset.action = 'resume';
         resume.dataset.id = download.id;
         actions.appendChild(resume);
       }
-      if (download.status === 'failed' || download.status === 'cancelled' || download.receiptUnverified) {
+      if (!chaseDeadEnd && (download.status === 'failed' || download.status === 'cancelled' || download.receiptUnverified)) {
         const retry = el('button', 'action-btn retry-btn', 'Retry');
         retry.dataset.action = 'retry';
         retry.dataset.id = download.id;
@@ -3494,6 +3589,28 @@ function attachDownloadButtonListeners() {
         return;
       }
 
+      if (button.dataset.action === 'openLink') {
+        try {
+          await chrome.tabs.create({ url: button.dataset.url, active: true });
+        } catch (error) {
+          showStatus(`Could not open the chase link: ${error.message}`, true);
+        }
+        return;
+      }
+
+      if (button.dataset.action === 'retryChase') {
+        button.disabled = true;
+        const response = await chrome.runtime.sendMessage({
+          action: 'retryChase',
+          downloadId: button.dataset.id
+        }).catch((error) => ({ success: false, error: error.message }));
+        showStatus(response && response.success
+          ? 'Retrying chase through the detail page'
+          : `Retry chase failed: ${(response && response.error) || 'unknown error'}`);
+        await refreshDownloads();
+        return;
+      }
+
       if (button.dataset.action === 'retry') {
         button.disabled = true;
         const response = await chrome.runtime.sendMessage({
@@ -3607,6 +3724,35 @@ function updateStatusIndicator(status, text) {
 
 chrome.runtime.onMessage.addListener((request) => {
   switch (request.action) {
+    case 'chaseProgress': {
+      const line = document.getElementById('chaseProgress');
+      const rows = request.status && Array.isArray(request.status.progress) && request.status.progress.length > 0
+        ? request.status.progress : [request];
+      if (line) {
+        line.hidden = false;
+        line.textContent = rows.map(progress => {
+          let host = progress.pageUrl || 'tab';
+          try { host = new URL(progress.pageUrl).hostname; } catch (error) { /* keep the raw label */ }
+          const drops = Object.entries(progress.drops || {}).map(([reason, count]) => `${reason}: ${count}`).join(' · ');
+          return `${host}: chasing ${progress.done}/${progress.total} linked videos · ${progress.chasedYield} full${drops ? ` · ${drops}` : ''}`;
+        }).join('\n');
+      }
+      const countBadge = document.getElementById('detectedCount');
+      if (countBadge && Number.isFinite(request.displayCount)) {
+        countBadge.textContent = String(request.displayCount);
+      }
+      const hint = document.getElementById('autoHint');
+      if (hint && Number.isFinite(request.displayCount)) {
+        hint.textContent = `Full videos obtainable: ${request.displayCount}${request.status && request.status.active ? ' · chase live' : ''}`;
+      }
+      break;
+    }
+
+    case 'chaseComplete':
+      refreshDetectedMedia();
+      refreshDownloads();
+      break;
+
     case 'crawlCardsProgress':
       showStatus(`Card crawl: ${request.done}/${request.total} done, ${request.queued} queued`);
       break;

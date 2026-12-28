@@ -37,6 +37,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e "./hub[test]" -e "./widepipe[test]"
 
+      # Lane 3 remuxes staged segments with ffmpeg and decrypts with
+      # mp4decrypt; without them every widepipe end-to-end test fails
+      # engine-failed.
+      - name: ffmpeg and mp4decrypt for the widepipe lane
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg bento4-tools
+
       - name: Hub auth regressions (real app.py)
         working-directory: hub
         run: python -m pytest tests/ -q

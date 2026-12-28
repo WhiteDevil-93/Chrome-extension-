@@ -17,6 +17,32 @@ KID = "00112233-4455-6677-8899-aabbccddeeff"
 KEY_B64 = "ABEiM0RVZneImaq7zN3u_w"
 
 
+def _fake_ffmpeg(tmp_path: Path, fixture: Path) -> str:
+    """Stand-in ffmpeg that copies `fixture` to the last argument (the output)."""
+    if Path(fixture).suffix == ".cmd" or __import__("os").name == "nt":
+        fake = tmp_path / "fake-ffmpeg.cmd"
+        fake.write_text(
+            "@echo off\r\n"
+            'set "OUT="\r\n'
+            ":loop\r\n"
+            'if "%~1"=="" goto done\r\n'
+            'set "OUT=%~1"\r\n'
+            "shift\r\n"
+            "goto loop\r\n"
+            ":done\r\n"
+            f'copy /y "{fixture}" "%OUT%" >nul\r\n',
+            encoding="utf-8")
+        return str(fake)
+    fake = tmp_path / "fake-ffmpeg"
+    fake.write_text(
+        "#!/bin/sh\n"
+        "for last; do :; done\n"
+        f'cp "{fixture}" "$last"\n',
+        encoding="utf-8")
+    fake.chmod(0o755)
+    return str(fake)
+
+
 class _Server:
     def __init__(self, licence_status: int = 200):
         self.licence_status = licence_status
@@ -354,18 +380,7 @@ def test_plaintext_manifest_lands_on_disk_without_an_engine(tmp_hub, tmp_path):
     segment = ts_packet * 2
     fixture = tmp_path / "plain.ts"
     fixture.write_bytes(segment)
-    fake = tmp_path / "fake-ffmpeg.cmd"
-    fake.write_text(
-        "@echo off\r\n"
-        "set \"OUT=\"\r\n"
-        ":loop\r\n"
-        "if \"%~1\"==\"\" goto done\r\n"
-        "set \"OUT=%~1\"\r\n"
-        "shift\r\n"
-        "goto loop\r\n"
-        ":done\r\n"
-        f"copy /y \"{fixture}\" \"%OUT%\" >nul\r\n",
-        encoding="utf-8")
+    fake = _fake_ffmpeg(tmp_path, fixture)
 
     class PlainHandler(BaseHTTPRequestHandler):
         def _send(self, body: bytes, ctype: str, status: int = 200):
@@ -447,18 +462,7 @@ def test_a_playlist_under_an_extensionless_url_escalates_and_lands_as_mp4(
     # sniff at rename time must recognise.
     fixture = tmp_path / "remuxed.mp4"
     fixture.write_bytes(b"\x00\x00\x00 ftypisom" + bytes(2040))
-    fake = tmp_path / "fake-ffmpeg.cmd"
-    fake.write_text(
-        "@echo off\r\n"
-        "set \"OUT=\"\r\n"
-        ":loop\r\n"
-        "if \"%~1\"==\"\" goto done\r\n"
-        "set \"OUT=%~1\"\r\n"
-        "shift\r\n"
-        "goto loop\r\n"
-        ":done\r\n"
-        f"copy /y \"{fixture}\" \"%OUT%\" >nul\r\n",
-        encoding="utf-8")
+    fake = _fake_ffmpeg(tmp_path, fixture)
 
     class ExtensionlessOrigin(BaseHTTPRequestHandler):
         """Everything here is a signed token: no .m3u8, no .ts, and the server
@@ -528,8 +532,13 @@ def test_a_quiet_ffmpeg_failure_names_the_exit_code(tmp_hub, tmp_path):
     """
     ts_packet = bytes([0x47]) + bytes(187)
     segment = ts_packet * 2
-    fake = tmp_path / "silent-ffmpeg.cmd"
-    fake.write_text("@echo off\r\nexit /b 3\r\n", encoding="utf-8")
+    if __import__("os").name == "nt":
+        fake = tmp_path / "silent-ffmpeg.cmd"
+        fake.write_text("@echo off\r\nexit /b 3\r\n", encoding="utf-8")
+    else:
+        fake = tmp_path / "silent-ffmpeg"
+        fake.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+        fake.chmod(0o755)
 
     class PlainHandler(BaseHTTPRequestHandler):
         def _send(self, body: bytes, ctype: str, status: int = 200):

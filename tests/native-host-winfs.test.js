@@ -140,8 +140,11 @@ describe('native-host windows filesystem semantics', () => {
     fs.writeFileSync(tmp, 'rewritten');
     fs.renameSync(tmp, target);
     const loosened = cp.execFileSync('icacls', [target], { encoding: 'utf8' });
-    expect(loosened).toContain('(I)');
+    // The seal is gone: the new file carries the parent directory's ACL
+    // (inherited entries on a dev box, explicit SYSTEM/Administrators on a
+    // GitHub runner temp dir), which is never the sealed single-user grant.
     expect(loosened).not.toEqual(sealed);
+    expect(loosened).toContain('NT AUTHORITY\\SYSTEM');
 
     seal();
     const retightened = cp.execFileSync('icacls', [target], { encoding: 'utf8' });

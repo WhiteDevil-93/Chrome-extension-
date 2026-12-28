@@ -35,7 +35,8 @@ describe('tool resolution', () => {
     expect(resolved).toBe(path.resolve(relative));
   });
 
-  test('a PATH hit is made absolute', () => {
+  // PATH walk tries .exe/.cmd/.bat on Windows only; Linux has no extension.
+  (process.platform === 'win32' ? test : test.skip)('a PATH hit is made absolute', () => {
     const fake = path.join(dir, 'zz-abl-fake-tool.exe');
     fs.writeFileSync(fake, 'x');
     const previous = process.env.PATH;

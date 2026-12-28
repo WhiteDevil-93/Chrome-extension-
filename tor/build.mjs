@@ -144,7 +144,14 @@ export async function sourceDigest(rootDir) {
   for (const rel of [...new Set(DIGEST_INPUTS)].sort()) {
     hash.update(rel);
     hash.update('\0');
-    hash.update(await readFile(path.join(rootDir, rel)));
+    // Normalize CRLF to LF in text files so a Windows checkout and a Linux
+    // checkout of the same commit digest identically (autocrlf differs).
+    const bytes = await readFile(path.join(rootDir, rel));
+    if (/\.(?:js|json|html|css|mjs)$/.test(rel)) {
+      hash.update(bytes.toString('utf8').replace(/\r\n/g, '\n'));
+    } else {
+      hash.update(bytes);
+    }
     hash.update('\0');
   }
   return hash.digest('hex');

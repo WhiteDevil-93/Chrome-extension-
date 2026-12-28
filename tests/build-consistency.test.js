@@ -322,7 +322,13 @@ describe('build freshness', () => {
     const hash = createHash('sha256');
     for (const rel of [...new Set(inputs)].sort()) {
       hash.update(Buffer.concat([Buffer.from(rel), Buffer.from('\0')]));
-      hash.update(Buffer.concat([fs.readFileSync(path.join(ROOT, rel)), Buffer.from('\0')]));
+      const bytes = fs.readFileSync(path.join(ROOT, rel));
+      // Mirror tor/build.mjs: normalize CRLF in text files so Windows and
+      // Linux checkouts of the same commit digest identically.
+      const data = /\.(?:js|json|html|css|mjs)$/.test(rel)
+        ? Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n'))
+        : bytes;
+      hash.update(Buffer.concat([data, Buffer.from('\0')]));
     }
     // A mismatch means someone edited a source and did not rebuild.
     expect(hash.digest('hex')).toBe(info.sourceDigest);

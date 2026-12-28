@@ -21,6 +21,11 @@ _key: bytes | None = None
 _key_tried = False
 
 
+def _file_key_path():
+    from pathlib import Path
+    return Path.home() / ".ablierated-hub" / "cookie-key"
+
+
 def _load_key() -> bytes | None:
     global _key, _key_tried
     if _key is not None or _key_tried:
@@ -35,7 +40,22 @@ def _load_key() -> bytes | None:
             _key = secrets.token_bytes(32)
             keyring.set_password(SERVICE, ACCOUNT, base64.b64encode(_key).decode())
     except Exception:
-        _key = None
+        # No OS credential store (headless Linux CI): fall back to a 0600
+        # key file so cookies still seal instead of being dropped.
+        try:
+            path = _file_key_path()
+            if path.exists():
+                _key = base64.b64decode(path.read_text(encoding="utf-8").strip())
+            else:
+                _key = secrets.token_bytes(32)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(base64.b64encode(_key).decode(), encoding="utf-8")
+                try:
+                    os.chmod(path, 0o600)
+                except OSError:
+                    pass
+        except Exception:
+            _key = None
     return _key
 
 

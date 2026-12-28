@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Settings for Ablierated Media Downloader: downloads, Tor, yt-dlp, DRM and the library.">
+  <title>Ablierated Media Downloader - Options</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <header>
+    <h1>Settings</h1>
+    <p class="subtitle">Configure your media downloader preferences</p>
+    <label class="theme-picker" for="themeSelect">Theme
+      <select id="themeSelect" class="select">
+        <option value="dark">Dark</option>
+        <option value="light">Light</option>
+      </select>
+    </label>
+  </header>
+
+  <main class="main-content">
+    <section class="settings-section">
+      <h2><span class="icon">🎬</span> Library</h2>
+
+      <div class="library-toolbar">
+        <input type="search" id="librarySearch" aria-label="Search the library" class="select" placeholder="Search title, site, tags…">
+        <select id="libraryFilter" class="select" style="max-width: 160px;" aria-label="Filter downloads by status">
+          <option value="all">All</option>
+          <option value="active">Active</option>
+          <option value="done">Done</option>
+          <option value="failed">Failed</option>
+        </select>
+        <select id="librarySort" class="select" style="max-width: 150px;" aria-label="Sort downloads">
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="site">Site A–Z</option>
+          <option value="status">Status</option>
+        </select>
+        <span class="stat-value library-count" id="libraryCount"></span>
+      </div>
+
+      <div id="libraryList" class="library-list"></div>
+    </section>
+
+    <section class="settings-section">
+      <h2><span class="icon">🛡️</span> Ad Blocking</h2>
+
+      <div class="setting-group">
+        <label class="setting-item">
+          <input type="checkbox" id="adBlockingToggle">
+          <span class="setting-label">Enable Ad Blocking</span>
+          <span class="setting-description">Block ads and tracking scripts across websites</span>
+        </label>
+
+        <label class="setting-item">
+          <input type="checkbox" id="trackersToggle">
+          <span class="setting-label">Block Trackers</span>
+          <span class="setting-description">Prevent tracking pixels, cookies, and analytics scripts</span>
+        </label>
+      </div>
+    </section>
+
+    <section class="settings-section">
+      <h2><span class="icon">📁</span> Storage &amp; Naming</h2>
+
+      <div class="setting-group">
+        <label class="setting-item">
+          <span class="setting-label">Save Downloads To</span>
+          <select id="storageLocation" class="select">
+            <option value="browser">Browser download folder</option>
+            <option value="custom">A folder I choose</option>
+          </select>
+          <span class="setting-description">Every browser writes a download inside its own download folder, so a full path is reached by moving the finished file. That move is done by the companion tool (the same one that runs yt-dlp). Without it, a full path is used as a subfolder name instead.</span>
+        </label>
+
+        <label class="setting-item" id="customLocationRow" style="display: none;">
+          <span class="setting-label">Folder</span>
+          <input type="text" id="customLocationPath" class="select" style="max-width: 420px; width: 100%;" placeholder="C:\Media\Video">
+          <span class="setting-description">A relative name stays inside the browser's download folder and is created if missing. A full path such as C:\Media\Video or /mnt/c/Media is reached by moving the file once it finishes - the copy stays in the download folder if the companion tool is not installed or the move fails.</span>
+        </label>
+
+        <label class="setting-item">
+          <input type="checkbox" id="autoLibraryToggle" checked>
+          <span class="setting-label">Use The Library Folder The Companion Tool Reports</span>
+          <span class="setting-description">The companion tool can see the filesystem, the browser cannot, so it decides where the library lives on this machine: the first writable folder listed in native-host\library-target.txt. This applies only while "Save Downloads To" is the browser download folder - a folder you choose always wins. Untick it to keep finished files in the browser's own download folder.</span>
+        </label>
+
+        <label class="setting-item">
+          <span class="setting-label">Filename Pattern</span>
+          <input type="text" id="namingTemplate" class="select" style="max-width: 420px; width: 100%;" placeholder="{site} - {title} [{id}].{ext}">
+          <span class="setting-description">Tokens: {title} {id} {site} {ext} {date} {quality}. Leave empty for the built-in "Title [id]".</span>
+        </label>
+
+        <label class="setting-item">
+          <span class="setting-label">Per-Site Naming Rules</span>
+          <textarea id="smartNamingRules" class="select" rows="4" style="width: 100%; font-family: monospace;" placeholder='[{"url":"justthegays.tv","template":"{title}","directory":"gays","max_length":64}]'></textarea>
+          <span class="setting-description">Video Download Helper's smartnaming.toml [[rule]] table, as JSON or TOML. Keys: url (host match), template ({title} {id} {site} {ext} {date} {quality}), directory/subdir (subfolder under the library), selector (CSS for the title's source element), max_length, replace ([{from, to}]), and force_doc_title. The first matching rule wins; a rule with no url is the default. TOML rules inherit the default template and length. Leave empty to keep the naming exactly as it is today.</span>
+        </label>
+      </div>
+    </section>
+
+    <section class="settings-section tor-unsupported">
+      <h2><span class="icon">☁️</span> Cloud Storage</h2>
+
+      <div class="setting-group">
+        <div id="googleDriveStatus" class="status-indicator">
+          <span class="status-label">Click below to connect your Google Drive</span>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <button id="connectGoogleDriveBtn" class="primary-button">Connect Google Drive</button>
+        <button id="disconnectGoogleDriveBtn" class="secondary-button" style="display: none;">Disconnect</button>
+      </div>
+
+      <div class="setting-group" id="cloudStorageOptions" style="display: none; margin-top: 20px; padding: 16px; background: #f8f9fa; border-radius: 8px;">
+        <label class="setting-item" style="align-items: flex-start;">
+          <input type="checkbox" id="saveToGoogleDrive" style="margin-top: 4px;">
+          <div style="margin-left: 12px;">
+            <span class="setting-label">Save downloads directly to Google Drive</span>
+            <span class="setting-description">Automatically upload completed downloads to your connected Google Drive account</span>
+          </div>
+        </label>
+
+      </div>
+    </section>
+
+    <section class="settings-section collapsible-section" id="advancedSection">
+      <h2>
+        <button type="button" class="section-toggle" id="advancedToggle"
+                aria-expanded="false" aria-controls="advancedBody">
+          <span class="icon">⚙️</span> Advanced Settings
+        </button>
+      </h2>
+
+      <div class="section-body" id="advancedBody" hidden>
+        <h3 class="subsection-title">Downloads</h3>
+        <div class="setting-group">
+          <label class="setting-item">
+            <input type="checkbox" id="autoDownloadToggle">
+            <span class="setting-label">Auto-Download</span>
+            <span class="setting-description">Automatically download media found with direct URLs. When off, videos are still detected and listed in the popup for manual download.</span>
+          </label>
+
+          <label class="setting-item">
+            <input type="checkbox" id="embedMetadata" checked>
+            <span class="setting-label">Embed Metadata and Cover Art</span>
+            <span class="setting-description">Writes the title, creator and thumbnail into the file itself (yt-dlp downloads only). Off leaves exactly the bytes the site served.</span>
+          </label>
+
+          <label class="setting-item">
+            <input type="checkbox" id="scrollFeeds">
+            <span class="setting-label">Scroll Pages During a Bulk Download</span>
+            <span class="setting-description">Scrolling only ever happens after you press a download button with the This page or All pages scope. Off: the page stays still even then. The Item scope never scrolls.</span>
+          </label>
+
+          <label class="setting-item">
+            <input type="checkbox" id="autoMergeChunks" checked>
+            <span class="setting-label">Auto-Merge Downloaded Chunks</span>
+            <span class="setting-description">Automatically merge chunked downloads into complete files</span>
+          </label>
+
+          <label class="setting-item">
+            <input type="checkbox" id="sendReferer" checked>
+            <span class="setting-label">Send Referer / Origin</span>
+            <span class="setting-description">Required by hotlink-protected CDNs (without it many media URLs answer 403 or an HTML page). Turning it off also stops the CDN learning which page sent the request.</span>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">Maximum Concurrent Downloads</span>
+            <div class="slider-container">
+              <input type="range" id="concurrentDownloads" min="1" max="8" value="3" class="slider">
+              <span class="slider-value" id="concurrentDownloadsValue">3</span>
+            </div>
+            <span class="setting-hint">The engine caps at 8. With the Tor proxy on, it runs at half this width.</span>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">Chunk Size</span>
+            <div class="slider-container">
+              <input type="range" id="chunkSize" min="1" max="5" value="3" class="slider">
+              <span class="slider-value" id="chunkSizeValue">3 MB</span>
+            </div>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">Max Related Pages per Scrape</span>
+            <div class="slider-container">
+              <input type="range" id="maxRelatedPages" min="0" max="50" value="10" step="5" class="slider">
+              <span class="slider-value" id="maxRelatedPagesValue">10</span>
+            </div>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">Retry Attempts</span>
+            <div class="slider-container">
+              <input type="range" id="retryAttempts" min="0" max="5" value="3" class="slider">
+              <span class="slider-value" id="retryAttemptsValue">3</span>
+            </div>
+          </label>
+        </div>
+
+        <h3 class="subsection-title">yt-dlp engine</h3>
+        <div class="setting-group">
+          <label class="setting-item">
+            <input type="checkbox" id="useYtDlp" checked>
+            <span class="setting-label">Prefer yt-dlp for page media</span>
+            <span class="setting-description">Download page videos with the local yt-dlp engine. This is what fetches the full video from sites the browser cannot reach directly, such as cookie or token gated video, instead of saving the preview clip.</span>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">Session Cookies Browser</span>
+            <select id="ytDlpCookiesBrowser" class="select" style="max-width: 200px;">
+              <option value="">No (yt-dlp's own session)</option>
+              <option value="chrome">Chrome</option>
+              <option value="edge">Edge</option>
+              <option value="firefox">Firefox</option>
+            </select>
+            <span class="setting-description">Reuse this browser's login cookies for yt-dlp, so paywalled and member-only pages resolve to full streams. Leave empty to let yt-dlp use its own cookie jar.</span>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">Output Directory</span>
+            <input type="text" id="ytDlpOutputDir" class="select" style="max-width: 420px; width: 100%;" placeholder="(your Downloads folder)">
+            <span class="setting-description">Folder that finished yt-dlp downloads are written to. Leave empty to use your Downloads folder.</span>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">yt-dlp Filename Template</span>
+            <input type="text" id="filenameTemplate" class="select" style="max-width: 420px; width: 100%;" placeholder="%(title)s.%(ext)s">
+            <span class="setting-description">yt-dlp naming pattern. Separate from the browser Filename Pattern above, because yt-dlp uses its own placeholder syntax.</span>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">Widevine Device Blob (.wvd)</span>
+            <input type="text" id="widevineDevice" class="select" style="max-width: 420px; width: 100%;" placeholder="C:\keys\device.wvd">
+            <span class="setting-description">Advanced, experimental DRM setting for authorized testing only. A device file does not grant a subscription or guarantee decryption. The native path requires a configured host; leave blank for ordinary downloads.</span>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">Device blob contents (Firefox / Tor)</span>
+            <input type="file" id="widevineDeviceFile" accept=".wvd" class="select" style="max-width: 420px;">
+            <span class="setting-description" id="widevineDeviceStatus">No device file loaded. Import only a device file you are authorized to use. Imported bytes are stored in extension-local storage, not a secure credential vault. Licence challenges can transmit device identity to the licence server; importing a file does not grant access.</span>
+          </label>
+          <div class="setting-item">
+            <button type="button" id="clearWidevineDevice">Remove imported device file</button>
+            <span class="setting-description">Removes imported bytes from extension storage. It does not delete the original file, configured path, backups, or copies.</span>
+          </div>
+
+          <label class="setting-item">
+            <span class="setting-label">Widevine Licence URL</span>
+            <input type="text" id="widevineLicenseUrl" class="select" style="max-width: 420px; width: 100%;" placeholder="Optional authorized licence endpoint (HTTPS)">
+            <span class="setting-description">Optional fallback after the manifest endpoint and recently observed player endpoint. Use only a trusted endpoint you are authorized to contact: requests may include session credentials and device identity. The server still decides entitlement. No real-service DRM compatibility is guaranteed.</span>
+          </label>
+
+          <label class="setting-item tor-only">
+            <span class="setting-label">Tor SOCKS Proxy</span>
+            <input type="text" id="torSocks" class="select" style="max-width: 420px; width: 100%;" placeholder="socks5h://127.0.0.1:9050">
+            <span class="setting-description">Every yt-dlp request is sent through this proxy. Defaults to the standalone daemon on 9050; Tor Browser's 9150 is used instead if that one is down. Downloads are refused rather than sent directly if neither answers.</span>
+          </label>
+        </div>
+
+        <h3 class="subsection-title">Download hub</h3>
+        <div class="setting-group">
+          <label class="setting-item">
+            <input type="checkbox" id="useHub" checked>
+            <span class="setting-label">Use download hub</span>
+            <span class="setting-description">Hand the queue to the local download hub instead of letting the browser download each file itself. The hub batches a bulk grab, reports progress per item, and can reach sites through Tor's proxy and finish them with yt-dlp/ffmpeg. Turn this on only while the hub is running: with no hub to reach, downloads fall back to the browser engine one by one.</span>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">Hub address</span>
+            <input type="text" id="hubUrl" class="select" style="max-width: 420px; width: 100%;" placeholder="http://127.0.0.1:18790">
+            <span class="setting-description">Where the extension hands its queue. Empty means the built-in default. The worker refuses anything that is not an http(s) URL and says so on save; a refused address never reaches storage.</span>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">Hub pairing nonce</span>
+            <input type="text" id="hubNonce" class="select" style="max-width: 420px; width: 100%;" placeholder="read from the hub tray tooltip">
+            <span class="setting-description">The hub no longer hands its pairing nonce to a caller that asks wrongly. Read the current nonce from the hub's tray tooltip, paste it here, and re-pair from the popup. One nonce spends on one handshake; a rejected one means read the tray again.</span>
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-label">Hub Tor exit</span>
+            <input type="text" id="torProxy" class="select" style="max-width: 420px; width: 100%;" placeholder="socks5h://127.0.0.1:9050">
+            <span class="setting-description">Routes the bytes the hub fetches, rather than the bytes the browser fetches. Leave it empty to use the Tor SOCKS Proxy above; set it to name the exit hub jobs should route through ("host:port" or a socks5:// URL), and expect items to fail as hub-offline while that exit is not listening.</span>
+          </label>
+        </div>
+
+        <div class="setting-group">
+          <label class="setting-item">
+            <input type="checkbox" id="ablDebugToggle">
+            <span class="setting-label">Worker inspection mirror</span>
+            <span class="setting-description">Exposes the service worker's internals on <code>self.__abl</code> for DevTools and CDP inspection. Off by default (M-11); turn it on only while debugging — the mirror lives for that worker's life, not beyond it.</span>
+          </label>
+        </div>
+
+        <h3 class="subsection-title">Storage &amp; performance</h3>
+        <div class="setting-group">
+          <label class="setting-item">
+            <span class="setting-label">Max Storage Quota</span>
+            <div class="slider-container">
+              <input type="range" id="maxStorageQuota" min="1024" max="10240" value="5120" step="512" class="slider">
+              <span class="slider-value" id="maxStorageQuotaValue">5 GiB</span>
+            </div>
+          </label>
+
+          <label class="setting-item">
+            <input type="checkbox" id="memoryOptimization" checked>
+            <span class="setting-label">Enable Memory Optimization</span>
+            <span class="setting-description">Automatically clean up temporary data when memory is low</span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <section class="settings-section">
+      <h2><span class="icon">📊</span> Statistics</h2>
+
+      <div class="stats-group">
+        <div class="stat-item">
+          <span class="stat-label">Total Downloads</span>
+          <span class="stat-value" id="totalDownloads">0</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">Successful Downloads</span>
+          <span class="stat-value" id="successfulDownloads">0</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">Failed Downloads</span>
+          <span class="stat-value" id="failedDownloads">0</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">Total Storage Used</span>
+          <span class="stat-value" id="totalStorageUsed">0 MB</span>
+        </div>
+      </div>
+
+      <button id="clearStatsButton" class="secondary-button">Clear Statistics</button>
+      <button id="clearFailedRecordsButton" class="secondary-button">Clear Failed Downloads</button>
+    </section>
+  </main>
+
+  <footer>
+    <button id="saveButton" class="primary-button">Save Settings</button>
+    <button id="resetButton" class="secondary-button">Reset to Defaults</button>
+  </footer>
+
+  <script src="lib/browser-shim.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

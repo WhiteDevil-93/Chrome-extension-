@@ -104,7 +104,10 @@ hub/runtime/
 hub/hub.db-wal
 hub/hub.db-shm
 hub/hub.db.lock
-dist/pack/
+# Staged unpacked extension is committed (media-kinds test needs it in CI);
+# the browser profile and .crx beside it stay local.
+dist/pack/profile/
+dist/pack/*.crx
 keys/extension-key.pem
 
 

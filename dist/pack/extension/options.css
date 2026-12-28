@@ -1,0 +1,611 @@
+/* Theme tokens: change these to reskin the extension. */
+:root {
+  --accent: #4CAF50;
+  --text: #fff;
+  --text-strong: rgba(255, 255, 255, 0.9);
+  --text-dim: rgba(255, 255, 255, 0.88);
+  --muted: rgba(255, 255, 255, 0.82);
+  --muted-dim: rgba(255, 255, 255, 0.74);
+  --muted-faint: rgba(255, 255, 255, 0.66);
+  --surface: rgba(255, 255, 255, 0.08);
+  --surface-raised: rgba(255, 255, 255, 0.15);
+  --surface-border: rgba(255, 255, 255, 0.3);
+  --ok: #4CAF50;
+  --warn: #ffb74d;
+  --bad: #ef5350;
+  --info: #64b5f6;
+  --bg: linear-gradient(135deg, #5a6ad4 0%, #6a4292 100%);
+}
+/* Light theme: swap the token values, every rule follows. */
+[data-theme="light"] {
+  --accent: #2e7d32;
+  --text: #1c1c1c;
+  --text-strong: rgba(0, 0, 0, 0.85);
+  --text-dim: rgba(0, 0, 0, 0.7);
+  --muted: rgba(0, 0, 0, 0.6);
+  --muted-dim: rgba(0, 0, 0, 0.55);
+  --muted-faint: rgba(0, 0, 0, 0.5);
+  --surface: rgba(255, 255, 255, 0.75);
+  --surface-raised: rgba(255, 255, 255, 0.92);
+  --surface-border: rgba(0, 0, 0, 0.18);
+  --bg: linear-gradient(135deg, #dfe9f5 0%, #e8e0f0 100%);
+}
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+  min-width: 600px;
+  padding: 30px;
+  background: var(--bg);
+  color: #333;
+}
+
+header {
+  text-align: center;
+  margin-bottom: 40px;
+  padding-bottom: 30px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+header h1 {
+  color: var(--text);
+  font-size: 32px;
+  margin-bottom: 10px;
+}
+
+.subtitle {
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 16px;
+  font-weight: 300;
+  font-family: inherit;
+}
+
+.main-content {
+  max-width: 800px;
+  margin: 0 auto 30px;
+}
+
+.settings-section {
+  margin-bottom: 30px;
+  padding: 20px;
+  background: rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(10px);
+  border-radius: 12px;
+  border: 1px solid var(--surface-raised);
+}
+
+.settings-section h2 {
+  color: var(--text);
+  font-size: 18px;
+  margin-bottom: 20px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.icon {
+  font-size: 24px;
+}
+
+.setting-group {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.setting-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 15px;
+  padding: 15px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+}
+
+.setting-item label {
+  cursor: pointer;
+}
+
+.setting-label {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  display: block;
+  margin-bottom: 5px;
+}
+
+.setting-description {
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 12px;
+  font-weight: 300;
+}
+
+/* Static note under a control: states a limit the control itself cannot show
+   (an enforced engine cap, a proxy that halves the width). No id, so it is
+   never counted as a control by the options surface tests. */
+.setting-hint {
+  color: var(--muted-faint);
+  font-size: 11px;
+  font-weight: 300;
+  line-height: 1.4;
+  display: block;
+  margin-top: 4px;
+}
+
+.setting-item input[type="checkbox"] {
+  margin-top: 8px;
+  cursor: pointer;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.setting-item select {
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--surface-border);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.setting-item select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.slider-container {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.slider {
+  flex: 1;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  height: 6px;
+  background: var(--surface-border);
+  border-radius: 3px;
+  outline: none;
+}
+
+.slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  background: var(--accent);
+  border-radius: 50%;
+  cursor: pointer;
+  border: 2px solid var(--text);
+}
+
+.slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  background: var(--accent);
+  border-radius: 50%;
+  cursor: pointer;
+  border: 2px solid var(--text);
+}
+
+.slider-value {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  min-width: 80px;
+  text-align: right;
+}
+
+.stats-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 15px;
+  margin-bottom: 20px;
+}
+
+.stat-item {
+  background: rgba(255, 255, 255, 0.1);
+  padding: 15px 20px;
+  border-radius: 8px;
+  flex: 1;
+  min-width: 150px;
+}
+
+.stat-label {
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 12px;
+  margin-bottom: 5px;
+}
+
+.stat-value {
+  color: var(--text);
+  font-size: 24px;
+  font-weight: 600;
+  font-family: 'Courier New', monospace;
+}
+
+.theme-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.theme-picker .select {
+  width: auto;
+  min-width: 100px;
+  padding: 6px 10px;
+}
+
+.notification-stack {
+  position: fixed;
+  left: 50%;
+  bottom: 86px;
+  transform: translateX(-50%);
+  z-index: 1000;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 8px;
+  align-items: center;
+  width: max-content;
+  max-width: 90vw;
+}
+
+.notification {
+  position: static;
+  max-width: min(90vw, 520px);
+  padding: 12px 18px;
+  border-radius: 8px;
+  background: #1b5e20;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.notification.error {
+  background: #b71c1c;
+}
+
+.primary-button {
+  width: 100%;
+  padding: 14px 20px;
+  margin-right: 10px;
+  /* Not var(--accent): white on #4CAF50 is 2.77:1, under the 4.5:1 a button
+     label needs, and the light theme's --text on the light theme's accent is
+     just as bad the other way. One pair passes under both themes. */
+  background: #2e7d32;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+  transition: all 0.2s;
+}
+
+.primary-button:hover {
+  background: #1b5e20;
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(76, 175, 80, 0.3);
+}
+
+.primary-button:active {
+  transform: translateY(0);
+}
+
+.secondary-button {
+  width: 100%;
+  padding: 14px 20px;
+  background: rgba(255, 255, 255, 0.2);
+  color: var(--text);
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+  transition: all 0.2s;
+}
+
+.secondary-button:hover {
+  background: var(--surface-border);
+  transform: translateY(-2px);
+}
+
+footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  background: var(--bg);
+  padding: 12px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.footer {
+  display: flex;
+  justify-content: center;
+  gap: 15px;
+  max-width: 800px;
+  margin: 0 auto;
+}
+
+.clear-stats-button {
+  padding: 10px 14px;
+  background: rgba(255, 255, 255, 0.2);
+  color: var(--text);
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+   border: 1px solid var(--surface-border);
+}
+
+.clear-stats-button:hover {
+  background: var(--surface-border);
+}
+
+.button-container {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.status-indicator {
+  padding: 12px 16px;
+  border-radius: 6px;
+  text-align: center;
+  font-size: 14px;
+  margin-bottom: 16px;
+}
+
+.status-indicator .status-label {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.status-indicator.connected {
+  background: #e6f4ea;
+  color: #137333;
+}
+
+.status-indicator.error {
+  background: #fce8e6;
+  color: #d93025;
+}
+
+.status-indicator.warning {
+  background: #fef7e0;
+  color: #b06000;
+}
+
+.status-indicator.loading {
+  background: #e8f0fe;
+  color: #1a73e8;
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+.cloud-storage-info {
+  background: var(--surface-raised);
+  padding: 16px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+}
+
+.cloud-storage-info .status-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.cloud-storage-info .status-item:last-child {
+  margin-bottom: 0;
+}
+
+.cloud-storage-info .status-icon {
+  font-size: 20px;
+}
+
+.cloud-storage-info .status-text {
+  flex: 1;
+}
+
+.cloud-storage-info .status-text.connected {
+  color: var(--accent);
+}
+
+.cloud-storage-info .status-text.disconnected {
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.settings-item input[type="checkbox"] {
+  margin-top: 8px;
+  cursor: pointer;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+/* Collapsible advanced section: a button plus the hidden attribute, so a styled wrapper
+   cannot silently render its contents the way a restyled <details> can. */
+.collapsible-section > h2 {
+  margin-bottom: 0;
+}
+
+.section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  color: inherit;
+  padding: 0 0 8px;
+  text-align: left;
+}
+
+.section-toggle::after {
+  content: '▸';
+  margin-left: auto;
+  font-size: 12px;
+  color: #888;
+}
+
+.section-toggle[aria-expanded="true"]::after {
+  content: '▾';
+}
+
+.section-toggle:hover {
+  opacity: 0.8;
+}
+
+.section-body {
+  padding-top: 4px;
+}
+
+.subsection-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #555;
+  margin: 18px 0 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.subsection-title:first-child {
+  margin-top: 4px;
+}
+
+/* Library */
+.library-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.library-toolbar .library-count {
+  font-size: 13px;
+  font-family: inherit;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.library-toolbar .select {
+  flex: 1;
+  max-width: 360px;
+}
+
+.library-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.library-empty {
+  color: rgba(255, 255, 255, 0.6);
+  padding: 16px 0;
+}
+
+.library-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border-left: 4px solid #4caf50;
+  border-radius: 8px;
+}
+
+.library-card.downloading,
+.library-card.pending {
+  border-left-color: #2196f3;
+}
+
+.library-card.failed {
+  border-left-color: #f44336;
+}
+
+.library-card.paused {
+  border-left-color: #ff9800;
+}
+
+.library-card-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.library-card-thumb {
+  flex-shrink: 0;
+  width: 96px;
+  height: 60px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.library-card-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-card-meta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.library-card-path {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.45);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-card-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.library-card-actions .secondary-button {
+  width: auto;
+  padding: 8px 14px;
+  font-size: 13px;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

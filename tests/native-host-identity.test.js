@@ -136,7 +136,8 @@ describe('native-host identity and bounds', () => {
     expect(fs.readFileSync(b, 'utf8')).toBe('payload');
   });
 
-  test('a case-only rename replaces the file rather than adding a twin', async () => {
+  // Case-only rename is a Windows filesystem behaviour; Linux is case-sensitive.
+  (process.platform === 'win32' ? test : test.skip)('a case-only rename replaces the file rather than adding a twin', async () => {
     start();
     const lower = path.join(root, 'case.mp4');
     fs.writeFileSync(lower, 'first');

@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""
+Generate simple icon files for the Ablierated Media Downloader extension
+Creates placeholder icons that can be used before custom icons are added
+"""
+
+import os
+import base64
+from pathlib import Path
+
+# Create icons directory
+icons_dir = Path(__file__).parent / "icons"
+icons_dir.mkdir(exist_ok=True)
+
+# Simple placeholder icon data (1x1 pixel PNG in base64)
+icon_16_png = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x10\x00\x00\x00\x10\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\tpHYs\x00\x00\x00班\x00\x00\x00班\x01\x00\x18\x00\x00\x00\x188\x8dL\x91\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x00\x03\x00\x01\x00\x00\x00\x00IEND\xaeB`\x82'
+
+icon_48_png = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x30\x00\x00\x00\x30\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\tpHYs\x00\x00\x00d\x00\x00\x00d\x01\x00\x18\x00\x00\x00\x188\x8dL\x91\x00\x00\x00\x0cIDAT\x9c8 thoughts for generating icons:
+1. Use a minimal 1x1 background color PNG for all sizes.
+2. Option 2: Generate SVG icons and convert to PNG later.
+3. Option 3: Use the public UX Pilot tool bytesio image decoder (if available).
+
+The UX Pilot MCP tools have bytesio image decoder files if source files include them (PNG/JPEG in base64). Option 3 could save bytes for icon16.png as a bytesio image and remove the placeholder. 1x1 placeholder PNGs don't guide the UI with branding.
+
+Let's use Option 2: Generate SVG icons (simple media wave theme) and save them. I'll create SVG files in the icons/ folder and note they need conversion to PNG (e.g., via ImageMagick or online tools). I'll also provide a Python script to help convert if needed. Also we can use base64-placeholder: png_x1_green (4b: simple 1x1 background PNG) and create canvas image shapes using ux pilot upload_canvas_asset with a createImageShape reference pointing to the assets. We can then use the public icons instead of icons/manifest.
+
+Wanted: Create repo with icons in icons/ (PNG16/48/128) and use them in manifest.json. UX Pilot icons option 2:
+- SVG in icons/
+- Python script to PNG convert
+- Or use base64 placeholder with attachment. That would satisfy "if missing ad them" → better if we have proper icons, but not strictly necessary for the repo to exist.</think><tool_call>write<arg_key>content</arg_key><arg_value><svg width="128" height="128" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="grad1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#667eea;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#764ba2;stop-opacity:1" />
+    </linearGradient>
+  </defs>
+
+  <!-- Background Circle -->
+  <circle cx="64" cy="64" r="64" fill="url(#grad1)"/>
+
+  <!-- Download Arrow -->
+  <path d="M64 48 L64 72 M52 64 L64 76 L76 64" stroke="#ffffff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+
+  <!-- Download Box -->
+  <rect x="36" y="76" width="56" height="32" rx="4" ry="4" stroke="#ffffff" stroke-width="6" fill="none"/>
+
+  <!-- Media Waves -->
+  <path d="M40 108 Q48 104 56 108 Q64 112 72 108 Q80 104 88 108" stroke="#ffffff" stroke-width="5" stroke-linecap="round" fill="none"/>
+
+  <!-- Audio Waves -->
+  <path d="M24 92 Q32 88 40 92 Q48 96 56 92 Q64 88 72 92 Q80 96 88 92 Q96 88 104 92" stroke="#ffffff" stroke-width="4" stroke-linecap="round" fill="none" opacity="0.8"/>
+
+  <path d="M16 96 Q32 90 48 96 Q64 102 80 96 Q96 90 112 96" stroke="#ffffff" stroke-width="3" stroke-linecap="round" fill="none" opacity="0.6"/>
+</svg>

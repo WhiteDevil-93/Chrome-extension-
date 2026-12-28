@@ -51,7 +51,7 @@ afterEach(() => {
 });
 
 describe('killTree mechanism', () => {
-  test('control: the tree is requested from taskkill, with the plain kill as backstop', () => {
+  win('control: the tree is requested from taskkill, with the plain kill as backstop', () => {
     cp.execFile.mockImplementation((file, args, opts, callback) => callback && callback(null, '', ''));
     const child = fakeChild();
 

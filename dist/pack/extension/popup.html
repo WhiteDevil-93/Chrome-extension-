@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Download what this page streams: detected media, playlists, images and GIFs, in one click.">
+  <title>Ablierated Media Downloader</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <span class="brand-mark" aria-hidden="true"></span>
+    <h1>Media Downloader <span class="version-badge" id="versionBadge"></span></h1>
+    <span class="hub-pill" id="hubPill" role="status" title="Local hub connection">
+      <span class="hub-dot" id="hubDot" aria-hidden="true"></span><span id="hubText">Hub …</span>
+    </span>
+    <!-- Settings & tools moved out of the popup's bottom: the operator was
+         scrolling down through the download list to reach a toggle. The section
+         now opens at the top, and this gear — always visible in the sticky
+         header — expands it and scrolls to it from any list position. The red
+         count mirrors the failure log so a silent break cannot hide under it. -->
+    <button id="settingsJump" type="button" class="header-gear" title="Settings & tools" aria-label="Settings and tools">
+      ⚙<span class="failure-count" id="headerFailureCount" hidden></span>
+    </button>
+  </header>
+
+  <!-- Surface actions: they were a footer row at the bottom of the popup; the
+       operator asked for them at the top. Same buttons, same ids, same handlers. -->
+  <div class="top-actions" role="group" aria-label="Panel, library and refresh">
+    <button id="panelButton" type="button" class="footer-button" title="Keep the download list open beside the page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM15 5v14"/></svg>
+      Panel
+    </button>
+    <button id="optionsButton" type="button" class="footer-button" title="Open the options page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H10v16H5.5A1.5 1.5 0 0 1 4 18.5zM14 4h4.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H14z"/></svg>
+      Library
+    </button>
+    <button id="refreshButton" type="button" class="footer-button" title="Refresh detected media and the download list">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
+      Refresh
+    </button>
+    <button id="scrapeTabsButton" type="button" class="footer-button" title="Scrape each open listing tab with one scraper per tab, staggered, and move a tab into a Completed group when its scraper finishes">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h11M4 17h7"/></svg>
+      Scrape tabs
+    </button>
+  </div>
+
+  <!-- The answer to "which tabs got scrapped and how many payloads came out of
+       them", filled from the worker's ledger before anything is clicked. -->
+  <p id="crawlNote" class="crawl-note" role="status" aria-live="polite"></p>
+
+  <div class="status-row">
+    <p class="status-line"><span class="status-indicator running"></span><span class="status-text">Active</span></p>
+    <div class="download-summary" id="downloadSummary"></div>
+  </div>
+
+  <p class="toast" id="toast" hidden aria-live="polite"></p>
+
+  <!-- Settings & tools live above the media lists: the toggles, the queue
+       controls and the failure log were the bottom of the popup, so reaching
+       them meant scrolling past every download row. One collapsed line at the
+       top when closed; the header gear opens it from anywhere. Same ids, same
+       handlers — only the position moved. -->
+  <section class="popup-section tools-section" id="toolsSection">
+    <button type="button" class="tools-toggle" id="toolsToggle" aria-expanded="false" aria-controls="toolsBody">
+      Settings &amp; tools
+    </button>
+    <div class="tools-body" id="toolsBody" hidden>
+      <div class="settings-group">
+        <label class="setting-item">
+          <input type="checkbox" id="adBlockingToggle">
+          <span class="setting-label">Block ads</span>
+        </label>
+        <label class="setting-item">
+          <input type="checkbox" id="trackersToggle">
+          <span class="setting-label">Block trackers</span>
+        </label>
+        <label class="setting-item">
+          <input type="checkbox" id="autoDownloadToggle" checked>
+          <span class="setting-label">Download new media automatically</span>
+        </label>
+        <label class="setting-item">
+          <input type="checkbox" id="autoScrollFeedToggle">
+          <span class="setting-label" title="Only during a This page / All pages download">Auto-scroll during bulk downloads</span>
+        </label>
+      </div>
+
+      <div class="setting-row">
+        <span class="setting-label">Interface size</span>
+        <span class="ui-scale" id="uiScale" role="group" aria-label="Interface size">
+          <button type="button" id="uiSmaller" title="Smaller">A-</button>
+          <button type="button" id="uiLarger" title="Larger">A+</button>
+        </span>
+      </div>
+
+      <div class="quick-actions">
+        <!-- One pause/resume button: it says what the NEXT click does, so nobody
+             wonders which of a Pause/Resume pair applies. Clear finished sits in
+             the Downloads header, beside the rows it clears. -->
+        <button id="pauseResumeButton" type="button" class="action-button" disabled>⏸ Pause downloads</button>
+        <!-- Cancel-all sits beside pause/resume: the list could always be stopped
+             one row at a time, never in one click. Two-step by design — the first
+             click arms the button with the live row count, the second spends it. -->
+        <button id="cancelAllButton" type="button" class="action-button" disabled
+                title="Stops every downloading, queued, paused and session-parked row. Finished rows stay until you clear them.">⏹ Cancel all</button>
+        <button id="retryFailedButton" type="button" class="action-button" disabled
+                title="Re-queues every failed row in one pass. A dead session is fixed by capturing it again; retry waits for nothing.">↻ Retry failed</button>
+        <button id="testHostButton" type="button" class="action-button">🛠 Test local tools</button>
+        <button id="arsenalButton" type="button" class="action-button" title="Authorize this site and run a BLACK ARSENAL security scan">🛡 BLACK ARSENAL</button>
+        <div id="arsenalStatus" class="text-action" role="status"></div>
+      </div>
+
+      <div class="failure-log">
+        <!-- The worker's persistent failure log: what failed, in which code path,
+             with the stack. Collapsed by default; a red count badge appears while
+             entries exist, so a silent break cannot hide under the toggles. -->
+        <button type="button" class="tools-toggle" id="failureToggle" aria-expanded="false" aria-controls="failureLogBody">
+          🪲 Failures <span class="failure-count" id="failureCount" hidden></span>
+        </button>
+        <div class="tools-body failure-body" id="failureLogBody" hidden>
+          <p class="failure-status" id="failureStatus">Checking…</p>
+          <ol class="failure-list" id="failureList"></ol>
+          <div class="quick-actions">
+            <button type="button" class="action-button" id="failureCopyButton">Copy log</button>
+            <button type="button" class="action-button" id="failureClearButton">Clear</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main>
+
+  <!-- The passive front door: streams the worker saw this page load, no click
+       needed to start them. One Queue button per row; DRM candidates route
+       themselves to the widepipe lane inside the worker. -->
+  <section class="popup-section sentinel-section" id="sentinelSection" hidden>
+    <h2>Videos on this page <span class="section-count" id="sentinelCount"></span></h2>
+    <div class="download-list" id="sentinelList">
+      <p class="no-downloads">No videos detected yet — play one and it appears here.</p>
+    </div>
+  </section>
+
+  <section class="popup-section">
+    <h2>Detected <span class="section-count" id="detectedCount"></span></h2>
+    <p class="page-title-line" id="pageTitleLine" hidden></p>
+    <div class="primary-action">
+    <div class="scope-toggle" id="scopeToggle" role="group" aria-label="How much to take">
+      <button type="button" data-scope="single" data-label="Download item" class="active" aria-pressed="true" title="Only the best item on this page">Item</button>
+      <button type="button" data-scope="tab" data-label="Download this page" aria-pressed="false" title="Every piece of media on this page">This page</button>
+      <button type="button" data-scope="tabs" data-label="Download all pages" aria-pressed="false" title="Every page the sniffer has seen in any tab">All pages</button>
+    </div>
+    <div class="kind-chips" id="kindChips" role="group" aria-label="Media type">
+      <button type="button" data-kind="auto" class="filter-chip active" aria-pressed="true">Auto</button>
+      <button type="button" data-kind="video" class="filter-chip" aria-pressed="false">Video</button>
+      <button type="button" data-kind="audio" class="filter-chip" aria-pressed="false">Audio</button>
+      <button type="button" data-kind="image" class="filter-chip" aria-pressed="false">Images</button>
+      <button type="button" data-kind="gif" class="filter-chip" aria-pressed="false">GIFs</button>
+    </div>
+    <!-- VDH-shape output choices: the container the saved file is converted into,
+         and "Audio as MP3" to pull the track out. Both are post-landing ffmpeg work
+         through the native host; "Source" (default) spends none of it. -->
+    <div class="kind-chips output-chips" id="outputChips" role="group" aria-label="Output format">
+      <button type="button" data-format="source" class="filter-chip active" aria-pressed="true" title="Save the file in the container it arrived in">Source</button>
+      <button type="button" data-format="mp4" class="filter-chip" aria-pressed="false" title="Convert to MP4">MP4</button>
+      <button type="button" data-format="mkv" class="filter-chip" aria-pressed="false" title="Convert to MKV">MKV</button>
+      <button type="button" data-format="webm" class="filter-chip" aria-pressed="false" title="Convert to WebM">WebM</button>
+      <button type="button" data-audio="mp3" class="filter-chip" aria-pressed="false" title="Extract the audio track to MP3">Audio MP3</button>
+    </div>
+    <!-- No aria-label: the visible label changes with the queue state, and a
+         static aria-label would then contradict it for a screen reader. The
+         visible text is the accessible name; the title carries the detail. -->
+    <button type="button" class="grid-btn primary-btn" id="downloadPrimary"
+            title="Downloads the best thing on this page with whichever method it needs.">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19.5h16"></path>
+      </svg>
+      <span id="primaryLabel">Download item</span>
+    </button>
+    <!-- One button, one method picked for you: the engine routes a manifest, a
+         progressive file or a page to the right downloader, so there is nothing to
+         choose first. Scope and media type stay available, but secondary. -->
+
+    <!-- Appears only when this page holds more than one video. It queues the
+         page's whole list in one click without touching the saved scope, so a
+         feed reader never has to switch modes first. -->
+    <button type="button" class="grid-btn secondary-btn" id="downloadAll" hidden
+            title="Queue every video detected on this page, one per item.">
+      <span id="downloadAllLabel">Download all</span>
+    </button>
+
+    <p class="auto-hint" id="autoHint"></p>
+    </div>
+
+
+    <div class="secondary-row">
+      <label class="linked-toggle">
+        <input type="checkbox" id="includeLinked">
+        <span>Include media from linked pages</span>
+      </label>
+      <button type="button" id="fetchArticleButton" class="text-action">Save page text</button>
+    </div>
+
+    <div class="download-list" id="detectedMediaList">
+      <p class="no-downloads">No media detected yet.</p>
+    </div>
+
+  </section>
+
+  <section class="popup-section">
+    <div class="section-head">
+      <h2>Downloads</h2>
+      <button type="button" id="clearFinishedButton" class="text-action" disabled
+              title="Clears every finished and failed notice from this list. Saved files are kept.">Clear finished</button>
+    </div>
+    <div class="filter-row" id="downloadFilters">
+<button class="filter-chip active" data-filter="all" type="button" aria-pressed="true">All</button>
+<button class="filter-chip" data-filter="active" type="button" aria-pressed="false">Downloading now</button>
+<button class="filter-chip" data-filter="done" type="button" aria-pressed="false">Finished</button>
+<button class="filter-chip" data-filter="failed" type="button" aria-pressed="false">Failed</button>
+    </div>
+    <!-- One line for the whole queue: the rows carry their own bars, nothing
+         said how much of the list was left. Hidden until there is a queue. -->
+    <p class="queue-summary" id="queueSummary" hidden aria-live="polite"></p>
+    <div class="download-list" id="downloadList">
+      <p class="no-downloads">No downloads yet.</p>
+    </div>
+  </section>
+
+  </main>
+
+  <p class="host-status" id="hostStatusLine">Checking local tools…</p>
+
+  <script src="lib/browser-shim.js"></script>
+  <script src="lib/host-normalizer.js"></script>
+  <script src="lib/drop-classes.js"></script>
+  <script src="lib/media-kinds.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

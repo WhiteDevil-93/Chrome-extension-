@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const PY = 'C:/Python314/python.exe';
+const PY = process.platform === 'win32' ? 'C:/Python314/python.exe' : 'python3';
 const SCRIPT = path.join(__dirname, '..', 'scripts', 'zip_audit.py');
 const REAL = path.join(__dirname, '..', 'dist', 'ablierated-media-downloader-tor.zip');
 

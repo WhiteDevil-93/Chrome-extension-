@@ -24,6 +24,9 @@ const SCRIPT = path.join(ROOT, 'scripts', 'tor-daemon.mjs');
 const CONFIG = path.join(ROOT, 'hub', 'config.json');
 const TOR = path.join(ROOT, 'vendor', 'tor', 'tor', 'tor.exe');
 
+// Vendored tor.exe and hub/config.json are Windows-local; skip off Windows.
+const it = process.platform === 'win32' ? test : test.skip;
+
 let cache = null;
 function probe() {
   if (cache) return cache;
@@ -70,7 +73,7 @@ function probe() {
   return cache;
 }
 
-test('the SOCKS port is bound to the loopback, never left bare', () => {
+it('the SOCKS port is bound to the loopback, never left bare', () => {
   const at = probe().args.indexOf('--SocksPort');
   expect(at).toBeGreaterThan(-1);
   // A bare `9055` works today and is the kind of default that quietly becomes
@@ -78,7 +81,7 @@ test('the SOCKS port is bound to the loopback, never left bare', () => {
   expect(probe().args[at + 1]).toBe('127.0.0.1:9055');
 });
 
-test('the daemon reads the bundle it ships with and no browser torrc', () => {
+it('the daemon reads the bundle it ships with and no browser torrc', () => {
   const args = probe().args;
   const joined = args.join(' ');
   expect(joined).toContain(path.join('B', 'data', 'geoip'));
@@ -93,7 +96,7 @@ test('the daemon reads the bundle it ships with and no browser torrc', () => {
   expect(args.length % 2).toBe(0);
 });
 
-test('the port comes from the hub config, and a bad config answers null', () => {
+it('the port comes from the hub config, and a bad config answers null', () => {
   const ports = probe().ports;
   // Control first: the real config must answer the port the hub dials.
   expect(ports.live).toBe(9055);
@@ -104,7 +107,7 @@ test('the port comes from the hub config, and a bad config answers null', () => 
   expect(ports.blank).toBeNull();
 });
 
-test('a pid this process does not own is not called alive', () => {
+it('a pid this process does not own is not called alive', () => {
   const alive = probe().alive;
   expect(alive.self).toBe(true);
   expect(alive.zero).toBe(false);
@@ -115,12 +118,12 @@ test('a pid this process does not own is not called alive', () => {
   expect(alive.huge).toBe(false);
 });
 
-test('portListening answers yes for a live socket and no for a dead one', () => {
+it('portListening answers yes for a live socket and no for a dead one', () => {
   expect(probe().portLive).toBe(true);
   expect(probe().portDead).toBe(false);
 });
 
-test('the vendored tor is the bundle the operator handed over', () => {
+it('the vendored tor is the bundle the operator handed over', () => {
   const out = probe();
   // A checkout without the vendored binary is not a failure: status says so.
   if (!fs.existsSync(TOR)) {
@@ -131,7 +134,7 @@ test('the vendored tor is the bundle the operator handed over', () => {
   expect(out.missing).toBeNull();
 });
 
-test('status prints the port the hub dials and who holds it', () => {
+it('status prints the port the hub dials and who holds it', () => {
   const res = spawnSync(process.execPath, [SCRIPT, 'status'], { cwd: ROOT, encoding: 'utf8' });
   expect(res.status).toBe(0);
   const text = String(res.stdout);
@@ -142,7 +145,7 @@ test('status prints the port the hub dials and who holds it', () => {
   expect(text).toMatch(/^tor {6}/m);
 });
 
-test('start detaches the child so the CLI can return and leave Tor running', () => {
+it('start detaches the child so the CLI can return and leave Tor running', () => {
   // A real start is an operator action, not a Jest fixture: it owns a daemon on
   // 9055. Pin the lifecycle guard in the source; the live probe verifies the
   // spawned process survives after the command exits.
@@ -150,7 +153,7 @@ test('start detaches the child so the CLI can return and leave Tor running', () 
   expect(source).toMatch(/child\.unref\(\)/);
 });
 
-test('an unknown verb refuses instead of defaulting to status', () => {
+it('an unknown verb refuses instead of defaulting to status', () => {
   const res = spawnSync(process.execPath, [SCRIPT, 'restart'], { cwd: ROOT, encoding: 'utf8' });
   expect(res.status).toBe(2);
   expect(String(res.stdout)).toContain('unknown verb: restart');

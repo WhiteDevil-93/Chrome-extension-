@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: 'a5b3a5d75057c9bc', modules: 36 };
+const ABLIERATED_BUILD = { digest: '2a2ebd75e585c9ae', modules: 36 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -7506,6 +7506,30 @@ class DownloadEngine {
       if (onionTabId !== null) {
         downloadTask.tabId = onionTabId;
         await this.updateDownloadIgnoreMissing(downloadTask.id, { tabId: onionTabId });
+      }
+    }
+
+
+
+    if (downloadTask.chaseDepth > 0 && downloadTask.chaseUrl && downloadTask.dispatchFresh !== true) {
+      try {
+        await mintChaseUrlAtDispatch(downloadTask);
+      } catch (error) {
+        const reason = DROP_CLASSES.CHASE_LOAD_FAILED;
+        downloadTask.status = 'failed';
+        downloadTask.errorMessage = `${reason}: ${error.message}`;
+        await this.updateDownloadIgnoreMissing(downloadTask.id, {
+          status: 'failed',
+          reason,
+          dropClass: reason,
+          errorMessage: downloadTask.errorMessage
+        }).catch(() => {});
+        recordRunOutcome(downloadTask.pageUrl, downloadTask.canonicalKey || downloadTask.assetKey, 'failed', reason, downloadTask.url);
+        noteRunSettled(downloadTask.pageUrl);
+        safeSendMessage({ action: 'downloadFailed', downloadId: downloadTask.id, error: downloadTask.errorMessage });
+        this.releaseDispatchSlots(downloadTask);
+        Promise.resolve(this.processQueue()).catch(() => {});
+        return false;
       }
     }
 
@@ -23114,6 +23138,27 @@ if (typeof module !== 'undefined' && module.exports) {
 
 const chaseRuns = new Map();
 const CHASE_RUN_LIMIT = 20;
+let chasePoolLimit = 2;
+let chasePoolActive = 0;
+const chasePoolWaiters = [];
+
+function setChasePoolLimit(value) {
+  const numeric = Number(value);
+  chasePoolLimit = Number.isFinite(numeric) ? Math.max(1, Math.min(8, Math.floor(numeric))) : 2;
+}
+
+async function acquireChaseContext() {
+  if (chasePoolActive >= chasePoolLimit) {
+    await new Promise(resolve => chasePoolWaiters.push(resolve));
+  }
+  chasePoolActive += 1;
+}
+
+function releaseChaseContext() {
+  chasePoolActive = Math.max(0, chasePoolActive - 1);
+  const next = chasePoolWaiters.shift();
+  if (next) next();
+}
 
 function chaseTools() {
   if (typeof module !== 'undefined' && module.exports) {
@@ -23287,11 +23332,13 @@ async function chaseSettings() {
   const stored = await chrome.storage.local.get(['chaseCapPerTab', 'chasePoolSize']).catch(() => ({}));
   const cap = Number(stored.chaseCapPerTab);
   const pool = Number(stored.chasePoolSize);
-  return {
+  const settings = {
     capPerTab: Number.isFinite(cap) ? Math.max(0, Math.min(500, Math.floor(cap))) : tools.defaults.capPerTab,
     poolSize: Number.isFinite(pool) ? Math.max(1, Math.min(8, Math.floor(pool))) : tools.defaults.poolSize,
     loadTimeoutMs: tools.defaults.loadTimeoutMs
   };
+  setChasePoolLimit(settings.poolSize);
+  return settings;
 }
 
 async function chaseExecuteFrames(tabId, func, args = []) {
@@ -23499,6 +23546,79 @@ async function closeChaseDestination(state, tab, claim, result) {
   await chrome.tabs.remove(tabId).catch(() => {});
   chaseContexts.delete(tabId);
   state.managedTabs.delete(tabId);
+}
+
+
+
+
+
+async function mintChaseUrlAtDispatch(downloadTask) {
+  if (!(downloadTask.chaseDepth > 0 && downloadTask.chaseUrl) || downloadTask.dispatchFresh === true) {
+    return downloadTask;
+  }
+  const tools = chaseTools();
+  await acquireChaseContext();
+  let tabId = null;
+  try {
+    const created = await chrome.tabs.create({ url: downloadTask.chaseUrl, active: false });
+    tabId = created.id;
+    chaseContexts.set(tabId, {
+      chaseDepth: 1,
+      runId: downloadTask.runId || 'dispatch',
+      sourceTabs: chaseSources(downloadTask.sourceTabs)
+    });
+    const loaded = await waitForChaseTab(tabId, tools.defaults.loadTimeoutMs);
+    const pageUrl = loaded.url || downloadTask.chaseUrl;
+    const harvested = await harvestChaseContext(tabId, pageUrl, true);
+    const usable = harvested.keep.filter(item => item && item.url && !isSegmentMedia(item) &&
+      (!looksLikePageUrl(item.url) || isManifestMedia(item)));
+    let winner = pickBestCandidate(usable);
+    if (!winner) throw new Error(tools.drops.CHASE_NO_VIDEO_FOUND);
+    try {
+      const variants = await discoverQualityVariants(winner.url, tabId);
+      if (variants.best && variants.best !== winner.url) winner = { ...winner, url: variants.best };
+    } catch (error) {   }
+
+    const previousCanonical = downloadTask.canonicalKey;
+    const canonicalKey = tools.naming.normalizeMediaUrl(winner.url) || winner.url;
+    const sourceTabId = chaseSourceIds(downloadTask.sourceTabs)[0];
+    const quality = tools.purity.qualityMarker(winner);
+    const qualityMetadata = tools.purity.contentQuality(winner);
+    Object.assign(downloadTask, {
+      url: winner.url,
+      urls: winner.urls || null,
+      canonicalKey,
+      tabId: Number.isFinite(sourceTabId) ? sourceTabId : null,
+      quality,
+      qualityMetadata,
+      qualityAlternatives: usable,
+      dispatchFresh: true,
+      resolvedFromPage: true
+    });
+    await rememberDownloadKey(canonicalKey, 'pending', { quality, qualityMetadata });
+    if (previousCanonical && previousCanonical !== canonicalKey) {
+      await forgetDownloadKey(previousCanonical);
+    }
+    await downloadEngine.updateDownloadIgnoreMissing(downloadTask.id, {
+      url: winner.url,
+      urls: winner.urls || null,
+      canonicalKey,
+      tabId: downloadTask.tabId,
+      quality,
+      qualityMetadata,
+      qualityAlternatives: usable,
+      dispatchFresh: true,
+      resolvedFromPage: true
+    }).catch(() => {});
+    notePageReScrape(downloadTask.pageUrl || pageUrl);
+    return downloadTask;
+  } finally {
+    if (tabId != null) {
+      await chrome.tabs.remove(tabId).catch(() => {});
+      chaseContexts.delete(tabId);
+    }
+    releaseChaseContext();
+  }
 }
 
 async function tagChaseRecord(state, { downloadId = null, identities = [], sourceTabs = [] }) {
@@ -23804,7 +23924,15 @@ async function handleMsgDownloadScope(request, respond, _sender) {
         addChaseDisplayCandidates(state, candidates.slice(0, settings.capPerTab));
         funnelStage(tab.pageUrl, tools.stages.CHASED, count);
       },
-      load: (entry, tab, claim) => loadChaseDestination(entry, tab, claim, state),
+      load: async (entry, tab, claim) => {
+        await acquireChaseContext();
+        try {
+          return await loadChaseDestination(entry, tab, claim, state);
+        } catch (error) {
+          releaseChaseContext();
+          throw error;
+        }
+      },
       yield: async payload => {
         funnelStage(payload.tab.pageUrl, tools.stages.CHASED_YIELD, 1);
         await queueChaseYield(state, { ...payload, pageData: payload.pageData || (payload.result && payload.result.pageData) });
@@ -23818,7 +23946,13 @@ async function handleMsgDownloadScope(request, respond, _sender) {
           sourceTabs: [...claim.sources.values()]
         });
       },
-      close: ({ tab, claim, result }) => closeChaseDestination(state, tab, claim, result),
+      close: async ({ tab, claim, result }) => {
+        try {
+          await closeChaseDestination(state, tab, claim, result);
+        } finally {
+          releaseChaseContext();
+        }
+      },
       progress: payload => {
         state.progress.set(String(payload.tabId), payload);
         updateChaseDisplay(state);
@@ -23938,6 +24072,7 @@ async function handleMsgRetryChase(request, respond, _sender) {
   const entry = { url, canonicalKey: record.canonicalKey || url, title: record.title, metadata: record.metadata || {} };
   const claim = { key: entry.canonicalKey, managedTabId: null, sources: new Map(), aliases: new Set(), downloadId: null };
   claim.sources.set(String(tab.tabId || tab.pageUrl), tab);
+  await acquireChaseContext();
   try {
     let timer = null;
     const expiry = new Promise((resolve, reject) => {
@@ -23971,6 +24106,7 @@ async function handleMsgRetryChase(request, respond, _sender) {
     respond({ success: false, error: error.message });
   } finally {
     await closeChaseDestination(state, tab, claim, null);
+    releaseChaseContext();
   }
 }
 
@@ -23978,6 +24114,10 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     mergeChaseSources,
     chaseSourceIds,
+    setChasePoolLimit,
+    acquireChaseContext,
+    releaseChaseContext,
+    mintChaseUrlAtDispatch,
     createChaseRunState,
     chasePublicStatus,
     harvestChaseContext,

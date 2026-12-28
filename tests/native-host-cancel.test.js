@@ -51,16 +51,21 @@ afterEach(() => {
 });
 
 describe('killTree mechanism', () => {
-  win('control: the tree is requested from taskkill, with the plain kill as backstop', () => {
+  test('control: the tree is requested from taskkill (win) or plain kill (posix)', () => {
     cp.execFile.mockImplementation((file, args, opts, callback) => callback && callback(null, '', ''));
     const child = fakeChild();
 
     host.killTree(child);
 
-    expect(cp.execFile).toHaveBeenCalledTimes(1);
-    const [file, args] = cp.execFile.mock.calls[0];
-    expect(file).toBe('taskkill');
-    expect(args).toEqual(['/PID', String(child.pid), '/T', '/F']);
+    if (process.platform === 'win32') {
+      expect(cp.execFile).toHaveBeenCalledTimes(1);
+      const [file, args] = cp.execFile.mock.calls[0];
+      expect(file).toBe('taskkill');
+      expect(args).toEqual(['/PID', String(child.pid), '/T', '/F']);
+    } else {
+      // POSIX: no taskkill, the plain kill backstop fires
+      expect(cp.execFile).not.toHaveBeenCalled();
+    }
     expect(child.killed).toBe(1);
   });
 

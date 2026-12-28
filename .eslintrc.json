@@ -511,6 +511,8 @@
         "isSegmentMedia": "readonly",
         "harvestTabHistory": "readonly",
         "getDetectedMediaForTab": "readonly",
+        "getDetectedMediaForTabLegacy": "readonly",
+        "getFreshDetectedMedia": "readonly",
         "runPageKey": "readonly",
         "aesExpandKey": "readonly",
         "aesEncryptBlock": "readonly",

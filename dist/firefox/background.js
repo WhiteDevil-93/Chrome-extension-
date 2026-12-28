@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: 'bf30510502c9ca11', modules: 36 };
+const ABLIERATED_BUILD = { digest: 'a5b3a5d75057c9bc', modules: 36 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -10687,6 +10687,7 @@ function recordMediaResponse(details) {
     contentDispositionName: contentDispositionName || existing.contentDispositionName || null,
     metadata: existing.metadata || null,
     dropClass: existing.dropClass || contentAdDropFor(details.url) || null,
+    mainMedia: existing.mainMedia || (contentMainMediaFor(details.url) ? true : null),
 
 
     thumbnail: existing.thumbnail || null,
@@ -18679,6 +18680,9 @@ async function handleMsgMediaDetected(request, respond, sender) {
     const priorTitle = domPrior.pageUrl && nextPageUrl && domPrior.pageUrl !== nextPageUrl
       ? null
       : domPrior.itemTitle || null;
+    if (domInfo.metadata && domInfo.metadata.mainMedia && domInfo.thumbnail) {
+      learnContentMainPoster(domInfo.thumbnail, nextPageUrl || domInfo.pageUrl);
+    }
     domTabMedia.set(domInfo.detectedUrl, {
       ...domPrior,
       url: domInfo.detectedUrl,
@@ -19310,7 +19314,7 @@ async function handleMsgResolveTitle(request, respond, _sender) {
 
 async function handleMsgGetDetectedMedia(request, respond, _sender) {
 {
-  const media = getDetectedMediaForTab(request.tabId);
+  const media = await getFreshDetectedMedia(request.tabId);
   const pageUrlForWall = request.pageUrl || (media[0] && media[0].pageUrl) || null;
   const wall = pageUrlForWall ? pagePaywall.get(String(pageUrlForWall)) : null;
   respond({ success: true, media, paywall: wall });
@@ -22093,7 +22097,7 @@ function collectChasePageData() {
       const href = attr(detailAnchor, 'href');
       if (href) detailUrl = new URL(href, location.href).href;
     } catch (error) {   }
-    return {
+    const metadata = {
       detailUrl,
       figcaption: clean(figcaption && figcaption.textContent) || null,
       figure: clean(figureCaption && figureCaption.textContent) || null,
@@ -22104,6 +22108,10 @@ function collectChasePageData() {
       nextDataAlt: pageMetadata.nextDataAlt,
       title: attr(node, 'title') || clean(node && node.textContent).slice(0, 180) || null
     };
+    if (node.closest && node.closest('.gff-player, .jtg-watch, .watch-main, .video-container')) {
+      metadata.mainMedia = true;
+    }
+    return metadata;
   };
   const walkDom = root => {
     if (!root || !root.querySelectorAll) return;
@@ -22149,7 +22157,12 @@ function collectChasePageData() {
       if (!raw) continue;
       try {
         const url = new URL(raw, location.href);
-        media.push({ url: url.href, metadata });
+        const poster = attr(node, 'poster');
+        media.push({
+          url: url.href,
+          metadata,
+          thumbnail: poster ? new URL(poster, location.href).href : null
+        });
       } catch (error) {   }
     }
     for (const node of root.querySelectorAll('*')) {
@@ -22307,6 +22320,7 @@ const CONTENT_ROTATING_BANNER_RE = /(?:^|[/._-])(?:rotating|banner)[-_.]?\d+(?:[
 const CONTENT_ORIGINAL_RE = /(?:^|[/._-])(?:original|source|raw)(?:[/._-]|$)/i;
 const learnedContentAdHosts = new Set();
 const contentAdEvidence = new Map();
+const contentMainPosters = new Map();
 
 function contentTools() {
   if (typeof module !== 'undefined' && module.exports) {
@@ -22355,6 +22369,18 @@ function learnContentAdHost(urlOrHost) {
 function clearLearnedContentAdHosts() {
   learnedContentAdHosts.clear();
   contentAdEvidence.clear();
+  contentMainPosters.clear();
+}
+
+function learnContentMainPoster(posterUrl, pageUrl) {
+  const poster = String(posterUrl || '');
+  const page = String(pageUrl || '');
+  if (poster && page) contentMainPosters.set(poster, page);
+  return page || null;
+}
+
+function contentMainMediaFor(url) {
+  return contentMainPosters.get(String(url || '')) || null;
 }
 
 function learnContentAdEvidence(url, dropClass) {
@@ -22500,7 +22526,9 @@ function contentIdentityKeys(item, pageUrl) {
 
 
 
-  const linkedDetail = item.chaseUrl || item.metadata && item.metadata.detailUrl;
+  const metadata = item.metadata && typeof item.metadata === 'object' ? item.metadata : {};
+  const mainMedia = item.mainMedia === true || metadata.mainMedia === true || Boolean(contentMainMediaFor(item.url));
+  const linkedDetail = item.chaseUrl || metadata.detailUrl || (mainMedia ? (contentMainMediaFor(item.url) || pageUrl || item.pageUrl) : null);
   if (imageItem && !preview && !explicitRendition && !linkedDetail) {
     return [`url:${tools.normalizeMediaUrl(item.url) || item.url}`];
   }
@@ -22509,10 +22537,9 @@ function contentIdentityKeys(item, pageUrl) {
   if (derived && derived.id && (derived.fromLeaf !== false || preview)) {
     keys.add(`video:${site}:${derived.id}`);
   }
-  const metadata = item.metadata && typeof item.metadata === 'object' ? item.metadata : {};
   for (const candidate of [pageUrl, item.pageUrl, metadata.detailUrl, item.chaseUrl]) {
     if (!candidate) continue;
-    const ownDetail = candidate === metadata.detailUrl || candidate === item.chaseUrl;
+    const ownDetail = candidate === metadata.detailUrl || candidate === item.chaseUrl || mainMedia;
     if (imageItem && !ownDetail) continue;
     try {
       const parsed = new URL(candidate);
@@ -22527,6 +22554,8 @@ function contentIdentityKeys(item, pageUrl) {
 
 function previewEvidence(item) {
   const value = item || {};
+  const metadata = value.metadata && typeof value.metadata === 'object' ? value.metadata : {};
+  if (metadata.detailUrl && (metadata.mainMedia !== true || contentTools().isImageMedia(value))) return true;
   const url = String(value.url || '');
   if (value.preview === true || value.isPreview === true) return true;
   if (value.segmentedLoop === true || value.mutedLowBitrate === true) return true;
@@ -22575,6 +22604,19 @@ function classifyContentItem(item, context = {}) {
   return null;
 }
 
+function chasePointsElsewhere(item, context) {
+  const metadata = item && item.metadata && typeof item.metadata === 'object' ? item.metadata : {};
+  const owner = item && item.chaseUrl || metadata.detailUrl;
+  const current = context.pageUrl || item && item.pageUrl;
+  if (!owner || !current) return false;
+  try {
+    return new URL(owner).href !== new URL(current).href;
+  } catch (error) {
+    return String(owner) !== String(current);
+  }
+}
+
+
 
 
 
@@ -22616,8 +22658,11 @@ function partitionContentItems(items, context = {}) {
     }
     const best = selectBestVariant(group);
     if (!best) continue;
-    if (context.detailPage !== true && previewEvidence(best)) needsDetail.push(best);
-    else keep.push(best);
+    if (previewEvidence(best) && (context.detailPage !== true || chasePointsElsewhere(best, context))) {
+      needsDetail.push(best);
+    } else {
+      keep.push(best);
+    }
     for (const item of group) {
       if (item !== best) drops.push({ item, dropClass: contentTools().drops.DUPLICATE });
     }
@@ -22697,6 +22742,8 @@ if (typeof module !== 'undefined' && module.exports) {
     clearLearnedContentAdHosts,
     learnContentAdEvidence,
     contentAdDropFor,
+    learnContentMainPoster,
+    contentMainMediaFor,
     contentQuality,
     compareContentQuality,
     qualityMarker,
@@ -23319,6 +23366,7 @@ function enrichChaseMedia(items, data, pageUrl) {
   const enriched = (items || []).map(item => {
     const found = metadata.get(item.url) || {};
     const combined = { ...(data.pageMetadata || {}), ...found, ...(item.metadata || {}) };
+    if (combined.mainMedia && item.thumbnail) learnContentMainPoster(item.thumbnail, pageUrl);
     return {
       ...item,
       pageUrl: item.pageUrl || pageUrl,
@@ -23329,6 +23377,9 @@ function enrichChaseMedia(items, data, pageUrl) {
   const known = new Set(enriched.map(item => item.url));
   for (const item of data.media || []) {
     if (known.has(item.url)) continue;
+    if (item.metadata && item.metadata.mainMedia && item.thumbnail) {
+      learnContentMainPoster(item.thumbnail, pageUrl);
+    }
     enriched.push({
       ...item,
       kind: item.kind || 'media',
@@ -23339,6 +23390,25 @@ function enrichChaseMedia(items, data, pageUrl) {
     });
   }
   return enriched;
+}
+
+async function getFreshDetectedMedia(tabId) {
+  const legacy = getDetectedMediaForTabLegacy(tabId);
+  if (legacy.length === 0) return legacy;
+  const pageUrl = (legacy.find(item => item && item.pageUrl) || {}).pageUrl || null;
+  try {
+    const data = await collectChaseData(tabId);
+    const enriched = enrichChaseMedia(legacy, data, data.href || pageUrl);
+    const partitioned = chaseTools().purity.partitionContentItems(enriched, {
+      pageUrl: data.href || pageUrl,
+      detailPage: chaseDetailPage(data.href || pageUrl)
+    });
+    return partitioned.keep.concat(partitioned.needsDetail.map(item => ({ ...item, needsDetail: true })))
+      .filter(item => item && /^https?:/i.test(item.url || '') && !isSegmentMedia(item) &&
+        (!looksLikePageUrl(item.url) || isManifestMedia(item)));
+  } catch (error) {
+    return getDetectedMediaForTab(tabId);
+  }
 }
 
 async function harvestChaseContext(tabId, pageUrl, detailPage) {
@@ -23911,6 +23981,7 @@ if (typeof module !== 'undefined' && module.exports) {
     createChaseRunState,
     chasePublicStatus,
     harvestChaseContext,
+    getFreshDetectedMedia,
     queueChaseYield,
     createChaseDropRecord,
     handleMsgDownloadScope,

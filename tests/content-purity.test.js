@@ -148,6 +148,19 @@ test('real chrome icons, performer avatars and related thumbnails keep their cla
   expect(result.needsDetail).toEqual([related]);
 });
 
+test('a preview pointing at another context needs that destination even on a detail page', () => {
+  const pageUrl = 'https://justthegays.tv/video/current-14rfn';
+  const related = media('https://img.doppiocdn.com/282455041', {
+    kind: 'image',
+    pageUrl,
+    metadata: { detailUrl: 'https://justthegayslive.com/ZaneHoward' }
+  });
+  expect(previewEvidence(related)).toBe(true);
+  const result = partitionContentItems([related], { pageUrl, detailPage: true });
+  expect(result.keep).toHaveLength(0);
+  expect(result.needsDetail).toEqual([related]);
+});
+
 test('the main player poster is superseded by its feature, not saved as a second asset', () => {
   const pageUrl = 'https://gayforfans.com/video/axel-rockham-axelrockham-and-jordan-starr-jordanstarrxxx-fuck-aaron-kellar-aaronkellar8';
   const poster = media('https://cdn.gff.network/019e2547/videos/axel/thumb-card.jpg', {

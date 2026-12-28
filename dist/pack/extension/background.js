@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '627ef2a2183b8625', modules: 36 };
+const ABLIERATED_BUILD = { digest: '4710a945dfe594c6', modules: 38 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -345,7 +345,7 @@ async function fetchWithTimeout(url, init, hardDefault = FETCH_TIMEOUT_MS) {
 
   arm();
   options.signal = controller.signal;
-  return fetch(url, options).then((response) => {
+  return challengeBroker.fetch(url, options).then((response) => {
 
 
 
@@ -11287,6 +11287,15 @@ async function startYtDlpDownload(urlOrUrls, playlist, force, pageUrl = null, pa
     return { success: true, skippedAll: true, downloadId: null, count: 0, skipped };
   }
 
+  const handoff = await challengeBroker.exportSession(new URL(urls[0]).origin, urls[0]);
+  if (handoff.required && !handoff.ok) {
+    return {
+      success: false,
+      error: `browser session could not be verified: ${handoff.reason}`,
+      viaInternal: true
+    };
+  }
+
   const settings = await chrome.storage.local.get(['ytDlpOutputDir', 'filenameTemplate', 'ytDlpCookiesBrowser', 'embedMetadata']);
   const outputDir = settings.ytDlpOutputDir || DEFAULT_SETTINGS.ytDlpOutputDir;
   let template = settings.filenameTemplate || DEFAULT_SETTINGS.filenameTemplate;
@@ -11333,8 +11342,10 @@ async function startYtDlpDownload(urlOrUrls, playlist, force, pageUrl = null, pa
       outputDir,
       template,
       cookiesBrowser: settings.ytDlpCookiesBrowser || null,
-      cookieHeader: (siteEntry && siteEntry.cookieHeader) || null,
-      cookieRecords: (siteEntry && siteEntry.cookieRecords) || null,
+      cookieHeader: handoff.cookieHeader || (siteEntry && siteEntry.cookieHeader) || null,
+      cookieRecords: handoff.cookieRecords || (siteEntry && siteEntry.cookieRecords) || null,
+      userAgent: handoff.userAgent,
+      torSocks: handoff.proxy,
       embedMetadata: settings.embedMetadata !== false,
       playlist
     }, (event) => {
@@ -12109,7 +12120,7 @@ async function sendNativeJob(message, onEvent) {
   const jobId = crypto.randomUUID();
   const port = getNativePort();
   nativeJobs.set(jobId, { onEvent });
-  const torSocks = await currentTorSocks();
+  const torSocks = message.torSocks || await currentTorSocks();
 
 
 
@@ -24127,6 +24138,387 @@ if (typeof module !== 'undefined' && module.exports) {
     handleMsgDownloadScope,
     handleMsgChaseStatus,
     handleMsgRetryChase
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+
+const CHALLENGE_HTML_MARKERS = [
+  'just a moment', 'cf-chl', 'challenge-platform', 'cf-browser-verification',
+  'enable javascript and cookies', 'captcha', 'checking your browser',
+  'verify you are human', 'attention required'
+];
+
+function challengeOrigin(url) {
+  return new URL(String(url || '')).origin;
+}
+
+function challengeHtml(text) {
+  const low = String(text || '').slice(0, 200000).toLowerCase();
+  return CHALLENGE_HTML_MARKERS.some(marker => low.includes(marker));
+}
+
+function challengeHeader(response) {
+  const value = response && response.headers && response.headers.get
+    ? response.headers.get('cf-mitigated') : null;
+  return value && value.toLowerCase().includes('challenge') ? value : null;
+}
+
+async function responseText(response) {
+  if (response && typeof response.clone === 'function') {
+    const copy = response.clone();
+    if (copy && typeof copy.text === 'function') return copy.text();
+  }
+  if (response && typeof response.text === 'function') return response.text();
+  return '';
+}
+
+
+
+function validateChallengePayload(url, payload) {
+  const value = payload || {};
+  const text = String(value.text || '');
+  const status = Number(value.status || 200);
+  const contentType = String(value.contentType || '');
+  if (challengeHtml(text)) return { ok: false, reason: 'challenge' };
+  if (status >= 400) return { ok: false, reason: `http-${status}` };
+  if (/\.m3u8(?:[?#]|$)/i.test(url) && !/#EXTM3U|#EXT-X-/m.test(text)) {
+    return { ok: false, reason: 'not-hls' };
+  }
+  if (/\.mpd(?:[?#]|$)/i.test(url) && !/<MPD(?:\s|>)/m.test(text)) {
+    return { ok: false, reason: 'not-dash' };
+  }
+  if (/text\/html/i.test(contentType) && text.length < 1000 && !value.hasVideo) {
+    return { ok: false, reason: 'thin-html' };
+  }
+  return { ok: true, reason: null };
+}
+
+class ChallengeBroker {
+  constructor(adapters = {}) {
+    this.normalFetch = adapters.normalFetch || ((url, options) => fetch(url, options));
+    this.sessionFetch = adapters.sessionFetch || this.normalFetch;
+    this.openVisibleTab = adapters.openVisibleTab || (async url => ({ tabId: null, url }));
+    this.waitForDestination = adapters.waitForDestination || (async () => ({ ok: true }));
+    this.getSession = adapters.getSession || (async () => null);
+    this.saveSession = adapters.saveSession || (async () => {});
+    this.getCookies = adapters.getCookies || (async () => []);
+    this.getUserAgent = adapters.getUserAgent || (() => (globalThis.navigator && globalThis.navigator.userAgent) || '');
+    this.getProxy = adapters.getProxy || (async () => null);
+    this.acquire = adapters.acquire || (async () => {});
+    this.release = adapters.release || (() => {});
+    this.timeoutMs = Number.isFinite(adapters.timeoutMs) ? adapters.timeoutMs : 120000;
+    this.now = adapters.now || (() => Date.now());
+    this.queues = new Map();
+    this.sessionHints = new Map();
+    this.hydrated = false;
+  }
+
+  async detect(url, response) {
+    const mitigated = challengeHeader(response);
+    if (mitigated) return { challenge: true, reason: 'cf-mitigated', response };
+    const contentType = response && response.headers && response.headers.get
+      ? response.headers.get('content-type') || '' : '';
+    if (!/text\/html/i.test(contentType)) return { challenge: false, response };
+    const status = Number(response.status || 200);
+    const declared = Number(response.headers.get('content-length') || 0);
+
+
+    if (status === 200 && declared > 200000) return { challenge: false, response };
+    if (status !== 200 && ![401, 403, 429, 503].includes(status)) return { challenge: false, response };
+    const text = await responseText(response);
+    return { challenge: challengeHtml(text), reason: 'html-signature', response, text };
+  }
+
+  async readPayload(response) {
+    if (response && response.__challengePayload) return response.__challengePayload;
+    const text = await responseText(response);
+    return {
+      text,
+      status: Number(response.status || 200),
+      contentType: response.headers.get('content-type') || '',
+      hasVideo: false
+    };
+  }
+
+  async validate(url, response) {
+    return validateChallengePayload(url, await this.readPayload(response));
+  }
+
+  hasSession(origin) {
+    return this.sessionHints.has(origin);
+  }
+
+  rememberSession(session) {
+    if (session && session.origin) this.sessionHints.set(session.origin, session);
+  }
+
+  async solve(url, detection) {
+    const origin = challengeOrigin(url);
+    const previous = this.queues.get(origin) || Promise.resolve();
+    const task = previous.then(() => this.solveOrigin(url, detection));
+    this.queues.set(origin, task.catch(() => {}));
+    return task;
+  }
+
+  async solveOrigin(url, detection) {
+    const origin = challengeOrigin(url);
+    await this.acquire(origin);
+    try {
+      let session = await this.getSession(origin);
+      if (session) this.rememberSession(session);
+      if (!session || !session.tabId || session.url !== url) {
+        session = await this.openVisibleTab(url, origin, session && session.tabId);
+        await this.saveSession(session);
+      }
+      const ready = await this.waitForDestination(session.tabId, url, this.timeoutMs);
+      if (!ready || ready.ok === false) {
+        throw new Error(`Cloudflare destination was not validated for ${origin}: ${(ready && ready.reason) || 'timeout'}`);
+      }
+      session.lastVerifiedAt = this.now();
+      session.detection = detection.reason;
+      await this.saveSession(session);
+      this.rememberSession(session);
+      return session;
+    } finally {
+      this.release(origin);
+    }
+  }
+
+  async fetch(url, options = {}) {
+    const response = await this.normalFetch(url, options);
+    const detection = await this.detect(url, response);
+    if (!detection.challenge) return response;
+    if (response.body && typeof response.body.cancel === 'function') {
+      response.body.cancel().catch(() => {});
+    }
+    const session = await this.solve(url, detection);
+    let retry = await this.sessionFetch(session.tabId, url, options);
+    let validation = await this.validate(url, retry);
+    if (!validation.ok) {
+
+
+      const ready = await this.waitForDestination(session.tabId, url, this.timeoutMs);
+      if (!ready || ready.ok === false) {
+        throw new Error(`Cloudflare challenge persisted for ${challengeOrigin(url)}: ${validation.reason}`);
+      }
+      retry = await this.sessionFetch(session.tabId, url, options);
+      validation = await this.validate(url, retry);
+      if (!validation.ok) {
+        throw new Error(`Cloudflare challenge persisted for ${challengeOrigin(url)}: ${validation.reason}`);
+      }
+    }
+    return retry;
+  }
+
+  async exportSession(origin, url) {
+    const session = this.sessionHints.get(origin) || await this.getSession(origin);
+    if (session) this.rememberSession(session);
+    const cookies = await this.getCookies(origin);
+    const base = {
+      userAgent: this.getUserAgent(),
+      proxy: await this.getProxy(),
+      cookieHeader: cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; '),
+      cookieRecords: cookies
+    };
+    if (!session || !session.tabId) return { ...base, ok: true, required: false };
+    const response = await this.sessionFetch(session.tabId, url, { method: 'GET' });
+    const validation = await this.validate(url, response);
+    return {
+      ...base,
+      ok: validation.ok,
+      required: true,
+      reason: validation.reason,
+      status: response.status,
+      validatedAt: this.now()
+    };
+  }
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    CHALLENGE_HTML_MARKERS,
+    challengeOrigin,
+    challengeHtml,
+    challengeHeader,
+    responseText,
+    validateChallengePayload,
+    ChallengeBroker
+  };
+}
+
+
+
+
+
+
+
+
+
+
+
+const CHALLENGE_SESSION_KEY = 'challengeSessions';
+const CHALLENGE_SESSION_LIMIT = 12;
+
+function readChallengeDestination() {
+  const text = String((document.body && document.body.innerText) ||
+    (document.documentElement && document.documentElement.innerHTML) || '').slice(0, 200000);
+  return {
+    href: location.href,
+    title: document.title,
+    text,
+    status: 200,
+    contentType: document.contentType || 'text/html',
+    hasVideo: Boolean(document.querySelector(
+      'video,audio,source,meta[property="og:video"],meta[property="og:video:url"],script#__NEXT_DATA__'
+    )),
+    framework: {
+      next: Boolean(document.querySelector('#__NEXT_DATA__')),
+      nuxt: Boolean(window.__NUXT__),
+      initialState: Boolean(window.INITIAL_STATE)
+    }
+  };
+}
+
+async function getChallengeSession(origin) {
+  const stored = await chrome.storage.local.get(CHALLENGE_SESSION_KEY);
+  const session = stored[CHALLENGE_SESSION_KEY] && stored[CHALLENGE_SESSION_KEY][origin];
+  if (!session || !Number.isFinite(session.tabId)) return null;
+  const tab = await chrome.tabs.get(session.tabId).catch(() => null);
+  return tab ? session : null;
+}
+
+async function saveChallengeSession(session) {
+  const stored = await chrome.storage.local.get(CHALLENGE_SESSION_KEY);
+  const sessions = { ...(stored[CHALLENGE_SESSION_KEY] || {}), [session.origin]: session };
+  const origins = Object.keys(sessions);
+  if (origins.length > CHALLENGE_SESSION_LIMIT) {
+    origins.sort((a, b) => (sessions[a].lastVerifiedAt || sessions[a].createdAt || 0) -
+      (sessions[b].lastVerifiedAt || sessions[b].createdAt || 0));
+    for (const stale of origins.slice(0, origins.length - CHALLENGE_SESSION_LIMIT)) {
+      delete sessions[stale];
+    }
+  }
+  await chrome.storage.local.set({ [CHALLENGE_SESSION_KEY]: sessions });
+}
+
+async function openChallengeTab(url, origin, tabId = null) {
+  const tab = Number.isFinite(tabId)
+    ? await chrome.tabs.update(tabId, { url, active: true })
+    : await chrome.tabs.create({ url, active: true });
+  const session = {
+    origin,
+    tabId: tab.id,
+    url,
+    userAgent: navigator.userAgent,
+    proxy: await currentTorSocks(),
+    createdAt: Date.now(),
+    lastVerifiedAt: null,
+    detection: null
+  };
+  await saveChallengeSession(session);
+  return session;
+}
+
+async function waitChallengeDestination(tabId, url, timeoutMs) {
+  const startedAt = Date.now();
+  for (;;) {
+    const frames = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: readChallengeDestination
+    }).catch(() => []);
+    const probe = frames && frames[0] && frames[0].result;
+    if (probe) {
+      const validation = validateChallengePayload(url, probe);
+      if (validation.ok) return { ok: true, probe };
+      if (!/timeout/i.test(validation.reason || '')) {
+
+
+      }
+    }
+    if (Date.now() - startedAt >= timeoutMs) {
+      return { ok: false, reason: 'timeout', probe };
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+}
+
+function challengeRange(options) {
+  try {
+    const range = new Headers(options && options.headers || {}).get('range') || '';
+    const match = range.match(/bytes=(\d+)-(\d+)?/i);
+    if (!match) return { startByte: 0, endByte: 128 * 1024 * 1024 - 1 };
+    return {
+      startByte: Number(match[1]) || 0,
+      endByte: match[2] ? Number(match[2]) : 128 * 1024 * 1024 - 1
+    };
+  } catch (error) {
+    return { startByte: 0, endByte: 128 * 1024 * 1024 - 1 };
+  }
+}
+
+async function fetchChallengeSession(tabId, url, options = {}) {
+  const range = challengeRange(options);
+  const budget = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 120000;
+  const result = await fetchBytesInPageContext(tabId, url, range.startByte, range.endByte, budget);
+  if (result && result.ok && result.bytes) {
+    return new Response(result.bytes, {
+      status: result.status || 200,
+      headers: {
+        'content-type': result.contentType || 'application/octet-stream',
+        ...(result.contentRange ? { 'content-range': result.contentRange } : {})
+      }
+    });
+  }
+  if (result && result.ok === false) {
+    return new Response(null, { status: result.status || 403 });
+  }
+
+
+  const response = await fetch(url, options);
+  response.__challengeTransport = 'worker-fallback';
+  return response;
+}
+
+async function getChallengeCookies(origin) {
+  return (await chrome.cookies.getAll({ url: origin })) || [];
+}
+
+const challengeBroker = new ChallengeBroker({
+  normalFetch: (url, options) => fetch(url, options),
+  sessionFetch: fetchChallengeSession,
+  openVisibleTab: openChallengeTab,
+  waitForDestination: waitChallengeDestination,
+  getSession: getChallengeSession,
+  saveSession: saveChallengeSession,
+  getCookies: getChallengeCookies,
+  getUserAgent: () => navigator.userAgent,
+  getProxy: () => currentTorSocks(),
+  acquire: acquireChaseContext,
+  release: releaseChaseContext,
+  timeoutMs: 120000
+});
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    CHALLENGE_SESSION_KEY,
+    readChallengeDestination,
+    getChallengeSession,
+    saveChallengeSession,
+    openChallengeTab,
+    waitChallengeDestination,
+    fetchChallengeSession,
+    getChallengeCookies,
+    challengeBroker
   };
 }
 

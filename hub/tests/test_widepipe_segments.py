@@ -68,6 +68,25 @@ def test_dash_segment_template_expands_number():
     )
 
 
+def test_dash_template_without_duration_uses_max_segment_duration_and_time():
+    # Unified Streaming tears-of-steel shape: SegmentTemplate with timescale
+    # and $Time$ but no duration; MPD carries maxSegmentDuration="PT5S".
+    text = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"
+  mediaPresentationDuration="PT12M14S" maxSegmentDuration="PT5S">
+ <Period duration="PT12M14S"><AdaptationSet contentType="video" mimeType="video/mp4">
+  <Representation id="v" height="540" bandwidth="2000">
+   <SegmentTemplate timescale="600"
+     initialization="tears-of-steel-$RepresentationID$.dash"
+     media="tears-of-steel-$RepresentationID$-$Time$.dash" />
+  </Representation>
+ </AdaptationSet></Period></MPD>"""
+    parsed = parse_dash(text, "https://cdn.example/tears.ism/.mpd")
+    assert parsed.tracks[0].init_url == "https://cdn.example/tears.ism/tears-of-steel-v.dash"
+    assert len(parsed.tracks[0].segments) == 147
+    assert parsed.tracks[0].segments[0] == "https://cdn.example/tears.ism/tears-of-steel-v-0.dash"
+    assert parsed.tracks[0].segments[1] == "https://cdn.example/tears.ism/tears-of-steel-v-3000.dash"
+
+
 def test_hls_media_playlist_order_and_init():
     text = """#EXTM3U
 #EXT-X-VERSION:7

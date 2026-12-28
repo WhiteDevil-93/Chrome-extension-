@@ -242,7 +242,8 @@ def _segment_node(rep, adaptation, period, tag: str):
 
 
 def _track_from_representation(rep, base: str, kind: str, period_duration_ms: int = 0,
-                               adaption_kid: str = "", adaptation=None, period=None) -> Track | None:
+                               adaption_kid: str = "", adaptation=None, period=None,
+                               max_segment_duration_ms: int = 0) -> Track | None:
     init = ""
     segments: list[str] = []
     segment_list = _segment_node(rep, adaptation, period, "segmentlist")
@@ -308,12 +309,16 @@ def _track_from_representation(rep, base: str, kind: str, period_duration_ms: in
                     time_value += duration
         else:
             duration = int(template.get("duration") or 0)
+            if not duration and max_segment_duration_ms:
+                # No duration and no timeline: fall back to the MPD's
+                # maxSegmentDuration, converted into timescale units.
+                duration = max(1, int((max_segment_duration_ms * timescale + 999) // 1000))
             if duration and period_duration_ms:
                 # Ceiling, not floor: the last segment may be shorter than the
                 # nominal duration but is still part of the Period.
                 count = max(1, int((period_duration_ms * timescale + duration * 1000 - 1)
                                    // (duration * 1000)))
-                numbers = [(start + i, 0) for i in range(count)]
+                numbers = [(start + i, i * duration) for i in range(count)]
         for number, time_value in numbers:
             segments.append(urljoin(base, _expand(media_tmpl, rep, number, time_value)))
     height = int(rep.get("height") or
@@ -382,6 +387,7 @@ def parse_dash(text: str, base_url: str) -> ParsedManifest:
     tracks: list[Track] = []
     root_base = _base_url(root, base_url)
     root_duration = _duration_ms(root.get("mediaPresentationDuration"))
+    root_max_segment_duration = _duration_ms(root.get("maxSegmentDuration"))
     for period in (c for c in list(root) if _local(c.tag) == "period"):
         period_base = _base_url(period, root_base)
         period_duration = _duration_ms(period.get("duration")) or root_duration
@@ -393,7 +399,8 @@ def parse_dash(text: str, base_url: str) -> ParsedManifest:
             for rep in reps:
                 rep_base = _base_url(rep, adapting_base)
                 track = _track_from_representation(rep, rep_base, kind, period_duration,
-                                                   adaption_kid, adaptation, period)
+                                                   adaption_kid, adaptation, period,
+                                                   root_max_segment_duration)
                 if track:
                     tracks.append(track)
     if not tracks:

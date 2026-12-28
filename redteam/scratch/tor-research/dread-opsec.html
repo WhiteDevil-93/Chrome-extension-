@@ -1,0 +1,1466 @@
+<html><head>
+    <title>OpSec - Dread</title>
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="/favicon.ico" type="image/x-icon">
+    <link rel="stylesheet" href="/css/dread.css?refresh=20" type="text/css">
+    <link rel="stylesheet" href="/css/adsprite.css?refresh=1798034102" type="text/css">
+	
+	</head><body>
+<div class="container">
+	<noscript>
+    <style>.jsWarning {
+            display: none !important;
+        }</style>
+</noscript>
+
+<div class="jsWarning">
+    <input type="radio" name="popout_btn" value="open" checked="">
+    <input type="radio" name="popout_btn" value="close">
+
+    <div class="popout-bg"></div>
+
+    <div class="popout-box centered">
+        <div class="heading" style="color:red;">Warning!</div>
+        <p>You have JavaScript enabled, you are putting yourself at risk!</p>
+        <p>Please disable it immediately!</p>
+    </div>
+</div>
+
+    <link rel="stylesheet" href="/css/subdread/opsec.css?r=0e4dbac7a8adc5e88c933800acbe2af78d0e51b1b37b5dabde3729a7af6220f7" type="text/css">
+	
+
+    <input type="checkbox" name="toggleSidebar">
+	
+<header>
+
+    <div class="centerWrap">
+        <a href="/" class="dreadLogo">
+            <div class="square"></div>
+            <div class="text">dread</div>
+        </a>
+
+        <nav class="subdreadQuick">
+            <ul>
+                <li>
+                    <a href="/">frontpage</a></li>
+                <li><a href="/d/all">all</a></li>
+                <li>
+                    <a href="/d/Dread">dread</a></li>
+				            </ul>
+        </nav>
+
+        <nav class="userNav">
+            <a href="/search/" class="searchBtn" alt="search"></a>
+
+            <form class="searchPop" method="get" action="/search/">
+                <input type="text" name="q" placeholder="Search">
+                <button class="sprite-search" type="submit"></button>
+            </form>
+
+			                <div class="no_auth">
+                    <div class="login_pop">
+                        <span>Login</span>
+                        <input type="radio" name="popout_btn" value="open">
+                        <input type="radio" name="popout_btn" value="close" checked="">
+
+                        <div class="popout-bg"></div>
+
+                        <div class="popout-box login">
+                            <form method="post" action="/auth/login/noload">
+                                <div class="inp">
+                                    <label>Username</label>
+                                    <input type="text" name="username" required="">
+                                </div>
+
+                                <div class="inp">
+                                    <label>Password</label>
+                                    <input type="password" name="password" required="">
+                                </div>
+
+                                <div class="inp">
+                                    <label>Stay logged in for</label>
+                                    <select name="session_expire">
+                                        <option value="1" selected="">1 hour</option>
+                                        <option value="6">6 hours</option>
+                                        <option value="12">12 hours</option>
+                                        <option value="24">24 hours</option>
+                                        <option value="0">Forever</option>
+                                    </select>
+                                </div>
+                                <div class="logo-icon-large" style="display:none;">
+                                    <div class="lg-img"></div>
+                                </div>
+                                <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+
+								
+				<style>
+			
+						.decaptcha.decaptcha-6246e1a34432ec52>.decaptcha-thumb{background-image: url(data:image/webp;base64,UklGRlYVAABXRUJQVlA4IEoVAADQVQCdASosAWQAPp1Cmkmlo6IhKpY9qLATiWUAyb0qkQ4Bbizno3i9f5DuK/3nhj5kfnO2VfHtN+03oH2zdsfAL9hb1buP+09AX3I+ueeL9/5t+IF+rnpj/zvE6+5f9j2A/5r/mvV//z//b5lfrP2C/59/d/Tc9hv7l///3Hv2C//7lZC5+koq78eFzurWev33nVxs106ZCycXI9yl9M13NjVy49hgpm2KTHTNkBx0DU48q6waOKOFAhGxnt3/87E3PVtWAJF0L12fOnYTxcgD5HbDxHY1lsGWIFv6HQfnRf8haFIyS4xdnysz9kJW2o/diXHE+EcRFIhOqhe3rRVWf1ONbiG0GkGGTJIeatRt/6cApf5kate0KRpdb9NuzbGw7h3u6CeXfXNnPP75dshYjPRW8aluHa5CGOJjjTHX4eVrryb3/wiK7Rph4/KwQQ2fsIJ/Zkm7D8BMrvNZy8RlTBVIoe1BR7En7NH5BEbkNCgKpFKr1/Ed9mj2KlPHot0W/xAI6fWPworRX+r5m9bfvGTWRk0nIO76ZlpbMY5DWgaBNWR0WqpGUhQuXF5v2R2YRNszNOMoSC/xroJVsM5YRO9CFvnFwkBUztByPG6N4dzmdHDkxsldIK69AhqZ03OWB8ed+bdsNcCXmXBNWIDGODpNiZZqsxe8zrvEI17SYVbvlIjT58TKrMTmjsdeRH4ytydzvQ/XiEVucDljSjoW/VrKAEx28zrBJrDJAZ8Az9MCmcAhzVXxT7e0js1X74CdrwVgvMMn/sx9k822nAmIhpOZO8lBl5/fvgmvc4UUZZsSIGXvlY9/DIF/2B9tPespKmpxqcPE6Ix9TDHFjVOXYEZjDP/OQewRqHsJfonFWqnuUCVd2RRelUTPJcPbznSNd3rZW7afHE1nZZmm3acEzz6PvafDgAD+/TZsqkq/fOi0c9NjK/QHYtRn5uinH69Go20buYXpd6Nwa+TWNg0c37T7LL/JiYOTxMXYSks0rBIXJGq8r+QASYoBr/+nsxcFfirMxmhWVPvnO1lK2MDiqTXpSaBBP3AVSHzhJYUM/YccKWWomkeJMcx2QoYK5gZL5ojkp1GEr7ZD01exF8l3gx3sG0WXF8rDcex9JJDUqda8nR550pZqCZc2lD+Rcnn6FZ4lOMn4q1lR7bHYpZDIwnQzJD8IgLanplR69J5I+eM3EDBtxqTt0VBFsIPrWzfUccZhuHvbmT3fQpyX0DeEqREVJ5L2v2+eD93PBF/L3FEydR7eB50FVmj+apddVs5Pi4oPSXAM6f0YxrYq1I2HSYWYONElmM61rpnRydIy/P9O8OCkiyKtoTj2MN6Y2ZFj29jT8liMutIPdKbXw2jqN+8onSua48Sc8HU+9ucvY+FRIOGt5MBVvsb3RGII4K0PPWD12zZKhnAqL0PAkdxxTnryQ9DvIeTADxMzki6PI9l7WBtA1aD59Wr0lkT8wZqUhfNroCfTM4DSBAHONgxAazTymHRy3p+y4zuRjnuNXtypsI8/Cz9I6fUmXra+e+m4Rwpq/8DUjea3PlsNgD2h3XUk4PUPAD3+bEduMdu8NgXFEa7ePwGZlCIfasDRoRDrq5HtW3aRdqbYAGZYkIC9+xe7T5bLBE6s1HYXrCxxlfCespJEUMABN150TaZbPRi+9+b+3JQAgxS4Cgj88QWmohzUmRWkODnriAZ78eAqhHn6TaSAGv4VEoY/gknGcFibMxGZw7MUEOw9byRKTX2GgpOzqeV2yhsKrU6yvIs+sd3CMarNQN3/PUNBo68teerlWkgemGPQd5QBcMk1omlMcb0VX7561ZaAWwgM0q0cGWz5DHYrdknv6Nvv940wiOx+Z8hgA1hoEJa/eS0p+8HUV3iwFHQN6se0ivTqEk81k9gZ2grtNQyG/XOWWqOnsvlDSHaN72soZ9QDTut9iukEp1Lq/7H2EoLZzTBBR/1gM5ogCwHaDOKS9D1WSVNK7rTX2dJTgZMoMb5lztedBT5Y1uYjrMdZ6t2dZKyzOQa+acAyNWbCybFRJs4fxS4vCfrR5jLdG/s/yTNmI38YE6LadvaF05qJyaVTCEKQdSMeP6vPmLiH3Z1Q7JOCHG7AXBaea1rawJYcjEhVEY4ZPAKfXteniycbs4sqgH1CI49MwzknhMyUe2p0beMugeFUoM3zaMjyBStHR2vDw+LAVNjFcfBEg0KXIS0IyrxpooC5ICE4kUhDHbvAMGGxkKVFDpKuPxzy6AbwiV9pZWjwrprO2KR6bCpyMF5h7x2iPovbBirPQ+hON+g0EMKaQB+xO3ks7bSzx4V+UOjaT4DNzNTzXOyIlsiYi2qqivrHeE3Lar39tpwr9HenYvWNfhmYoa0RljgLJ2QdLgk1q8Ql0d6fpJ1lDcgrztjMCs6DJdiS4fzMKIZp5evNrIkXeKIdA85sbyA1qbBGUsNhgeTIcj7hG3OiLTCnMwRvns2fg2jIU/7ISbkokisk3WANxZbTEdBkIDqcPJYYZ1h4ARcVcPpiHC+bNo3g47ZIqTOgu5Pp0VXvy38TPeAs0GnDw/OP1epF2o65OIKGle4gxg638lCryYyiZGqn7YB2BJijOAc8cfu5Bdw3TvJzvYpt1M02swMiY31VMVkTRsv/CfmWQA2NR+tZGjOUyzStI49JsN71nfwN6NTLcVcsh6lcsrNCkm3VLUGnOYD13V+ZqJKyyO9ER0RzFxPo+secelGLkbB/lts4Kk15jh9EgfjfU47ZHzFErVe9WkXkODP/tsLhwASPLJqZKQD8osrIK5CjvmqWaIebpvOUVaaAdUS+ZCrrpps1oUY3Pzlxk5CGdmAgwRLNh5avNtdh5z2FiJF2+/NqI53YDuAxXkTqIcP3iLcKbljyyQXYN8EqSylGWPWZa+hBozu78WOxOe5AkCMsKgFMO0GRu7SAQmYSnctwGrXwf8XpiCmXdk3X2Z83O+F+GtEEhnwQ/VbTXqiyse3jdP7eCS0+EMqFpRlogGI9BsGVQq0XVPFcWvYpdPSINJxW3aJw+Q1VXZtc1+wJW7svF+/H+ZFzglRnGJ8v8qpvw+eT2xKcd8UFe+x5uiFjjPVUVFTJ/iX/5sT/w1+eVst4NYh1xWNQqLXbSWK5Hg59tLnH5b2Ko+7ZHxcS4AGq6AtNCa6F8QITBvwF2qSYs8Nyf6ado6jWwt/kNNbEKy6ZwgLJZTX1k/N7lKzUmYkXV2pOfMklEyS2hvBK1RXadZUd58MbEzDuQkieyp7LiS9kAOXXM7MIZ9fTfw9WZvsQ1fYaTlV0oM/PiWiOdtM0ZFmlYjGwDg/+FGRCdBoEBlZrCkv8OL8DqQu7ffRbpswuG5j/RdYjJ6R7uTu1miaTBej3aGYT9BBGv7JHgYJXkvcGTgDotW/ZHv3AmZIZZvsC9LR+O8WQ0+pDOmnX3quPmsZ+r5SHhwpAc3nxRdvpsUtaQCye1kq2Es607kC/xBQGF4V1khZCb19pCmxNUjnBuga/t6KECBTScIvq1wjHaYKlTj6GmpwNv8DnMf4jd5yZO396CEZuMX2KP9fkF+lxouzjb0in0mtCk1u2mtDCq7vdvIDO59P18RzrsVFu0x0mjzahcF7NayiTVhLyZsV9d3u5L9uRaSYj/Lyo6SXlyWGtGwRJvX5TWmPEz1oYuKXAFXqVnvRi08GwFfEplYFMXO4DEDJl7AjKaP4ogIqbYIRNW9uTsoXLvFibjbYwxxrKq3BIyvMQwCFr03/u8+161CkK2AsUfvz3VOWXnV1k6dsKGDkrQ5AQzEPMYJMQJN+HsvKH3u+7YhPX8Cgi+C4M7omBxf57NnDJEMSn86npvBu7/MoO87v+5R2tMyIEwL80pdX8nlGo/DF0PRlhovnsz+IiG9wt9zRb92yiA+0/xxBJ4bUcMm0fSGPELcfN9lY+16Hrhr5pntNolhAjrzhJQeAUc+YoeYkoPtnc01ARg8VpkBNSRczwbdhg0j32lmQFVZ4O4edXk7ViaxQjyWCF4lWXw1FRaHfvIMp8Opbty9RDUS9PJjzd1/8pjn88ufosyR7YqUd2rFsBBzcxPLwrYHevexu+OKlZwvBqR8svZAKsOnXP45s5Zx+rNMX2slXb4+1RnznElIahmaSEK+UfL3UbPOGOGVR5k49qA0ZdV2LtjGrGnzFKmvYkzajuGDnyONLLTaUlWVxapkzrf/hBUm02DvXKacEfqe4QvAAp3SHoXrLw4hQPXnVP2AeBEZ1P11Dl+aALWB9WPJKakDzVGSWR3Ryc+YCvQFpw/z312zG5n1s/r3Wq+M1sld7BCYLtmhzXEfNU489dMwp0uaBDbraio8tkoXfRZQ49L8Ys0IWo9wu8Z3nTGme8nCvUTbVXcExJc7UKpiSvBDTdV+9EA3a4HQAaKhT42R2Qh7ncoZRmtgWfQ3bsEups4SiDMNFAzI8tG2GEzyE9y0YwRluxby0eGzwqmYQCsT7AarUgtRv3cuNJu0VX165TwGpkcigDb0FJYgUcuxUoCENbpo+qIMvDzx0nt1rBylluurKaA7HeYG//Q5rge/mRNxR1i1Wj81gwpbNZ+exgFwsH3WvrVMDrv5tROjN2L6UCrWy5TaA70kvCa5bBILLYkzvF+9KI3ql6x7d0ocllmKFtvPxpqw5gZUy/Rhz9NZq//q5K0bXds+huWsUsmW0x6jC/YkfSqNH2hFi422ovJsX1UNRcwhWXW1xMi4sb0ND8kh6gfMWw7dXtCHvW8jEtTa7kg3Uv/OuPGl2utlRBz4bFbylN/8bs42XZ+F1yKE3rdAonyZS+FqdbO5qqumwvTe+yMVi3Ixw/ArsIZ5RpRdkj0ppGHpB/+HxUMZCNurrWJNRwYjtHxtLHeQio2dr5iIn1YsjV5Bg4NiTHO/Y3NVeWc6SNiUFiUGM4ww8wAgFgCpgpH2RJ4Nz45lYvv9eXVdhOlKmiP8rP31c1eqvNClhBw8POZjq33L7UeaF9N7URn99Qje2VlKvABcUon5GxW+HnW4uTux03n41FS2jKklmoxkUi1gh8O5k/k1jcF8nOqBJ6JHlnEJxcqR6djMj4npBu9jawg/9mOEI/A5duRBisX8EAx1/BWl367j0Smp+xK16ePJN88ieQUmSsHGsiLgWnsYz5drgcpUe6xypVUOiEvc8l9MUo+MR49ycGtClghj3mSf3traRJChQh2juurWzXGR97NFenN4xkO9zPj90M8Q2SpxSgBJVNO/xG61fkQIr5kZtFGUMcbwTB9iZv+FnOSwBdIUo6IW+ReWd9oou+bwRaIrABr3R0ARsMbIXLMA2VaO5E38RZdu55pCheBLEM/FzhbeYwcBbko92M23GtZovhqavq6UwcekOuAtMtecE6mgWO/ddKFeZrkR76JLMK5h6n6wY423PI4cW0Mptwj90nTnF2UMsAHbjkKsc2R2wAmdCgutISOc+npC0n9iayi5LZCbtv2P0GZ+VjTV1Jqqib3lHov9YnSaX59sKMzS25tYxyR+sbA1RU6+2tnr9lpoRysT9Q1Q+SdzHnmvy1/eaKnECaOwb3G7YWYvVOAtbn26jwSUkTYvYZu8xsaTtcYyXmJ94LxHta5oejwTwUHnKI8/Jb/NErqd/jm4jl7DPx8zVDabrAiuKz7JbOq3fLul48paOs2RF5aKEcv6cxOawTtxz/i4npU/7Jp4vGN6GbEmxf6PQRnTorNdv1OKoyu8mjTqRRg/XfUo8EpSWi8r7u8h6m1ihl7vT1mt6NrMQbUY5MsmfpQ8zRObaRVYySwrBclhelP+oJ7FCg2vQoPvofu+/WgCEMpFPI+KH/DW35uw8xd2RdD8NXMHTyQiMvTOezLdwQG6mFoXaXyPMSTJO58I4uKjoE/zZmfDDgz+QAWTOXgL0VAbZYwAemivUe8kWNoMOz3xv2te/se532sdiq0/XyjLPUl8WNtGUruRYzp6GzSzQGm5P+WDKn1TskHgosa4XHKNkJF2W4VWgDS/WKcjq5N+BrtYwNpKg+ueO+lHAaKZNV1XODHHsOxUhGyRp5K34uOrJsD8n1/PYi+2Xq24Vvqiz6XR9q9Mslce6HEGqbycg4cuvxJMPwM4eYloKIuUlKliWA7KQeG0mO7Kjkl3faxxXI5A3EbJbPrPOhWkJAOwAkQG+wMCzT7jT+B2wEQPccRSHMCnYgy7tTaHubJn2KMDyHkI3adJk28VACMYt4xXMJeINNzJx9KkOEwmVrg46813iKmzGilDOgSfMHgwRF6gPlVeUVjj4A+WvAkuzlGuDpDCIvehIjoeqlUy+L6BXnpkj853AXnZHWIBhlf2r7Lb1V6/g6DByyaH9BOFhHSq31S2msmM02W4+1Uh08qHofYfjx1I/coJaEJh6r38URrOYtDmmf2w1hkbq9+SrSXSPP/f+fEiuhwj8Ft+U34xEzgxiKFOZ2R5Mbr5BTmeGEMV2pzCRcYfaPtR4L5pihhzamq228foCCwx/P6VHjZUQMQDzdlKdMqVeQlUWLiwPbLPzXVnxYDuxvkKvfIERpj3IAyjfpAdBWboXKMfDVH375irSAhhAEv9I8OotDuvme8k7RjUwundv4qIoAM4ghDXi2/Si7C0y+Ft8nxwONuHeSRZkeUeYJ+37g9ie5WiLRaGYK1mPPocyeeXNRWfPwfLIIMed/93f97u9QQk1rUyFDm1icYaEXV1Nciv7ol1bM2IgazTdUWmOHE+dMD7aZ2kmiS9jDQjaF7O9AjJ8RnuvU6p23GeoolCyFnuKgaWn/M2EkmFKmqeL58R4MWfeDbZf7ho9gj5gM87R4S+sFlwX3EYtN6ryBdmggfbX2b8w1uLSW8rrGMivtYauRk7Jx57NiB8d9+g57C+E9iRQh1f0FohMHhhL0W389AJCHxtedb2bHjtxnaoW9OV/PnQgFouh1GITzbnC0Av1sL7SDlkdsrXqV/6Fsn/ROMrxKmr+wwjv40Uw/zSoKagbctfwtxKpcRzyX/lV5+jVkLFVSD9Z97Hpcn22bSmTzF3DAYJulzf4xpyud0SFVSILk0J6bcva6q7eMWlZHudvFyrLuxLSO+KiQT729zgGZ5ivmOoGVXOp+2f4VNkXmzA/2ON7kqw1UUy3DrpXf0tW7xpmAbF7AAAOCufTRqHRrjZPp3PbRXk9wimj7D8Y2sccC8uayXBw5BOx4n6ZA4a3HOgMHAB42mOHWXJrkH6ODV9CdOtlEExdA/+mPxzTkAGBxOyyJ2V/VfJOh3ENFhQymdURT89fyQCNIFUaVACETgAAAAA==);}
+				.decaptcha > input[type="radio"][name="captcha_answer[1]"][value="1"]:checked ~ .decaptcha-thumb.img-1 { transform: rotate(-90deg); }.decaptcha > input[type="radio"][name="captcha_answer[1]"][value="2"]:checked ~ .decaptcha-thumb.img-1 { transform: rotate(-180deg); }.decaptcha > input[type="radio"][name="captcha_answer[1]"][value="3"]:checked ~ .decaptcha-thumb.img-1 { transform: rotate(-270deg); }.decaptcha > input[type="radio"][name="captcha_answer[1]"][value="4"]:checked ~ .decaptcha-thumb.img-1 { transform: rotate(-360deg); }.decaptcha > input[type="radio"][name="captcha_answer[1]"][value="5"]:checked ~ .decaptcha-thumb.img-1 { transform: rotate(-450deg); }.decaptcha > input[type="radio"][name="captcha_answer[1]"][value="6"]:checked ~ .decaptcha-thumb.img-1 { transform: rotate(-540deg); }.decaptcha > input[type="radio"][name="captcha_answer[1]"][value="7"]:checked ~ .decaptcha-thumb.img-1 { transform: rotate(-630deg); }.decaptcha > input[type="radio"][name="captcha_answer[1]"][value="8"]:checked ~ .decaptcha-thumb.img-1 { transform: rotate(-720deg); }.decaptcha > input[type="radio"][name="captcha_answer[1]"][value="9"]:checked ~ .decaptcha-thumb.img-1 { transform: rotate(-810deg); }.decaptcha > input[type="radio"][name="captcha_answer[1]"][value="10"]:checked ~ .decaptcha-thumb.img-1 { transform: rotate(-900deg); }.decaptcha > input[type="radio"][name="captcha_answer[2]"][value="1"]:checked ~ .decaptcha-thumb.img-2 { transform: rotate(60deg); }.decaptcha > input[type="radio"][name="captcha_answer[2]"][value="2"]:checked ~ .decaptcha-thumb.img-2 { transform: rotate(120deg); }.decaptcha > input[type="radio"][name="captcha_answer[2]"][value="3"]:checked ~ .decaptcha-thumb.img-2 { transform: rotate(180deg); }.decaptcha > input[type="radio"][name="captcha_answer[2]"][value="4"]:checked ~ .decaptcha-thumb.img-2 { transform: rotate(240deg); }.decaptcha > input[type="radio"][name="captcha_answer[2]"][value="5"]:checked ~ .decaptcha-thumb.img-2 { transform: rotate(300deg); }.decaptcha > input[type="radio"][name="captcha_answer[2]"][value="6"]:checked ~ .decaptcha-thumb.img-2 { transform: rotate(360deg); }.decaptcha > input[type="radio"][name="captcha_answer[2]"][value="7"]:checked ~ .decaptcha-thumb.img-2 { transform: rotate(420deg); }.decaptcha > input[type="radio"][name="captcha_answer[2]"][value="8"]:checked ~ .decaptcha-thumb.img-2 { transform: rotate(480deg); }.decaptcha > input[type="radio"][name="captcha_answer[2]"][value="9"]:checked ~ .decaptcha-thumb.img-2 { transform: rotate(540deg); }.decaptcha > input[type="radio"][name="captcha_answer[2]"][value="10"]:checked ~ .decaptcha-thumb.img-2 { transform: rotate(600deg); }.decaptcha > input[type="radio"][name="captcha_answer[3]"][value="1"]:checked ~ .decaptcha-thumb.img-3 { transform: rotate(90deg); }.decaptcha > input[type="radio"][name="captcha_answer[3]"][value="2"]:checked ~ .decaptcha-thumb.img-3 { transform: rotate(180deg); }.decaptcha > input[type="radio"][name="captcha_answer[3]"][value="3"]:checked ~ .decaptcha-thumb.img-3 { transform: rotate(270deg); }.decaptcha > input[type="radio"][name="captcha_answer[3]"][value="4"]:checked ~ .decaptcha-thumb.img-3 { transform: rotate(360deg); }.decaptcha > input[type="radio"][name="captcha_answer[3]"][value="5"]:checked ~ .decaptcha-thumb.img-3 { transform: rotate(450deg); }.decaptcha > input[type="radio"][name="captcha_answer[3]"][value="6"]:checked ~ .decaptcha-thumb.img-3 { transform: rotate(540deg); }.decaptcha > input[type="radio"][name="captcha_answer[3]"][value="7"]:checked ~ .decaptcha-thumb.img-3 { transform: rotate(630deg); }.decaptcha > input[type="radio"][name="captcha_answer[3]"][value="8"]:checked ~ .decaptcha-thumb.img-3 { transform: rotate(720deg); }.decaptcha > input[type="radio"][name="captcha_answer[3]"][value="9"]:checked ~ .decaptcha-thumb.img-3 { transform: rotate(810deg); }.decaptcha > input[type="radio"][name="captcha_answer[3]"][value="10"]:checked ~ .decaptcha-thumb.img-3 { transform: rotate(900deg); }
+				</style>
+			
+				<div class="decaptcha decaptcha-6246e1a34432ec52 j-e9f1692a">
+					<input type="checkbox" name="pe_6cf04964b4" class="j-14e2862a event">
+					
+					<div class="decaptcha-ui j-2d9714a6">
+						<div class="j-4d9cce15 query">
+							<div class="j-d2ca83ed riddle">Rotate the images</div>
+						</div>
+					</div>
+			
+				<input type="checkbox" value="go-page-2">
+				
+				<input type="radio" name="captcha_answer[1]" checked="" value="0">
+			<input type="radio" name="captcha_answer[1]" value="1"><input type="radio" name="captcha_answer[1]" value="2"><input type="radio" name="captcha_answer[1]" value="3"><input type="radio" name="captcha_answer[1]" value="4"><input type="radio" name="captcha_answer[1]" value="5"><input type="radio" name="captcha_answer[1]" value="6"><input type="radio" name="captcha_answer[1]" value="7"><input type="radio" name="captcha_answer[1]" value="8"><input type="radio" name="captcha_answer[1]" value="9"><input type="radio" name="captcha_answer[1]" value="10">
+				<div class="j-c1f3ec1b img-1 decaptcha-thumb"></div>
+				
+				<div class="decaptcha-btn j-29dcf912 rotate-1">Rotate</div>
+				<div class="decaptcha-btn reset-1 j-d5a7dc7e">Reset</div>					
+				<div class="decaptcha-btn j-77c5138a next-1">Next</div>
+				
+				<input type="radio" name="captcha_answer[2]" checked="" value="0">
+			<input type="radio" name="captcha_answer[2]" value="1"><input type="radio" name="captcha_answer[2]" value="2"><input type="radio" name="captcha_answer[2]" value="3"><input type="radio" name="captcha_answer[2]" value="4"><input type="radio" name="captcha_answer[2]" value="5"><input type="radio" name="captcha_answer[2]" value="6"><input type="radio" name="captcha_answer[2]" value="7"><input type="radio" name="captcha_answer[2]" value="8"><input type="radio" name="captcha_answer[2]" value="9"><input type="radio" name="captcha_answer[2]" value="10">
+				<input type="checkbox" value="go-page-3">
+				
+				<div class="decaptcha-thumb img-2 j-640b0940"></div>
+				
+				<div class="rotate-2 decaptcha-btn j-76f1ec33">Rotate</div>
+				<div class="decaptcha-btn j-cb47d2a6 reset-2">Reset</div>					
+				<div class="next-2 decaptcha-btn j-92433854">Next</div>
+				
+				<input type="radio" name="captcha_answer[3]" checked="" value="0">
+			<input type="radio" name="captcha_answer[3]" value="1"><input type="radio" name="captcha_answer[3]" value="2"><input type="radio" name="captcha_answer[3]" value="3"><input type="radio" name="captcha_answer[3]" value="4"><input type="radio" name="captcha_answer[3]" value="5"><input type="radio" name="captcha_answer[3]" value="6"><input type="radio" name="captcha_answer[3]" value="7"><input type="radio" name="captcha_answer[3]" value="8"><input type="radio" name="captcha_answer[3]" value="9"><input type="radio" name="captcha_answer[3]" value="10">
+				<div class="img-3 decaptcha-thumb j-0b5843f2"></div>
+				
+				<div class="rotate-3 decaptcha-btn j-763b32d2">Rotate</div>
+				<div class="reset-3 decaptcha-btn j-082179ab">Reset</div>
+				
+				<div class="progress j-9baa0fd0">(<span></span>/3)</div>
+				<div class="j-4ed2e27a continue-indicator"><div></div></div>
+			
+					<div class="init-ui j-9f74b70b">
+						<div class="text">I am not a bot</div>
+						<div class="check"><div class="spinner"></div></div>
+					</div>
+				</div>
+			<div class="j-05047d71 j-trap" hidden="" style="display:none !important;position:absolute;left:-99999px;top:-99999px;width:0;height:0;overflow:hidden;pointer-events:none;" aria-hidden="true"><input type="radio" name="captcha_answer[1]" value="" disabled="" hidden=""><input type="radio" name="captcha_answer[1]" value="" disabled="" hidden=""><div class="j-slot1 j-8fb8165f" hidden=""></div><div class="j-slot1 j-41f986a6" hidden=""></div><input type="radio" name="captcha_answer[2]" value="" disabled="" hidden=""><input type="radio" name="captcha_answer[2]" value="" disabled="" hidden=""><div class="j-slot2 j-55eddf22" hidden=""></div><input type="radio" name="captcha_answer[3]" value="" disabled="" hidden=""><input type="radio" name="captcha_answer[3]" value="" disabled="" hidden=""><div class="j-slot3 j-67878482" hidden=""></div></div>
+                                <button type="submit" class="standardBtn" name="sendLogin">Sign in</button>
+                            </form>
+                        </div>
+                    </div>
+                    or <a href="/auth/register">Register</a>
+                </div>
+				                <div class="iconLink sidebar">
+                    <span class="sprite-nav-sidebar"></span>
+                </div>
+				        </nav>
+    </div>
+</header>
+
+
+    <div class="content no-top">
+		
+		
+
+<div class="subBanner" style="">
+    <a href="/d/OpSec" class="banner-top" style="color:#b6a68b;">/d/OpSec</a>
+
+	        <div class="banner-menu">
+                            <a href="/d/OpSec/wiki?id=d30b1788">⟶ One Rule</a>
+				                <a href="/d/OpSec/wiki?id=ea7f4385">☤ Bibles, Guides &amp; Tools ☤</a>
+				                <a href="/d/OpSec/wiki?id=16263732">🔒  OpSec FAQ 🔒</a>
+				                <a href="/d/OpSec/wiki?id=6ce413e9">📖 OS &amp; Comms ☏</a>
+				                <a href="/d/OpSec/wiki?id=a8a9cc2d">🕮 Best of Posts 📖</a>
+				        </div>
+		</div>
+
+<div class="sub_mobile_menu">
+    <div class="subscriber_count">148,596 subscribers</div>
+
+    <div class="action_buttons">
+        <form method="post" action="/d/OpSec">
+            <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+            <input type="hidden" name="sub_key" value="OpSec">
+
+			                <a href="/auth/login" class="standardBtn">Subscribe</a>
+				
+			                <a href="/d/OpSec/post/" class="standardBtn">Submit a post</a>
+				
+			
+			        </form>
+    </div>
+</div>
+
+                        <div class="post-list-flair-nav">
+                                        <a href="/d/OpSec/?tag=ee8d2a9dcc0b7c93086b5751f3bc" style="background:#D80073;color:#FFFFFF">NSFW</a>
+                                        <a href="/d/OpSec/?tag=2a971ae9c7b67a36c6812eef2133" style="background:#f9f06b;color:#000000">Wake Up Call</a>
+                                        <a href="/d/OpSec/?tag=31ae7cb3e36a8d454a9c7e176422" style="background:#99c1f1;color:#000000">From Mistakes We Learn</a>
+                                        <a href="/d/OpSec/?tag=6d8dfc4e0019fceda4d91b542775" style="background:#dc8add;color:#000000">DarkNet News</a>
+                                    </div>
+        
+		
+        <div class="filterSettings">
+            <div class="sort">
+                <span class="icon"></span>
+                <span class="label">Sort posts by</span>
+                <div class="selector">
+                    <div class="selected">Hot</div>
+                    <div class="dropdown">
+						                            <a href="?sort=new">New</a>
+							                            <a href="?sort=top">Top</a>
+							                    </div>
+                </div>
+            </div>
+
+                        <div class="searchsort">
+                <form class="searchPop" method="get" action="/search/">
+                    <input type="text" name="q" placeholder="Search">
+					                        <input type="text" name="sub" style="display:none" value="OpSec">
+					                    <button class="sprite-search" type="submit"></button>
+                </form>
+            </div>
+            
+			        </div>
+
+		
+        <div class="postBoard">
+                <link rel="stylesheet" href="/d/stylesheet?v=2&amp;r=OpSec,GnuPG" type="text/css">
+        <div class="item ">
+            
+                <form method="post" action="/vote/post/e2ef4f2d38ecbf287250/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="e2ef4f2d38ecbf287250">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">17</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/DaVenom" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>DaVenom<span class="flair" style="background-color:#9B59B6;color:#fff;" title="Premium Member">P</span> <span class="flair" style="background-color:#ffffff;color:#000080;">Made of Ⱡ₳₴ɆⱤ₴</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/DaVenom" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/DaVenom" class="name">/u/DaVenom</a>
+                            <div class="score"><span></span> 1,570 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="April 22nd, 2024">2 years ago</span></div>
+                            <div>Posts<span>36</span></div>
+                            <div>Comments<span>4,569</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="29th May, 2026 - 22:15">6 months ago</span><span title="Edited 6 months ago">*</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/e2ef4f2d38ecbf287250" class="title unread">
+                    <span class="flair sticky" title="Sticky"></span>                    <span class="title-text">Heads-up! To anybody that publish images at darknet</span>
+                    <span class="flair archive" title="Archived"></span><span class="flair" style="background-color:#f9f06b;color:#000000;">Wake Up Call</span>                                    </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="e2ef4f2d38ecbf287250">
+
+                     <a href="/post/e2ef4f2d38ecbf287250">73 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/82c503e33200f160a4e7/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="82c503e33200f160a4e7">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">10</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/Yugong" class="author_link"><span class="content-avatar profile-avatar-display pack-custom" style="background-position: -60px 0"></span>Yugong<span class="flair" style="background-color:#ff0000;color:#ffff80;">I can move mountains ⛰️</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/Yugong" class="icon profile-avatar-display pack-custom" style="background-position: -180px 0"></a>
+                        <div class="details">
+                            <a href="/u/Yugong" class="name">/u/Yugong</a>
+                            <div class="score"><span></span> 1,369 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="March 15th, 2025">1 year ago</span></div>
+                            <div>Posts<span>34</span></div>
+                            <div>Comments<span>1,033</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="18th January, 2026 - 21:01">11 months ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/82c503e33200f160a4e7" class="title unread">
+                    <span class="flair sticky" title="Sticky"></span>                    <span class="title-text">/d/OpSec upgrade. New quality standards. Noob questions go in /d/OpSecNoobs</span>
+                    <span class="flair archive" title="Archived"></span>                                            <div class="awardsBar">
+                            <div class="award">
+                                <div class="icon award-spritesheet" style="background-position:-120px 0px;"></div>
+                                <div class="count">1</div>
+                                </div><div class="award">
+                                <div class="icon award-spritesheet" style="background-position:-60px 0px;"></div>
+                                <div class="count">1</div>
+                                </div>                        </div>
+                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="82c503e33200f160a4e7">
+
+                     <a href="/post/82c503e33200f160a4e7">17 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/69a39b3374df8049d5f3/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="69a39b3374df8049d5f3">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">118</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/HeadJanitor" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -400px 0"></span>HeadJanitor<span class="flair" style="background-color:#9B59B6;color:#fff;" title="Premium Member">P</span> <span class="flair" style="background-color:#c01c28;color:#ffffff;">Moderator Eternal</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/HeadJanitor" class="icon profile-avatar-display pack-default" style="background-position: -1200px 0"></a>
+                        <div class="details">
+                            <a href="/u/HeadJanitor" class="name">/u/HeadJanitor</a>
+                            <div class="score"><span></span> 7,178 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="December 7th, 2019">7 years ago</span></div>
+                            <div>Posts<span>320</span></div>
+                            <div>Comments<span>13,541</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="28th April, 2024 - 00:00">2 years ago</span><span title="Edited 2 years ago">*</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/69a39b3374df8049d5f3" class="title unread">
+                    <span class="flair sticky" title="Sticky"></span>                    <span class="title-text">There is One and Only One Rule In OpSec</span>
+                    <span class="flair archive" title="Archived"></span>                                            <div class="awardsBar">
+                            <div class="award">
+                                <div class="icon award-spritesheet" style="background-position:-40px 0px;"></div>
+                                <div class="count">1</div>
+                                </div>                        </div>
+                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="69a39b3374df8049d5f3">
+
+                     <a href="/post/69a39b3374df8049d5f3">220 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/e3f19366daf1cc98e1fc/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="e3f19366daf1cc98e1fc">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">1</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/lostalien" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>lostalien <span class="emoji flair" style="background-color:transparent;" title="New User">🍼</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/lostalien" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/lostalien" class="name">/u/lostalien</a>
+                            <div class="score"><span></span> 2 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="December 18th, 2026">5 days ago</span></div>
+                            <div>Posts<span>3</span></div>
+                            <div>Comments<span>8</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="22nd December, 2026 - 22:15">1 day ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/e3f19366daf1cc98e1fc" class="title unread">
+                                        <span class="title-text">disk encryption for non qubes whonix</span>
+                                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="e3f19366daf1cc98e1fc">
+
+                     <a href="/post/e3f19366daf1cc98e1fc">14 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/e86ca2ce6683623930c5/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="e86ca2ce6683623930c5">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">1</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/BadDamnOmen" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>BadDamnOmen <span class="emoji flair" style="background-color:transparent;" title="New User">🍼</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/BadDamnOmen" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/BadDamnOmen" class="name">/u/BadDamnOmen</a>
+                            <div class="score"><span></span> 0 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="December 22nd, 2026">2 days ago</span></div>
+                            <div>Posts<span>1</span></div>
+                            <div>Comments<span>5</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="22nd December, 2026 - 19:54">1 day ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/e86ca2ce6683623930c5" class="title unread">
+                                        <span class="title-text">Reading Opsec Fails: Matthew Graham aka LUX Admin of the "PedoEmpire" - How did they got him to hand over his Password in AUS ?</span>
+                                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="e86ca2ce6683623930c5">
+
+                     <a href="/post/e86ca2ce6683623930c5">16 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/2da481abaad2a1705725/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="2da481abaad2a1705725">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">6</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/jake0126" class="author_link"><span class="content-avatar profile-avatar-display pack-custom" style="background-position: -240px 0"></span>jake0126<span class="flair" style="background-color:#9B59B6;color:#fff;" title="Premium Member">P</span> <span class="flair" style="background-color:#000000;color:#00ffff;">💉ↁRΣΛↁ💉JUNKIΣ💉</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/jake0126" class="icon profile-avatar-display pack-custom" style="background-position: -720px 0"></a>
+                        <div class="details">
+                            <a href="/u/jake0126" class="name">/u/jake0126</a>
+                            <div class="score"><span></span> 1,134 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="May 8th, 2025">1 year ago</span></div>
+                            <div>Posts<span>81</span></div>
+                            <div>Comments<span>3,848</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="21st December, 2026 - 22:19">2 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/2da481abaad2a1705725" class="title unread">
+                                        <span class="title-text">The Math of a Good Password, and The Setup That Follows From It</span>
+                    <span class="flair" style="background-color:#f9f06b;color:#000000;">Wake Up Call</span>                                            <div class="awardsBar">
+                            <div class="award">
+                                <div class="icon award-spritesheet" style="background-position:-60px 0px;"></div>
+                                <div class="count">1</div>
+                                </div>                        </div>
+                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="2da481abaad2a1705725">
+
+                     <a href="/post/2da481abaad2a1705725">20 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/656939be27e5eff98ba1/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="656939be27e5eff98ba1">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">1</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/lickinlysergic" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>lickinlysergic</a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/lickinlysergic" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/lickinlysergic" class="name">/u/lickinlysergic</a>
+                            <div class="score"><span></span> 8 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="June 13th, 2026">6 months ago</span></div>
+                            <div>Posts<span>4</span></div>
+                            <div>Comments<span>47</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="21st December, 2026 - 23:43">2 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/656939be27e5eff98ba1" class="title unread">
+                                        <span class="title-text">Update on Mailability Determination Status</span>
+                                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="656939be27e5eff98ba1">
+
+                     <a href="/post/656939be27e5eff98ba1">10 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/96f423f4e1e62a88d5a6/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="96f423f4e1e62a88d5a6">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">1</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/CrackAddictSteve" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>CrackAddictSteve</a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/CrackAddictSteve" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/CrackAddictSteve" class="name">/u/CrackAddictSteve</a>
+                            <div class="score"><span></span> -2 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="May 6th, 2026">7 months ago</span></div>
+                            <div>Posts<span>5</span></div>
+                            <div>Comments<span>34</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="21st December, 2026 - 19:21">2 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/96f423f4e1e62a88d5a6" class="title unread">
+                                        <span class="title-text">question would this hurt or help?</span>
+                    <span class="flair" style="background-color:#99c1f1;color:#000000;">From Mistakes We Learn</span>                                    </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="96f423f4e1e62a88d5a6">
+
+                     <a href="/post/96f423f4e1e62a88d5a6">1 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/5c48dcf5983dfe977c83/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="5c48dcf5983dfe977c83">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">1</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/melatoninsleepy" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>melatoninsleepy</a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/melatoninsleepy" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/melatoninsleepy" class="name">/u/melatoninsleepy</a>
+                            <div class="score"><span></span> 1 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="September 14th, 2026">3 months ago</span></div>
+                            <div>Posts<span>5</span></div>
+                            <div>Comments<span>26</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="21st December, 2026 - 19:21">2 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/5c48dcf5983dfe977c83" class="title unread">
+                                        <span class="title-text">I read the opsec guides but wanted a direct feedback on how to opsec a website</span>
+                                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="5c48dcf5983dfe977c83">
+
+                     <a href="/post/5c48dcf5983dfe977c83">7 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/faa1cff1e28f0447dbd1/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="faa1cff1e28f0447dbd1">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">1</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/Oppsec" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -60px 0"></span>Oppsec <span class="emoji flair" style="background-color:transparent;" title="New User">🍼</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/Oppsec" class="icon profile-avatar-display pack-default" style="background-position: -180px 0"></a>
+                        <div class="details">
+                            <a href="/u/Oppsec" class="name">/u/Oppsec</a>
+                            <div class="score"><span></span> 2 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="November 27th, 2026">3 weeks ago</span></div>
+                            <div>Posts<span>7</span></div>
+                            <div>Comments<span>20</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="21st December, 2026 - 19:21">2 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/faa1cff1e28f0447dbd1" class="title unread">
+                                        <span class="title-text">Is it possible to host a clearweb site 100% anonymously?</span>
+                                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="faa1cff1e28f0447dbd1">
+
+                     <a href="/post/faa1cff1e28f0447dbd1">18 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/20fdf73974615ebd7658/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="20fdf73974615ebd7658">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">1</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/JLgamez" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>JLgamez <span class="emoji flair" style="background-color:transparent;" title="New User">🍼</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/JLgamez" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/JLgamez" class="name">/u/JLgamez</a>
+                            <div class="score"><span></span> 0 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="December 21st, 2026">3 days ago</span></div>
+                            <div>Posts<span>2</span></div>
+                            <div>Comments<span>2</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="21st December, 2026 - 19:20">2 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/20fdf73974615ebd7658" class="title unread">
+                                        <span class="title-text">Order risk level</span>
+                                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="20fdf73974615ebd7658">
+
+                     <a href="/post/20fdf73974615ebd7658">8 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/ca6a4e2a11e36e08ae8a/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="ca6a4e2a11e36e08ae8a">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">0</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/M4liceC0vet" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>M4liceC0vet <span class="emoji flair" style="background-color:transparent;" title="New User">🍼</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/M4liceC0vet" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/M4liceC0vet" class="name">/u/M4liceC0vet</a>
+                            <div class="score"><span></span> -9 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="November 25th, 2026">4 weeks ago</span></div>
+                            <div>Posts<span>13</span></div>
+                            <div>Comments<span>23</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="21st December, 2026 - 19:21">2 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/ca6a4e2a11e36e08ae8a" class="title unread">
+                                        <span class="title-text">Redeeming My Reputation... (OpSec Guide)</span>
+                    <span class="flair" style="background-color:#f9f06b;color:#000000;">Wake Up Call</span>                                    </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="ca6a4e2a11e36e08ae8a">
+
+                     <a href="/post/ca6a4e2a11e36e08ae8a">2 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/8145187726c47d5d87ae/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="8145187726c47d5d87ae">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">0</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/KeepShootingTillIFall" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>KeepShootingTillIFall <span class="emoji flair" style="background-color:transparent;" title="New User">🍼</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/KeepShootingTillIFall" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/KeepShootingTillIFall" class="name">/u/KeepShootingTillIFall</a>
+                            <div class="score"><span></span> -4 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="December 21st, 2026">3 days ago</span></div>
+                            <div>Posts<span>1</span></div>
+                            <div>Comments<span>6</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="21st December, 2026 - 00:56">3 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/8145187726c47d5d87ae" class="title unread">
+                                        <span class="title-text">Lab raided by police and mysteriously charged with synthesizing scheduled drugs(no details provided) Tf do I do now? Do I show up to court?</span>
+                                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="8145187726c47d5d87ae">
+
+                     <a href="/post/8145187726c47d5d87ae">23 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/9eb3eedca9c95a9ae2a7/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="9eb3eedca9c95a9ae2a7">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">1</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/IzDudeIz" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>IzDudeIz <span class="emoji flair" style="background-color:transparent;" title="New User">🍼</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/IzDudeIz" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/IzDudeIz" class="name">/u/IzDudeIz</a>
+                            <div class="score"><span></span> -1 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="December 20th, 2026">4 days ago</span></div>
+                            <div>Posts<span>2</span></div>
+                            <div>Comments<span>3</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="20th December, 2026 - 07:46">4 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/9eb3eedca9c95a9ae2a7" class="title unread">
+                                        <span class="title-text">Shipping opsec for buying vending supplies online?</span>
+                                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="9eb3eedca9c95a9ae2a7">
+
+                     <a href="/post/9eb3eedca9c95a9ae2a7">6 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/24872168129bf362649e/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="24872168129bf362649e">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">1</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/Lov3Lif3" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>Lov3Lif3 <span class="emoji flair" style="background-color:transparent;" title="New User">🍼</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/Lov3Lif3" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/Lov3Lif3" class="name">/u/Lov3Lif3</a>
+                            <div class="score"><span></span> 0 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="December 17th, 2026">6 days ago</span></div>
+                            <div>Posts<span>2</span></div>
+                            <div>Comments<span>6</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="19th December, 2026 - 23:55">4 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/24872168129bf362649e" class="title unread">
+                                        <span class="title-text">advice needed..</span>
+                    <span class="flair" style="background-color:#99c1f1;color:#000000;">From Mistakes We Learn</span>                                    </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="24872168129bf362649e">
+
+                     <a href="/post/24872168129bf362649e">4 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/337f56c1bc2301f363d5/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="337f56c1bc2301f363d5">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">2</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/crawler777" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>crawler777 <span class="emoji flair" style="background-color:transparent;" title="New User">🍼</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/crawler777" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/crawler777" class="name">/u/crawler777</a>
+                            <div class="score"><span></span> 0 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="November 20th, 2026">1 month ago</span></div>
+                            <div>Posts<span>2</span></div>
+                            <div>Comments<span>1</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="18th December, 2026 - 21:11">5 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/337f56c1bc2301f363d5" class="title unread">
+                                        <span class="title-text">Question regarding Antidetect browser usage</span>
+                                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="337f56c1bc2301f363d5">
+
+                     <a href="/post/337f56c1bc2301f363d5">2 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+                            <div class="crosspost-heading">Shared by <a href="/u/MrBacon420">/u/MrBacon420</a> in <a href="/d/OpSec">/d/OpSec</a></div>
+                
+                <form method="post" action="/vote/post/cb70c2bc3a0440c2c22a/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="cb70c2bc3a0440c2c22a">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">1</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/pgpfreak" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>pgpfreak<span class="flair" style="background-color:#9B59B6;color:#fff;" title="Premium Member">P</span> </a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/pgpfreak" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/pgpfreak" class="name">/u/pgpfreak</a>
+                            <div class="score"><span></span> 2,364 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="May 5th, 2025">1 year ago</span></div>
+                            <div>Posts<span>142</span></div>
+                            <div>Comments<span>2,543</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="18th December, 2026 - 06:27">6 days ago</span>, in <span class="card"><a href="/d/GnuPG" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c9f18d5ead42bca9d77de925da709d1" style="background-color:#3498db;"></span>GnuPG</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/cb70c2bc3a0440c2c22a" class="title unread">
+                                        <span class="title-text">Session keys 🔑 How to share a PGP message with peers</span>
+                    <span class="flair" style="background-color:#F39C12;color:#fff;">Crosspost</span>                                    </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="536d6307503f163ef1d7">
+
+                     <a href="/post/cb70c2bc3a0440c2c22a">4 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/53f1c1515cdc10bad078/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="53f1c1515cdc10bad078">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">3</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/Archaic" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -580px 0"></span>Archaic<span class="flair" style="background-color:#9B59B6;color:#fff;" title="Premium Member">P</span> </a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/Archaic" class="icon profile-avatar-display pack-default" style="background-position: -1740px 0"></a>
+                        <div class="details">
+                            <a href="/u/Archaic" class="name">/u/Archaic</a>
+                            <div class="score"><span></span> 13 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="April 6th, 2026">8 months ago</span></div>
+                            <div>Posts<span>5</span></div>
+                            <div>Comments<span>40</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="18th December, 2026 - 00:31">6 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/53f1c1515cdc10bad078" class="title unread">
+                                        <span class="title-text">𝗚𝗘𝗡𝗘𝗥𝗔𝗟  𝗢𝗣𝗦𝗘𝗖  𝗚𝗨𝗜𝗗𝗘 ║</span>
+                                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="53f1c1515cdc10bad078">
+
+                     <a href="/post/53f1c1515cdc10bad078">5 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/44cc43d3d40322b25a59/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="44cc43d3d40322b25a59">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">1</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/AskMeLater" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>AskMeLater</a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/AskMeLater" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/AskMeLater" class="name">/u/AskMeLater</a>
+                            <div class="score"><span></span> 13 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="August 8th, 2026">4 months ago</span></div>
+                            <div>Posts<span>29</span></div>
+                            <div>Comments<span>225</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="18th December, 2026 - 00:31">6 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/44cc43d3d40322b25a59" class="title unread">
+                                        <span class="title-text">Is this still thebest way to do this?</span>
+                                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="44cc43d3d40322b25a59">
+
+                     <a href="/post/44cc43d3d40322b25a59">14 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                <div class="item ">
+            
+                <form method="post" action="/vote/post/b87980bad04840084e74/?token=35cbd528c3ad37195105781440025cee72984c3f&amp;noiframe" class="voting ">
+        <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+        <input type="hidden" name="post_key" value="b87980bad04840084e74">
+
+        
+                        <a href="/auth/login" name="vote_up"></a>
+
+                                    <div class="voteCount">1</div>
+                
+                <a href="/auth/login" name="vote_down"></a>
+            </form>
+
+            
+            <div class="postTop">
+                <div class="author">by <span class="card"><a href="/u/marskia82" class="author_link"><span class="content-avatar profile-avatar-display pack-default" style="background-position: -0px 0"></span>marskia82 <span class="emoji flair" style="background-color:transparent;" title="New User">🍼</span></a>
+
+                                        <div class="dataCard user">
+                        <a href="/u/marskia82" class="icon profile-avatar-display pack-default" style="background-position: -0px 0"></a>
+                        <div class="details">
+                            <a href="/u/marskia82" class="name">/u/marskia82</a>
+                            <div class="score"><span></span> 0 points</div>
+                        </div>
+                        <div class="stats">
+                            <div>Joined<span title="December 13th, 2026">1 week ago</span></div>
+                            <div>Posts<span>2</span></div>
+                            <div>Comments<span>6</span></div>
+                        </div>
+                                            </div>
+                                        </span>
+
+                    • <span title="18th December, 2026 - 00:31">6 days ago</span>, in <span class="card"><a href="/d/OpSec" class="author_link" style="color:#3498db;"><span class="content-avatar icon-3c0862777ed2eaa67411c834e2cb7035" style="background-color:#3498db;"></span>OpSec</a>
+                                                 </span>
+
+                                    </div>
+
+                <a href="/post/b87980bad04840084e74" class="title unread">
+                                        <span class="title-text">Question about tracking DPD</span>
+                                                        </a>
+            </div>
+
+            <div class="postMain">
+                
+                <form method="post" class="actions">
+                    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+                    <input type="hidden" name="post_key" value="b87980bad04840084e74">
+
+                     <a href="/post/b87980bad04840084e74">9 comments</a>
+
+                                    </form>
+            </div>
+        </div>
+
+                </div>
+
+		    <div class="pagination">
+                    <div class="prev">Prev</div>
+        
+                        <a href="/d/OpSec?p=1&amp;sort=hot" class="active">1</a>
+                        <a href="/d/OpSec?p=2&amp;sort=hot">2</a>
+                        <a href="/d/OpSec?p=3&amp;sort=hot">3</a>
+                        <a href="/d/OpSec?p=4&amp;sort=hot">4</a>
+                        <a href="/d/OpSec?p=5&amp;sort=hot">5</a>
+                        <a href="/d/OpSec?p=6&amp;sort=hot">6</a>
+        ...                <a href="/d/OpSec?p=913&amp;sort=hot">913</a>
+        
+                    <a href="/d/OpSec?p=2&amp;sort=hot" class="next">Next</a>
+            </div>
+<a href="/d/community/post/tag-cc33f7ade7" style="display:none" rel="nofollow">·</a>
+		<footer>
+    <div class="centerWrap">
+        <a href="/" class="dreadLogo">
+            <div class="sprite-dread-icon square"></div>
+            <div class="text">dread</div>
+        </a>
+
+        <div class="columns">
+            <div class="item">
+                <div><a href="/page/about/">What is dread?</a></div>
+                <div><a href="/page/harm-reduction/">Harm Reduction</a></div>
+                <div><a href="/fundraising/">Fundraising</a></div>
+                <div><a href="/ad/">Advertise</a></div>
+                <div><a href="/d/Dread/message/">Contact us</a></div>
+            </div>
+            <div class="item">
+                <div><a href="/page/rules/">Site rules</a></div>
+                <div><a href="/page/donate/">Donate</a></div>
+                <div><a href="/page/privacy/">Privacy</a></div>
+                <div><a href="/page/dreadiquette/">Dreadiquette</a></div>
+                <div><a href="/page/marketstandards/">Market Standards</a></div>
+            </div>
+            <div class="item">
+                <div><a href="/store/">Store</a></div>
+                <div><a href="/leaderboard/">Top Donators</a></div>
+                <div><a href="/theme/night?token=35cbd528c3ad37195105781440025cee72984c3f">Night mode</a></div>
+				                <div><a href="/page/canary/">Canary</a></div>
+            </div>
+        </div>
+    </div>
+</footer>
+    <style>
+        body:hover footer .dreadLogo::after,body:active footer .dreadLogo::after {
+            content: "";
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 1px;
+            height: 1px;
+            opacity: 0;
+            pointer-events: none;
+            background-image: url(/dread-logo-overlay.png);
+        }
+    </style>
+    
+    </div>
+
+	<div class="dreadSidebar">
+	
+<div class="sub-header">
+    <a href="/d/OpSec" class="subicon" style="background-color:#3498db;"></a>
+    <a href="/d/OpSec" class="subname">/d/OpSec</a>
+    <div class="subscribers">148,596 subscribers</div>
+</div>
+
+<form method="post" action="/d/OpSec">
+    <input type="hidden" name="_token" value="35cbd528c3ad37195105781440025cee72984c3f">
+    <input type="hidden" name="sub_key" value="OpSec">
+
+                    <a href="/auth/login" class="standardBtn">Subscribe</a>
+	                <a href="/d/OpSec/post/" class="standardBtn">Submit a Post</a>
+    
+    
+	</form>
+
+<div class="sub-description"><span style="color: gold;">Operational Security for your safety.</span><br>
+<br>
+<div style="font-size:24px;margin-bottom:10px;line-height:1;"><span style="color: gold;">⠀ ⠀Discussion of<br>
+⠀⠀Darknet OpSec, <br>
+⠀ ⠀Threat Models, <br>
+ ⠀⠀⠀Vulnerabilities, <br>
+⠀and Best Practices <br>
+⠀for Darknet OpSec, <br>
+⠀⠀⠀Assessment,<br>
+⠀⠀⠀⠀Risks and, <br>
+⠀Countermeasures.</span> </div><br>
+<br>
+<div style="font-size:24px;margin-bottom:10px;line-height:1;"><span style="color: red;">⠀Please do not post <br>
+anything unrelated to <br>
+⠀⠀⠀⠀Darknet <br>
+Operational Security.</span> <br>
+<br>
+<strong><span style="color: gold;">MASTER COLLECTION<br>
+<a href="/post/caca0fb44c86e28bd83b">/post/caca0fb44c86e28bd83b</a></span></strong><br>
+⠀ <br>
+ <a href="/d/pgp/">/d/pgp/</a>⠀ <a href="/d/gnupg">/d/gnupg</a>⠀ <a href="/d/Tor/">/d/Tor/</a><br>
+</div></div>
+
+<div class="bannerSection"><a href="/ad/c0caaf67c7b10f5280e41f7c0d5ac3" target="_blank" class="item"><div class="ad-c0caaf67c7b10f5280e41f7c0d5ac3" title="OllieSwap"></div></a><a href="/ad" class="link">Advertise here</a><a href="/ad/all" style="padding-left: 48%;" class="link">View All</a></div>
+
+<div class="sect">
+    <div class="heading icon mods">Moderators </div>
+
+    <div class="mod-list">
+		            <div class="item">
+                <a href="/u/HeadJanitor" class="username">/u/HeadJanitor  <span class="flair" style="background-color:#c01c28;color:#ffffff;">Moderator Eternal</span></a>
+            </div>
+			            <div class="item">
+                <a href="/u/newbieforever2018" class="username">/u/newbieforever2018  <span class="flair" style="background-color:#00ffff;color:#000000;">"You've got ★bail★"</span></a>
+            </div>
+			            <div class="item">
+                <a href="/u/DaVenom" class="username">/u/DaVenom  <span class="flair" style="background-color:#ffffff;color:#000080;">Made of Ⱡ₳₴ɆⱤ₴</span></a>
+            </div>
+			            <div class="item">
+                <a href="/u/Themis" class="username">/u/Themis  <span class="flair" style="background-color:#a13333;color:#ffffff;">★Retired Hacktivist★</span></a>
+            </div>
+			            <div class="item">
+                <a href="/u/Yugong" class="username">/u/Yugong  <span class="flair" style="background-color:#ff0000;color:#ffff80;">I can move mountains ⛰️</span></a>
+            </div>
+			            <div class="item">
+                <a href="/u/MrBacon420" class="username">/u/MrBacon420  <span class="flair" style="background-color:#000000;color:#00ff00;">🐖🌿⚗️420🌿🚬 🐷</span></a>
+            </div>
+			    </div>
+
+			<a href="/d/OpSec/message/" class="standardBtn">Message the Mods</a>
+	</div>
+
+<div class="created">Created by <a href="/u/Cannablys">/u/Cannablys</a>
+    <span>(8 years ago)</span></div>
+	
+</div></div>
+
+</body></html>

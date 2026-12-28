@@ -128,8 +128,11 @@ describe('native-host windows filesystem semantics', () => {
 
   win('a git-style rewrite drops the sealed DACL and re-tightening restores it', () => {
     const target = seed('acl-rewrite.bin');
+    const account = process.env.USERDOMAIN
+      ? `${process.env.USERDOMAIN}\\${process.env.USERNAME}`
+      : process.env.USERNAME;
     const seal = () => cp.execFileSync('icacls',
-      [target, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`]);
+      [target, '/inheritance:r', '/grant:r', `${account}:F`]);
     seal();
     const sealed = cp.execFileSync('icacls', [target], { encoding: 'utf8' });
     expect(sealed).not.toContain('(I)');
@@ -142,8 +145,8 @@ describe('native-host windows filesystem semantics', () => {
     const loosened = cp.execFileSync('icacls', [target], { encoding: 'utf8' });
     // The seal is gone: the new file carries the parent directory's ACL
     // (inherited entries on a dev box, explicit SYSTEM/Administrators on a
-    // GitHub runner temp dir), which is never the sealed single-user grant.
-    expect(loosened).not.toEqual(sealed);
+    // GitHub runner temp dir), which re-admits SYSTEM the seal removed.
+    expect(sealed).not.toContain('NT AUTHORITY\\SYSTEM');
     expect(loosened).toContain('NT AUTHORITY\\SYSTEM');
 
     seal();

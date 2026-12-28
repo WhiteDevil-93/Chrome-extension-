@@ -39,9 +39,14 @@ jobs:
 
       # Lane 3 remuxes staged segments with ffmpeg and decrypts with
       # mp4decrypt; without them every widepipe end-to-end test fails
-      # engine-failed.
+      # engine-failed. mp4decrypt ships in the Bento4 SDK (no apt package).
       - name: ffmpeg and mp4decrypt for the widepipe lane
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg bento4-tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg unzip
+          curl -fsSL -o /tmp/bento4.zip https://www.bok.net/Bento4/binaries/Bento4-SDK-1-6-0-641.x86_64-unknown-linux.zip
+          unzip -q /tmp/bento4.zip -d /tmp/bento4
+          sudo cp /tmp/bento4/Bento4-SDK-1-6-0-641.x86_64-unknown-linux/bin/mp4decrypt /usr/local/bin/
+          mp4decrypt --version | head -n 1
 
       - name: Hub auth regressions (real app.py)
         working-directory: hub

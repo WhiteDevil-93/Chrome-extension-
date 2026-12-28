@@ -26,6 +26,12 @@ function isMediaForPath(path) {
 }
 
 
+function isChallengeDocument() {
+  const text = String((document.documentElement && document.documentElement.innerHTML) || '').slice(0, 200000).toLowerCase();
+  return /just a moment|cf-chl|challenge-platform|cf-browser-verification|enable javascript and cookies|checking your browser|verify you are human/.test(text) ||
+    Boolean(document.querySelector('#challenge-form, #challenge-stage, iframe[src*="challenges.cloudflare.com"]'));
+}
+
 function isAdUrl(url) {
   try {
     const parsed = new URL(String(url || ''), location.href);
@@ -994,6 +1000,11 @@ function siteExtractForPage() {
 /* eslint-enable no-inner-declarations */
 
 const bootstrapDetection = () => {
+  // Challenge pages keep Cloudflare's own scripts, UA, canvas and WebGL intact.
+  // The broker's read-only destination probe is the only code it needs here.
+  if (isChallengeDocument()) {
+    return;
+  }
   // Gmail: nothing here is ever "media to sniff", and the observer +
   // scroll-driving + 1s re-init loop measurably break Gmail's virtual-list
   // UI and its account/connect handoffs (blank threads, stuck sign-in tab).

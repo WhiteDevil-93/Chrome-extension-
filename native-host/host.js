@@ -2023,10 +2023,14 @@ function addExtractorRuntimeArgs(args) {
     args.push('--remote-components', 'ejs:github');
   }
   args.push('--retries', '10', '--fragment-retries', '10', '--retry-sleep', '2');
-  // Cloudflare's anti-bot challenge answers a plain request with 403. The generic
-  // extractor gets past it by impersonating a browser TLS fingerprint, which yt-dlp
-  // does through curl_cffi. Harmless where no challenge exists.
-  args.push('--extractor-args', 'generic:impersonate');
+  // Impersonation is opt-in: GFF's CDN answers curl_cffi's available `chrome`
+  // fingerprint with 404 while its default transport returns 200. Operators with
+  // a Cloudflare challenge can set ABLIERATED_YTDLP_IMPERSONATE=chrome (or another
+  // target supported by their installed curl_cffi) without changing every job.
+  const impersonate = String(process.env.ABLIERATED_YTDLP_IMPERSONATE || '').trim();
+  if (impersonate) {
+    args.push('--extractor-args', `generic:impersonate=${impersonate}`);
+  }
   // Ten pages in a row is a burst; tube sites answer it with 429. One request
   // per second is enough to stop that without stalling a single download.
   args.push('--sleep-requests', '1', '--sleep-interval', '1');
@@ -2439,6 +2443,11 @@ async function handleDownload(message) {
     }
   }
 
+  // The browser's complete User-Agent travels with fresh cookies and the same
+  // proxy route. Cloudflare binds clearance to that identity, not just a cookie.
+  if (message.userAgent) {
+    args.push('--user-agent', String(message.userAgent));
+  }
   // The targets list was validated and guarded next to message.url above,
   // before any filesystem work; args carries it through untouched.
   args.push(...targets);

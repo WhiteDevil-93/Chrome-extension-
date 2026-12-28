@@ -444,7 +444,8 @@
         // 15700 → 15800 for scoped site-auth capture and native cookie records.
         // 15900 → 18500 for the one-hop chase classifier/scheduler/runtime and
         // the shared content-purity + quality-admission modules.
-        "max-lines": ["error", { "max": 18500, "skipBlankLines": true, "skipComments": true }]
+        // 18500 → 19000 for the shared challenge broker and browser adapter.
+        "max-lines": ["error", { "max": 19000, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -514,6 +515,12 @@
         "getDetectedMediaForTabLegacy": "readonly",
         "getFreshDetectedMedia": "readonly",
         "mintChaseUrlAtDispatch": "readonly",
+        "ChallengeBroker": "readonly",
+        "challengeBroker": "readonly",
+        "validateChallengePayload": "readonly",
+        "fetchBytesInPageContext": "readonly",
+        "acquireChaseContext": "readonly",
+        "releaseChaseContext": "readonly",
         "rememberDownloadKey": "readonly",
         "notePageReScrape": "readonly",
         "runPageKey": "readonly",

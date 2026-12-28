@@ -7642,7 +7642,7 @@ describe('yt-dlp transport failure hands detected page media to the internal eng
       { id: 'd', url: 'https://site.test/watch/1', pageUrl: 'https://site.test/watch/1', filename: 'yt-dlp' },
       [
         { url: 'https://cdn.test/a.mp4', size: 9e6, mimeType: 'video/mp4', timestamp: Date.now() },
-        { url: 'https://cdn.test/b.mp4', size: 9e6, mimeType: 'video/mp4', timestamp: Date.now() }
+        { url: 'https://cdn.test/b.mp4', size: 9e6, mimeType: 'video/mp4', timestamp: Date.now() - 1000 }
       ]
     );
     await bg.handleYtDlpEvent('d', {

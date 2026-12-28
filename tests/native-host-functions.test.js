@@ -291,12 +291,19 @@ describe('retry arguments', () => {
     expect(args).toEqual(expect.arrayContaining(['--sleep-requests', '1', '--sleep-interval', '1']));
   });
 
-  test('the generic extractor is told to impersonate a browser', () => {
-    // Cloudflare answers a plain TLS fingerprint with 403; this is the switch
-    // that makes yt-dlp go through curl_cffi instead.
-    const args = [];
-    host.addExtractorRuntimeArgs(args);
-    expect(args).toEqual(expect.arrayContaining(['--extractor-args', 'generic:impersonate']));
+  test('browser impersonation is opt-in, not forced on every transport', () => {
+    const previous = process.env.ABLIERATED_YTDLP_IMPERSONATE;
+    delete process.env.ABLIERATED_YTDLP_IMPERSONATE;
+    const plain = [];
+    host.addExtractorRuntimeArgs(plain);
+    expect(plain).not.toContain('--extractor-args');
+
+    process.env.ABLIERATED_YTDLP_IMPERSONATE = 'chrome';
+    const impersonated = [];
+    host.addExtractorRuntimeArgs(impersonated);
+    expect(impersonated).toEqual(expect.arrayContaining(['--extractor-args', 'generic:impersonate=chrome']));
+    if (previous === undefined) delete process.env.ABLIERATED_YTDLP_IMPERSONATE;
+    else process.env.ABLIERATED_YTDLP_IMPERSONATE = previous;
   });
 });
 
@@ -381,6 +388,43 @@ describe('download request rejection', () => {
     const failure = frames.find((event) => event.state === 'failed');
     expect(failure).toBeDefined();
     expect(failure.error).toMatch(/no http\(s\) urls/);
+  });
+
+  test('the complete browser User-Agent reaches yt-dlp unchanged', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-ua-'));
+    const file = path.join(dir, 'clip.mp4');
+    const output = captureOutput();
+    let capturedArgs = [];
+    host.setSpawnImpl((tool, args) => {
+      capturedArgs = args;
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      setImmediate(() => {
+        fs.writeFileSync(file, 'video');
+        child.stdout.emit('data', Buffer.from(`[download] Destination: ${file}\n`));
+        child.emit('close', 0);
+      });
+      return child;
+    });
+    try {
+      await host.handleDownload({
+        url: 'https://example.com/watch',
+        outputDir: dir,
+        torSocks: 'invalid',
+        userAgent: 'Complete Browser UA/159.0',
+        jobId: 'job-ua'
+      });
+    } finally {
+      host.setSpawnImpl(null);
+      output.restore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    const index = capturedArgs.indexOf('--user-agent');
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(capturedArgs[index + 1]).toBe('Complete Browser UA/159.0');
+    expect(decode(output.frames).some(event => event.state === 'done')).toBe(true);
   });
 });
 

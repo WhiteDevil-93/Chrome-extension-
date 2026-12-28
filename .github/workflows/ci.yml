@@ -96,7 +96,7 @@ jobs:
 
       - name: Native-host extractor fixtures
         run: |
-          python3 -m pip install --quiet beautifulsoup4
+          python3 -m pip install --quiet beautifulsoup4 lxml
           python3 -m pytest native-host/test_bypass.py -q
 
       # The widepipe suite was the last Python package CI never ran. Two of its

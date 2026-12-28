@@ -1,6 +1,6 @@
 'use strict';
 
-const ABLIERATED_BUILD = { digest: '2a2ebd75e585c9ae', modules: 36 };
+const ABLIERATED_BUILD = { digest: '627ef2a2183b8625', modules: 36 };
 globalThis.ABLIERATED_BUILD = ABLIERATED_BUILD;
 
 
@@ -23523,7 +23523,7 @@ async function loadChaseDestination(entry, tab, claim, state) {
   const pageUrl = loaded.url || entry.url;
   const harvested = await harvestChaseContext(created.id, pageUrl, true);
   recordPurityDrops(state, tab.pageUrl, harvested.drops, 'chased');
-  const usable = harvested.keep.filter(item => item && item.url && !isSegmentMedia(item) &&
+  const usable = harvested.keep.filter(item => item && item.url && !isImageMedia(item) && !isSegmentMedia(item) &&
     (!looksLikePageUrl(item.url) || isManifestMedia(item)));
   let winner = pickBestCandidate(usable);
   if (!winner) return { media: null, pageUrl, managedTabId: created.id, pageData: harvested.data };
@@ -23570,7 +23570,7 @@ async function mintChaseUrlAtDispatch(downloadTask) {
     const loaded = await waitForChaseTab(tabId, tools.defaults.loadTimeoutMs);
     const pageUrl = loaded.url || downloadTask.chaseUrl;
     const harvested = await harvestChaseContext(tabId, pageUrl, true);
-    const usable = harvested.keep.filter(item => item && item.url && !isSegmentMedia(item) &&
+    const usable = harvested.keep.filter(item => item && item.url && !isImageMedia(item) && !isSegmentMedia(item) &&
       (!looksLikePageUrl(item.url) || isManifestMedia(item)));
     let winner = pickBestCandidate(usable);
     if (!winner) throw new Error(tools.drops.CHASE_NO_VIDEO_FOUND);

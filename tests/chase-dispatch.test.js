@@ -62,6 +62,7 @@ function boot() {
           if (freshUrl) {
             media.push({
               url: freshUrl,
+              mimeType: 'application/vnd.apple.mpegurl',
               metadata: { mainMedia: true, figcaption: 'Dispatch title' },
               thumbnail: 'https://cdn.test/poster.jpg'
             });
@@ -147,6 +148,7 @@ test('dispatch mints a fresh URL, preserves asset identity and closes the contex
   expect(download.assetKey).toBe('stable-asset');
   expect(download.tabId).toBe(42);
   expect(download.dispatchFresh).toBe(true);
+  expect(download.mimeType).toBe('application/vnd.apple.mpegurl');
   expect(download.resolvedFromPage).toBe(true);
   expect(fx.active()).toBe(0);
   expect(fx.events.some(event => event.name === 'remove')).toBe(true);

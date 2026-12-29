@@ -26,7 +26,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_LIBRARY = Path(r"A:\Downloads\Ablierated")
+DEFAULT_LIBRARY = Path(r"A:\Users\anon3\Videos")
 DB = ROOT / "hub" / "hub.db"
 MEDIA_EXT = {".mp4", ".m4v", ".webm", ".mkv", ".mov", ".ts", ".m4s", ".jpg",
              ".jpeg", ".png", ".webp", ".gif", ".avif"}

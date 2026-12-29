@@ -1081,8 +1081,28 @@ const bootstrapDetection = () => {
         const controlSelector = '.vjs-big-play-button, .plyr__control--overlaid, ' +
           '[class*="play-button"], [class*="playButton"], [class*="poster"], ' +
           'button[aria-label*="lay" i], [aria-label*="play" i]';
-        const ready = () => document.querySelector('video, audio') ||
-          document.querySelector(controlSelector);
+        const usableControl = candidate => {
+          if (!candidate) return false;
+          const tag = String(candidate.tagName || '').toLowerCase();
+          const label = String(candidate.getAttribute?.('aria-label') || candidate.id || '').trim();
+          const href = String(candidate.getAttribute?.('href') || '');
+          const className = String(candidate.className || '');
+          if (/cast|airplay/i.test(label) || /^playlists?$/i.test(label)) return false;
+          // "Playlists" contains "play" but is a navigation link, not a
+          // player. Real video/watch anchors and poster controls remain valid.
+          if (tag === 'a' && !/(?:^|\b)play(?:\b|$)/i.test(label) &&
+              !/\/(?:video|watch|embed)\//i.test(href) && !/poster|play/i.test(className)) {
+            return false;
+          }
+          return true;
+        };
+        const findControls = () => {
+          const found = Array.from(document.querySelectorAll(controlSelector)).filter(usableControl);
+          const fallback = document.querySelector(controlSelector);
+          if (usableControl(fallback) && !found.includes(fallback)) found.push(fallback);
+          return found;
+        };
+        const ready = () => document.querySelector('video, audio') || findControls().length > 0;
         for (let attempt = 0; attempt < 12; attempt += 1) {
           if (ready()) {
             break;
@@ -1114,9 +1134,8 @@ const bootstrapDetection = () => {
         // naive querySelector picks the cast button and parks the page on the
         // cast dialog. Prefer the one that is not a cast button, then fall back
         // to whatever the selector matches.
-        const controls = Array.from(document.querySelectorAll(controlSelector));
-        const control = controls.find(c => !/cast|airplay/i.test(c.getAttribute?.('aria-label') || ''))
-          || document.querySelector(controlSelector);
+        const controls = findControls();
+        const control = controls[0] || null;
         const controlTag = control ? (control.tagName || '').toLowerCase() : null;
         const controlLabel = control
           ? String(control.getAttribute?.('aria-label') || control.id || '').slice(0, 60)

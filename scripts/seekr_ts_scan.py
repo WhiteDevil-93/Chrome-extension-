@@ -25,7 +25,7 @@ import time
 from collections import Counter
 
 SEEKR_ROOT = r"C:\Users\anon3\Seekr"
-DEFAULT_ROOTS = [r"A:\Downloads"]
+DEFAULT_ROOTS = [r"A:\Users\anon3\Videos"]
 INDEX_DB = r"A:\NameIndex\index.sqlite"
 JOURNAL = os.path.join(os.environ.get("APPDATA", r"C:\Users\anon3\AppData\Roaming"),
                        "Seekr", "journal.sqlite")

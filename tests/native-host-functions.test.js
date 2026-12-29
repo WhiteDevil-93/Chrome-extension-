@@ -426,6 +426,49 @@ describe('download request rejection', () => {
     expect(capturedArgs[index + 1]).toBe('Complete Browser UA/159.0');
     expect(decode(output.frames).some(event => event.state === 'done')).toBe(true);
   });
+
+  test('the host holds yt-dlp to two jobs until a terminal event', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-lane-'));
+    const output = captureOutput();
+    const children = [];
+    const flush = async () => {
+      for (let i = 0; i < 8; i += 1) await new Promise(resolve => setImmediate(resolve));
+    };
+    host.setSpawnImpl(() => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      const file = path.join(dir, `clip-${children.length}.mp4`);
+      fs.writeFileSync(file, 'video');
+      children.push({ child, file });
+      setImmediate(() => child.stdout.emit('data', Buffer.from(`[download] Destination: ${file}\n`)));
+      return child;
+    });
+    const jobs = [0, 1, 2].map(index => host.handleDownload({
+      url: `https://example.com/watch/${index}`,
+      outputDir: dir,
+      torSocks: 'invalid',
+      concurrency: 2,
+      jobId: `job-lane-${index}`
+    }));
+    try {
+      await flush();
+      expect(children).toHaveLength(2);
+      children[0].child.emit('close', 0);
+      await jobs[0];
+      await flush();
+      expect(children).toHaveLength(3);
+      children.slice(1).forEach(({ child }) => child.emit('close', 0));
+      await Promise.all(jobs.slice(1));
+    } finally {
+      children.forEach(({ child }) => child.emit('close', 0));
+      await Promise.allSettled(jobs);
+      host.setSpawnImpl(null);
+      output.restore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('library target and diagnostics', () => {

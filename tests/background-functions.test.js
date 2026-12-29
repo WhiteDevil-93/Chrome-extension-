@@ -4002,6 +4002,30 @@ describe('yt-dlp naming template carries the id', () => {
     expect(sent.template).toBe(`Amazing Gay VR [${id}].%(ext)s`);
     expect(sent.template).not.toContain('_TPL_');
   });
+
+  test('a MIME-only manifest also uses the short page-title template', async () => {
+    const tBg = loadBackground();
+    let sent = null;
+    tBg.chrome.storage.local.get = async () => ({
+      ytDlpOutputDir: 'C:/Downloads',
+      filenameTemplate: bg.DEFAULT_SETTINGS.filenameTemplate,
+      ytDlpCookiesBrowser: null,
+      embedMetadata: false
+    });
+    tBg.context.resolveXProfile = async () => null;
+    tBg.context.getRecentDownloadKeys = async () => ({});
+    tBg.context.getSiteAuthMap = async () => ({});
+    tBg.context.rememberDownloadKey = async () => {};
+    tBg.context.sendNativeJob = async (message) => { sent = message; return 'job-mime-manifest'; };
+    tBg.downloadEngine.storage.useMemoryStorage('test');
+    const target = 'https://cdn.test/p/signed-token-that-is-much-longer-than-a-filename';
+    const result = await tBg.context.startYtDlpDownload(
+      target, false, true, 'https://gayforfans.com/video/amazing-123456', 'Amazing Video', 7,
+      'application/vnd.apple.mpegurl');
+    expect(result.success).toBe(true);
+    expect(sent.template).toBe(`Amazing Video [${bg.shortUrlHash(target)}].%(ext)s`);
+    expect(sent.template).not.toContain('signed-token-that-is-much-longer-than-a-filename');
+  });
 });
 
 describe('the download hub ships on', () => {
@@ -5163,6 +5187,11 @@ describe('download method plan and dispatch', () => {
   test('a manifest plans its own method, not the file path', () => {
     expect(bg.planDownload({ url: 'https://example.com/master.m3u8' }).map(m => m.method)).toEqual(['hls']);
     expect(bg.planDownload({ url: 'https://example.com/stream.mpd' }).map(m => m.method)).toEqual(['dash']);
+  });
+
+  test('a MIME-only manifest plans HLS or DASH instead of saving playlist text', () => {
+    expect(bg.planDownload({ url: 'https://cdn.test/p/signed', mimeType: 'application/vnd.apple.mpegurl' }).map(m => m.method)).toEqual(['hls']);
+    expect(bg.planDownload({ url: 'https://cdn.test/p/signed', mimeType: 'application/dash+xml' }).map(m => m.method)).toEqual(['dash']);
   });
 
   test('everything else plans http', () => {
@@ -6668,6 +6697,28 @@ describe('R4: partition-aware capture + session probe', () => {
     const record = await engine.storage.getDownload(id);
     expect(record.status).toBe('pending');
     expect(engine.downloadQueue.items.some((task) => task.id === id)).toBe(true);
+  });
+
+  test('aged drop ledgers recover as terminal history instead of queue work', async () => {
+    const bg = loadBackground();
+    const engine = bg.downloadEngine;
+    engine.processQueue = () => {};
+    engine.storage.useMemoryStorage('test');
+    const old = Date.now() - 31 * 60 * 1000;
+    const skipped = await engine.storage.createDownload();
+    const failed = await engine.storage.createDownload();
+    await engine.storage.updateDownload(skipped, {
+      status: 'pending', url: 'https://cdn.test/preview.jpg', startTime: old,
+      reason: 'preview-superseded', dropClass: 'preview-superseded'
+    });
+    await engine.storage.updateDownload(failed, {
+      status: 'pending', url: 'https://cdn.test/missing', startTime: old,
+      reason: 'chase-no-video-found', dropClass: 'chase-no-video-found'
+    });
+    await engine.recoverPendingDownloads();
+    expect((await engine.storage.getDownload(skipped)).status).toBe('skipped');
+    expect((await engine.storage.getDownload(failed)).status).toBe('failed');
+    expect(engine.downloadQueue.items.some(task => task.id === skipped || task.id === failed)).toBe(false);
   });
 
   test('a recovered row keeps its stored resume point', async () => {

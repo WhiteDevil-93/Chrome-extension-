@@ -184,6 +184,29 @@ test('weak singletons chase only after og:type video proof', async () => {
   expect(summary.yield).toBe(1);
 });
 
+test('weak probes share the bounded pool and preserve candidate order', async () => {
+  const weak = [1000, 1001, 1002, 1003].map(entry);
+  let active = 0;
+  let maximum = 0;
+  const scheduler = new ChaseScheduler({
+    poolSize: 2,
+    hooks: {
+      probe: async () => {
+        active += 1;
+        maximum = Math.max(maximum, active);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        active -= 1;
+        return { ogType: 'video.other' };
+      }
+    }
+  });
+  const summary = { probeRejected: 0 };
+  const confirmed = await scheduler.probeWeak(weak, tab(1, weak), summary);
+  expect(maximum).toBe(2);
+  expect(confirmed.map(item => item.url)).toEqual(weak.map(item => item.url));
+  expect(summary.probeRejected).toBe(0);
+});
+
 test('preview identity yields to the chased full stream, not a second download', () => {
   const pageUrl = 'https://example.test/video/shared-123456';
   const full = { url: 'https://cdn.test/123456/full.m3u8', pageUrl };

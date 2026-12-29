@@ -526,6 +526,19 @@ test('wakeForSniff clicks a known play control when no media element exists', as
   expect(answer).toEqual({ success: true, started: 1 });
 });
 
+test('wakeForSniff does not click the Playlists navigation link', async () => {
+  let clicks = 0;
+  const control = {
+    tagName: 'A',
+    className: '',
+    getAttribute: name => name === 'aria-label' ? 'Playlists' : name === 'href' ? '/playlists' : '',
+    click: () => { clicks += 1; }
+  };
+  const answer = await runWakeMessage([], control);
+  expect(clicks).toBe(0);
+  expect(answer).toEqual({ success: true, started: 0 });
+});
+
 test('wakeForSniff declines a page that is selling something (M-75)', async () => {
   let clicks = 0;
   const control = { click: () => { clicks += 1; } };

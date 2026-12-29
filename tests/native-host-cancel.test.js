@@ -51,22 +51,29 @@ afterEach(() => {
 });
 
 describe('killTree mechanism', () => {
-  test('control: the tree is requested from taskkill (win) or plain kill (posix)', () => {
+  test('control: the tree is requested from taskkill (win) or process-group kill (posix)', () => {
     cp.execFile.mockImplementation((file, args, opts, callback) => callback && callback(null, '', ''));
     const child = fakeChild();
 
-    host.killTree(child);
-
     if (process.platform === 'win32') {
+      host.killTree(child);
       expect(cp.execFile).toHaveBeenCalledTimes(1);
       const [file, args] = cp.execFile.mock.calls[0];
       expect(file).toBe('taskkill');
       expect(args).toEqual(['/PID', String(child.pid), '/T', '/F']);
+      expect(child.killed).toBe(1);
     } else {
-      // POSIX: no taskkill, the plain kill backstop fires
-      expect(cp.execFile).not.toHaveBeenCalled();
+      // POSIX: killTree kills the process group (-pid), not just the wrapper.
+      const origKill = process.kill;
+      const kills = [];
+      process.kill = (pid, sig) => { kills.push([pid, sig]); return true; };
+      try {
+        host.killTree(child);
+      } finally {
+        process.kill = origKill;
+      }
+      expect(kills).toContainEqual([-child.pid, 'SIGKILL']);
     }
-    expect(child.killed).toBe(1);
   });
 
   win('the grandchild of a real process dies with it', async () => {

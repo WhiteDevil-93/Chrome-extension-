@@ -366,7 +366,7 @@ def _mint_playback_url(page_html, page_url, item=None):
             data_url = page_url.rstrip('/') + '/__data.json'
             resp = _confined_get(data_url, headers, proxies, 20)
             if resp.status_code == 200:
-                body = resp.read().decode('utf-8', 'replace')
+                body = resp.content.decode('utf-8', 'replace')
                 resp.close()
                 vm = re.search(r'"(\d{10,}-[a-z0-9]+)"', body)
                 if vm:
@@ -1223,6 +1223,8 @@ def _proxies_for(item):
     which is what makes hidden_pull affordable here. The extension tags onion
     items at enqueue; this is the floor for clients that do not."""
     raw = (item.get("proxy") or "").strip()
+    if raw.lower() == "direct":
+        return None
     if not raw:
         netloc = urlsplit(item.get("url") or "").netloc.lower()
         is_onion = netloc.endswith(".onion") or ".onion" in netloc

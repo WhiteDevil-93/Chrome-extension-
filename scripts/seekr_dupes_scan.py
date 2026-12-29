@@ -20,7 +20,7 @@ import sys
 import time
 
 SEEKR_ROOT = r"C:\Users\anon3\Seekr"
-DEFAULT_ROOT = r"A:\Downloads\Ablierated"
+DEFAULT_ROOT = r"A:\Users\anon3\Videos"
 
 
 def main(argv: list[str]) -> int:

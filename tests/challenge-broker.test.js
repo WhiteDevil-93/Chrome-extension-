@@ -107,6 +107,22 @@ test('HTML signature is a fallback and cf_clearance is not proof', async () => {
   expect(reads).toBe(2);
 });
 
+test('a known origin reuses its browser session before the worker fetch', async () => {
+  const fx = adapters({
+    getSession: async () => ({ tabId: 5, origin: 'https://site.test', url: 'https://site.test/video/index.m3u8' })
+  });
+  let normalReads = 0;
+  let sessionReads = 0;
+  fx.normalFetch = async () => { normalReads += 1; return response({ headers: { 'content-type': 'text/html' }, text: page }); };
+  fx.sessionFetch = async () => { sessionReads += 1; return response({ headers: { 'content-type': 'application/vnd.apple.mpegurl' }, text: hls }); };
+  const broker = new ChallengeBroker(fx);
+  broker.rememberSession({ tabId: 5, origin: 'https://site.test', url: 'https://site.test/video/index.m3u8' });
+  const result = await broker.fetch('https://site.test/video/index.m3u8', {});
+  expect(await result.text()).toBe(hls);
+  expect(normalReads).toBe(0);
+  expect(sessionReads).toBe(1);
+});
+
 test('handoff exports fresh cookies, complete UA and identical proxy after validation', async () => {
   const fx = adapters({
     getSession: async () => ({ tabId: 5, url: 'https://site.test/video/index.m3u8' }),

@@ -229,6 +229,33 @@ function progressLength(progress) {
   return progress.filter(message => message.action === 'chaseProgress').length;
 }
 
+test('harvest keeps the requested page links when a popunder navigates during settling', async () => {
+  const fx = boot();
+  const tab = fx.source(1, 'category/youngtwink');
+  const early = {
+    links: [{ url: 'https://example.test/video/one', hasMediaThumb: true }],
+    media: [], pageMetadata: { title: 'Category' }, href: tab.url
+  };
+  const late = {
+    links: [{ url: 'https://example.test/playlists', hasMediaThumb: true }],
+    media: [], pageMetadata: { title: 'Popunder' }, href: 'https://example.test/playlists'
+  };
+  let reads = 0;
+  const originalExecute = chrome.scripting.executeScript;
+  chrome.scripting.executeScript = async options => {
+    if (options.func === classifier.collectChasePageData) {
+      reads += 1;
+      return [{ result: reads === 1 ? early : late }];
+    }
+    return originalExecute(options);
+  };
+  const result = await runtime.harvestChaseContext(tab.id, tab.url, false);
+  expect(result.pageUrl).toBe(tab.url);
+  expect(result.data.pageMetadata.title).toBe('Category');
+  expect(result.data.links.map(link => link.url)).toEqual(['https://example.test/video/one']);
+  expect(fx.events.filter(event => event.name === 'reload')).toHaveLength(0);
+});
+
 test('load failure and no-video are retryable ledger entries; siblings continue', async () => {
   const fx = boot();
   fx.source(1, 'list');

@@ -378,6 +378,9 @@ class JobManager:
         bare `host:port` form the proxy column stores, or None.
         """
         if proxy:
+            # "direct" is an explicit no-proxy request (e.g. justthegays.tv
+            # Cloudflare blocks Tor exits) — keep the sentinel so _proxies_for
+            # can bypass hidden_pull.
             return proxy
         posture = egress.posture()
         socks = posture["socksProxy"]

@@ -556,6 +556,37 @@ let pendingWrites = 0;
 // and so the host knows not to exit while one is still writing files.
 const jobs = new Map();
 
+// yt-dlp owns its worker slot only until handoff. Keep a second, host-side lane
+// so escalation cannot turn a two-download setting into a dozen child processes.
+// The host survives worker restarts, which is why this bound lives here rather
+// than only in the extension's in-memory engine.
+let downloadLaneLimit = Math.max(1, Math.min(8, Number(process.env.ABLIERATED_DOWNLOAD_CONCURRENCY) || 2));
+let downloadLaneActive = 0;
+const downloadLaneWaiters = [];
+
+function drainDownloadLane() {
+  while (downloadLaneActive < downloadLaneLimit && downloadLaneWaiters.length > 0) {
+    downloadLaneActive += 1;
+    downloadLaneWaiters.shift()();
+  }
+}
+
+function acquireDownloadLane(message) {
+  const requested = Number(message && message.concurrency);
+  if (Number.isFinite(requested) && requested > 0) {
+    downloadLaneLimit = Math.max(1, Math.min(8, Math.floor(requested)));
+  }
+  return new Promise(resolve => {
+    downloadLaneWaiters.push(resolve);
+    drainDownloadLane();
+  });
+}
+
+function releaseDownloadLane() {
+  downloadLaneActive = Math.max(0, downloadLaneActive - 1);
+  drainDownloadLane();
+}
+
 // Helper children (bypass.py, widepipe, ffmpeg conversions) have no job id — they
 // belong to the request that started them, so they are tracked by requestId. The
 // popup's Stop button knows a job id, but the same `cancel` frame from the worker
@@ -2296,6 +2327,15 @@ function removeCookieJar(jarPath) {
 }
 
 async function handleDownload(message) {
+  await acquireDownloadLane(message);
+  try {
+    return await handleDownloadInner(message);
+  } finally {
+    releaseDownloadLane();
+  }
+}
+
+async function handleDownloadInner(message) {
   const jobId = message.jobId || `job-${Date.now()}`;
   const progress = (payload) => sendMessage({ action: 'job', jobId, ...payload });
 
